@@ -57,6 +57,17 @@ jobs:
       - name: Build UI
         run: npm run build --prefix ui
 
+      - name: Download MediaMTX test fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/mediamtx_v1.21.4_linux_amd64.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/bluenviron/mediamtx/releases/download/v1.21.4/mediamtx_v1.21.4_linux_amd64.tar.gz"
+          echo "be0c05d9c8af8338116977e7f1c3fcb409fbf882075e5ab075cf8baad76a59d2  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" mediamtx
+          mediamtx_path="$(realpath "$RUNNER_TEMP/mediamtx")"
+          echo "CUEPORCH_TEST_MEDIAMTX=$mediamtx_path" >> "$GITHUB_ENV"
+
       - name: Run acceptance tests
         run: python -m pytest acceptance -q --junitxml=acceptance-results.xml
 
