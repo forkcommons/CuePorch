@@ -633,3 +633,64 @@ body:has(>video) { background: #111; color: white; max-width: none; padding: 0; 
 #registrationEditor[hidden] + #eventCsvSettings {
   display: none;
 }
+
+/* Library workspace header */
+.library-workspace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+  padding: .5rem 0;
+  margin-bottom: .75rem;
+  border-bottom: 1px solid #d5dbd9;
+  font-size: .95rem;
+}
+.library-header-members {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  flex-wrap: wrap;
+  min-height: 2rem;
+  color: #3d5257;
+}
+.library-header-members[role="status"] {
+  font-style: italic;
+}
+.library-avatar-wrapper {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.library-avatar,
+.library-avatar-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: #164e5a;
+  color: #fff;
+  font-weight: 600;
+  font-size: .8rem;
+  letter-spacing: .02em;
+  line-height: 1;
+  box-shadow: 0 0 0 2px #fff;
+}
+.library-avatar-more {
+  background: #e8edec;
+  color: #164e5a;
+}
+.library-header-nav a {
+  color: #164e5a;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.library-header-nav a:hover {
+  text-decoration: none;
+}
+.library-header-nav a:focus-visible {
+  outline: 2px solid #164e5a;
+  outline-offset: 2px;
+}

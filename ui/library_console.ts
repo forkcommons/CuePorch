@@ -2150,7 +2150,109 @@ action(deleteWorks, () => removeItems("work", [...selected]));
 action(document.querySelector<HTMLButtonElement>("#refreshTrash")!, loadTrash);
 trashType.onchange = trashActor.oninput = renderTrash;
 
+let headerEpoch = 0;
+let loadedHeaderKey: string | null = null;
+
+function clearLibraryHeader() {
+  const el = document.getElementById("libraryHeaderMembers");
+  if (!el) return;
+  el.setAttribute("role", "status");
+  el.removeAttribute("aria-label");
+  el.textContent = "";
+}
+
+function setLibraryHeaderStatus(message: string) {
+  const el = document.getElementById("libraryHeaderMembers");
+  if (!el) return;
+  el.setAttribute("role", "status");
+  el.removeAttribute("aria-label");
+  el.textContent = message;
+}
+
+function memberInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function membersSummary(total: number): string {
+  if (total === 0) return "No workspace members";
+  if (total === 1) return "1 workspace member";
+  return `${total} workspace members`;
+}
+
+function renderLibraryHeader(data: {members: string[]; total: number}) {
+  const el = document.getElementById("libraryHeaderMembers");
+  if (!el) return;
+  const nodes: Node[] = [];
+  for (const name of data.members) {
+    const item = document.createElement("span");
+    item.className = "library-avatar-wrapper";
+    item.setAttribute("role", "listitem");
+    item.setAttribute("aria-label", name);
+    const bubble = document.createElement("span");
+    bubble.className = "library-avatar";
+    bubble.setAttribute("aria-hidden", "true");
+    bubble.textContent = memberInitials(name);
+    item.appendChild(bubble);
+    nodes.push(item);
+  }
+  const remaining = data.total - data.members.length;
+  if (remaining > 0) {
+    const label = remaining === 1 ? "1 more member" : `${remaining} more members`;
+    const item = document.createElement("span");
+    item.className = "library-avatar-wrapper";
+    item.setAttribute("role", "listitem");
+    item.setAttribute("aria-label", label);
+    const bubble = document.createElement("span");
+    bubble.className = "library-avatar-more";
+    bubble.setAttribute("aria-hidden", "true");
+    bubble.textContent = `+${remaining}`;
+    item.appendChild(bubble);
+    nodes.push(item);
+  }
+  el.setAttribute("role", "list");
+  el.setAttribute("aria-label", membersSummary(data.total));
+  el.replaceChildren(...nodes);
+}
+
+async function loadLibraryHeader() {
+  const currentKey = key.value;
+  if (loadedHeaderKey === currentKey) return;
+  const epoch = ++headerEpoch;
+  loadedHeaderKey = null;
+  setLibraryHeaderStatus("Loading workspace members…");
+  try {
+    const response = await request("/api/library/header");
+    if (!response.ok) throw new Error(`header ${response.status}`);
+    const data = await response.json() as {members?: unknown; total?: unknown};
+    if (epoch !== headerEpoch) return;
+    if (!Array.isArray(data.members) || typeof data.total !== "number") {
+      throw new Error("invalid header payload");
+    }
+    const names = data.members.filter((n): n is string => typeof n === "string");
+    loadedHeaderKey = currentKey;
+    renderLibraryHeader({members: names, total: data.total});
+  } catch {
+    if (epoch !== headerEpoch) return;
+    setLibraryHeaderStatus("Workspace members unavailable");
+  }
+}
+
 async function load(refreshTrash = true) {
+  try {
+    await loadInner(refreshTrash);
+    void loadLibraryHeader();
+  } catch (error) {
+    headerEpoch++;
+    loadedHeaderKey = null;
+    clearLibraryHeader();
+    throw error;
+  }
+}
+
+async function loadInner(refreshTrash = true) {
   const [libraryResponse, folderResponse] = await Promise.all([
     request("/api/library").then(completed),
     request("/api/library/folders").then(completed),
@@ -2258,6 +2360,12 @@ libraryUploader({
   credential: () => key.value,
   defaults: folder => readUploadPrivacy(folder, path => request(path).then(completed)),
   reload: () => load(),
+});
+
+key.addEventListener("input", () => {
+  headerEpoch++;
+  loadedHeaderKey = null;
+  clearLibraryHeader();
 });
 
 const loadButton = document.querySelector<HTMLButtonElement>("#load")!;
