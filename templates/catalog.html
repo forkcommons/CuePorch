@@ -21,6 +21,7 @@
       <a href="{{ url_for('liked_videos_page') }}">{{ viewer_labels.liked_videos }}</a>
       <a href="{{ url_for('viewer_collections_page') }}">{{ viewer_labels.collections }}</a>
       <a href="{{ url_for('viewer_account_page') }}">{{ viewer_labels.viewer_account }}</a>
+      {% include "interface_theme.html" %}
     </nav>
   </header>
   <main>
