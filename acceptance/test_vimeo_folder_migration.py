@@ -381,7 +381,7 @@ class VimeoFolderMigration(unittest.TestCase):
             admin = browser.new_page()
             admin.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
             admin.goto(f"{self.base}/operator/live-events")
-            admin.get_by_role("link", name="Event series").click()
+            admin.get_by_role("navigation", name="Production").get_by_role("link", name="Event series", exact=True).click()
             admin.click("#seriesNew")
             admin.fill("#seriesTitle", "Council program")
             admin.fill("#seriesSlug", "council-program")
