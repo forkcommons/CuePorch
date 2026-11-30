@@ -32,7 +32,7 @@ wpcli() {
     -e WORDPRESS_DB_USER=wordpress \
     -e WORDPRESS_DB_PASSWORD=wordpress \
     -e WORDPRESS_DB_NAME=wordpress \
-    wordpress:cli-php8.3 "$@"
+    wordpress:cli-php8.3 wp "$@"
 }
 
 for _ in {1..60}; do
