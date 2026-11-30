@@ -27,6 +27,9 @@ Use **Manage team members** to change roles, **Open bandwidth report** to inspec
 | Hosted storage and transfer allowances | Workspace capacity reports the archive drive and media served by CuePorch. Check the media host directly for traffic it serves. |
 | AI credits | The Owner can set a local result limit. The AI report measures completed results. |
 | Legacy purchases and invoices | Keep billing and purchase records with the original provider. CuePorch exports its own collection and rights records. |
+| Support, Experts and Referrals | **Help → Requests** reaches the staff of this installation. List the institution’s external support or consulting contacts in its own help materials. |
+| Encoder software | Connect a compatible encoder using the event’s ingest details. Any commercial encoder license belongs to its purchaser. |
+| Hosting location, uptime and compliance commitments | The institution selects the hosts for the workspace, storage, backups and connected services. Obtain any required service commitments directly from the responsible operators. |
 
 On an empty Home, play the three-second sample to check local video playback before adding media. Select **Open workspace overview** to see recent uploads and imports alongside the last 30 days of observed playback. Choose **Upload** or drop a file onto Home, then select a destination in the upload dialog. Use **Create** to start a project from an existing video or open the upload, import, recording, event or showcase workflows. **Search videos** can look through your authorized Library or public Watch. Use **Workspace navigation** to reach the Library, Recently deleted, Analytics and other operator screens. The menu remembers whether you collapsed it in this browser.
 
