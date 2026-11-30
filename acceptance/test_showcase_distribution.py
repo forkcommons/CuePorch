@@ -88,6 +88,54 @@ class ShowcaseDistribution(unittest.TestCase):
                     visibility="public", videos=[second, restricted, hidden, first, registered])))
             watch = base + showcase["watch"]
             with sync_playwright() as playwright, chromium(playwright) as browser:
+                work = upload("Password channel film", public | dict(visibility="password", embed="disabled", password="Fixture passphrase 4321"))
+                channel_draft = send("POST", "/api/showcases")
+                channel_endpoint = f"/api/showcases/{channel_draft['id']}"
+                channel_draft = send("PUT", channel_endpoint, dict(
+                    slug="password-channel-film",
+                    revision=channel_draft["revision"],
+                    settings=channel_draft["settings"] | dict(
+                        title="Password channel showcase",
+                        visibility="public",
+                        channel_listed=True,
+                        channel_access="public",
+                        videos=[work],
+                    ),
+                ))
+                op = browser.new_page(viewport=dict(width=390, height=820), is_mobile=True, has_touch=True)
+                op.goto(base + "/watch")
+                op.evaluate("(token) => sessionStorage.setItem('cueporchOperator', token)", operator)
+                op.goto(base + f"/operator/showcases?select={channel_draft['id']}")
+                settings = op.locator("#channelPlaybackSettings")
+                expect(settings).to_be_visible()
+                combo = settings.get_by_role("combobox", name="Work")
+                combo.select_option(work)
+                viewer = browser.new_page()
+                viewer.goto(base + channel_draft["watch"])
+                expect(viewer.get_by_text("Password channel film", exact=True)).to_have_count(0)
+                viewer.goto(base + channel_draft["channel"])
+                expect(viewer.get_by_text("Password channel film", exact=True)).to_have_count(0)
+                settings.get_by_role("button", name="Grant access").click()
+                expect(settings.get_by_role("button", name="Remove")).to_be_visible()
+                viewer.goto(base + channel_draft["channel"])
+                video = viewer.locator("video").first
+                expect(video).to_be_visible()
+                video_state = video.evaluate("async v => { v.muted = true; await v.play(); return { videoWidth: v.videoWidth, currentSrc: v.currentSrc || v.src }; }")
+                self.assertEqual(320, video_state["videoWidth"])
+                copied_media_url = video_state["currentSrc"]
+                self.assertEqual(200, requests.get(copied_media_url,timeout=10).status_code)
+                viewer.goto(base + f"/watch/work/{work}")
+                expect(viewer.locator("input[type='password']")).to_be_visible()
+                viewer.goto(base + channel_draft["watch"])
+                expect(viewer.get_by_text("Password channel film", exact=True)).to_have_count(0)
+                settings.get_by_role("button", name="Remove").click()
+                expect(settings.get_by_role("button", name="Remove")).to_have_count(0)
+                send("GET", channel_endpoint)
+                self.assertEqual(404, requests.get(copied_media_url,timeout=10).status_code)
+                viewer.close()
+                op.close()
+                send("DELETE", channel_endpoint)
+
                 page = browser.new_page(viewport=dict(width=390, height=820), is_mobile=True, has_touch=True)
                 page.goto(base + "/watch")
                 page.evaluate("(token) => sessionStorage.setItem('cueporchOperator', token)", operator)
@@ -258,6 +306,55 @@ class ShowcaseDistribution(unittest.TestCase):
                         "async video => {video.muted = true; await video.play(); video.pause(); return video.videoWidth}"
                     ))
                     self.assertEqual(404, guest.request.get(player.evaluate("video => video.currentSrc")).status)
+                    current = send("GET", endpoint)
+                    original_videos = current["settings"]["videos"]
+                    send("PUT", endpoint, current | {"settings": current["settings"] | {
+                        "videos": [work],
+                    }})
+                    current = send("GET", endpoint)
+                    playback = endpoint + "/channel-playback"
+                    payload = {
+                        "revision": current["revision"],
+                        "scope": current["settings"]["channel_access"],
+                        "work": work,
+                        "allowed": True,
+                    }
+                    denied = curator.request.post(base + playback, headers=team, data=payload)
+                    self.assertEqual(403, denied.status, denied.text())
+                    denied = api.get(playback, base_url=base)
+                    self.assertEqual(403, denied.status_code, denied.get_data(as_text=True))
+                    requests.put(base + "/api/policy/publication", headers=auth, json={"required": True}, timeout=10).raise_for_status()
+                    granted = api.post(playback, headers=manager, base_url=base, json=payload)
+                    self.assertEqual(200, granted.status_code, granted.get_data(as_text=True))
+                    pending = granted.json["grants"][0]
+                    self.assertEqual("waiting", pending["status"])
+                    self.assertEqual(200, curator_page.goto(base + channel).status)
+                    self.assertEqual(0, curator_page.locator(".showcase-screen video").count())
+                    action = "channel-playback-" + pending["revision"]
+                    requests.post(base + f"/api/actions/{action}/decision", headers=auth, json={"decision": "approve"}, timeout=10).raise_for_status()
+                    requests.put(base + "/api/policy/publication", headers=auth, json={"required": False}, timeout=10).raise_for_status()
+                    self.assertEqual(200, curator_page.goto(base + channel).status)
+                    player = curator_page.locator(".showcase-screen video")
+                    self.assertEqual(320, player.evaluate(
+                        "async video => {video.muted = true; await video.play(); video.pause(); return video.videoWidth}"
+                    ))
+                    url = player.evaluate("video => video.currentSrc")
+                    self.assertEqual(404, guest.request.get(url).status)
+                    grant = next(g for g in granted.json["grants"] if g["work"] == work)
+                    grant_revision = grant["revision"]
+                    revoked = api.post(playback, headers=manager, base_url=base, json={
+                        "revision": current["revision"],
+                        "grant_revision": grant_revision,
+                        "scope": grant["scope"],
+                        "work": work,
+                        "allowed": False,
+                    })
+                    self.assertEqual(200, revoked.status_code, revoked.get_data(as_text=True))
+                    self.assertEqual(404, curator.request.get(url, headers=team).status)
+                    current = send("GET", endpoint)
+                    send("PUT", endpoint, current | {"settings": current["settings"] | {
+                        "videos": original_videos,
+                    }})
                     current = send("GET", endpoint)
                     send("PUT", endpoint, current | {"settings": current["settings"] | {
                         "visibility": "public", "channel_access": "public",
