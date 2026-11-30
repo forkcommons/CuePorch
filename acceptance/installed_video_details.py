@@ -99,8 +99,26 @@ def check_workspace(page, browser, base, auth, database):
     assert requests.get(api + "/share-link", timeout=10).status_code == 403
     assert requests.put(api + "/share-link", timeout=10, json={"slug": "public-reel", "days": 1}).status_code == 403
     page.get_by_label("Custom link name").fill("city-arts-reel")
-    page.get_by_label("Expiration").select_option("1")
-    page.get_by_role("button", name="Save custom link").click()
+    previous_media = None
+    with browser.new_context() as recipient:
+        visitor = recipient.new_page()
+        for days in (0, 7, 30, 1):
+            page.get_by_label("Expiration").select_option(str(days))
+            with page.expect_response(lambda r: r.url == api + "/share-link" and r.request.method == "PUT") as saved:
+                page.get_by_role("button", name="Save custom link").click()
+            assert saved.value.ok
+            custom = saved.value.json()["alias"]
+            assert custom["days"] == days
+            if days:
+                assert abs(custom["expires"] - time.time() - days * 86400) < 60
+            else:
+                assert custom["expires"] is None
+            if previous_media:
+                assert recipient.request.head(previous_media).status == 404
+            visitor.goto(base + custom["path"])
+            previous_media = visitor.locator("video").evaluate("v => v.src")
+            segment = recipient.request.get(previous_media, headers={"Range": "bytes=0-15"})
+            assert segment.status == 206 and len(segment.body()) == 16
     expect(page.locator("#sharingMessage")).to_have_text("Custom link saved.")
     page.get_by_role("button", name="Use preview time").click()
     alias = page.get_by_label("Viewer link").input_value()
