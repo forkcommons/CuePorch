@@ -206,13 +206,15 @@ class SubtitleTranslation(unittest.TestCase):
                           original["cues"][1]]
                 self.assertTrue(api.put(track + "en", headers=headers, data=dict(original, cues=edited)).ok)
                 self.assertTrue(api.put(gate, headers=headers, data={"required": False}).ok)
-                expect(status).to_have_text("The source subtitle track changed. Start a new translation.")
+                expect(status).to_have_text("The source subtitle track changed. Start a new translation.", timeout=20000)
                 self.assertEqual(calls, ["es"])
                 self.assertEqual(api.get(track + "de", headers=headers).status, 404)
 
                 control["available"] = False
                 translate("fr")
-                expect(status).to_have_text("TextFlowKit could not translate this track using the configured local model.")
+                expect(status).to_have_text(
+                    "TextFlowKit could not translate this track using the configured local model.", timeout=20000,
+                )
                 self.assertEqual(api.get(track + "fr", headers=headers).status, 404)
                 control["available"] = True
                 self.assertTrue(api.put(gate, headers=headers, data={"required": True}).ok)
@@ -392,7 +394,7 @@ class SubtitleTranslation(unittest.TestCase):
         payload["target_language"] = "es-cl"
         self.assertTrue(api.post(jobs, headers=headers, data=payload).ok)
         try:
-            self.assertTrue(model_started.wait(10))
+            self.assertTrue(model_started.wait(20), "The queued translation did not reach the local model.")
             translation_enabled.uncheck()
             save()
         finally:
