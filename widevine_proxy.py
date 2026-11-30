@@ -1,4 +1,4 @@
-"""CuePorch's HTTPS contract with an operator-controlled Widevine partner proxy."""
+"""Widevine provisioning and the shared HTTPS contract for CENC license proxies."""
 
 from base64 import b64decode
 from binascii import Error as Base64Error
@@ -23,24 +23,29 @@ BEARER = re.compile(r"[A-Za-z0-9._~+/-]{1,2048}={0,2}")
 def endpoint(value):
     if (not isinstance(value, str) or len(value) > 2048 or not value.isascii()
             or any(ord(char) <= 32 for char in value)):
-        raise ValueError("Set a fixed HTTPS Widevine proxy URL.")
+        raise ValueError("Set a fixed HTTPS DRM license proxy URL.")
     url = urlsplit(value)
     if (url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None
             or url.query or url.fragment or not url.path.startswith("/") or url.path.startswith("//")
             or "\\" in value):
-        raise ValueError("Set a fixed HTTPS Widevine proxy URL.")
+        raise ValueError("Set a fixed HTTPS DRM license proxy URL.")
     return url.hostname, url.port or 443, url.path
 
 
-def provisioning(payload):
-    if not isinstance(payload, dict) or set(payload) != {"kid", "key", "pssh", "bearer", "source"}:
-        raise ValueError("Supply the rendition digest, Widevine KID, content key, PSSH and proxy bearer.")
+def provisioning_inputs(payload, additional=()):
+    if not isinstance(payload, dict) or set(payload) != {"kid", "key", "bearer", "source", *additional}:
+        raise ValueError("Invalid DRM provisioning fields.")
     if (not isinstance(payload["kid"], str) or not isinstance(payload["key"], str)
             or not re.fullmatch(r"[a-fA-F0-9]{32}", payload["key"])
-            or not isinstance(payload["pssh"], str) or len(payload["pssh"]) > 2 * PSSH_LIMIT
             or not isinstance(payload["bearer"], str) or not BEARER.fullmatch(payload["bearer"])):
-        raise ValueError("Invalid Widevine provisioning data.")
-    kid, key = UUID(payload["kid"]).bytes, bytes.fromhex(payload["key"])
+        raise ValueError("Invalid DRM provisioning data.")
+    return UUID(payload["kid"]).bytes, bytes.fromhex(payload["key"]), payload["bearer"].encode("ascii")
+
+
+def provisioning(payload):
+    kid, key, bearer = provisioning_inputs(payload, ("pssh",))
+    if not isinstance(payload["pssh"], str) or len(payload["pssh"]) > 2 * PSSH_LIMIT:
+        raise ValueError("Invalid Widevine PSSH.")
     try:
         pssh = b64decode(payload["pssh"], validate=True)
     except Base64Error:
@@ -58,7 +63,7 @@ def provisioning(payload):
         offset = 40
     if body[0] not in (0, 1) or uint(body, offset) != len(body) - offset - 4 or len(body) <= offset + 4:
         raise ValueError("Invalid Widevine PSSH data.")
-    return kid, key, pssh, payload["bearer"].encode("ascii")
+    return kid, key, pssh, bearer
 
 
 def exchange(url, kid, bearer, challenge):

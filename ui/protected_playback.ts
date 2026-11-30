@@ -1,4 +1,7 @@
-interface Settings {keySystem: "org.w3.clearkey" | "com.widevine.alpha"; grant: string; manifest: string; license: string}
+interface Settings {
+  keySystem: "org.w3.clearkey" | "com.widevine.alpha" | "com.microsoft.playready.recommendation";
+  grant: string; manifest: string; license: string
+}
 interface Chunk {name: string; start: number; end: number}
 interface Track {mime: string; init: string; chunks: Chunk[]}
 interface PumpTrack extends Track {buffer: SourceBuffer; loaded: Set<string>}
@@ -62,7 +65,7 @@ function update(buffer: SourceBuffer, operation: () => void): Promise<void> {
 }
 
 async function enable(video: HTMLVideoElement, settings: Settings, message: HTMLElement) {
-  const widevine = settings.keySystem === "com.widevine.alpha";
+  const clearKey = settings.keySystem === "org.w3.clearkey";
   const requests = new AbortController();
   let failed = false, filling = false, licensed = false;
   const fail = () => {
@@ -77,7 +80,7 @@ async function enable(video: HTMLVideoElement, settings: Settings, message: HTML
       method: body ? "POST" : "GET", body, cache: "no-store", mode: "same-origin",
       redirect: "error", signal: requests.signal,
       headers: {"X-CuePorch-Protected-Grant": settings.grant,
-        ...(body ? {"Content-Type": widevine ? "application/octet-stream" : "application/json"} : {})},
+        ...(body ? {"Content-Type": clearKey ? "application/json" : "application/octet-stream"} : {})},
     });
     if (!response.ok) throw new Error("Protected playback access expired.");
     return response;
@@ -88,7 +91,7 @@ async function enable(video: HTMLVideoElement, settings: Settings, message: HTML
     const capabilities = (format: string) => manifest.tracks.filter(track => track.mime.startsWith(format))
       .map(track => ({contentType: track.mime}));
     const audio = capabilities("audio/");
-    const access = await navigator.requestMediaKeySystemAccess(widevine ? "com.widevine.alpha" : "org.w3.clearkey", [{
+    const access = await navigator.requestMediaKeySystemAccess(settings.keySystem, [{
       initDataTypes: ["cenc"], sessionTypes: ["temporary"], videoCapabilities: capabilities("video/"),
       ...(audio.length ? {audioCapabilities: audio} : {}),
     }]);

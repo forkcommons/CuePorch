@@ -272,6 +272,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         if initial_branding and not db.execute("SELECT 1 FROM team_branding WHERE id=1").fetchone():
             team_branding.save_identity(db, institution, *initial_branding)
         team_accounts.initialize_permissions(db)
+        library_protected_media.initialize(db)
         event_registrants.initialize(db)
         event_simulcast.migrate(db)
         event_marketo_engagement.initialize(db)
