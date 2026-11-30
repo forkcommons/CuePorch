@@ -503,16 +503,29 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             raise AssertionError(f"Desktop setup returned {response.status}\n" + "\n".join(frames[-14:]))
                     page.get_by_role("link", name="Open operator console").click()
                     page.get_by_role("link", name="Move from Vimeo").click()
+                    start_preview = time.monotonic()
                     page.get_by_role("button", name="Preview transfer").click()
                     page.wait_for_function(
                         "document.querySelector('#status').textContent.startsWith('inventoried')"
                     )
+                    inventory_preview_seconds = time.monotonic() - start_preview
                     assert page.locator("#rows tr").count() == 3
+                    timings = []
                     for _ in range(2):
-                        page.get_by_role("button", name="Transfer privately").click()
+                        start = time.monotonic()
+                        with page.expect_response(
+                            lambda r: r.request.method == "POST"
+                            and r.url.endswith("/api/migration")
+                            and r.status == 202
+                        ) as response_info:
+                            page.get_by_role("button", name="Transfer privately").click()
+                        assert response_info.value.status == 202
                         page.wait_for_function(
                             "document.querySelector('#status').textContent.startsWith('transferred')"
                         )
+                        timings.append(time.monotonic() - start)
+                    first_transfer_seconds = timings[0]
+                    repeat_transfer_seconds = timings[1]
                     keys = json.loads((home / "operator.json").read_text())
                     auth = {"Authorization": "Bearer " + keys["operator"]}
                     works = requests.get(base + "/api/library", headers=auth).json()
@@ -601,7 +614,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         team, contributor_email = check_team_accounts(page, browser, base, auth, replacement, copy)
                         results.append(dict(upgrade=upgrade, baseline=version, inventory=3, missing_media=1,
                                             repeat_ids_unique=True, anonymous_denied=True, playback_width=width,
-                                            setup_seconds=setup_seconds, team=team))
+                                            setup_seconds=setup_seconds, team=team,
+                                            inventory_preview_seconds=inventory_preview_seconds,
+                                            first_transfer_seconds=first_transfer_seconds,
+                                            repeat_transfer_seconds=repeat_transfer_seconds))
                         if args.cutover_only:
                             results[-1]["cutover"] = check_migrated_privacy(page, browser, base, auth, src, museum, venue)
                             recovery = prepare_recovery(base, auth, contributor_email)
@@ -616,9 +632,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             recovery += ({work["id"] for work in inventory.json()}, rendition_link)
                         shut_down(proc, base, desktop, home)
                         if args.cutover_only:
+                            isolated_restore_started = time.monotonic()
                             results[-1]["recovery"] = rehearse_account_restore(
                                 browser, base, home, candidate_env, auth, contributor_email, copy["work"], recovery, museum, venue,
                             )
+                            results[-1]["isolated_restore_seconds"] = round(time.monotonic() - isolated_restore_started, 3)
                         browser.close()
                         save_report()
                         continue
