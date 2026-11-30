@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Help · CuePorch</title>
-{% if team %}<nav aria-label="Team"><a href="/team">Team workspace</a></nav>
+{% if team %}<nav aria-label="Team"><a href="/team">Team workspace</a> {% include "interface_theme.html" %}</nav>
 {% else %}{% include "operator_navigation.html" %}{% endif %}
 <main>
   <h1>Help center</h1>

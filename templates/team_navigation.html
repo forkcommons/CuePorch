@@ -15,5 +15,6 @@
       <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
     {% endfor %}
   </nav>
+  {% if not theme_control_shown %}{% include "interface_theme.html" %}{% endif %}
 </details>
 <script type="module" src="{{ url_for('static', filename='ui/operator_navigation.js') }}"></script>

@@ -1,7 +1,7 @@
 """Built-in viewer language labels."""
 
 WATCH_KEYS = (
-    "explore", "feed", "watch_later", "liked_videos", "collections", "groups", "viewer_account",
+    "explore", "feed", "watch_later", "liked_videos", "collections", "groups", "viewer_account", "dark_mode",
 )
 VIEWER_KEYS = ("language", "browser_language", "save_viewing_preferences")
 FEED_KEYS = (
@@ -10,13 +10,13 @@ FEED_KEYS = (
 )
 
 WATCH = {
-    "en": ("Explore", "Feed", "Watch Later", "Liked videos", "Collections", "Groups", "Viewer account"),
-    "fr": ("Explorer", "Fil", "À regarder plus tard", "Vidéos aimées", "Collections", "Groupes", "Compte du spectateur"),
-    "es": ("Explorar", "Feed", "Ver más tarde", "Vídeos que me gustan", "Colecciones", "Grupos", "Cuenta del espectador"),
-    "de": ("Entdecken", "Feed", "Später ansehen", "Mit „Gefällt mir“ markierte Videos", "Sammlungen", "Gruppen", "Zuschauerkonto"),
-    "pt-BR": ("Explorar", "Feed", "Assistir mais tarde", "Vídeos curtidos", "Coleções", "Grupos", "Conta do espectador"),
-    "ko": ("탐색", "피드", "나중에 볼 동영상", "좋아요 표시한 동영상", "컬렉션", "그룹", "시청자 계정"),
-    "ja": ("探索", "フィード", "後で見る", "高評価した動画", "コレクション", "グループ", "視聴者アカウント")
+    "en": ("Explore", "Feed", "Watch Later", "Liked videos", "Collections", "Groups", "Viewer account", "Dark mode"),
+    "fr": ("Explorer", "Fil", "À regarder plus tard", "Vidéos aimées", "Collections", "Groupes", "Compte du spectateur", "Mode sombre"),
+    "es": ("Explorar", "Feed", "Ver más tarde", "Vídeos que me gustan", "Colecciones", "Grupos", "Cuenta del espectador", "Modo oscuro"),
+    "de": ("Entdecken", "Feed", "Später ansehen", "Mit „Gefällt mir“ markierte Videos", "Sammlungen", "Gruppen", "Zuschauerkonto", "Dunkelmodus"),
+    "pt-BR": ("Explorar", "Feed", "Assistir mais tarde", "Vídeos curtidos", "Coleções", "Grupos", "Conta do espectador", "Modo escuro"),
+    "ko": ("탐색", "피드", "나중에 볼 동영상", "좋아요 표시한 동영상", "컬렉션", "그룹", "시청자 계정", "다크 모드"),
+    "ja": ("探索", "フィード", "後で見る", "高評価した動画", "コレクション", "グループ", "視聴者アカウント", "ダークモード")
 }
 VIEWER = {
     "en": ("Language", "Use browser language", "Save viewing preferences"),

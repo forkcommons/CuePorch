@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Support requests · CuePorch</title>
 <body data-help-team="{{ 'yes' if team else 'no' }}">
-{% if team %}<nav aria-label="Team"><a href="/team">Team workspace</a></nav>
+{% if team %}<nav aria-label="Team"><a href="/team">Team workspace</a> {% include "interface_theme.html" %}</nav>
 {% else %}{% include "operator_navigation.html" %}{% endif %}
 <main>
   <p><a href="{{ url_for('help_center', team=1 if team else none) }}">Help center</a></p>

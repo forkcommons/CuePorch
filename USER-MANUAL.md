@@ -58,6 +58,8 @@ Open **Viewer account** from Watch to create an account or sign in. Use **Save t
 
 In **Viewer account**, you can change your display name, pronouns or sign-in email, update your password, sign out, and delete the account and its list. Use your current password to change email, change password or delete the account. Changing your password signs out your other browsers. Browsing and public playback are available to signed-out visitors.
 
+Choose **Dark mode** in Watch, Viewer account, or the workspace navigation to change the interface in this browser. Choose it again to return to the light interface. Your browser remembers the choice for this CuePorch site, and videos and embeds keep the publisher's appearance settings.
+
 **Account security** in Viewer account and Team lets you turn on authenticator sign-in. Enter your current password, add the setup key to your authenticator app, and confirm with its six-digit code. Save the recovery codes shown after activation. When you sign in, use a current app code or an unused recovery code. Turning the authenticator on or off signs out your other sessions for that account.
 
 When account mail is configured, choose **Send verification code** in Account security. Enter the eight-digit code from your email within ten minutes. Changing a viewer account's email clears verification so you can verify the new address.
