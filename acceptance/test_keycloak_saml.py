@@ -7,6 +7,8 @@ With the browser acceptance dependencies, FFmpeg, and local Docker available:
 
 For Windows with Docker in WSL, set CUEPORCH_KEYCLOAK_WSL to the distribution
 name and use the same opt-in flag in PowerShell. Pull into that Docker cache.
+For signed SOAP logout, also set CUEPORCH_TEST_KEYCLOAK_SLO=1 and run the
+test inside the Linux host with Docker host networking and local Chromium.
 """
 
 from base64 import b64encode
@@ -38,7 +40,7 @@ DS = "{http://www.w3.org/2000/09/xmldsig#}"
 
 
 @contextmanager
-def keycloak(root, tls):
+def keycloak(root, tls, *, host_network=False):
     distro = os.getenv("CUEPORCH_KEYCLOAK_WSL")
     docker = (["wsl", "-d", distro, "--"] if distro else []) + ["docker"]
     name = "cueporch-saml-" + secrets.token_hex(6)
@@ -54,7 +56,7 @@ IFS= read -r tls_certificate
 IFS= read -r tls_key
 printf '%s' "$tls_certificate" | base64 -d > /tmp/certificate.pem
 printf '%s' "$tls_key" | base64 -d > /tmp/key.pem
-exec /opt/keycloak/bin/kc.sh start-dev --hostname "$1" --https-certificate-file=/tmp/certificate.pem --https-certificate-key-file=/tmp/key.pem
+exec /opt/keycloak/bin/kc.sh start-dev --hostname "$1" --https-port "$2" --http-port "$3" --http-host "$4" --https-certificate-file=/tmp/certificate.pem --https-certificate-key-file=/tmp/key.pem --truststore-paths=/tmp/certificate.pem
 """
     bootstrap = root / "keycloak-bootstrap.sh"
     bootstrap.write_text(start, encoding="utf-8", newline="\n")
@@ -63,11 +65,13 @@ exec /opt/keycloak/bin/kc.sh start-dev --hostname "$1" --https-certificate-file=
     ).strip() if distro else str(bootstrap)
     with (root / "keycloak.log").open("w+b") as log:
         process = subprocess.Popen(
-            [*docker, "run", "--pull=never", "--rm", "-i", "--name", name, "-p", f"127.0.0.1:{port}:8443",
+            [*docker, "run", "--pull=never", "--rm", "-i", "--name", name,
+             *(["--network", "host"] if host_network else ["-p", f"127.0.0.1:{port}:8443"]),
              "--memory", "1536m", "--tmpfs", "/tmp:rw,uid=1000,gid=0",
              "--tmpfs", "/opt/keycloak/data:rw,uid=1000,gid=0", "--entrypoint", "/bin/bash",
              "--mount", f"type=bind,source={script},target=/tmp/keycloak-bootstrap.sh,readonly",
-             IMAGE, "-e", "/tmp/keycloak-bootstrap.sh", origin],
+             IMAGE, "-e", "/tmp/keycloak-bootstrap.sh", origin, str(port if host_network else 8443),
+             str(free_port() if host_network else 8080), "127.0.0.1" if host_network else "0.0.0.0"],
             stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
         )
         try:
@@ -99,7 +103,7 @@ exec /opt/keycloak/bin/kc.sh start-dev --hostname "$1" --https-certificate-file=
             process.wait(timeout=20)
 
 
-def configure_realm(idp, api, entity, acs):
+def configure_realm(idp, api, entity, acs, logout_url=None):
     def mapper(name, mapper_id, **config):
         return dict(name=name, protocol="saml", protocolMapper=mapper_id, config=config)
 
@@ -115,6 +119,7 @@ def configure_realm(idp, api, entity, acs):
                                     "saml.client.signature": "false", "saml.server.signature": "true",
                                     "saml.assertion.signature": "true", "saml.signature.algorithm": "RSA_SHA256",
                                     "saml.authnstatement": "true",
+                                    **({"saml_single_logout_service_url_soap": logout_url} if logout_url else {}),
                                     "saml.force.name.id.format": "true", "saml_name_id_format": "persistent"},
                      "protocolMappers": [
                          mapper("Email", "saml-user-property-mapper",
@@ -138,7 +143,8 @@ def configure_realm(idp, api, entity, acs):
 @pytest.mark.skipif(os.getenv("CUEPORCH_TEST_KEYCLOAK") != "1", reason="requires the pinned local Keycloak image")
 def test_keycloak_workspace_group_and_revocation(tmp_path, monkeypatch):
     port = free_port()
-    origin = f"https://localhost:{port}"
+    signed_logout = os.getenv("CUEPORCH_TEST_KEYCLOAK_SLO") == "1"
+    origin = f"https://{'127.0.0.1' if signed_logout else 'localhost'}:{port}"
     monkeypatch.setenv("CUEPORCH_PUBLIC_URL", origin)
     monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
     operator = secrets.token_urlsafe(32)
@@ -165,7 +171,7 @@ def test_keycloak_workspace_group_and_revocation(tmp_path, monkeypatch):
         worker.start()
         stack.callback(worker.join, 5)
         stack.callback(server.shutdown)
-        idp, api = stack.enter_context(keycloak(tmp_path, tls))
+        idp, api = stack.enter_context(keycloak(tmp_path, tls, host_network=signed_logout))
         playwright = stack.enter_context(sync_playwright())
         browser = stack.enter_context(chromium(playwright))
         admin, member, refreshed = [stack.enter_context(browser.new_context(ignore_https_errors=True)) for _ in range(3)]
@@ -175,7 +181,8 @@ def test_keycloak_workspace_group_and_revocation(tmp_path, monkeypatch):
         setup.get_by_role("button", name="Open single sign-on settings").click()
         entity = setup.get_by_label("Service provider entity ID and metadata").input_value()
         acs = setup.get_by_label("Assertion consumer URL").input_value()
-        issuer, login, certificate, password = configure_realm(idp, api, entity, acs)
+        logout = setup.get_by_label("SOAP single logout URL").input_value() if signed_logout else None
+        issuer, login, certificate, password = configure_realm(idp, api, entity, acs, logout_url=logout)
         setup.get_by_label("Allow team members to sign in with SAML").check()
         setup.get_by_label("Identity provider entity ID").fill(issuer)
         setup.get_by_label("Identity provider sign-in URL").fill(login)
@@ -183,6 +190,8 @@ def test_keycloak_workspace_group_and_revocation(tmp_path, monkeypatch):
         setup.get_by_label("Authorized email domains, one per line", exact=True).fill("station.example")
         setup.get_by_label("Create accounts for new members", exact=False).check()
         setup.get_by_label("Synchronize groups from signed SAML assertions").check()
+        if signed_logout:
+            setup.get_by_label("Accept signed SOAP logout from the identity provider").check()
         save = setup.get_by_role("button", name="Save single sign-on settings")
         save.click()
         status = setup.locator("#teamIdentityStatus")
@@ -229,11 +238,32 @@ def test_keycloak_workspace_group_and_revocation(tmp_path, monkeypatch):
         idp_groups.raise_for_status()
         user, = users.json()
         idp_group, = idp_groups.json()
+        if signed_logout:
+            sessions = api.get(admin_realm + f"/users/{user['id']}/sessions", timeout=10)
+            sessions.raise_for_status()
+            first_session, = sessions.json()
         api.delete(admin_realm + f"/users/{user['id']}/groups/{idp_group['id']}", timeout=10).raise_for_status()
         sign_in(refreshed)
         for context in (member, refreshed):
             assert context.request.get(account).json()["role"] == "viewer"
             assert context.request.get(media).status == 404
+        if signed_logout:
+            with browser.new_context(ignore_https_errors=True) as local:
+                invitation = admin.request.post(origin + "/api/team/invitations", headers=auth,
+                                                 data={"email": "local@station.example", "role": "viewer"})
+                assert invitation.ok
+                joined = local.request.post(origin + "/api/team/join", headers={"X-CuePorch-Team": "1"}, data={
+                    "invitation": invitation.json()["path"].split("#", 1)[1], "name": "Local member",
+                    "password": secrets.token_urlsafe(32),
+                })
+                assert joined.status == 201
+                metadata = ElementTree.fromstring(admin.request.get(entity).body())
+                service = metadata.find(f".//{MD}SingleLogoutService")
+                assert service.get("Location") == logout and service.get("Binding").endswith(":SOAP")
+                response = api.delete(admin_realm + f"/sessions/{first_session['id']}", timeout=10)
+                response.raise_for_status()
+                assert member.request.get(account).status == 401
+                assert refreshed.request.get(account).ok and local.request.get(account).ok
         setup.get_by_label("Allow team members to sign in with SAML").uncheck()
         save.click()
         expect(status).to_have_text("Single sign-on is off.")

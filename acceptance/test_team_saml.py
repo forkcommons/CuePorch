@@ -51,7 +51,7 @@ def signing_material():
 
 
 def saml_document(origin, request_id, email, subject, private_key, certificate, *,
-                  audience=None, expired=False, groups=(), issuer=ISSUER, authn_age=0):
+                  audience=None, expired=False, groups=(), issuer=ISSUER, authn_age=0, session_index=None):
     now = datetime.now(UTC) - (timedelta(minutes=10) if expired else timedelta())
     issued = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     authenticated = (now - timedelta(seconds=authn_age)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -83,6 +83,8 @@ def saml_document(origin, request_id, email, subject, private_key, certificate, 
       </saml:Assertion>
     </samlp:Response>""".encode())
     assertion = xml.find("saml:Assertion", SAML.NSMAP)
+    if session_index is not None:
+        assertion.find("saml:AuthnStatement", SAML.NSMAP).set("SessionIndex", session_index)
     if groups:
         statement = assertion.find("saml:AttributeStatement", SAML.NSMAP)
         attribute = etree.SubElement(statement, "{" + SAML.NS_SAML + "}Attribute", Name="groups")
