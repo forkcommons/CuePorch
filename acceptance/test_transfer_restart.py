@@ -1,5 +1,6 @@
 """Interrupt an actual source transfer and verify its saved progress and media reuse."""
 
+import hashlib
 import json
 import os
 import socket
@@ -230,3 +231,16 @@ def test_restart_reuses_verified_vimeo_files(tmp_path):
                         str(home / "institution.sqlite"), str(export)], check=True)
         exported = json.loads((export / "rights-and-routes.json").read_text(encoding="utf8"))
         assert exported["library_embed_pages"] == [{"work": work_id, "pages": pages}]
+
+        manifest = json.loads((export / "collection/manifest.json").read_text(encoding="utf8"))
+        migrated = [work for work in manifest["works"] if work["provider"] == "vimeo"]
+        expected = Counter((work["source_id"], work["id"]) for work in preview["works"])
+        assert len(expected) == total
+        assert Counter((work["source_id"], work["id"]) for work in migrated) == expected
+
+        checksums = json.loads((export / "SHA256.json").read_text(encoding="utf8"))
+        digests = {item["sha256"] for work in migrated for item in work["files"]}
+        assert digests
+        for digest in digests:
+            relative = "collection/objects/" + digest
+            assert hashlib.sha256((export / relative).read_bytes()).hexdigest() == checksums[relative] == digest
