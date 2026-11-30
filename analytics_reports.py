@@ -9,7 +9,7 @@ import re
 from flask import Response, abort, request
 
 from catalog import video_version_key
-from library_analytics import AUDIO_KINDS, CAPTION_KINDS, DEVICES, REGION_CODE, SURFACES, bounds, metrics
+from library_analytics import AUDIO_KINDS, CAPTION_KINDS, DEVICES, REGION_CODE, REPORT_SURFACES, bounds, metrics
 from library_folders import visible_folders
 from library_registration import csv_cell
 import media_bandwidth
@@ -111,7 +111,7 @@ def filter_settings(options, *, include_events=False):
     surface, device, source, region = (options.get(name, "") for name in ("surface", "device", "source", "region"))
     if (not all(isinstance(value, str) for value in (primary, secondary, period, surface, device, source, region))
             or primary not in DIMENSIONS or secondary not in ("", *DIMENSIONS) or primary == secondary
-            or period not in PERIODS or surface not in ("", *SURFACES) or device not in ("", *DEVICES)
+            or period not in PERIODS or surface not in ("", *REPORT_SURFACES) or device not in ("", *DEVICES)
             or len(source) > 270 or (region not in ("", "Unknown") and not REGION_CODE.fullmatch(region))):
         abort(422, "Choose valid report filters and distinct breakdowns.")
     selected = content_selection(options, include_events=include_events)

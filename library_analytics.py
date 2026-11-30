@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS video_analytics_track_pair(
  PRIMARY KEY(session,audio_language,audio_kind,caption_language,caption_kind));
 """
 SURFACES = ("watch", "embed", "showcase")
+REPORT_SURFACES = (*SURFACES, "review", "file_link")
 CAPTION_KINDS = ("captions", "subtitles", "captions_ai", "subtitles_ai", "none", "unknown")
 AUDIO_KINDS = ("original", *KINDS, "alternate", "unknown")
 DEVICES = ("Desktop", "Phone", "Tablet", "TV", "Unknown")
@@ -140,6 +141,11 @@ def record_download(tx, work, response, origin):
                         (work, datetime.now(timezone.utc).timestamp(), *origin))
     except sqlite3.Error:
         LOGGER.exception("Could not record a download observation")
+
+
+def record_download_request(tx, work, response, surface, trusted_proxies):
+    """Observe an authorized attachment using the actual request's context."""
+    record_download(tx, work, response, [surface, *request_context(trusted_proxies)])
 
 
 def caption_label(track):

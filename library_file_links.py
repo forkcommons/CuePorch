@@ -161,6 +161,8 @@ def register(app, tx, root, get_work, permits, operator_name, authorize_editor, 
             **CORS,
             "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow",
         })
+        if download:
+            library_analytics.record_download_request(tx, row["work"], response, "file_link", proxies)
         return media_bandwidth.measure(response, tx, row["work"])
 
     def render_next():

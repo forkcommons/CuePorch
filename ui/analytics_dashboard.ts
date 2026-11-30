@@ -1,7 +1,7 @@
 import {setupAnalyticsFolders, type CatalogFolder} from "./analytics_folder_picker.js";
 
 const dimensionNames: Record<string, string> = {
-  video: "Video", date: "Date", device: "Device", source: "Referring site", region: "Region", surface: "Playback surface",
+  video: "Video", date: "Date", device: "Device", source: "Referring site", region: "Region", surface: "Playback or download surface",
   caption: "Captions and subtitles",
   audio: "Audio track",
   streaming: "Streaming type",
