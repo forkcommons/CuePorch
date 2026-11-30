@@ -426,6 +426,8 @@ Open **Channel curation** from the team workspace or the showcase editor. Owners
 
 For a restricted channel, set showcase visibility to **Private** and choose **Moderators only** or **Moderators and invited viewers** as the channel audience. Use **Channel curation** to enter verified viewer account addresses, one per line, under **Invited viewers**. Share the **Channel link** with the people you added. They sign in with their viewer accounts. Removing an address revokes channel viewing and old playback links for that viewer.
 
+For a password-protected video, save it in the Channel’s playlist, then open **Channel playback** in the showcase editor. Choose the video and select **Grant access**. The Channel’s current audience can then play it from the Channel. If the operator requires publication approval, playback starts after approval. The ordinary Watch link keeps its password. Select **Remove** to revoke the grant. Changing the Channel’s audience or disabling the Channel revokes its grants.
+
 Vimeo migration lists moderated channels under **Showcases and channels**. It brings over the playlist order, available account videos, and any channel thumbnail and header supplied in the source inventory. The report lists video IDs outside the transfer inventory. Use **Open channel** to preview the private draft and set its publication settings.
 
 Use **Brand and layout** to add a featured background, align the text and choose whether the grid shows thumbnails or a player for each video. **Playback and discovery** controls Watch navigation, search, copying the gallery link and advancing the playlist. The active video shows its title and description.

@@ -91,6 +91,79 @@ async function request<T>(path: string, method = "GET", body?: object | FormData
 
 function endpoint() { return "/api/showcases/" + encodeURIComponent(current.id); }
 
+interface ChannelPlayback {
+  revision: string;
+  scope: string;
+  grants: { work: string; revision: string; scope: string; status: string }[];
+}
+
+const playbackForm = document.querySelector<HTMLFormElement>("#channelPlaybackSettings")!;
+const playbackScope = document.querySelector<HTMLElement>("#channelPlaybackScope")!;
+const playbackWork = document.querySelector<HTMLSelectElement>("#channelPlaybackWork")!;
+const playbackGrants = document.querySelector<HTMLOListElement>("#channelPlaybackGrants")!;
+let playbackState: ChannelPlayback | null = null;
+
+async function refreshChannelPlayback(value: Showcase) {
+  playbackState = null;
+  playbackForm.hidden = true;
+  if (!value.channel || !value.settings.videos.length) {
+    playbackForm.hidden = true;
+    playbackState = null;
+    return;
+  }
+  let state: ChannelPlayback;
+  try {
+    state = await request<ChannelPlayback>(endpoint() + "/channel-playback");
+  } catch (error) {
+    if (value === current) message.textContent = error instanceof Error ? error.message : String(error);
+    return;
+  }
+  if (value !== current) return; // selection changed mid-flight
+  playbackState = state;
+  playbackForm.hidden = false;
+  playbackScope.textContent = state.scope === "public"
+    ? "Public — anyone with the link can play these videos."
+    : "Restricted — only the authorized audience can play these videos.";
+  const title = (id: string) => library.find((entry) => entry.id === id)?.title || id;
+  playbackWork.replaceChildren(...value.settings.videos.map((id) => {
+    const option = document.createElement("option");
+    option.value = id;
+    option.textContent = title(id);
+    return option;
+  }));
+  playbackGrants.replaceChildren(...state.grants.map((grant) => {
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.dataset.showcaseAction = "";
+    remove.addEventListener("click", () => action(async () => {
+      await request(endpoint() + "/channel-playback", "POST", {
+        revision: state.revision, scope: state.scope, work: grant.work,
+        allowed: false, grant_revision: grant.revision,
+      });
+      await refreshChannelPlayback(current);
+    }, "Access removed"));
+    const item = document.createElement("li");
+    item.append(document.createTextNode(`${title(grant.work)} — ${grant.status} `), remove);
+    return item;
+  }));
+}
+
+playbackForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const state = playbackState;
+  const work = playbackWork.value;
+  if (!state || !work) return;
+  action(async () => {
+    await request(endpoint() + "/channel-playback", "POST", {
+      revision: state.revision, scope: state.scope, work,
+      allowed: true,
+      grant_revision: state.grants.find((grant) => grant.work === work)?.revision ?? null,
+    });
+    await refreshChannelPlayback(current);
+  }, "Channel access updated");
+});
+
 const registration = document.querySelector<HTMLFormElement>("#registrationEditor")!;
 const openRegistration = setupRegistration(
   (suffix, method, values) => request(endpoint() + suffix, method, values),
@@ -195,6 +268,7 @@ function select(value: Showcase) {
   renderRokuLink(value.roku);
   channelLink.value = value.channel ? new URL(value.channel, base).href : "";
   channelLink.parentElement!.hidden = !value.channel;
+  void refreshChannelPlayback(value);
   visibility();
   renderSearchPreview();
   membership();
