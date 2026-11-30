@@ -108,19 +108,7 @@ def check_private(page, base, auth, database, work, grant, existing_embed, downl
     }
 
 
-def check_hosted(base, origin, keys):
-    auth = {"Authorization": "Bearer " + keys["operator"]}
-    public = next(
-        job
-        for job in requests.get(base + "/api/delivery", headers=auth, timeout=10).json()
-        if job["want_public"] and job["status"] == "playable"
-    )
-    watch = base + "/watch/" + public["kind"] + "/" + public["work"]
-    direct = origin + "/api/v1/videos/" + public["remote"]
-    info = requests.get(direct, timeout=10)
-    info.raise_for_status()
-    playlist = info.json()["streamingPlaylists"][0]["playlistUrl"]
-    assert requests.get(playlist, timeout=10).status_code == 200
+def designate_public_record(base, origin, auth, public):
     other_work = next(
         job
         for job in requests.get(base + "/api/delivery", headers=auth, timeout=10).json()
@@ -138,6 +126,23 @@ def check_hosted(base, origin, keys):
         ),
     )
     protected.raise_for_status()
+    return other_work
+
+
+def check_hosted(base, origin, keys):
+    auth = {"Authorization": "Bearer " + keys["operator"]}
+    public = next(
+        job
+        for job in requests.get(base + "/api/delivery", headers=auth, timeout=10).json()
+        if job["want_public"] and job["status"] == "playable"
+    )
+    watch = base + "/watch/" + public["kind"] + "/" + public["work"]
+    direct = origin + "/api/v1/videos/" + public["remote"]
+    info = requests.get(direct, timeout=10)
+    info.raise_for_status()
+    playlist = info.json()["streamingPlaylists"][0]["playlistUrl"]
+    assert requests.get(playlist, timeout=10).status_code == 200
+    other_work = designate_public_record(base, origin, auth, public)
     rejected = requests.post(
         base + TRASH,
         headers=auth,
