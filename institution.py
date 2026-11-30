@@ -49,6 +49,7 @@ import audience_accounts
 import audience_comments
 import content_rating
 import event_api
+import organization_live_analytics
 import event_series_pages
 import event_series_translation
 import event_registrants
@@ -124,11 +125,13 @@ import team_group_roles
 import team_sessions
 import team_brand_kits
 import team_branding
+import vimeo_seller_exports
 import team_sharing_policy
 import team_workspaces
 import timeline_jobs
 import vimeo_analytics_history
 import vimeo_privacy
+import workspace_preset_import
 import workspace_activity
 import workspace_help
 import workspace_updates
@@ -219,6 +222,7 @@ def create_app(root, database, operator, institution, simulation=None):
             + team_scim.SCHEMA
             + team_group_roles.SCHEMA
             + team_sessions.SCHEMA
+            + vimeo_seller_exports.SCHEMA
             + team_branding.SCHEMA
             + team_brand_kits.SCHEMA
             + team_sharing_policy.SCHEMA
@@ -245,6 +249,7 @@ def create_app(root, database, operator, institution, simulation=None):
             + library_hubspot_media_events.SCHEMA
             + event_contact_delivery.SCHEMA
             + event_api.SCHEMA
+            + organization_live_analytics.SCHEMA
             + event_webhooks.SCHEMA
             + library_showcases.SCHEMA
             + library_showcases.channel_protected.SCHEMA
@@ -359,10 +364,12 @@ def create_app(root, database, operator, institution, simulation=None):
             abort(403, "Only the workspace Owner can manage these credentials.")
         return actor
 
+    vimeo_seller_exports.register(app, tx, credential_owner, team_origin)
     workspace_brand = team_branding.register(app, tx, staff, institution, team_origin)
     ai_actor = team_ai_policy.register(app, tx, team_origin, operator_name, team_member)
     workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member)
     sharing_access, enforce_sharing = team_sharing_policy.register(app, tx, team_origin, team_member, operator_name)
+    workspace_preset_import.register(app, tx, staff, credential_owner, team_origin, enforce_sharing)
     workspace_help.register(app, tx, team_origin, team_member, operator_name,
                             os.environ.get("CUEPORCH_SUPPORT_CONTACT", "Institutional support inbox"),
                             os.environ.get("CUEPORCH_SUPPORT_HOURS", ""))
@@ -911,6 +918,7 @@ def create_app(root, database, operator, institution, simulation=None):
                                 con, data.get("showcases", []) + data.get("channels", []), transfer_directory,
                             )
                             library_folders.import_source_folders(con, data.get("folders", []), data["works"])
+                            team_brand_kits.import_vimeo_logos(con, root, data["works"])
                             review_feedback.import_vimeo_editorial_status(con, data["works"], works)
                             audience_comments.import_vimeo_viewer_comments(con, data["works"], action)
                         if os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"):
@@ -1855,6 +1863,7 @@ def create_app(root, database, operator, institution, simulation=None):
     event_series_pages.register(app, tx, staff, action, operator, enforce_sharing, team_origin)
     event_series_translation.register(app, tx, ai_actor, action)
     event_api.register(app, tx, team_origin, credential_owner)
+    organization_live_analytics.register(app, tx, team_origin, credential_owner, operator)
     app.extensions["stop_event_webhooks"] = event_webhooks.register(app, tx, team_origin, credential_owner, database)
 
     def questions_enabled(con):

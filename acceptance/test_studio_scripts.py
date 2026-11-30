@@ -18,7 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from browser import chromium
-from installed_recording import PROMPTER_SCRIPT
+from installed_recording import DISPLAY_FIXTURE, PROMPTER_SCRIPT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from institution import create_app
@@ -34,6 +34,128 @@ def serve(cleanup, app):
 
 
 class StudioScripts(unittest.TestCase):
+    def test_recording_navigation_protection(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            root = Path(temporary)
+            (root / "manifest.json").write_text(json.dumps(dict(institution="station", schema=1, works=[])))
+            operator = secrets.token_urlsafe(32)
+            with patch("institution.library_worker.start"), patch("institution.review_push.start"):
+                app = create_app(root, root / "workspace.sqlite", operator, "station")
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            origin = serve(cleanup, app)
+            auth = {"Authorization": "Bearer " + operator}
+
+            def start(target, *, live=False):
+                target.get_by_label("Recording title").fill("Navigation rehearsal")
+                target.get_by_role("button", name="Share screen", exact=True).click()
+                expect(target.locator("#recordStatus")).to_have_text("Screen sharing is ready.")
+                target.get_by_role("button", name="Go live" if live else "Start recording").click()
+                expect(target.locator("#recordTime")).to_have_text("0:01", timeout=8000)
+
+            with sync_playwright() as playwright, chromium(playwright) as browser:
+                context = browser.new_context(accept_downloads=True)
+                context.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+                context.add_init_script("(" + DISPLAY_FIXTURE + ")()")
+                page = context.new_page()
+                page.goto(origin + "/operator/record")
+                start(page)
+                dialogs = []
+
+                def dismiss(dialog):
+                    dialogs.append(dialog.type)
+                    dialog.dismiss()
+
+                page.on("dialog", dismiss)
+                page.evaluate("() => setTimeout(() => location.reload(), 0)")
+                expect(page.locator("#recordTime")).to_have_text("0:02", timeout=5000)
+                self.assertEqual(["beforeunload"], dialogs)
+                page.get_by_role("button", name="Stop", exact=True).click()
+                expect(page.locator("#recordStatus")).to_contain_text("Recording ready.")
+                page.reload()
+                page.get_by_role("button", name="Recover Navigation rehearsal").click()
+                self.assertEqual(["beforeunload"], dialogs)
+                video = page.get_by_label("Finished recording")
+                self.assertTrue(video.evaluate("async v => {v.muted=true; await v.play(); return v.videoWidth > 0}"))
+
+                project = page.request.post(origin + "/api/library/timeline-projects", headers=auth,
+                                            data={"title": "Recovery project"})
+                self.assertTrue(project.ok, project.text())
+                page.goto(origin + f"/operator/videos/{project.json()['id']}/timeline")
+                page.get_by_role("button", name="Record a clip").click()
+                recorder = page.frame_locator("#timelineRecorder")
+                start(recorder)
+                page.get_by_role("button", name="Close recorder").click()
+                expect(page.locator("#timelineRecordDialog")).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(page.locator("#timelineRecordDialog")).to_be_visible()
+                self.assertEqual(["beforeunload", "confirm", "confirm"], dialogs)
+                recorder.get_by_role("button", name="Stop", exact=True).click()
+                expect(recorder.locator("#recordStatus")).to_contain_text("Recording ready.")
+                page.get_by_role("button", name="Close recorder").click()
+                expect(page.locator("#timelineRecordDialog")).to_be_hidden()
+                self.assertEqual(["beforeunload", "confirm", "confirm"], dialogs)
+
+                context.close()
+
+                restricted = browser.new_context(accept_downloads=True)
+                restricted.add_init_script("(" + DISPLAY_FIXTURE + ")()")
+                restricted.add_init_script(f"""sessionStorage.setItem('cueporchOperator', {json.dumps(operator)});
+                    Object.defineProperty(window, 'indexedDB', {{get() {{throw Error('Storage disabled')}}}});""")
+                page = restricted.new_page()
+                page.on("dialog", dismiss)
+                page.goto(origin + "/operator/record")
+                start(page)
+                page.get_by_role("button", name="Stop", exact=True).click()
+                expect(page.locator("#recordStatus")).to_contain_text("Save this recording before leaving Studio.")
+                with page.expect_event("dialog", timeout=4000):
+                    page.evaluate("() => setTimeout(() => location.reload(), 0)")
+                expect(page.get_by_label("Finished recording")).to_be_visible()
+                with page.expect_download() as exported:
+                    page.get_by_role("button", name="Download recording").click()
+                self.assertGreater(exported.value.path().stat().st_size, 0)
+                page.reload()
+                self.assertEqual(["beforeunload", "confirm", "confirm", "beforeunload"], dialogs)
+                expect(page.get_by_label("Finished recording")).to_have_attribute("hidden", "")
+
+                now = datetime.now(timezone.utc)
+                schedule = {name: (now + timedelta(minutes=offset)).strftime("%Y-%m-%dT%H:%M")
+                            for name, offset in (("start", -1), ("end", 15))}
+                event = page.request.post(origin + "/api/live-events", headers=auth, data={
+                    "title": "Navigation live rehearsal", "visibility": "private", "type": "live", "latency": "standard",
+                    "schedule": schedule | {"timezone": "UTC", "repeat": "none"},
+                })
+                self.assertTrue(event.ok, event.text())
+                info = event.json()
+                suffix = f"{info['id']}/{info['occurrences'][0]['id']}"
+                submitted = []
+                stopped = []
+
+                def test_intake(route):
+                    request = route.request
+                    if request.method == "POST":
+                        route.fulfill(json={"token": "navigation-fixture"})
+                    elif request.method == "PUT":
+                        submitted.append(request.post_data_buffer)
+                        route.fulfill(status=204)
+                    else:
+                        stopped.append(request.method)
+                        route.fulfill(status=204)
+
+                page.route(f"{origin}/api/live-events/{suffix}/browser**", test_intake)
+                page.goto(origin + f"/operator/live-events/{suffix}/studio")
+                start(page, live=True)
+                with page.expect_event("dialog", timeout=4000):
+                    page.evaluate("() => setTimeout(() => location.reload(), 0)")
+                expect(page.locator("#recordTime")).to_have_text("0:02", timeout=5000)
+                self.assertTrue(any(submitted))
+                self.assertEqual([], stopped)
+                with page.expect_response(lambda reply: reply.request.method == "DELETE"
+                                          and "/browser/navigation-fixture" in reply.url):
+                    page.get_by_role("button", name="Stop", exact=True).click()
+                self.assertEqual(["DELETE"], stopped)
+
     def test_record_and_event_scripts(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
             root = Path(temporary)

@@ -103,6 +103,29 @@ def new_upload(con, work):
     )
 
 
+def save_defaults(con, body):
+    current, password_hash = read_defaults(con)
+    updated = {key: body.get(key, default) for key, default in current.items()}
+    if any(type(updated[key]) is not bool for key, default in DEFAULTS.items() if isinstance(default, bool)):
+        abort(400, "Use a valid review setting.")
+    lifetime = updated["lifetime_seconds"]
+    if (type(lifetime) not in (int, float) or not 0 < lifetime < 253402300799 - time.time()
+            or not math.isfinite(lifetime)):
+        abort(400, "Choose a future expiration date.")
+    logo = updated["logo"]
+    if logo is not None and (not isinstance(logo, str) or not con.execute(
+        "SELECT 1 FROM review_logo WHERE digest=?", (logo,)
+    ).fetchone()):
+        abort(400, "Choose an uploaded review logo.")
+    if "password" in body:
+        password = body["password"]
+        if not isinstance(password, str) or len(password) > 256:
+            abort(400, "Enter a password of up to 256 characters.")
+        password_hash = generate_password_hash(password) if password else None
+    con.execute("INSERT OR REPLACE INTO review_defaults VALUES(1,?,?)", (json.dumps(updated), password_hash))
+    return updated | {"password": bool(password_hash)}
+
+
 def register(app, tx, staff):
     @app.get("/api/review-defaults")
     def review_defaults():
@@ -119,39 +142,7 @@ def register(app, tx, staff):
         if not isinstance(body, dict):
             abort(400)
         with tx() as con:
-            current, password_hash = read_defaults(con)
-            updated = {key: body.get(key, default) for key, default in current.items()}
-            if any(
-                type(updated[key]) is not bool
-                for key, default in DEFAULTS.items()
-                if isinstance(default, bool)
-            ):
-                abort(400, "Use a valid review setting.")
-            lifetime = updated["lifetime_seconds"]
-            if (
-                type(lifetime) not in (int, float)
-                or not 0 < lifetime < 253402300799 - time.time()
-                or not math.isfinite(lifetime)
-            ):
-                abort(400, "Choose a future expiration date.")
-            logo = updated["logo"]
-            if logo is not None and (
-                not isinstance(logo, str)
-                or not con.execute(
-                    "SELECT 1 FROM review_logo WHERE digest=?", (logo,)
-                ).fetchone()
-            ):
-                abort(400, "Choose an uploaded review logo.")
-            if "password" in body:
-                password = body["password"]
-                if not isinstance(password, str) or len(password) > 256:
-                    abort(400, "Enter a password of up to 256 characters.")
-                password_hash = generate_password_hash(password) if password else None
-            con.execute(
-                "INSERT OR REPLACE INTO review_defaults VALUES(1,?,?)",
-                (json.dumps(updated), password_hash),
-            )
-        return updated | {"password": bool(password_hash)}
+            return save_defaults(con, body)
 
     @app.post("/api/review-logos")
     def upload_review_logo():

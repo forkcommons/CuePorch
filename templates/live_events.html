@@ -25,16 +25,40 @@
         <label>Expires in days <input name="days" type="number" min="1" max="365" value="90" required></label>
         <fieldset>
           <legend>Token permissions</legend>
-          <label><input name="scope" value="read" type="checkbox" checked> Read calendar and stream health</label>
+          <label><input name="scope" value="read" type="checkbox" checked> Read calendar, stream health and audience analytics</label>
           <label><input name="scope" value="schedule" type="checkbox"> Create and edit events</label>
           <label><input name="scope" value="produce" type="checkbox"> Manage encoders and production</label>
           <label><input name="scope" value="registrations" type="checkbox"> Manage and export registrations</label>
+          <label><input name="scope" value="analytics_share" type="checkbox"> Share workspace aggregate analytics</label>
+          <label><input name="scope" value="organization_analytics" type="checkbox"> Read organization aggregate analytics</label>
         </fieldset>
         <button type="submit">Create token</button>
       </form>
       <label id="liveApiReveal" hidden>New event API token <input readonly autocomplete="off" spellcheck="false"></label>
       <ul id="liveApiCredentials" aria-label="Issued tokens"></ul>
       <p id="liveApiStatus" role="status"></p>
+    </details>
+    <details id="organizationLiveAnalytics">
+      <summary>Organization live analytics</summary>
+      <form id="organizationEnrollment" hidden>
+        <label>Workspace name <input name="name" maxlength="80" required></label>
+        <label>Reporting workspace HTTPS origin <input name="origin" type="url" maxlength="512" required></label>
+        <label>Workspace aggregate sharing token <input name="token" type="password" autocomplete="off" required></label>
+        <button type="submit">Save workspace reporting grant</button>
+        <button type="button" id="cancelOrganizationEnrollment" hidden>Cancel grant replacement</button>
+      </form>
+      <ul aria-label="Enrolled reporting workspaces"></ul>
+      <form id="organizationReportDates" hidden>
+        <label>Occurrence start date <input name="from" type="date"></label>
+        <label>Occurrence end date <input name="to" type="date"></label>
+        <button type="submit">Load organization report</button>
+        <button type="button" id="organizationReportCsv">Download organization report CSV</button>
+      </form>
+      <p role="status"></p>
+      <table aria-label="Organization live analytics results">
+        <thead><tr><th>Workspace</th><th>Phase</th><th>Status</th><th>Loads</th><th>Plays</th><th>Seconds watched</th></tr></thead>
+        <tbody></tbody>
+      </table>
     </details>
     <section aria-labelledby="calendarHeading">
       <h2 id="calendarHeading">Event calendar</h2>

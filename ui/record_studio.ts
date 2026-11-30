@@ -61,11 +61,12 @@ interface Session {
   broadcast: BrowserBroadcast | null;
   broadcastIssue: boolean;
 }
-interface Take { draft: RecordingDraft; data: Blob; url: string }
+interface Take { draft: RecordingDraft; data: Blob; url: string; requiresSave: boolean }
 
 let camera: Source | null = null;
 let screen: Source | null = null;
 let active: Session | null = null;
+let capturing = false;
 let take: Take | null = null;
 let storage: Awaited<ReturnType<typeof openRecordingStorage>> | null = null;
 let audio: StudioAudio | null = null;
@@ -95,7 +96,22 @@ function closeSource(source: Source | null) {
   if (source?.preview) source.preview.srcObject = null;
 }
 
+function mustProtectRecording() {
+  return capturing || Boolean(take?.requiresSave);
+}
+
+function warnBeforeLeaving(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+window.addEventListener("cueporch-check-recording-navigation", event => {
+  if (mustProtectRecording()) event.preventDefault();
+});
+
 function updateControls() {
+  if (mustProtectRecording()) window.addEventListener("beforeunload", warnBeforeLeaving);
+  else window.removeEventListener("beforeunload", warnBeforeLeaving);
   const running = Boolean(active);
   button("beginRecord").disabled = busy || running || kitLoading || !ready();
   const live = mode?.value === "broadcast";
@@ -295,10 +311,10 @@ function draftTitle(draft: RecordingDraft) {
   return draft.title || "Recording";
 }
 
-function openTake(draft: RecordingDraft, data: Blob) {
+function openTake(draft: RecordingDraft, data: Blob, requiresSave = false) {
   if (!data.size) throw new Error("This draft has no video data yet.");
   if (take) URL.revokeObjectURL(take.url);
-  take = {draft, data, url: URL.createObjectURL(data)};
+  take = {draft, data, url: URL.createObjectURL(data), requiresSave};
   film.src = take.url;
   film.hidden = false;
   title.value = draft.title;
@@ -320,6 +336,7 @@ async function showDrafts() {
     open.textContent = "Recover " + draftTitle(draft);
     discard.textContent = "Discard " + draftTitle(draft);
     open.onclick = () => run(async () => {
+      if (capturing || !canReplaceTake()) return;
       openTake(draft, await storage!.load(draft));
       status.textContent = "Recovered recording. Play it or save it to the library.";
       await showDrafts();
@@ -330,8 +347,13 @@ async function showDrafts() {
   }
 }
 
+function canReplaceTake() {
+  return !take?.requiresSave || window.confirm("The current recording is only in this tab. Replace it without saving or downloading it?");
+}
+
 async function start() {
-  if (active || busy || !ready()) return;
+  if (active || busy || !ready() || !canReplaceTake()) return;
+  capturing = true;
   busy = true;
   element("savedRecording").hidden = true;
   updateControls();
@@ -396,6 +418,7 @@ async function start() {
     status.textContent = broadcast ? "Sending the live broadcast and keeping a local recording."
       : persisted ? "Recording." : "Recording. Save this take before leaving Studio.";
   } catch (error) {
+    capturing = false;
     void broadcast?.close();
     stream?.getTracks().forEach(track => track.stop());
     throw error;
@@ -426,12 +449,14 @@ async function finish(session: Session) {
     await session.persistence;
     const initial = session.store ? await storage!.load(session.draft) : null;
     const data = new Blob([...(initial ? [initial] : []), ...session.parts], {type: session.draft.mime});
-    openTake(session.draft, data);
-    status.textContent = session.broadcastIssue ? "Broadcast interrupted. The local recording is ready."
-      : session.storageError ? "Browser storage filled. Save this recording before leaving Studio."
+    const requiresSave = !session.store || session.storageError;
+    openTake(session.draft, data, requiresSave);
+    status.textContent = requiresSave ? "Save this recording before leaving Studio. The browser could not save a complete draft."
+      : session.broadcastIssue ? "Broadcast interrupted. The local recording is ready."
       : "Recording ready. Play it, download it or save it to the library.";
     await showDrafts();
   } finally {
+    capturing = false;
     busy = false;
     updateControls();
   }
@@ -482,6 +507,8 @@ button("downloadRecord").onclick = () => {
   link.href = take.url;
   link.download = filename(take.draft);
   link.click();
+  take.requiresSave = false;
+  updateControls();
 };
 
 element<HTMLFormElement>("recordDestination").onsubmit = event => {
@@ -496,6 +523,7 @@ element<HTMLFormElement>("recordDestination").onsubmit = event => {
       const receipt = await uploadLibraryFile(file, draft.id, folder.value, key.value, null, (progress) => {
         status.textContent = progress === null ? "Preparing the library copy…" : `Uploading ${Math.floor(progress)}%…`;
       });
+      take.requiresSave = false;
       element<HTMLAnchorElement>("savedRecordingLink").href = "/operator/videos/" + encodeURIComponent(receipt.id);
       element("savedRecording").hidden = false;
       status.textContent = "Recording saved to the library.";

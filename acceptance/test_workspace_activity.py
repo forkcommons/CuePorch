@@ -213,6 +213,15 @@ class WorkspaceActivity(unittest.TestCase):
 
                 self.assertTrue(fresh.request.post(base + "/api/team/session", headers=TEAM,
                     data=dict(email="viewer@example.test", password=PASSWORD)).ok)
+                panel.get_by_label("Shared videos").uncheck()
+                expect(panel.get_by_role("link", name=title)).to_have_count(0)
+                expect(panel.get_by_role("link", name="Caption support").first).to_be_visible()
+                muted = fresh.request.get(base + activity, headers=TEAM).json()
+                self.assertFalse(muted["categories"]["share"])
+                self.assertFalse(any(item["id"] == shared["id"] for item in muted["items"]))
+                self.assertTrue(other.request.get(base + activity, headers=TEAM).json()["categories"]["share"])
+                panel.get_by_label("Shared videos").check()
+                expect(panel.get_by_role("link", name=title)).to_be_visible()
                 persisted = fresh.request.get(base + activity, headers=TEAM).json()["items"]
                 self.assertTrue(next(item for item in persisted if item["id"] == shared["id"])["read"])
                 panel.get_by_role("link", name=title).click()

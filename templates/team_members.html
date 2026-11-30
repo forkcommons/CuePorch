@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Team members · CuePorch</title>
 <main>
-  <nav aria-label="Operator"><a href="/operator">Operator console</a> · <a href="/team">Team workspace</a></nav>
+  <nav aria-label="Operator"><a href="/operator">Operator console</a> · <a href="/team">Team workspace</a> {% include "interface_theme.html" %}</nav>
   {% set workspace_heading = brand.label ~ ' team members' %}{% include "workspace_mark.html" %}
   <form id="teamManagementAccess"{% if manager_session %} data-manager-session{% endif %}>
     <label>Operator credential <input id="teamManagementKey" type="password" required autocomplete="current-password"></label>

@@ -63,6 +63,70 @@ class VimeoVersionMigration(unittest.TestCase):
         self.client = app.test_client()
         self.base = f"http://127.0.0.1:{server.server_port}"
 
+    def test_vimeo_logo_reusable_brand_kit(self):
+        self.source.video_embed_fixture = dict(colors={"color_one": "123456"}, logos={"custom": {
+            "active": True,
+            "url": f"http://127.0.0.1:{self.source.server_port}/media/vimeo-logo.png",
+        }})
+        self.source.second_video_embed_fixture = self.source.video_embed_fixture
+        kits_path = "/api/library/brand-kits"
+        second = work_id("station", "vimeo", "72")
+        appearance = f"/api/library/work/{second}/appearance/watch"
+
+        def shelf():
+            response = self.client.get(kits_path, headers=self.auth)
+            self.assertEqual(200, response.status_code)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            return response.json
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+
+            def transfer():
+                page.goto(self.base + "/operator/migration")
+                page.get_by_role("button", name="Preview transfer", exact=True).click()
+                expect(page.locator("#status")).to_have_text("inventoried", timeout=20000)
+                page.get_by_role("button", name="Transfer privately", exact=True).click()
+                expect(page.locator("#status")).to_have_text("transferred", timeout=20000)
+
+            page.goto(self.base + "/operator/migration")
+            page.get_by_role("button", name="Preview transfer", exact=True).click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=20000)
+            self.assertEqual([], shelf()["kits"])
+            page.get_by_role("button", name="Transfer privately", exact=True).click()
+            expect(page.locator("#status")).to_have_text("transferred", timeout=20000)
+            self.assertEqual(403, self.client.get(kits_path).status_code)
+            kit, = shelf()["kits"]
+            self.assertEqual("#123456", kit["style"]["primary"])
+            digest = kit["style"]["logo"]
+            self.assertTrue(shelf()["logos"][digest].startswith("data:image/png;base64,"))
+            self.assertIsNone(self.client.get(appearance, headers=self.auth).json["settings"]["logo"])
+            self.assertEqual(404, self.client.get(f"/watch/work/{second}").status_code)
+
+            page.goto(self.base + f"/operator/videos/{second}/appearance")
+            page.get_by_label("Reusable brand kit").select_option(kit["id"])
+            page.get_by_role("button", name="Use brand kit").click()
+            logo = page.get_by_alt_text("Publisher logo")
+            expect(logo).to_be_visible()
+            self.assertGreater(logo.evaluate("image => image.naturalWidth"), 0)
+            page.get_by_role("button", name="Save appearance").click()
+            expect(page.locator("#appearanceMessage")).to_have_text("Appearance saved.")
+            self.assertEqual(digest, self.client.get(appearance, headers=self.auth).json["settings"]["logo"])
+
+            updated = self.client.put(f"{kits_path}/{kit['id']}", headers=self.auth, json={
+                **kit, "name": "Edited venue identity", "style": {**kit["style"], "logo": None},
+            })
+            self.assertEqual(200, updated.status_code, updated.text)
+            transfer()
+            self.assertEqual([updated.json], shelf()["kits"])
+            removed = self.client.delete(f"{kits_path}/{kit['id']}", headers=self.auth,
+                                         json={"revision": updated.json["revision"]})
+            self.assertEqual(204, removed.status_code, removed.text)
+            transfer()
+            self.assertEqual([], shelf()["kits"])
+            self.assertEqual(digest, self.client.get(appearance, headers=self.auth).json["settings"]["logo"])
+
     def test_vimeo_embed_appearance_import(self):
         self.source.public_viewer_fixture = True
         self.source.video_embed_fixture = dict(

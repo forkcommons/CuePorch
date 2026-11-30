@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS live_api_credential(
  rate_minute INTEGER NOT NULL DEFAULT -1, rate_used INTEGER NOT NULL DEFAULT 0
 );
 """
-SCOPES = ("read", "schedule", "produce", "registrations")
+SCOPES = ("read", "schedule", "produce", "registrations", "analytics_share", "organization_analytics")
 CREDENTIAL = re.compile(r"Bearer cp_event_([a-f0-9]{32})\.(" + TOKEN.pattern + r")")
 LIMIT = 120
 
@@ -38,6 +38,7 @@ ROUTES = (
     ("/<uid>/<int:opens>/registrants", "add_event_registrant", {"POST": "registrations"}),
     ("/<uid>/<int:opens>/registrants/<registrant>/join", "revoke_event_join", {"DELETE": "registrations"}),
     ("/<uid>/<int:opens>/health", "event_health", {"GET": "read"}),
+    ("/<uid>/<int:opens>/analytics", "event_audience_analytics", {"GET": "read"}),
     ("/<uid>/<int:opens>/encoder", "prepare_external_encoder", {"POST": "produce"}),
     ("/<uid>/<int:opens>/rtmp", "event_rtmp_relay", {"POST": "produce", "DELETE": "produce"}),
     ("/<uid>/<int:opens>/dash", "event_dash_relay", {"POST": "produce", "DELETE": "produce"}),
@@ -113,6 +114,8 @@ def register(app, tx, origin, owner):
                 not isinstance(scopes, list) or not scopes or any(scope not in SCOPES for scope in scopes) or
                 type(days) is not int or not 1 <= days <= 365):
             abort(422, "Enter a name, valid scopes and an expiry in 1 to 365 days.")
+        if "analytics_share" in scopes and set(scopes) != {"analytics_share"}:
+            abort(422, "Issue aggregate sharing as a dedicated scope.")
         uid, secret, now = uuid.uuid4().hex, secrets.token_urlsafe(32), int(time())
         with tx() as con:
             con.execute("INSERT INTO live_api_credential(id,name,digest,scopes,created,expires) VALUES(?,?,?,?,?,?)",

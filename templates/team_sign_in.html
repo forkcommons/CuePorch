@@ -5,6 +5,7 @@
 <title>Team · CuePorch</title>
 <main id="teamWorkspace" hidden>
   {% set workspace_heading = brand.label ~ ' team' %}{% include "workspace_mark.html" %}
+  {% set theme_control_shown = true %}{% include "interface_theme.html" %}
   {% if joining %}
   <form id="teamJoin">
     <h2>Accept team invitation</h2>

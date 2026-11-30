@@ -1,6 +1,6 @@
 import {checked, teamRequest} from "./team_api.js";
 
-interface Brand {label: string; accent: string; logo: string | null; revision: string}
+interface Brand {label: string; accent: string; logo: string | null; revision: string; policy_links: Record<string, string>}
 
 const access = document.querySelector<HTMLFormElement>("#teamSettingsAccess")!;
 const key = access.querySelector<HTMLInputElement>("input")!;
@@ -17,6 +17,9 @@ function show(brand: Brand) {
   form.reset();
   name.value = brand.label;
   accent.value = brand.accent;
+  for (const field of ["privacy", "terms"]) {
+    (form.elements.namedItem(field) as HTMLInputElement).value = brand.policy_links[field] || "";
+  }
   logo.hidden = removeLogo.hidden = !brand.logo;
   if (brand.logo) logo.src = brand.logo;
   else logo.removeAttribute("src");

@@ -8,10 +8,13 @@ from io import BytesIO
 from flask import Response, abort, render_template, request, url_for
 from PIL import Image, ImageOps
 
+from library_interactivity import web_link
 from browser_account_security import private, same_origin, secure_site
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS workspace_policy_link(
+ kind TEXT PRIMARY KEY, address TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS team_branding(
  id INTEGER PRIMARY KEY CHECK(id=1), label TEXT NOT NULL, accent TEXT NOT NULL,
  logo TEXT REFERENCES review_logo(digest), revision TEXT NOT NULL);
@@ -21,13 +24,18 @@ LOGO_BYTES = 5_000_000
 TYPES = {"PNG": "image/png", "JPEG": "image/jpeg"}
 
 
+def policy_links(con):
+    return dict(con.execute("SELECT kind,address FROM workspace_policy_link"))
+
+
 def read(con, institution):
     row = con.execute("SELECT label,accent,logo,revision FROM team_branding WHERE id=1").fetchone()
     if not row:
-        return dict(label=institution, accent="#005b50", logo=None, revision="")
+        return dict(label=institution, accent="#005b50", logo=None, revision="", policy_links={})
     settings = dict(row)
     if settings["logo"]:
         settings["logo"] = url_for("workspace_logo", digest=settings["logo"])
+    settings["policy_links"] = policy_links(con)
     return settings
 
 
@@ -92,6 +100,13 @@ def register(app, tx, staff, institution, origin):
             current = con.execute("SELECT logo,revision FROM team_branding WHERE id=1").fetchone()
             if request.form.get("revision") != (current["revision"] if current else ""):
                 abort(409, "Workspace branding changed. Reload settings before saving.")
+            for field in ("privacy", "terms"):
+                if field in request.form:
+                    address = web_link(request.form[field])
+                    if address:
+                        con.execute("INSERT INTO workspace_policy_link VALUES(?,?) ON CONFLICT(kind) DO UPDATE SET address=excluded.address", (field,address))
+                    else:
+                        con.execute("DELETE FROM workspace_policy_link WHERE kind=?", (field,))
             logo = current["logo"] if current and request.form.get("remove_logo") != "yes" else None
             if image:
                 mime, content = image
