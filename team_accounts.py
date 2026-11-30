@@ -14,6 +14,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import account_email
 import account_email_factor
+import vimeo_team_roster
 import team_saml
 import team_scim
 import team_group_roles
@@ -495,6 +496,20 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             owner = ownership(con, actor)
         return private(dict(members=members, invitations=invitations, ownership=owner))
 
+    @app.post("/api/team/vimeo-roster")
+    def vimeo_roster():
+        request.max_content_length = 4 * 1024 * 1024
+        secure = secure_site(origin)
+        body = mutation(secure)
+        with tx() as con:
+            manager(con)
+            members, invitations = roster(con)
+        try:
+            result = vimeo_team_roster.preview(body.get("csv"), body.get("workspace", ""), members, invitations)
+        except ValueError as error:
+            abort(422, str(error))
+        return private(result)
+
     @app.get("/api/team/roster.csv")
     def roster_csv():
         with tx() as con:
@@ -553,6 +568,11 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         uid, token = str(uuid.uuid4()), secrets.token_urlsafe(32)
         with tx() as con:
             actor = manager(con)
+            if body.get("only_if_unlisted") is True:
+                existing_member = con.execute("SELECT 1 FROM team_member WHERE email=?", (email,)).fetchone()
+                existing_invite = con.execute("SELECT 1 FROM team_invitation WHERE email=?", (email,)).fetchone()
+                if existing_member or existing_invite:
+                    abort(409, "Refresh the roster comparison before inviting this member.")
             if send_email and not invitation_mail:
                 abort(409, "Invitation email needs a configured relay and a public HTTPS address.")
             if con.execute("SELECT 1 FROM team_member WHERE email=? AND removed IS NULL", (email,)).fetchone():

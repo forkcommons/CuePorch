@@ -1,3 +1,4 @@
+import { setupVimeoRoster } from "./team_roster_migration.js";
 import { checked, roleLabels, teamRequest } from "./team_api.js";
 const access = document.querySelector("#teamManagementAccess");
 const credential = access.querySelector("input");
@@ -326,3 +327,4 @@ access.onsubmit = event => {
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
 if (credential.value)
     void task(loadMembers);
+setupVimeoRoster(call, () => credential.value, loadMembers);
