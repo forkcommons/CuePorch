@@ -95,6 +95,9 @@ class Exhibition(unittest.TestCase):
                 {"CUEPORCH_OPERATOR_KEYS": json.dumps({"Duty curator": curator_key})},
             ):
                 app = create_app(collection, tmp / "operator.sqlite", secret, "Arts")
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    stack.callback(stop)
             origin = stack.enter_context(
                 running(make_server("127.0.0.1", 0, app, threaded=True))
             )
@@ -211,6 +214,10 @@ class Exhibition(unittest.TestCase):
                 ("appeal", creator),
                 ("restoration", curator),
             ]:
+                step = {"decision": "moderation", "restoration": "restoration"}.get(kind)
+                if step:
+                    requests.put(origin + "/api/policy/" + step, headers=headers,
+                                 json={"required": True}, timeout=10).raise_for_status()
                 requests.post(
                     endpoint,
                     headers=user,
@@ -221,6 +228,17 @@ class Exhibition(unittest.TestCase):
                     },
                 ).raise_for_status()
                 expected = 206 if kind == "restoration" else 403
+                if step:
+                    self.assertEqual(
+                        requests.get(other.embed + "/media",
+                                     headers={"Referer": other.embed, "Range": "bytes=0-5"}, timeout=10).status_code,
+                        403 if kind == "restoration" else 206,
+                    )
+                    queue = requests.get(origin + "/api/actions", headers=headers, timeout=10)
+                    queue.raise_for_status()
+                    self.assertEqual(1, sum(item["step"] == step for item in queue.json()))
+                    requests.put(origin + "/api/policy/" + step, headers=headers,
+                                 json={"required": False}, timeout=10).raise_for_status()
                 self.assertEqual(
                     requests.get(
                         other.embed + "/media",

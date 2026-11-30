@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS live_event_marketo_engagement (
     due INTEGER DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     fields_sent INTEGER NOT NULL DEFAULT 0,
+    write_started INTEGER NOT NULL DEFAULT 0,
     attended_live INTEGER NOT NULL DEFAULT 0,
     UNIQUE(generation, registrant)
 );
@@ -94,6 +95,12 @@ CREATE TABLE IF NOT EXISTS live_event_marketo_completion (
     duration REAL NOT NULL
 );
 """
+
+def initialize(con):
+    columns = {column[1] for column in con.execute("PRAGMA table_info(live_event_marketo_engagement)")}
+    if "write_started" not in columns:
+        con.execute("ALTER TABLE live_event_marketo_engagement ADD COLUMN write_started INTEGER NOT NULL DEFAULT 0")
+        con.execute("UPDATE live_event_marketo_engagement SET write_started=1 WHERE fields_sent=1 OR attempts>0")
 
 
 def enqueue(con, action, plan, registrant, sharing):
@@ -283,6 +290,11 @@ def deliver(tx, job, connection, revision, validate, stop):
         with tx() as con:
             scope(con, job, revision, validate, stop)
 
+    def before_engagement_write():
+        with tx() as con:
+            scope(con, job, revision, validate, stop)
+            con.execute("UPDATE live_event_marketo_engagement SET write_started=1 WHERE id=?", (job["id"],))
+
     with tx() as con:
         program, lead_id, email, fields_sent, attended = scope(
             con, job, revision, validate, stop
@@ -306,7 +318,7 @@ def deliver(tx, job, connection, revision, validate, stop):
         if properties is None:
             return "skipped"
         marketo_crm.save_member_engagement(
-            connection, program, lead_id, properties, before_write=before_write
+            connection, program, lead_id, properties, before_write=before_engagement_write
         )
         with tx() as con:
             scope(con, job, revision, validate, stop)
