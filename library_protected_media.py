@@ -1,0 +1,322 @@
+"""Per-video protected delivery policy and installation-bound key custody."""
+
+from base64 import urlsafe_b64encode
+import hmac
+import json
+import re
+from secrets import token_bytes, token_hex, token_urlsafe
+import shutil
+from subprocess import TimeoutExpired
+from threading import Event, Thread
+from xml.etree.ElementTree import ParseError
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from filelock import FileLock, Timeout
+from flask import abort, jsonify, render_template, request, send_file, url_for
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+
+from browser_account_security import json_mutation, private, same_origin, secure_site, token_hash
+import library_peer_handoff
+import protected_dash_media
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS library_protected_media(
+ work TEXT PRIMARY KEY, state TEXT NOT NULL, pending TEXT, source TEXT,
+ generation TEXT, active_source TEXT, kid BLOB, sealed BLOB, issue TEXT);
+CREATE TABLE IF NOT EXISTS library_protected_publication(
+ work TEXT PRIMARY KEY, job TEXT NOT NULL);
+"""
+GENERATION = re.compile(r"[0-9a-f]{32}")
+SCRATCH = re.compile(r"\.protected-(?:clear|cipher)-[a-z0-9_]{8}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+ARTIFACT = re.compile(r"dash\.mpd|init-stream[01]\.m4s|chunk-stream[01]-[0-9]{5,12}\.m4s")
+COOKIE = "cueporch-protected-viewer"
+HEADER = "X-CuePorch-Protected-Grant"
+AGE = 4 * 3600
+DELIVERY = {
+    "watch": "/protected-video/<uuid:work>/<generation>",
+    "team": "/team/protected-video/<uuid:work>/<generation>",
+    "review": "/review/<review>/protected/<uuid:work>/<generation>",
+}
+
+
+def current(con, work):
+    return con.execute("SELECT * FROM library_protected_media WHERE work=?", (work,)).fetchone()
+
+
+def managed(con, work):
+    return current(con, work) is not None
+
+
+def b64(data):
+    return urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def scope(work, generation, source, kid):
+    return f"{work}:{generation}:{source}:".encode("ascii") + kid
+
+
+def status(row):
+    return dict(state=row["state"], ready=bool(row["generation"]), issue=row["issue"]) if row else {
+        "state": "off", "ready": False, "issue": None,
+    }
+
+
+def external_state(con, work, receipts):
+    route = library_peer_handoff.managed_route(con, work)
+    if route is False or con.execute("""SELECT 1 FROM publication_job WHERE work=? AND want_public=1
+            AND status='processing'""", (work,)).fetchone():
+        return "blocked", "Resolve the external publication before activation."
+    if con.execute("""SELECT 1 FROM social_publication WHERE work=?
+            AND (state='unconfirmed' OR (state='queued' AND final_sent=1))""", (work,)).fetchone():
+        return "blocked", "The social provider has not confirmed the previous publication."
+    failure = con.execute("""SELECT id FROM publication_job WHERE work=? AND want_public=1
+                             AND status='failed' ORDER BY rowid DESC LIMIT 1""", (work,)).fetchone()
+    if failure:
+        reconciled = con.execute(
+            "SELECT job FROM library_protected_publication WHERE work=?", (work,)).fetchone()
+        if not reconciled or reconciled["job"] != failure["id"]:
+            try:
+                receipt = json.loads((receipts / (work + ".json")).read_text(encoding="utf-8"))
+                video = receipt["video"]
+                if receipt["work"] != work or not isinstance(video, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", video):
+                    raise ValueError
+            except (OSError, TypeError, ValueError, KeyError):
+                return "blocked", "Restore the original publishing receipt to verify the failed PeerTube delivery."
+            if route not in (None, video) or con.execute("""SELECT 1 FROM publication_job
+                    WHERE work=? AND want_public=1 AND status IN ('failed','playable')
+                    AND remote IS NOT NULL AND remote<>?""", (work, video)).fetchone():
+                return "blocked", "The original PeerTube deliveries could not be matched to one managed copy."
+            con.execute("""INSERT INTO library_peer_handoff(work,video,state) VALUES(?,?,'pending')
+                ON CONFLICT(work) DO UPDATE SET video=excluded.video,state='pending',attempted=0,error=NULL""", (work, video))
+            con.execute("INSERT OR REPLACE INTO library_protected_publication VALUES(?,?)", (work, failure["id"]))
+    if route:
+        library_peer_handoff.request_handoff(con, work, route)
+    handoff = library_peer_handoff.get(con, work)
+    if handoff and handoff["state"] != "private":
+        return "handoff", "Waiting for the publishing host to confirm the old copy is private."
+    if route:
+        return "blocked", "Resolve the remaining external route before activation."
+    return "queued", None
+
+
+class ProtectedMedia:
+    def __init__(self, tx, root, database, operator, origin):
+        self.tx = tx
+        self.origin = origin
+        self.root = root / "protected-dash"
+        self.receipts = database.parent / (database.stem + "-receipts")
+        self.key = AESGCM(hmac.digest(operator.encode(), b"CuePorch protected media custody", "sha256"))
+        self.signer = URLSafeTimedSerializer(operator, salt="cueporch-protected-playback")
+        self.objects = root / "objects"
+        self.stopping, self.wake = Event(), Event()
+        self.lock = FileLock(str(root / ".protected-dash.lock"), timeout=0)
+
+    def register_control(self, app, source_for, owner):
+        self.source_for = source_for
+
+        @app.get("/operator/videos/<uuid:work>/protected-playback")
+        def control_page(work):
+            secure_site(self.origin)
+            return private(render_template("video_protected_playback.html", work=str(work),
+                                           team=request.args.get("team") == "1"))
+
+        @app.route("/api/library/work/<uuid:work>/protected-playback", methods=("GET", "PUT"))
+        def control(work):
+            secure = secure_site(self.origin)
+            same_origin(secure)
+            event = json_mutation(secure, "X-CuePorch-Team") if request.method == "PUT" else None
+            uid = str(work)
+            with self.tx() as con:
+                owner(con)
+                row = current(con, uid)
+                source = self.source_for(con, uid)
+                if source is None and row is None:
+                    abort(404)
+                if event is None:
+                    return private(status(row))
+                action = event.get("action")
+                if action in ("enable", "rotate"):
+                    if source is None or not (self.objects / source).is_file():
+                        abort(409, "This video has no eligible retained MP4.")
+                    if row and row["pending"]:
+                        abort(409, "A protected generation is already pending.")
+                    if row and action == "enable" and row["generation"]:
+                        abort(409, "Use Rotate to replace the active generation.")
+                    con.execute("""UPDATE publication_job SET status='superseded' WHERE work=?
+                        AND status IN ('queued','waiting')""", (uid,))
+                    state, issue = external_state(con, uid, self.receipts)
+                    pending = None if state == "blocked" else token_hex(16)
+                    con.execute("""INSERT INTO library_protected_media(work,state,pending,source,issue)
+                        VALUES(?,?,?,?,?) ON CONFLICT(work) DO UPDATE SET state=excluded.state,pending=excluded.pending,
+                        source=excluded.source,issue=excluded.issue""", (uid, state, pending, source, issue))
+                elif action == "withdraw" and row:
+                    con.execute("""UPDATE library_protected_media SET state='withdrawn',pending=NULL,generation=NULL,
+                        active_source=NULL,kid=NULL,sealed=NULL,issue=NULL WHERE work=?""", (uid,))
+                else:
+                    abort(400, "Choose Enable, Rotate, or Withdraw.")
+                row = current(con, uid)
+            self.wake.set()
+            return private(status(row))
+
+    def config(self, row, digest, token, cookie, *, surface="watch", review=None):
+        if (not row or not row["generation"] or row["state"] in ("blocked", "handoff")
+                or row["active_source"] != digest):
+            return None
+        generation = row["generation"]
+        work = row["work"]
+        route = {"work": work, "generation": generation}
+        if review is not None:
+            route["review"] = review
+        return dict(grant=self.signer.dumps([surface, review, token, work, generation, token_hash(cookie)]),
+                    manifest=url_for(f"protected_dash_{surface}_artifact", name="dash.mpd", **route),
+                    license=url_for(f"protected_dash_{surface}_license", **route))
+
+    def viewer_cookie(self):
+        value = request.cookies.get(COOKIE, "")
+        return value if re.fullmatch(r"[A-Za-z0-9_-]{43}", value) else token_urlsafe(32)
+
+    def set_cookie(self, response, value):
+        response.set_cookie(COOKIE, value, max_age=AGE, path="/", httponly=True, samesite="Strict",
+                            secure=secure_site(self.origin))
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+
+    def register_delivery(self, app, surface, validate_grant):
+        def authorize(con, uid, generation, review):
+            secure = secure_site(self.origin)
+            same_origin(secure)
+            cookie = request.cookies.get(COOKIE, "")
+            if not GENERATION.fullmatch(generation) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie):
+                abort(404)
+            try:
+                source, link, token, work, version, binding = self.signer.loads(request.headers.get(HEADER, ""), max_age=AGE)
+            except (BadSignature, ValueError, TypeError):
+                abort(404)
+            if (source, link, work, version, binding) != (surface, review, uid, generation, token_hash(cookie)):
+                abort(404)
+            digest = validate_grant(con, uid, token, review, secure)
+            row = current(con, uid)
+            if (row is None or row["generation"] != generation
+                    or row["state"] in ("blocked", "handoff")
+                    or row["active_source"] != digest
+                    or library_peer_handoff.managed_route(con, uid) is not None):
+                abort(404)
+            handoff = library_peer_handoff.get(con, uid)
+            if handoff and handoff["state"] != "private":
+                abort(404)
+            return row
+
+        @app.get(DELIVERY[surface] + "/<name>", endpoint=f"protected_dash_{surface}_artifact")
+        def protected_dash_artifact(work, generation, name, review=None):
+            if not ARTIFACT.fullmatch(name):
+                abort(404)
+            with self.tx() as con:
+                authorize(con, str(work), generation, review)
+            path = self.root / generation / name
+            if not path.is_file():
+                abort(404)
+            return private(send_file(path, mimetype="application/dash+xml" if name == "dash.mpd" else
+                                     "video/iso.segment", conditional=False, etag=False))
+
+        @app.post(DELIVERY[surface] + "/license", endpoint=f"protected_dash_{surface}_license")
+        def protected_dash_license(work, generation, review=None):
+            request.max_content_length = 4096
+            message = request.get_json(silent=True)
+            with self.tx() as con:
+                row = authorize(con, str(work), generation, review)
+                kid = row["kid"]
+                if not isinstance(message, dict) or message.get("kids") != [b64(kid)] or message.get("type") != "temporary":
+                    abort(404)
+                wrapped = row["sealed"]
+                try:
+                    clear = self.key.decrypt(wrapped[:12], wrapped[12:],
+                                             scope(str(work), generation, row["active_source"], kid))
+                except (InvalidTag, TypeError, ValueError):
+                    abort(404)
+            return private(jsonify(keys=[{"kty": "oct", "kid": b64(kid), "k": b64(clear)}], type="temporary"))
+
+    def process(self):
+        with self.tx() as con:
+            row = con.execute("""SELECT p.* FROM library_protected_media p
+                WHERE p.pending IS NOT NULL AND (p.state IN ('queued','rendering') OR
+                (p.state='handoff' AND EXISTS (SELECT 1 FROM library_peer_handoff h
+                                            WHERE h.work=p.work AND h.state='private'))) ORDER BY rowid LIMIT 1""").fetchone()
+            if row is None:
+                return False
+            work, pending, source = row["work"], row["pending"], row["source"]
+            state, issue = external_state(con, work, self.receipts)
+            if state != "queued" or self.source_for(con, work) != source:
+                state = "failed" if state == "queued" else state
+                con.execute("""UPDATE library_protected_media SET state=?,issue=?,
+                    pending=CASE WHEN ?='handoff' THEN pending ELSE NULL END WHERE work=?""",
+                    (state, issue or "The retained cut changed. Request a new generation.", state, work))
+                return True
+            con.execute("UPDATE library_protected_media SET state='rendering' WHERE work=?", (work,))
+        generation = token_hex(16)
+        path = self.root / generation
+        try:
+            generated = protected_dash_media.package(self.objects / source, path, self.stopping)
+            nonce = token_bytes(12)
+            sealed = nonce + self.key.encrypt(nonce, generated.key, scope(work, generation, source, generated.kid))
+            with self.tx() as con:
+                row = current(con, work)
+                if row and row["pending"] == pending:
+                    situation, issue = external_state(con, work, self.receipts)
+                    if situation != "queued" or self.source_for(con, work) != source:
+                        state = "failed" if situation == "queued" else situation
+                        con.execute("""UPDATE library_protected_media SET state=?,issue=?,
+                            pending=CASE WHEN ?='handoff' THEN pending ELSE NULL END WHERE work=?""",
+                            (state, issue or "The retained cut changed. Request a new generation.", state, work))
+                    else:
+                        con.execute("""UPDATE library_protected_media SET state='ready',pending=NULL,generation=?,
+                            active_source=?,kid=?,sealed=?,issue=NULL WHERE work=?""",
+                                    (generation, source, generated.kid, sealed, work))
+        except InterruptedError:
+            return False
+        except (OSError, ValueError, TimeoutExpired, ParseError):
+            with self.tx() as con:
+                con.execute("""UPDATE library_protected_media SET state='failed',pending=NULL,
+                    issue='Protected packaging failed. Verify the retained file and retry.'
+                    WHERE work=? AND pending=?""", (work, pending))
+        return True
+
+    def reap(self):
+        with self.tx() as con:
+            active = {row[0] for row in con.execute("SELECT generation FROM library_protected_media WHERE generation IS NOT NULL")}
+        if self.root.is_dir():
+            for path in self.root.iterdir():
+                unused = GENERATION.fullmatch(path.name) and path.name not in active
+                if (unused or SCRATCH.fullmatch(path.name)) and not path.is_symlink():
+                    try:
+                        shutil.rmtree(path)
+                    except OSError:
+                        pass
+
+    def start(self, app):
+        def worker():
+            while not self.stopping.is_set():
+                try:
+                    with self.lock:
+                        self.reap()
+                        if self.process():
+                            continue
+                except Timeout:
+                    pass
+                except Exception:
+                    # Exceptions can originate while handling a key. Use no exception text or locals.
+                    app.logger.error("Protected video packaging could not advance.")
+                self.wake.wait(2)
+                self.wake.clear()
+
+        thread = Thread(target=worker, name="CuePorch protected video", daemon=True)
+        thread.start()
+
+        def stop():
+            self.stopping.set()
+            self.wake.set()
+            thread.join(timeout=10)
+
+        return stop

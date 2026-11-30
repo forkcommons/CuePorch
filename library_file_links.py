@@ -14,6 +14,7 @@ from werkzeug.exceptions import HTTPException
 import file_link_media
 import library_analytics
 import library_peer_handoff
+import library_protected_media
 import library_privacy
 import library_registration
 import media_bandwidth
@@ -42,7 +43,8 @@ CORS = {
 def active_policy(con, work, permits):
     uid = work["id"]
     row = library_privacy.get_privacy(con, uid)
-    if row is None or library_privacy.blocked(con, uid) or library_privacy.protected_route(con, uid):
+    if (row is None or library_privacy.blocked(con, uid) or library_privacy.protected_route(con, uid)
+            or library_protected_media.managed(con, uid)):
         return None, None
     settings = json.loads(row["settings"])
     handoff = library_peer_handoff.get(con, uid)

@@ -15,6 +15,7 @@ from browser_account_security import json_mutation, private, same_origin, secure
 from catalog import video_version_key
 import facebook_upload
 import library_privacy
+from library_protected_media import managed as protected_media_managed
 import linkedin_upload
 import shopify_product_media
 import tiktok_business
@@ -84,6 +85,8 @@ def visibility_for(metadata):
 def transferable(con, work, visibility, provider):
     if work is None or work.get("asset_type", "video") != "video" or library_privacy.blocked(con, work["id"]):
         abort(404, "The selected video is unavailable.")
+    if protected_media_managed(con, work["id"]):
+        abort(409, "Protected videos cannot be uploaded to external providers.")
     if work["provider"] == "vimeo" and visibility != "private":
         source, _ = vimeo_privacy.target_settings(work)
         if source["visibility"] != "public" and source["visibility"] != visibility:
@@ -659,6 +662,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                 abort(404, "The selected video is unavailable.")
             if body is None:
                 return private(receipt(con, uid, item, connection, own_jobs))
+            if protected_media_managed(con, uid):
+                abort(409, "Protected videos cannot be uploaded to external providers.")
             scope = "personal" if connection.owner else "workspace"
             if body.get("connection_scope", "workspace") != scope:
                 abort(409, "The publishing account changed. Reopen this video to confirm the destination.")

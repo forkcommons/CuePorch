@@ -27,6 +27,7 @@ import library_timeline
 import library_thumbnail
 import library_versions
 import library_privacy
+import library_protected_media
 import library_share
 import library_peer_handoff
 import media_bandwidth
@@ -88,7 +89,7 @@ def save_title(con, work, name):
 
 
 def register(app, tx, staff, read_works, root, remember_work, permits, action, signing_key, authorize_editor,
-             operator_name, enforce_sharing, team_origin, ai_actor):
+             operator_name, enforce_sharing, team_origin, ai_actor, protection):
     def get_work(con, uid):
         work = next((item for item in read_works() if item["id"] == uid), None)
         if not work or hidden(con, "work", uid):
@@ -122,7 +123,7 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
         lambda con, work: library_privacy.operator_sharing(con, work, permits),
     )
     replace_video = library_versions.register(app, tx, staff, get_work, root, remember_work)
-    review_links.register(app, tx, staff, get_work, title_for, root, replace_video, read_works)
+    review_links.register(app, tx, staff, get_work, title_for, root, replace_video, read_works, protection)
 
     @app.get("/api/library/work/<uid>")
     def work_info(uid):
@@ -257,7 +258,7 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
                 "SELECT work,object FROM library_download WHERE ticket=? AND expires>?",
                 (hashlib.sha256(token.encode()).hexdigest(), time.time()),
             ).fetchone()
-            if not row:
+            if not row or library_protected_media.managed(con, row["work"]):
                 abort(404)
             work = get_work(con, row["work"])
             item = next(

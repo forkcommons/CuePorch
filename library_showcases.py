@@ -24,6 +24,7 @@ import library_details
 import library_list_registration
 import library_mailchimp_forms
 import library_peer_handoff
+import library_protected_media
 import library_privacy as privacy
 import library_registration
 import library_video_questions
@@ -235,7 +236,7 @@ def validate_settings(con, raw, lookup):
 def content_policy(con, work, permits, showcase, embed, ancestor, internal, *, channel_password=False):
     uid = work["id"]
     file = privacy.playback(work)
-    if file is None or privacy.blocked(con, uid):
+    if file is None or privacy.blocked(con, uid) or library_protected_media.managed(con, uid):
         return None
     pending = con.execute("SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
     handoff = library_peer_handoff.get(con, uid)
