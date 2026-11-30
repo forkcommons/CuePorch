@@ -38,7 +38,8 @@
         <button type="button" id="playSelection">Play selection</button>
         <button type="submit" value="trim">Save as new version</button>
         <button type="submit" value="gif">Download GIF</button>
-        <p>Select up to six seconds for a GIF.</p>
+        <button type="submit" value="email-gif">Save GIF for email</button>
+        <p>Select up to six seconds for a GIF. Up to four GIFs for email.</p>
       </fieldset>
     </form>
     <section id="trimTranscript" aria-labelledby="transcriptHeading" hidden>
@@ -46,6 +47,10 @@
       <label>Subtitle track <select id="editLanguage"></select></label>
       <label>Find in transcript <input id="editSearch" type="search"></label>
       <ul id="editCues" class="trim-cues"></ul>
+    </section>
+    <section id="emailGifs" aria-labelledby="emailGifsHeading" hidden>
+      <h2 id="emailGifsHeading">Email GIFs</h2>
+      <ul id="emailGifList" class="trim-cues"></ul>
     </section>
   </main>
   <script type="module" src="/static/ui/video_editing.js"></script>

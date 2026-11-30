@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from flask import abort, request, send_file
 
@@ -13,6 +14,8 @@ from library_languages import save_blob, summary, tracks_for
 from media_tools import make_gif, prepare_screening, video_properties
 from stock_assets import stock_credit, write_credit_metadata
 import subtitles
+
+EMAIL_GIF_MAX_BYTES = 8 * 1024 * 1024
 
 
 def timed_attachments(work):
@@ -63,6 +66,94 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
             if length and length > 0:
                 return work, source, round(length * 1000)
         abort(422, "A readable video with a known duration is required.")
+
+    def email_gif_descriptor(uid, gid, start_ms, end_ms, current=None):
+        item = dict(id=gid, start=start_ms, end=end_ms)
+        if current is not False:
+            item["path"] = f"/email-preview/{uid}/gif/{gid}"
+        if current is not None:
+            item["current"] = current
+        return item
+
+    @app.get("/api/library/work/<uid>/email-gifs")
+    def video_email_gifs(uid):
+        staff()
+        with tx() as con:
+            work = get_work(con, uid)
+            version = video_version_key(work)
+            if request.args.get("all_versions") == "1":
+                rows = con.execute(
+                    "SELECT id,start_ms,end_ms,version FROM library_email_gif"
+                    " WHERE work=? ORDER BY rowid",
+                    (uid,),
+                ).fetchall()
+                return {"gifs": [
+                    email_gif_descriptor(uid, row[0], row[1], row[2], current=row[3] == version)
+                    for row in rows
+                ]}
+            rows = con.execute(
+                "SELECT id,start_ms,end_ms FROM library_email_gif"
+                " WHERE work=? AND version=? ORDER BY rowid",
+                (uid, version),
+            ).fetchall()
+        return {"gifs": [email_gif_descriptor(uid, row[0], row[1], row[2]) for row in rows]}
+
+    @app.delete("/api/library/work/<uid>/email-gifs/<gid>")
+    def video_email_gif_delete(uid, gid):
+        staff()
+        with tx() as con:
+            get_work(con, uid)
+            cursor = con.execute(
+                "DELETE FROM library_email_gif WHERE id=? AND work=?", (gid, uid)
+            )
+            if cursor.rowcount == 0:
+                abort(404)
+        return "", 204
+
+    @app.post("/api/library/work/<uid>/editing/email-gif")
+    def video_edit_email_gif(uid):
+        staff()
+        request.max_content_length = 4096
+        body = request.get_json()
+        if not isinstance(body, dict):
+            abort(422, "Choose the start and end of the selection.")
+        start_ms, end_ms = body.get("start"), body.get("end")
+        with tx() as con:
+            work, source, duration = selection(con, uid)
+        version = video_version_key(work)
+        if body.get("version") != version:
+            abort(409, "This cut has changed. Open the editor again.")
+        if (type(start_ms) is not int or type(end_ms) is not int
+                or not 0 <= start_ms < end_ms <= duration or end_ms - start_ms < 100):
+            abort(422, "Choose at least 0.1 seconds within the video.")
+        if end_ms - start_ms > 6000:
+            abort(422, "A GIF can be up to six seconds long.")
+        with TemporaryDirectory(dir=root / "objects") as directory:
+            path = Path(directory) / "excerpt.gif"
+            try:
+                make_gif(source, path, start_ms / 1000, end_ms / 1000)
+            except (ValueError, TimeoutExpired):
+                abort(422, "Unable to make an animated GIF from this selection.")
+            data = path.read_bytes()
+        if not data or len(data) > EMAIL_GIF_MAX_BYTES:
+            abort(422, "This GIF is too large to save.")
+        gid = str(uuid4())
+        with tx() as con:
+            work = get_work(con, uid)
+            if video_version_key(work) != version:
+                abort(409, "This cut has changed. Open the editor again.")
+            count = con.execute(
+                "SELECT COUNT(*) FROM library_email_gif WHERE work=?",
+                (uid,),
+            ).fetchone()[0]
+            if count >= 4:
+                abort(409, "Remove a saved GIF before adding another.")
+            con.execute(
+                "INSERT INTO library_email_gif(id,work,version,start_ms,end_ms,bytes)"
+                " VALUES(?,?,?,?,?,?)",
+                (gid, uid, version, start_ms, end_ms, data),
+            )
+        return email_gif_descriptor(uid, gid, start_ms, end_ms)
 
     @app.get("/api/library/work/<uid>/editing")
     def video_edit_source(uid):

@@ -118,12 +118,42 @@ def check_audio_tracks(page, browser, base, staff, museum, venue, replacement):
     assert requests.get(audio, timeout=10).status_code == 403
     original = get(work + "/versions")[0]["key"]
     page.goto(f"{base}/operator/videos/{uid}")
-    page.get_by_role("link", name="Languages and subtitles").click()
-    expect(page.get_by_role("heading", name="Languages for " + title)).to_be_visible()
-    page.get_by_label("Original language", exact=True).fill("en")
-    page.get_by_label("Generate subtitles when setting the original language").uncheck()
-    page.get_by_role("button", name="Set original language").click()
-    expect(page.locator("#languagesStatus")).to_have_text("Original language saved.")
+    held_work = []
+    released_work = False
+    def is_languages_document_request(request):
+        return (
+            request.method == "GET"
+            and request.url == work
+            and request.frame.url.split("?")[0].endswith("/languages")
+        )
+    def hold_work(route):
+        if is_languages_document_request(route.request):
+            held_work.append(route)
+        else:
+            route.continue_()
+    page.route(work, hold_work)
+    try:
+        with page.expect_request(is_languages_document_request):
+            page.get_by_role("link", name="Languages and subtitles").click()
+        expect(page.get_by_role("heading", name="Languages for " + title)).to_be_visible()
+        page.get_by_label("Original language", exact=True).fill("en")
+        page.get_by_label("Generate subtitles when setting the original language").uncheck()
+        page.get_by_role("button", name="Set original language").click()
+        expect(page.locator("#languagesStatus")).to_have_text("Original language saved.")
+        assert len(held_work) == 1, (len(held_work), [route.request.url for route in held_work])
+        held_work[0].continue_()
+        released_work = True
+        page.wait_for_function(
+            "() => { const video = document.querySelector('#languagePreview'); "
+            "return video && !video.hidden && Boolean(video.getAttribute('src')); }"
+        )
+        expect(page.locator("#languagesStatus")).to_have_text("Original language saved.")
+    finally:
+        if held_work and not released_work:
+            held_work[0].continue_()
+        page.unroute(work, hold_work)
+    page.reload()
+    expect(page.get_by_label("Original language", exact=True)).to_have_value("en")
     page.get_by_label("Subtitle language").fill("en")
     page.get_by_label("Subtitle file").set_input_files({
         "name": "english.vtt", "mimeType": "text/vtt", "buffer": b"WEBVTT\n\n00:00:00.000 --> 00:00:06.000\nEnglish caption\n",

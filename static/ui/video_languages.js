@@ -44,6 +44,7 @@ let refreshedJobs = "";
 let audioState;
 let replacing = null;
 let audioBusy = false;
+let actionSequence = 0;
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
 async function request(path, method = "GET", body) {
     const headers = { Authorization: "Bearer " + credential.value };
@@ -150,13 +151,16 @@ audioForm.onsubmit = event => {
     }, "Audio track saved.");
 };
 async function action(callback, done = "") {
+    const sequence = ++actionSequence;
     status.textContent = "";
     try {
         await callback();
-        status.textContent = done;
+        if (sequence === actionSequence)
+            status.textContent = done;
     }
     catch (error) {
-        status.textContent = error instanceof Error ? error.message : String(error);
+        if (sequence === actionSequence)
+            status.textContent = error instanceof Error ? error.message : String(error);
     }
 }
 function present(updated) {

@@ -51,6 +51,13 @@ interface EditorialStatus {
   status: string;
 }
 
+interface EmailGif {
+  id: string;
+  start: number;
+  end: number;
+  path: string;
+}
+
 const identify = document.querySelector<HTMLFormElement>("#identify")!;
 const key = document.querySelector<HTMLInputElement>("#operatorKey")!;
 const status = document.querySelector<HTMLElement>("#detailsStatus")!;
@@ -74,6 +81,13 @@ const embedCode = document.querySelector<HTMLTextAreaElement>("#workspaceEmbed")
 const copyEmbed = document.querySelector<HTMLButtonElement>("#copyEmbed")!;
 const reviewLink = document.querySelector<HTMLInputElement>("#workspaceReview")!;
 const copyReview = document.querySelector<HTMLButtonElement>("#copyReview")!;
+const emailEmbed = document.querySelector<HTMLDetailsElement>("#emailEmbed")!;
+const emailDestination = document.querySelector<HTMLInputElement>("#emailDestination")!;
+const emailIncludePoster = document.querySelector<HTMLInputElement>("#emailIncludePoster")!;
+const emailGif = document.querySelector<HTMLSelectElement>("#emailGif")!;
+const emailHtml = document.querySelector<HTMLTextAreaElement>("#emailEmbedHtml")!;
+const copyEmailEmbed = document.querySelector<HTMLButtonElement>("#copyEmailEmbed")!;
+const emailEmbedStatus = document.querySelector<HTMLElement>("#emailEmbedStatus")!;
 const custom = document.querySelector<HTMLFormElement>("#customLink")!;
 const expires = document.querySelector<HTMLElement>("#customExpires")!;
 const clearCustom = document.querySelector<HTMLButtonElement>("#clearCustom")!;
@@ -88,6 +102,14 @@ const endpoint = "/api/library/work/" + encodeURIComponent(document.body.dataset
 let info: WorkspaceInfo;
 let sharing: ShareLink;
 let editorialState: EditorialStatus;
+let emailPosterAvailable = false;
+let emailDefaultTarget: URL | null = null;
+let emailGifs: EmailGif[] = [];
+let emailGifAvailable = false;
+let emailGifGeneration = 0;
+let emailGifCheckedId: string | null = null;
+let emailGifUserSelected = false;
+let emailChecksStarted = false;
 
 async function call<T>(resource = "", method = "GET", body?: object): Promise<T> {
   const headers = {Authorization: "Bearer " + key.value, "Content-Type": "application/json",
@@ -163,6 +185,230 @@ function address(path: string) {
   return new URL(path, document.body.dataset.publicUrl || location.origin);
 }
 
+let emailPosterGeneration = 0;
+
+function safeEmailUrl(value: string, httpsOnly = false) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (httpsOnly && url.protocol !== "https:") return null;
+    if (url.username || url.password) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function defaultWatchAddress() {
+  const uid = document.body.dataset.work;
+  return uid ? address(`/watch/work/${encodeURIComponent(uid)}`) : null;
+}
+
+function emailPosterAddress() {
+  const uid = document.body.dataset.work;
+  return uid ? new URL(`/email-preview/${encodeURIComponent(uid)}/poster`, location.origin) : null;
+}
+
+function formatGifTime(ms: number) {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function gifOptionLabel(gif: EmailGif) {
+  return `${formatGifTime(gif.start)} – ${formatGifTime(gif.end)}`;
+}
+
+async function loadEmailGifs() {
+  emailGifs = [];
+  emailGif.replaceChildren(new Option("No animated preview", ""));
+  try {
+    const result = await call<{gifs: EmailGif[]}>("/email-gifs");
+    emailGifs = result.gifs;
+    for (const gif of emailGifs) emailGif.append(new Option(gifOptionLabel(gif), gif.id));
+  } catch {
+    emailGifs = [];
+  }
+  if (emailChecksStarted && !emailGifUserSelected) void checkEmailPoster();
+}
+
+async function checkEmailGif() {
+  const selected = emailGifs.find(gif => gif.id === emailGif.value);
+  const generation = ++emailGifGeneration;
+  emailGifAvailable = false;
+  emailGifCheckedId = null;
+  emailIncludePoster.disabled = Boolean(selected) || !emailPosterAvailable;
+  if (!selected) {
+    composeEmail();
+    return;
+  }
+  try {
+    const response = await fetch(new URL(selected.path, location.origin), {
+      method: "HEAD",
+      credentials: "omit",
+      cache: "no-store",
+      mode: "same-origin",
+    });
+    if (generation !== emailGifGeneration) return;
+    if (response.ok) {
+      emailGifAvailable = true;
+      emailGifCheckedId = selected.id;
+    }
+  } catch {
+    if (generation !== emailGifGeneration) return;
+  }
+  if (generation !== emailGifGeneration) return;
+  composeEmail();
+}
+
+function hideEmail() {
+  emailEmbed.hidden = true;
+  emailHtml.value = "";
+  copyEmailEmbed.disabled = true;
+  emailEmbedStatus.textContent = "";
+}
+
+function composeEmail() {
+  const fallback = emailDefaultTarget;
+  if (!fallback) {
+    hideEmail();
+    return;
+  }
+  const selectedGif = emailGifs.find(gif => gif.id === emailGif.value);
+  const gifReady = Boolean(selectedGif) && emailGifAvailable && emailGifCheckedId === selectedGif!.id;
+  const posterReady = !selectedGif && emailPosterAvailable;
+  if (!gifReady && !posterReady) {
+    hideEmail();
+    return;
+  }
+  const supplied = emailDestination.value.trim();
+  const destination = supplied ? safeEmailUrl(supplied, true) : fallback;
+  if (!destination) {
+    emailEmbed.hidden = false;
+    emailHtml.value = "";
+    copyEmailEmbed.disabled = true;
+    emailEmbedStatus.textContent = "Enter a valid HTTPS destination without credentials.";
+    return;
+  }
+  emailEmbed.hidden = false;
+  const title = heading.textContent?.trim() || "this video";
+  const wrapper = document.createElement("div");
+  const linkParagraph = document.createElement("p");
+  const link = document.createElement("a");
+  link.href = destination.href;
+  link.textContent = `Watch ${title}`;
+  linkParagraph.append(link);
+  wrapper.append(linkParagraph);
+  let imageUrl: string | null = null;
+  let altText = "";
+  let statusText = "Email HTML includes a text link only.";
+  if (gifReady && selectedGif) {
+    imageUrl = address(selectedGif.path).href;
+    altText = `${title} video preview`;
+    statusText = "Animated preview is public only while this video remains public.";
+  } else if (posterReady && emailIncludePoster.checked) {
+    const poster = emailPosterAddress();
+    if (poster) {
+      imageUrl = address(poster.pathname).href;
+      altText = `${title} video poster`;
+      statusText = "Public thumbnail is available only while this video remains public.";
+    }
+  }
+  if (imageUrl) {
+    const imageParagraph = document.createElement("p");
+    const imageLink = document.createElement("a");
+    imageLink.href = destination.href;
+    const image = document.createElement("img");
+    image.src = imageUrl;
+    image.alt = altText;
+    imageLink.append(image);
+    imageParagraph.append(imageLink);
+    wrapper.append(imageParagraph);
+  }
+  emailHtml.value = wrapper.outerHTML;
+  copyEmailEmbed.disabled = false;
+  emailEmbedStatus.textContent = statusText;
+}
+
+async function checkEmailPoster() {
+  const poster = emailPosterAddress();
+  const generation = ++emailPosterGeneration;
+  emailPosterAvailable = false;
+  emailIncludePoster.disabled = true;
+  hideEmail();
+  if (!poster || !emailDefaultTarget) {
+    composeEmail();
+    return;
+  }
+  try {
+    const response = await fetch(poster, {
+      method: "HEAD",
+      credentials: "omit",
+      cache: "no-store",
+      mode: "same-origin",
+    });
+    if (generation !== emailPosterGeneration) return;
+    if (response.ok) emailPosterAvailable = true;
+  } catch {
+    if (generation !== emailPosterGeneration) return;
+  }
+  if (generation !== emailPosterGeneration) return;
+  if (!emailPosterAvailable && !emailGifUserSelected && emailGifs.length > 0 && !emailGif.value) {
+    const first = emailGifs[0];
+    const gifGeneration = ++emailGifGeneration;
+    try {
+      const response = await fetch(new URL(first.path, location.origin), {
+        method: "HEAD",
+        credentials: "omit",
+        cache: "no-store",
+        mode: "same-origin",
+      });
+      if (gifGeneration !== emailGifGeneration || generation !== emailPosterGeneration) return;
+      if (response.ok) {
+        emailGif.value = first.id;
+        emailGifAvailable = true;
+        emailGifCheckedId = first.id;
+      }
+    } catch {
+      if (gifGeneration !== emailGifGeneration || generation !== emailPosterGeneration) return;
+    }
+    if (generation !== emailPosterGeneration) return;
+  }
+  emailIncludePoster.disabled = Boolean(emailGif.value) || !emailPosterAvailable;
+  composeEmail();
+}
+
+function renderEmail() {
+  const target = defaultWatchAddress();
+  if (!target) {
+    emailPosterGeneration++;
+    emailGifGeneration++;
+    emailDefaultTarget = null;
+    emailEmbed.hidden = true;
+    emailHtml.value = "";
+    copyEmailEmbed.disabled = true;
+    emailEmbedStatus.textContent = "";
+    return;
+  }
+  const targetChanged = emailDefaultTarget?.href !== target.href;
+  emailDefaultTarget = target;
+  const previousDefault = emailDestination.dataset.default;
+  const current = emailDestination.value.trim();
+  if (target.protocol === "http:") {
+    if (!current || current === previousDefault) emailDestination.value = "";
+  } else {
+    if (!current || current === previousDefault) emailDestination.value = target.href;
+  }
+  emailDestination.dataset.default = target.href;
+  if (targetChanged || !emailChecksStarted) {
+    emailChecksStarted = true;
+    void checkEmailPoster();
+  } else {
+    composeEmail();
+  }
+}
+
 function renderLinks() {
   const watch = sharing.alias?.path || sharing.watch || info.watch;
   const embed = sharing.embed_url || info.embed;
@@ -179,6 +425,7 @@ function renderLinks() {
   document.querySelector<HTMLButtonElement>("#copyWatch")!.hidden = !target;
   capture.hidden = !sharing.watch || preview.hidden;
   builder.show(embed ? address(embed) : null, heading.textContent || "Video player", Boolean(sharing.embed_url));
+  renderEmail();
   custom.hidden = !sharing.watch;
   const alias = sharing.alias;
   clearCustom.hidden = !alias;
@@ -258,12 +505,15 @@ async function loadWorkspace() {
   const activeReview = reviews.find((link) => link.enabled && link.expires * 1000 > Date.now());
   copyReview.hidden = reviewLink.parentElement!.hidden = !activeReview;
   reviewLink.value = activeReview ? address(activeReview.path).href : "";
-  preview.hidden = !info.preview;
   previewMessage.hidden = Boolean(info.preview);
   if (info.preview) {
     const ticket = await call<{preview: string}>("/ticket", "POST", {sha256: info.preview});
     preview.src = ticket.preview;
+    preview.hidden = false;
+  } else {
+    preview.hidden = true;
   }
+  await loadEmailGifs();
   populateCustom();
 }
 
@@ -350,6 +600,15 @@ function copy(button: HTMLButtonElement, field: HTMLInputElement | HTMLTextAreaE
 copy(document.querySelector<HTMLButtonElement>("#copyWatch")!, viewerLink, "Viewer link copied.");
 copy(copyEmbed, embedCode, "Embed code copied.");
 copy(copyReview, reviewLink, "Review link copied.");
+copy(copyEmailEmbed, emailHtml, "Email HTML copied.");
+emailDestination.oninput = composeEmail;
+emailIncludePoster.onchange = composeEmail;
+emailGif.onchange = () => {
+  emailGifUserSelected = true;
+  emailGifAvailable = false;
+  emailGifCheckedId = null;
+  void checkEmailGif();
+};
 
 custom.onsubmit = async (event) => {
   event.preventDefault();

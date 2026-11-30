@@ -320,6 +320,10 @@ In a video's **Registration** settings, choose when to show the form. **Before p
 
 To enroll an existing attendee list for a video or showcase, open **Registration** and expand **Import attendee CSV**. Choose a UTF-8 CSV, match its columns to the form, and select **Import attendees**. CuePorch preserves existing registrations, reports duplicate addresses, and rolls the import back if a required value is invalid. The importer stores the roster locally without sending invitations.
 
+On a video's details page, **Share → Embed in email** provides HTML for a public video with an available public thumbnail. Use the viewer link or enter a custom HTTPS destination. Select **Include public thumbnail** to add a linked image. The text link works when an email reader blocks images. CuePorch stops serving the thumbnail when the video becomes restricted. An email service may keep an image it already downloaded.
+
+For an animated email preview, open **Edit video**, choose the start and end of an excerpt up to six seconds long, and select **Save GIF for email**. In **Share → Embed in email**, select that excerpt and copy the HTML. Each video can retain four GIFs across its versions. In the editor, delete a saved GIF to withdraw its link and free a slot. Only previews belonging to the current, publicly eligible video version are served.
+
 After importing a registrant CSV into a video or showcase, choose **Undo this import** before selecting another file or leaving the form. CuePorch removes the unchanged entries created by that import. People already registered keep their entries. The result shows how many entries were removed.
 
 To keep registration history for an imported Vimeo video, export its registrant CSV from Vimeo. In CuePorch, open the same video’s **Registration** settings and choose **Upload Vimeo registrants**. Use **Download Vimeo registration history** to reopen the archive. Imported history stays in the operator archive and does not give former registrants playback access, change the form, or subscribe anyone to a mailing list.
