@@ -164,6 +164,13 @@ const starFolder = document.querySelector<HTMLButtonElement>("#starFolder")!;
 const library = document.querySelector<HTMLElement>("#library")!;
 const tree = document.querySelector<HTMLElement>("#folderTree")!;
 const heading = document.querySelector<HTMLElement>("#folderTitle")!;
+const workPagination = document.querySelector<HTMLElement>("#workPagination")!;
+const workRange = document.querySelector<HTMLElement>("#workRange")!;
+const workPrev = document.querySelector<HTMLButtonElement>("#workPrev")!;
+const workNext = document.querySelector<HTMLButtonElement>("#workNext")!;
+const PAGE_SIZE = 100;
+let workPage = 1;
+let lastWorkView = "";
 const folderBrowse = document.querySelector<HTMLElement>("#folderBrowse")!;
 const folderResults = document.querySelector<HTMLUListElement>("#folderResults")!;
 const items = document.querySelector<HTMLTableSectionElement>("#items")!;
@@ -531,6 +538,19 @@ function renderWorks() {
   closeCardPreview?.();
   const query = search.value.trim().toLocaleLowerCase();
   const author = creator.value.trim().toLocaleLowerCase();
+  const viewKey = JSON.stringify([
+    current,
+    section,
+    sort.value,
+    search.value.trim(),
+    creator.value.trim(),
+    assetType.value,
+    privacy.value,
+  ]);
+  if (viewKey !== lastWorkView) {
+    workPage = 1;
+    lastWorkView = viewKey;
+  }
   renderFolderResults(query, author);
   const visible = assetType.value === "folders" ? [] : works.filter(
     (work) =>
@@ -557,11 +577,15 @@ function renderWorks() {
     const direction = order === "long" || order.endsWith("-desc") ? -1 : 1;
     return (first - second) * direction || stable;
   });
+  const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  workPage = Math.min(Math.max(1, workPage), pageCount);
+  const pageStart = (workPage - 1) * PAGE_SIZE;
+  const pageItems = visible.slice(pageStart, pageStart + PAGE_SIZE);
   items.replaceChildren();
   table.hidden = !visible.length;
   table.dataset.view = view.value;
   empty.hidden = Boolean(visible.length) || !folderBrowse.hidden;
-  for (const work of visible) {
+  for (const work of pageItems) {
     const row = items.insertRow();
     row.dataset.workId = work.id;
     const checkbox = document.createElement("input");
@@ -654,6 +678,16 @@ function renderWorks() {
       link.textContent = "Watch";
       actions.append(link);
     }
+  }
+  const showPagination = visible.length > PAGE_SIZE;
+  workPagination.hidden = !showPagination;
+  if (showPagination) {
+    workRange.textContent =
+      `Showing ${pageStart + 1}–${Math.min(pageStart + PAGE_SIZE, visible.length)} of ${visible.length}`;
+    workPrev.disabled = workPage <= 1;
+    workNext.disabled = workPage >= pageCount;
+  } else {
+    workRange.textContent = "";
   }
   updateMove();
 }
@@ -2342,6 +2376,15 @@ editFolder.onclick = () =>
   openEditor(folders.find((folder) => folder.id === current));
 document.querySelector<HTMLButtonElement>("#cancelFolder")!.onclick = () =>
   editor.close();
+workPrev.onclick = () => {
+  workPage -= 1;
+  renderWorks();
+};
+workNext.onclick = () => {
+  workPage += 1;
+  renderWorks();
+};
+
 search.oninput =
   creator.oninput =
   assetType.onchange =
