@@ -59,6 +59,7 @@ let refreshedJobs = "";
 let audioState: AudioTracks;
 let replacing: AudioTrack | null = null;
 let audioBusy = false;
+let actionSequence = 0;
 
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
 
@@ -166,12 +167,13 @@ audioForm.onsubmit = event => {
 };
 
 async function action(callback: () => Promise<void>, done = "") {
+  const sequence = ++actionSequence;
   status.textContent = "";
   try {
     await callback();
-    status.textContent = done;
+    if (sequence === actionSequence) status.textContent = done;
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : String(error);
+    if (sequence === actionSequence) status.textContent = error instanceof Error ? error.message : String(error);
   }
 }
 
