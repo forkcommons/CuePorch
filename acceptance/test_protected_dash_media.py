@@ -211,6 +211,24 @@ def test_failed_encryption_discards_partial_generation(tmp_path):
     assert not list(destination.parent.iterdir())
 
 
+def test_clear_cleanup_failure_leaves_destination_available_for_retry(tmp_path):
+    source = tmp_path / "clean.mp4"
+    build_fixture(source)
+    destination = tmp_path / "protected" / "generation"
+    original = protected.TemporaryDirectory.__exit__
+
+    def lock_failure(directory, *args):
+        original(directory, *args)
+        raise PermissionError("Unable to release clear staging")
+
+    with patch.object(protected.TemporaryDirectory, "__exit__", lock_failure):
+        with pytest.raises(PermissionError, match="clear staging"):
+            protected.package(source, destination)
+    assert not list(destination.parent.iterdir())
+    credentials = protected.package(source, destination)
+    assert (destination / "dash.mpd").is_file()
+    assert len(credentials.key) == 16
+
 def test_each_video_only_generation_has_a_distinct_key_and_kid(tmp_path):
     source = tmp_path / "silent.mp4"
     build_fixture(source, include_audio=False)

@@ -14,7 +14,8 @@ from pathlib import Path
 import re
 from secrets import token_bytes
 from struct import pack, unpack_from
-from tempfile import TemporaryDirectory
+from shutil import rmtree
+from tempfile import TemporaryDirectory, mkdtemp
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
@@ -240,47 +241,54 @@ def package(source, destination, stopping=None):
     if destination.exists():
         raise FileExistsError("The protected generation already exists.")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".protected-", dir=destination.parent) as scratch:
-        clear, encrypted = Path(scratch) / "clear", Path(scratch) / "encrypted"
-        clear.mkdir()
-        encrypted.mkdir()
-        manifest = clear / "dash.mpd"
-        result = run_media([
-            *LOCAL_FFMPEG, "-v", "error", "-i", str(source), "-map", "0:V:0", "-map", "0:a:0?",
-            "-map_metadata", "-1", "-map_chapters", "-1", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-threads", "2", "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
-            "-maxrate", "8M", "-bufsize", "16M", "-sc_threshold", "0",
-            "-force_key_frames", "expr:gte(t,n_forced*4)", "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-            "-f", "dash", "-format_options", "movflags=+cmaf", "-seg_duration", "4",
-            "-use_template", "1", "-use_timeline", "1", "-adaptation_sets", "id=0,streams=v id=1,streams=a",
-            manifest.as_posix(),
-        ], timeout=14400, stopping=stopping)
-        if result.returncode or not manifest.is_file():
-            raise ValueError("Unable to prepare protected inputs from the retained cut.")
-        generation = GenerationKey(token_bytes(16), token_bytes(16))
-        root, reps = protected_manifest(manifest, generation.kid)
-        for identity, (codec, _) in reps.items():
-            name = INIT.replace("$RepresentationID$", identity)
-            (encrypted / name).write_bytes(protected_init((clear / name).read_bytes(), codec, generation.kid))
-        counter = 0
-        segments = dict.fromkeys(reps, 0)
-        inputs = []
-        for path in clear.iterdir():
-            if match := CHUNK.fullmatch(path.name):
-                identity, number = match.groups()
-                inputs.append((identity, int(number), path))
-        for identity, number, path in sorted(inputs):
-            if identity not in reps or number != segments[identity] + 1 or path.stat().st_size > MAX_FRAGMENT:
-                raise ValueError("Unexpected CMAF segment number or size.")
-            if stopping is not None and stopping.is_set():
-                raise InterruptedError("The service is closing.")
-            fragment, counter = protected_fragment(path.read_bytes(), generation.key, counter, reps[identity][0] == b"avc1")
-            (encrypted / path.name).write_bytes(fragment)
-            segments[identity] += 1
-        if any(segments[identity] != count for identity, (_, count) in reps.items()):
-            raise ValueError("The protected DASH generation is incomplete.")
+    encrypted = Path(mkdtemp(prefix=".protected-cipher-", dir=destination.parent))
+    try:
+        with TemporaryDirectory(prefix=".protected-clear-", dir=destination.parent) as scratch:
+            generation = _prepare(source, Path(scratch), encrypted, stopping)
+        encrypted.rename(destination)
+    except BaseException:
+        rmtree(encrypted)
+        raise
+    return generation
+
+
+def _prepare(source, clear, encrypted, stopping):
+    manifest = clear / "dash.mpd"
+    result = run_media([
+        *LOCAL_FFMPEG, "-v", "error", "-i", str(source), "-map", "0:V:0", "-map", "0:a:0?",
+        "-map_metadata", "-1", "-map_chapters", "-1", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-threads", "2", "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-maxrate", "8M", "-bufsize", "16M", "-sc_threshold", "0",
+        "-force_key_frames", "expr:gte(t,n_forced*4)", "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+        "-f", "dash", "-format_options", "movflags=+cmaf", "-seg_duration", "4",
+        "-use_template", "1", "-use_timeline", "1", "-adaptation_sets", "id=0,streams=v id=1,streams=a",
+        manifest.as_posix(),
+    ], timeout=14400, stopping=stopping)
+    if result.returncode or not manifest.is_file():
+        raise ValueError("Unable to prepare protected inputs from the retained cut.")
+    generation = GenerationKey(token_bytes(16), token_bytes(16))
+    root, reps = protected_manifest(manifest, generation.kid)
+    for identity, (codec, _) in reps.items():
+        name = INIT.replace("$RepresentationID$", identity)
+        (encrypted / name).write_bytes(protected_init((clear / name).read_bytes(), codec, generation.kid))
+    counter = 0
+    segments = dict.fromkeys(reps, 0)
+    inputs = []
+    for path in clear.iterdir():
+        if match := CHUNK.fullmatch(path.name):
+            identity, number = match.groups()
+            inputs.append((identity, int(number), path))
+    for identity, number, path in sorted(inputs):
+        if identity not in reps or number != segments[identity] + 1 or path.stat().st_size > MAX_FRAGMENT:
+            raise ValueError("Unexpected CMAF segment number or size.")
         if stopping is not None and stopping.is_set():
             raise InterruptedError("The service is closing.")
-        ET.ElementTree(root).write(encrypted / manifest.name, encoding="utf-8", xml_declaration=True)
-        encrypted.rename(destination)
+        fragment, counter = protected_fragment(path.read_bytes(), generation.key, counter, reps[identity][0] == b"avc1")
+        (encrypted / path.name).write_bytes(fragment)
+        segments[identity] += 1
+    if any(segments[identity] != count for identity, (_, count) in reps.items()):
+        raise ValueError("The protected DASH generation is incomplete.")
+    if stopping is not None and stopping.is_set():
+        raise InterruptedError("The service is closing.")
+    ET.ElementTree(root).write(encrypted / manifest.name, encoding="utf-8", xml_declaration=True)
     return generation
