@@ -676,21 +676,23 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             registered_scope = guests.loads(token, max_age=12 * 3600)
         except BadSignature:
             return False, None, None
-        if isinstance(registered_scope, list) and len(registered_scope) == 6:
-            joined = registered_scope[5]
-            admitted = registered_scope[:5] == scope and event_attendance.active(con, joined, scope)
-            return admitted, joined if admitted else None, None
+        joined = None
         sharing = None
-        if isinstance(registered_scope, list) and len(registered_scope) == 7:
-            candidate = registered_scope[6]
+        if isinstance(registered_scope, list) and len(registered_scope) in (6, 7):
+            joined = registered_scope[5]
+            candidate = registered_scope[6] if len(registered_scope) == 7 else None
+            if len(registered_scope) == 6 and not joined:
+                return False, None, None
             registered_scope = registered_scope[:5]
+            if joined and (registered_scope != scope or not event_attendance.active(con, joined, scope)):
+                return False, None, None
             if registered_scope == scope and event_registrants.sharing_active(con, candidate, scope[0], scope[2]):
                 sharing = candidate
         # A submitted registration covers the other released entries of the same event playlist.
         # Media, captions and engagement continue to check the exact occurrence being requested.
         carried = (released_archive and isinstance(registered_scope, list) and len(registered_scope) == 5
                    and registered_scope[:2] == scope[:2] and registered_scope[3:] == scope[3:])
-        return bool(registered_scope == scope or carried), None, sharing
+        return bool(registered_scope == scope or carried), joined, sharing
 
     def locked(uid):
         if not re.fullmatch(r"[a-f0-9]{32}", uid):
@@ -1474,6 +1476,14 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 abort(404)
             return dict(id=registrant, email=found["email"], registered=found["registered"], answers=json.loads(found["answers"]))
 
+    def stop_attendee_sharing(con, sharing):
+        event_registrants.stop_sharing(con, sharing)
+        event_hubspot_engagement.cancel(con, sharing=sharing)
+        event_marketo_engagement.cancel(con, sharing=sharing)
+        event_mailchimp_engagement.cancel(con, sharing=sharing)
+        event_salesforce_engagement.cancel(con, sharing=sharing)
+        con.execute("DELETE FROM live_event_shared_qa_vote WHERE sharing=?", (sharing,))
+
     @app.delete("/api/live-events/<uid>/<int:opens>/registrants/<registrant>/join")
     def revoke_event_join(uid, opens, registrant):
         staff()
@@ -1481,6 +1491,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             _, event = read(con, uid)
             selected_open(event, opens)
             event_attendance.revoke(con, uid, opens, registrant)
+            for sharing in event_registrants.link_shares(con, registrant):
+                stop_attendee_sharing(con, sharing)
         return "", 204
 
     @app.route("/events/<slug>/join", methods=["GET", "POST"])
@@ -2701,7 +2713,25 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                         hubspot_engagement_consent = forms.dumps(engagement_scope)
             if form:
                 just_unlocked = event["visibility"] == "password" and "password" in request.form and "enrollment" not in request.form
-                if request.method == "POST" and not withdrawn and not just_unlocked:
+                if request.method == "POST" and request.form.get("share_joined_watch") == "yes":
+                    if not offer_sharing or embed or withdrawn:
+                        abort(404)
+                    _, joined, sharing = viewer_enrollment(con, request.form.get("viewer_grant", ""), scope, False)
+                    saved = request.cookies.get("cueporch_event_" + row["id"], "")
+                    redeemed = event_attendance.decode(attendance_links, saved) if len(saved) <= 150 else None
+                    if not joined or redeemed != joined:
+                        abort(404)
+                    registrant = con.execute(
+                        """SELECT r.id FROM live_attendance_link l JOIN live_event_active_registrant r
+                           ON r.event=l.event AND r.opens=l.opens AND r.email_key=l.email_key WHERE l.id=?""",
+                        (joined,),
+                    ).fetchone()
+                    if not registrant:
+                        abort(404)
+                    if not sharing:
+                        sharing = event_registrants.share(con, registrant["id"], attendance=joined)
+                    grant = guests.dumps([*scope, joined, sharing])
+                elif request.method == "POST" and not withdrawn and not just_unlocked:
                     if not valid_ticket(forms, request.form.get("enrollment", ""), scope, 1200):
                         abort(403, "Open the registration form again.")
 
@@ -2912,6 +2942,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                                      analytics_token=analytics_token, event_context=reporting_token, playlist=archives,
                                      viewer_grant=grant, registration=registration_view,
                                      offer_attendee_sharing=offer_sharing, attendee_sharing=bool(sharing),
+                                     offer_joined_sharing=bool(joined and grant and offer_sharing and not sharing),
                                      hubspot_consent=hubspot_consent,
                                      salesforce_consent=salesforce_consent,
                                      salesforce_related_fields=salesforce_related_fields,
@@ -3034,12 +3065,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             abort(404)
         with tx() as con:
             if event_registrants.sharing_active(con, sharing, uid, opens):
-                event_registrants.stop_sharing(con, sharing)
-                event_hubspot_engagement.cancel(con, sharing=sharing)
-                event_marketo_engagement.cancel(con, sharing=sharing)
-                event_mailchimp_engagement.cancel(con, sharing=sharing)
-                event_salesforce_engagement.cancel(con, sharing=sharing)
-                con.execute("DELETE FROM live_event_shared_qa_vote WHERE sharing=?", (sharing,))
+                stop_attendee_sharing(con, sharing)
         return private("", 204)
 
     @app.after_request

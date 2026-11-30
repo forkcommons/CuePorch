@@ -24,6 +24,9 @@ CREATE INDEX IF NOT EXISTS live_event_registrant_calendar ON live_event_registra
 CREATE TABLE IF NOT EXISTS live_attendee_sharing(
  id TEXT PRIMARY KEY, registrant TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS live_attendee_sharing_registrant ON live_attendee_sharing(registrant,revoked);
+CREATE TABLE IF NOT EXISTS live_attendee_link_sharing(
+ sharing TEXT PRIMARY KEY, attendance TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS live_attendee_link_sharing_attendance ON live_attendee_link_sharing(attendance);
 CREATE TABLE IF NOT EXISTS live_attendee_session(session TEXT PRIMARY KEY, sharing TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS live_attendee_session_consent ON live_attendee_session(sharing);
 CREATE TABLE IF NOT EXISTS live_attendee_replay_coverage(
@@ -62,9 +65,11 @@ def record(con, uid, opens, address, answers, source):
     return found["id"], False
 
 
-def share(con, registrant):
+def share(con, registrant, attendance=None):
     uid = uuid.uuid4().hex
     con.execute("INSERT INTO live_attendee_sharing(id,registrant) VALUES(?,?)", (uid, registrant))
+    if attendance:
+        con.execute("INSERT INTO live_attendee_link_sharing VALUES(?,?)", (uid, attendance))
     return uid
 
 
@@ -78,6 +83,13 @@ def stop_sharing(con, uid):
     con.execute("UPDATE live_attendee_sharing SET revoked=1 WHERE id=?", (uid,))
     con.execute("DELETE FROM live_attendee_session WHERE sharing=?", (uid,))
     con.execute("DELETE FROM live_attendee_replay_coverage WHERE sharing=?", (uid,))
+    con.execute("DELETE FROM live_attendee_link_sharing WHERE sharing=?", (uid,))
+
+
+def link_shares(con, attendance):
+    return [row["sharing"] for row in con.execute(
+        "SELECT sharing FROM live_attendee_link_sharing WHERE attendance=?", (attendance,),
+    )]
 
 
 def link_sample(con, session, uid):

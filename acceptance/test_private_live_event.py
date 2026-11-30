@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 from browser import chromium
+from flask import Flask
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
@@ -119,7 +120,7 @@ class PrivateLiveEventTest(unittest.TestCase):
             with con:
                 yield con
 
-    def create_event(self, slug, visibility):
+    def create_event(self, slug, visibility, **settings):
         now = datetime.now(timezone.utc)
         start = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
         end = (now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")
@@ -128,6 +129,7 @@ class PrivateLiveEventTest(unittest.TestCase):
                 "title": "Private rehearsal", "slug": slug, "visibility": visibility,
                 "type": "live", "latency": "standard", "save_replay": True,
                 "schedule": {"timezone": "UTC", "repeat": "none", "start": start, "end": end},
+                **settings,
             }
         )
         self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
@@ -232,7 +234,8 @@ class PrivateLiveEventTest(unittest.TestCase):
                 assert download.suggested_filename.endswith(".csv")
 
     def test_registrant_replay_coverage(self):
-        created = self.create_event("coverage-replay", "public")
+        password = "synthetic-password"
+        created = self.create_event("coverage-replay", "password", view_password=password)
         uid, opens = created["id"], created["occurrences"][0]["id"]
         registration_path = f"/api/live-events/{uid}/registration"
         registration = self.client.get(registration_path, headers=self.auth).get_json()
@@ -252,36 +255,44 @@ class PrivateLiveEventTest(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
         occurrence_path = f"/api/live-events/{uid}/{opens}"
         roster_path = occurrence_path + "/registrants"
-        with service_worker(server), patch.object(Gateway, "metadata", return_value=metadata), patch.object(
+        venue = Flask("event-venue")
+        venue.add_url_rule("/", view_func=lambda: f'<iframe name="event" src="{base}{created["watch"]}/embed"></iframe>')
+        external = make_server("127.0.0.1", 0, venue, threaded=True, request_handler=QuietHandler)
+        venue_url = f"http://localhost:{external.server_port}"
+        with service_worker(server), service_worker(external), patch.object(Gateway, "metadata", return_value=metadata), patch.object(
             Gateway, "media", side_effect=lambda origin, remote, gateway, filename, byte_range: local_hls(self.root, filename),
         ), sync_playwright() as pw, chromium(pw) as browser:
             page = browser.new_page()
-            page.goto(base + created["watch"])
-            page.locator('input[name="email"]').fill("viewer@example.test")
-            page.locator('input[name="share_watch_time"]').check()
-            page.get_by_role("button", name="Register and watch", exact=True).click()
-            expect(page.locator("#eventStatus")).to_have_text("Replay")
-            video = page.locator("#eventPlayer video")
+            page.goto(venue_url)
+            frame = page.frame_locator('iframe')
+            frame.locator('input[name="password"]').fill(password)
+            frame.locator('button[type="submit"]').click()
+            frame.locator('input[name="email"]').fill("viewer@example.test")
+            frame.locator('input[name="share_watch_time"]').check()
+            frame.get_by_role("button", name="Register and watch", exact=True).click()
+            expect(frame.locator("#eventStatus")).to_have_text("Replay")
+            video = frame.locator("#eventPlayer video")
+            player = page.frame(name="event")
             def paused_sample(response):
                 if not response.url.endswith("/api/event-playback") or response.request.method != "POST":
                     return False
                 data = response.request.post_data_json
                 return data["played"] and not data["playing"]
 
-            page.wait_for_function("() => { const v = document.querySelector('#eventPlayer video'); return v && v.readyState >= 2; }")
+            player.wait_for_function("() => { const v = document.querySelector('#eventPlayer video'); return v && v.readyState >= 2; }")
             video.evaluate("async v => { v.muted = true; await v.play(); }")
-            page.wait_for_function("() => document.querySelector('video').currentTime >= 0.7")
+            player.wait_for_function("() => document.querySelector('video').currentTime >= 0.7")
             with page.expect_response(paused_sample, timeout=10000) as first:
                 video.evaluate("v => v.pause()")
             self.assertEqual(204, first.value.status)
             self.assertTrue(first.value.request.post_data_json.get("replay_intervals"))
-            page.evaluate("""() => new Promise(res => {
+            player.evaluate("""() => new Promise(res => {
                 const v = document.querySelector('video');
                 v.addEventListener('seeked', res, {once: true});
                 v.currentTime = 2.5;
             })""")
             video.evaluate("v => v.play()")
-            page.wait_for_function("() => document.querySelector('#eventPlayer video').currentTime >= 3.3")
+            player.wait_for_function("() => document.querySelector('#eventPlayer video').currentTime >= 3.3")
             with page.expect_response(paused_sample, timeout=10000) as observed:
                 video.evaluate("v => v.pause()")
             self.assertEqual(204, observed.value.status)
@@ -295,13 +306,31 @@ class PrivateLiveEventTest(unittest.TestCase):
             rows = list(csv.DictReader(StringIO(exported.get_data(as_text=True))))
             self.assertEqual(fraction, float(rows[0]["replay_watched_fraction"]))
 
+            declined = browser.new_page()
+            declined.goto(venue_url)
+            iframe = declined.frame_locator("iframe")
+            iframe.locator('input[name="password"]').fill(password)
+            iframe.locator('button[type="submit"]').click()
+            iframe.locator('input[name="email"]').fill("declined@example.test")
+            iframe.get_by_role("button", name="Register and watch", exact=True).click()
+            other_video = iframe.locator("#eventPlayer video")
+            other_player = declined.frame(name="event")
+            other_player.wait_for_function("() => document.querySelector('video')?.readyState >= 2")
+            other_video.evaluate("async v => { v.muted = true; await v.play(); }")
+            other_player.wait_for_function("() => document.querySelector('video').currentTime >= 0.7")
+            with declined.expect_response(paused_sample, timeout=10000) as anonymous:
+                other_video.evaluate("v => v.pause()")
+            self.assertEqual(204, anonymous.value.status)
+            attendees = self.client.get(roster_path, headers=self.auth).get_json()["attendees"]
+            self.assertIsNone(next(row for row in attendees if row["email"] == "declined@example.test")["watch_time"])
+
             with page.expect_response(lambda response: response.url.endswith("/api/event-playback/withdraw-sharing")) as stopped:
-                page.locator("#stopAttendeeSharing").click()
+                frame.locator("#stopAttendeeSharing").click()
             self.assertEqual(204, stopped.value.status)
-            attendee = self.client.get(roster_path, headers=self.auth).get_json()["attendees"][0]
-            self.assertIsNone(attendee["watch_time"])
+            attendees = self.client.get(roster_path, headers=self.auth).get_json()["attendees"]
+            self.assertTrue(all(row["watch_time"] is None for row in attendees))
             totals = self.client.get(occurrence_path + "/analytics", headers=self.auth).get_json()
-            self.assertEqual(1, totals["replay"]["plays"])
+            self.assertEqual(2, totals["replay"]["plays"])
             with self.tx() as con:
                 self.assertEqual(0, con.execute("SELECT count(*) FROM live_attendee_replay_coverage").fetchone()[0])
 
@@ -318,6 +347,106 @@ class PrivateLiveEventTest(unittest.TestCase):
                 "SELECT count(*) FROM live_attendee_replay_coverage WHERE sharing=?", (sharing,)
             ).fetchone()[0]
             assert count == 0
+
+    def test_personal_join_link_live_watch_sharing(self):
+        created = self.create_event("personal-attendance", "public")
+        uid, opens = created["id"], created["occurrences"][0]["id"]
+        path = f"/api/live-events/{uid}/{opens}"
+        roster = path + "/registrants"
+        settings = f"/api/live-events/{uid}/registration"
+        registration = self.client.get(settings, headers=self.auth).json
+        registration["settings"].update(enabled=True, attendance_analytics=True)
+        self.assertEqual(200, self.client.put(settings, headers=self.auth, json=registration).status_code)
+        enrolled = self.client.post(roster, headers=self.auth, json={"email": "personal@example.test"})
+        self.assertEqual(201, enrolled.status_code, enrolled.text)
+        join = enrolled.json
+        invitation = self.invite()
+        with self.tx() as con:
+            con.execute("INSERT INTO live_occurrence VALUES(?,?,?,?,?)", (uid, opens, PEER, REMOTE, "ready"))
+        self.make_media()
+        metadata = {
+            "isLive": True, "duration": 4, "privacy": {"id": 3}, "state": {"id": 1},
+            "streamingPlaylists": [{
+                "type": 1, "playlistUrl": f"{PEER}/static/streaming-playlists/hls/private/{REMOTE}/0.m3u8",
+            }],
+        }
+        server = make_server("127.0.0.1", 0, self.app, threaded=True, request_handler=QuietHandler)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with service_worker(server), patch.object(Gateway, "metadata", return_value=metadata), patch.object(
+            Gateway, "media", side_effect=lambda origin, remote, gateway, filename, byte_range: local_hls(self.root, filename),
+        ), sync_playwright() as pw, chromium(pw) as browser:
+            gpc = browser.new_context(extra_http_headers={"Sec-GPC": "1"})
+            excluded = gpc.new_page()
+            excluded.goto(base + join["join"])
+            expect(excluded.locator("#eventStatus")).to_have_text("Live")
+            consent = "Share watch time with the event organizer"
+            expect(excluded.get_by_role("button", name=consent)).to_have_count(0)
+
+            page = browser.new_page()
+            page.goto(base + join["join"])
+            expect(page.locator("#eventStatus")).to_have_text("Live")
+            self.assertIsNone(self.client.get(roster, headers=self.auth).json["attendees"][0]["watch_time"])
+            page.get_by_role("button", name=consent, exact=True).click()
+            expect(page.locator("#stopAttendeeSharing")).to_be_visible()
+            video = page.locator("#eventPlayer video")
+            page.wait_for_function("() => document.querySelector('video')?.readyState >= 2")
+            video.evaluate("async v => { v.currentTime = 0; v.muted = true; await v.play(); }")
+            page.wait_for_function("() => document.querySelector('video').currentTime >= 0.8")
+
+            def paused_sample(response):
+                if not response.url.endswith("/api/event-playback") or response.request.method != "POST":
+                    return False
+                data = response.request.post_data_json
+                return data["played"] and not data["playing"]
+
+            with page.expect_response(paused_sample) as observed:
+                video.evaluate("v => v.pause()")
+            response = observed.value
+            self.assertEqual(204, response.status)
+            measured = response.request.post_data_json
+            self.assertGreater(measured["watched"], 0)
+            watch = self.client.get(roster, headers=self.auth).json["attendees"][0]["watch_time"]
+            self.assertEqual(measured["watched"] / 1000, watch["live_seconds"])
+            self.assertEqual((1, 0), (watch["plays"], watch["replay_seconds"]))
+            csv_url = path + "/registration/export"
+            export = self.client.get(csv_url, headers=self.auth)
+            csv_row = list(csv.DictReader(StringIO(export.text)))[0]
+            self.assertEqual(watch["live_seconds"], float(csv_row["live_seconds"]))
+            self.assertEqual("1", csv_row["plays"])
+            self.assertIn("no-store", export.headers["Cache-Control"])
+
+            team = browser.new_context()
+            member = team.request.post(base + "/api/team/join", headers=TEAM, data={
+                "invitation": invitation, "name": "Viewer", "password": "viewer-password",
+            })
+            self.assertEqual(201, member.status, member.text())
+            for url in (roster, csv_url):
+                self.assertEqual(403, team.request.get(base + url, headers=TEAM).status)
+                self.assertEqual(403, page.request.get(base + url).status)
+
+            operator = browser.new_page(accept_downloads=True)
+            operator.add_init_script(
+                f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.auth['Authorization'].removeprefix('Bearer '))})"
+            )
+            operator.goto(base + "/operator/live-events")
+            operator.get_by_role("button", name="Open production for Private rehearsal").click()
+            operator.get_by_text("Attendees for this occurrence", exact=True).click()
+            expect(operator.get_by_role("columnheader", name="Playback starts")).to_be_visible()
+            row = operator.locator("#eventRosterRows tr")
+            expect(row.get_by_role("cell", name="personal@example.test")).to_be_visible()
+            expect(row.get_by_role("cell", name="1", exact=True)).to_be_visible()
+            with operator.expect_download() as downloaded:
+                operator.get_by_role("button", name="Download occurrence CSV").click()
+            self.assertTrue(downloaded.value.suggested_filename.endswith(".csv"))
+
+            revoked = self.client.delete(f"{roster}/{join['id']}/join", headers=self.auth)
+            self.assertEqual(204, revoked.status_code, revoked.text)
+            self.assertIsNone(self.client.get(roster, headers=self.auth).json["attendees"][0]["watch_time"])
+            late = page.request.post(response.url, headers={
+                "X-CuePorch-Playback": response.request.headers["x-cueporch-playback"],
+            }, data={**measured, "sequence": measured["sequence"] + 1})
+            self.assertEqual(404, late.status)
+            self.assertEqual(1, self.client.get(path + "/analytics", headers=self.auth).json["live"]["plays"])
 
     def test_private_live_and_replay_require_active_team(self):
         created = self.create_event("private-rehearsal", "private")

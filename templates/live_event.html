@@ -66,6 +66,15 @@
     {% if registration %}
       {% include 'viewer_registration.html' %}
     {% endif %}
+    {% if offer_joined_sharing %}
+    <form method="post">
+      <input type="hidden" name="viewer_grant" value="{{ viewer_grant }}">
+      <input type="hidden" name="event_context" value="{{ event_context or '' }}">
+      <input type="hidden" name="event_access" value="{{ event_access or '' }}">
+      <button type="submit" name="share_joined_watch" value="yes">Share watch time with the event organizer</button>
+      <p>This shares viewing activity from the new playback session. You can stop sharing at any time.</p>
+    </form>
+    {% endif %}
     {% if attendee_sharing %}
     <div>
       <button id="stopAttendeeSharing" type="button">Stop sharing my watch time and activity</button>
