@@ -19,7 +19,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from analytics_reports import csv_download
 from browser_account_security import private, same_origin, secure_site
-from event_media import Gateway, HLS_PREFIXES, LIVE_FILE, dash_hls, local_hls, root_path
+from event_media import (Gateway, HLS_PREFIXES, LIVE_FILE, PARENT_ENDPOINT, PARENT_RESPONSE, SegmentParent,
+                         dash_hls, delivery_scope, local_hls, relay_token, root_path)
 from event_capture import BusyError, CHUNK_BYTES, Studio, ingest_address, srt_endpoint
 from event_interpreters import InterpreterInputs
 import event_peer
@@ -551,6 +552,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
              linkedin_member_live_connection, marketo=None):
     marketo_revision = marketo.revision(signing_key) if marketo is not None else None
     media = Gateway()
+    segment_parent = SegmentParent.configured(signing_key)
+    segment_parent_token = relay_token("CUEPORCH_LIVE_SEGMENT_SERVE_TOKEN", signing_key)
     studio = Studio(database)
     rtmp_config = event_rtmp.configured()
     interpreters = InterpreterInputs(database)
@@ -3013,6 +3016,49 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 response.set_data(b"")
         return response
 
+    if segment_parent_token:
+        @app.post(PARENT_ENDPOINT)
+        def parent_live_segment():
+            secure_site(mail_origin)
+            credential = request.headers.get("Authorization", "").encode()
+            if not hmac.compare_digest(credential, ("Bearer " + segment_parent_token).encode()):
+                abort(403)
+            request.max_content_length = 1024
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict) or set(body) != {"event", "revision", "opens", "gateway", "filename", "scope"}:
+                abort(409)
+            uid, revision, opens, gateway, filename, expected = (
+                body[name] for name in ("event", "revision", "opens", "gateway", "filename", "scope")
+            )
+            if (not all(isinstance(value, str) for value in (uid, revision, filename, expected))
+                    or type(opens) is not int or not 0 < opens < 2**53
+                    or type(gateway) is not int or gateway not in (0, 1)
+                    or not filename.endswith(".ts") or not LIVE_FILE.fullmatch(filename)):
+                abort(409)
+            scope = (uid, revision, opens)
+
+            def current_source():
+                with tx() as con:
+                    row = con.execute("SELECT * FROM live_event WHERE id=?", (uid,)).fetchone()
+                    delivery = occurrence(con, uid, opens)
+                    if (not row or row["revision"] != revision or not delivery or delivery["delivery"] != "ready"
+                            or not delivery["origin"] or not delivery["remote"]
+                            or delivery_scope(scope, delivery["origin"], delivery["remote"], gateway, filename) != expected):
+                        abort(409)
+                    event = json.loads(row["settings"])
+                    if not find_open(event, opens) or (event["visibility"] != "private"
+                                                       and publication(con, row, event) != "eligible"):
+                        abort(409)
+                    return delivery["origin"], delivery["remote"]
+
+            origin, remote = current_source()
+            try:
+                response = media.protected_live_segment(scope, origin, remote, gateway, filename, current_source)
+            except (OSError, ValueError, requests.RequestException):
+                abort(503)
+            response.headers[PARENT_RESPONSE] = "1"
+            return response
+
     @app.get("/event-media/<token>/<filename>")
     def event_media_file(token, filename):
         try:
@@ -3072,8 +3118,16 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                         if current["origin"] != origin:
                             abort(404)
 
-                response = media.protected_live_segment((uid, revision, opens), origin, remote, gateway,
-                                                        filename, authorize_segment)
+                scope = (uid, revision, opens)
+                response = segment_parent.read(scope, origin, remote, gateway, filename) if segment_parent else None
+                if response is None:
+                    response = media.protected_live_segment(scope, origin, remote, gateway, filename, authorize_segment)
+                else:
+                    try:
+                        authorize_segment()
+                    except BaseException:
+                        response.close()
+                        raise
             else:
                 response = media.media(delivery["origin"], remote, gateway, filename, request.headers.get("Range"))
         except (OSError, ValueError, requests.RequestException):
