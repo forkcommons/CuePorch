@@ -1,6 +1,7 @@
 """Policy and scoped video sharing for the CuePorch library."""
 
 import hashlib
+from csv import Error as CSVError
 from io import BytesIO
 import hmac
 import ipaddress
@@ -507,27 +508,36 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             allowed=allowed,
         )
 
+    @app.get("/operator/videos/<uuid:work>/regions")
+    def video_regions(work):
+        return render_template("video_regions.html", work=str(work), team=request.args.get("team") == "1")
+
+
+    def _region_target(con, uid):
+        team_editor = not operator_name(con)
+        if team_editor and not authorize_editor(con, uid):
+            abort(403)
+        if team_editor:
+            modes = sharing_access(con)["modes"]
+            if modes == ["private"] or current_settings(con, uid)["visibility"] not in modes:
+                abort(403)
+        work = find_work(uid)
+        if not work or hidden(con, "work", uid):
+            abort(404)
+        managed_video = library_peer_handoff.managed_route(con, uid)
+        retained = bool(operator_name(con) and work.get("provider") == "vimeo" and playback(work) is not None)
+        if not (editable(work) or retained):
+            abort(409, "Choose a Library upload or a retained broadcast recording.")
+        if protected_route(con, uid) or managed_video is False:
+            abort(409, "This video cannot use regional sharing rules.")
+        return work
+
     @app.route("/api/library/work/<uid>/regions", methods=["GET", "PUT"])
     def regions(uid):
         body = request.get_json() if request.method == "PUT" else None
         waiting_flag = False
         with tx() as con:
-            team_editor = not operator_name(con)
-            if team_editor and not authorize_editor(con, uid):
-                abort(403)
-            if team_editor:
-                modes = sharing_access(con)["modes"]
-                if modes == ["private"] or current_settings(con, uid)["visibility"] not in modes:
-                    abort(403)
-            work = find_work(uid)
-            if not work or hidden(con, "work", uid):
-                abort(404)
-            managed_video = library_peer_handoff.managed_route(con, uid)
-            retained = bool(operator_name(con) and work.get("provider") == "vimeo" and playback(work) is not None)
-            if not (editable(work) or retained):
-                abort(409, "Choose a Library upload or a retained broadcast recording.")
-            if protected_route(con, uid) or managed_video is False:
-                abort(409, "This video cannot use regional sharing rules.")
+            work = _region_target(con, uid)
             if request.method == "PUT":
                 if not isinstance(body, dict):
                     abort(400)
@@ -572,6 +582,34 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         if waiting_flag:
             return result, 202
         return result
+
+    @app.post("/api/library/work/<uid>/regions/import")
+    def regions_import(uid):
+        request.max_content_length = regional_availability.MAX_BYTES * 3
+        with tx() as con:
+            _region_target(con, uid)
+        try:
+            return regional_availability.import_body(request.get_json())
+        except (CSVError, ValueError) as error:
+            abort(422, str(error))
+
+    @app.get("/api/library/work/<uid>/regions/export")
+    def regions_export(uid):
+        with tx() as con:
+            _region_target(con, uid)
+            current = con.execute("SELECT policy FROM library_regional_availability WHERE work=?", (uid,)).fetchone()
+            if current:
+                try:
+                    policy = regional_availability.validated(json.loads(current["policy"]))
+                except (TypeError, ValueError, KeyError):
+                    abort(409, "The saved regional policy is corrupt.")
+            else:
+                policy = regional_availability.DEFAULT
+            response = make_response(regional_availability.csv_text(policy))
+        response.mimetype = "text/csv"
+        response.headers["Content-Disposition"] = 'attachment; filename="cueporch-work-regions.csv"'
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     def group_asset_eligible(con, work, row):
         uid = work["id"]

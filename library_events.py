@@ -785,37 +785,10 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     def event_region_import():
         staff()
         request.max_content_length = regional_availability.MAX_BYTES * 3
-        body = request.get_json()
-        if not isinstance(body, dict):
-            abort(422, "Choose a UTF-8 territory CSV under 256 KiB.")
-        raw_csv = body.get("csv")
-        raw_files = body.get("files")
-        if isinstance(raw_csv, str):
-            texts = [raw_csv]
-        elif (
-            isinstance(raw_files, list)
-            and 1 <= len(raw_files) <= 2
-            and all(isinstance(part, str) for part in raw_files)
-        ):
-            texts = raw_files
-        else:
-            abort(422, "Choose a UTF-8 territory CSV under 256 KiB.")
-        for text in texts:
-            if len(text.encode("utf-8", "replace")) > regional_availability.MAX_BYTES:
-                abort(422, "Choose a UTF-8 territory CSV under 256 KiB.")
         try:
-            policies = [regional_availability.from_csv(text.lstrip("\ufeff")) for text in texts]
+            return regional_availability.import_body(request.get_json())
         except (CSVError, ValueError) as error:
             abort(422, str(error))
-        if len(policies) == 1:
-            return policies[0]
-        modes = {policy["mode"] for policy in policies}
-        if len(modes) != 1:
-            abort(422, "Use all allowed records or all blocked records across files.")
-        areas = list(dict.fromkeys(area for policy in policies for area in policy["areas"]))
-        if len(areas) > regional_availability.MAX_AREAS:
-            abort(422, f"Use no more than {regional_availability.MAX_AREAS} territories total.")
-        return regional_availability.validated(dict(mode=modes.pop(), areas=areas))
 
     @app.get("/api/live-events/<uid>/regions/export")
     def event_region_export(uid):
