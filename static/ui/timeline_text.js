@@ -24,6 +24,7 @@ export function mountTimelineText(receive) {
     const apply = document.getElementById("applyTimelineText");
     const remove = document.getElementById("clearTimelineText");
     const fields = [sel, text, style, font, size, color, fillOn, highlightOn, align, position, shadow, effect];
+    const presets = Array.from(font.options);
     effect.replaceChildren(...EFFECTS.map(label => new Option(label, label.toLowerCase())));
     let layers = [];
     let active = -1;
@@ -53,13 +54,16 @@ export function mountTimelineText(receive) {
         effect.value = layer.effect;
         syncDisabled();
     }
-    function show(next, allowed) {
-        const key = JSON.stringify([next, allowed]);
+    function show(next, allowed, hasBrandFont = false) {
+        const key = JSON.stringify([next, allowed, hasBrandFont]);
         if (key === lastKey)
             return;
         lastKey = key;
         layers = next;
         enabled = allowed;
+        font.replaceChildren(...presets);
+        if (hasBrandFont)
+            font.add(new Option("Brand kit font", "brand"));
         if (active >= layers.length)
             active = -1;
         sel.replaceChildren(new Option("New text layer", ""), ...layers.map((layer, index) => new Option(layer.text.replace(/\s+/g, " ").slice(0, 36), String(index))));

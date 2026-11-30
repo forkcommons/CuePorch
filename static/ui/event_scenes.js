@@ -12,7 +12,7 @@ function placeImage(context, image, x, y, w, h) {
 function paint(context, frame, camera, screen, lowerThird) {
     const { scene, brand, image, logo, video, slide } = frame;
     const { width, height } = context.canvas;
-    const font = brand.font === "mono" ? "monospace" : brand.font === "serif" ? "serif" : "system-ui";
+    const font = frame.font?.family ?? (brand.font === "mono" ? "monospace" : brand.font === "serif" ? "serif" : "system-ui");
     const isTitle = scene.layout === "title";
     const layout = scene.layout === "title" ? "screen" : scene.layout;
     drawRecording(context, { layout, color: scene.color, background: scene.background }, isTitle ? null : camera, video || slide?.image || (isTitle ? null : screen));
@@ -54,6 +54,10 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
     const report = element("studioSceneStatus");
     const preview = element("studioPreview").getContext("2d", { alpha: false });
     const previews = new Map();
+    const fonts = new Map();
+    const fontSelect = field(brandForm, "font");
+    const fontPresets = Array.from(fontSelect.options);
+    let closed = false;
     let deck;
     let selected;
     let current;
@@ -104,6 +108,10 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         }
         field(form, "clip").replaceChildren(new Option("None", ""), ...value.videos.map((video) => new Option(video.title, JSON.stringify([video.work, video.cut]))));
         choosePresentations(value.presentations);
+        fontSelect.replaceChildren(...fontPresets);
+        if (value.brand.font?.startsWith("custom-")) {
+            fontSelect.add(new Option("Brand kit font", value.brand.font));
+        }
         for (const [key, setting] of Object.entries(value.brand))
             field(brandForm, key).value = setting || "";
         brandKit.replaceChildren(new Option("Choose a brand kit", ""), ...value.brand_kits.map(kit => new Option(kit.name, kit.id)));
@@ -148,6 +156,28 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
             void loadSlidePreview();
         }
         void asset(value.brand.logo).catch(() => { });
+        void loadFont(value.brand.font).catch(() => { report.textContent = "The brand kit font could not be loaded."; });
+    }
+    async function loadFont(value) {
+        if (!value?.startsWith("custom-"))
+            return undefined;
+        if (fonts.has(value))
+            return fonts.get(value);
+        const digest = value.slice("custom-".length);
+        const response = await fetch(`/api/library/brand-kits/font/${encodeURIComponent(digest)}`, {
+            headers: { Authorization: "Bearer " + credential() },
+        });
+        if (!response.ok)
+            throw new Error("The brand kit font could not be loaded.");
+        const face = await new FontFace(`cueporch-${value}`, await response.arrayBuffer()).load();
+        if (closed)
+            return undefined;
+        const existing = fonts.get(value);
+        if (existing)
+            return existing;
+        document.fonts.add(face);
+        fonts.set(value, face);
+        return face;
     }
     async function asset(uid) {
         if (!uid)
@@ -302,6 +332,7 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         const chosen = deck?.brand_kits.find(kit => kit.id === brandKit.value);
         if (!chosen || !deck)
             return;
+        await loadFont(chosen.font);
         await save(deck.scenes, { primary: chosen.primary, text: chosen.text, logo: chosen.logo, font: chosen.font });
     });
     uploadForm.onsubmit = (event) => {
@@ -347,6 +378,7 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
             return;
         const brand = deck.brand;
         const presentation = deck.presentations.find((item) => item.id === scene.presentation);
+        const font = await loadFont(brand.font);
         const [image, logo, video, slide] = await Promise.all([
             asset(scene.image), asset(brand.logo), loadClip(scene.clip),
             presentation ? loadSlide(presentation, 0) : undefined,
@@ -355,7 +387,7 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         if (!program)
             dismissProgram(current?.program);
         releaseClip();
-        current = { scene, brand, image, logo, video, slide, program };
+        current = { scene, brand, image, logo, video, slide, program, font };
         if (video) {
             useAudio(video);
             video.onended = controls;
@@ -424,13 +456,17 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
                 const scene = readForm();
                 const slide = previewSlide?.presentation.id === scene.presentation ? previewSlide : undefined;
                 paint(preview, { scene, brand: deck.brand, image: previews.get(scene.image || "")?.image,
-                    logo: previews.get(deck.brand.logo || "")?.image, slide }, camera, screen, true);
+                    logo: previews.get(deck.brand.logo || "")?.image, slide, font: fonts.get(deck.brand.font || "") }, camera, screen, true);
             }
             if (current)
                 paint(context, current, camera, screen, lowerThird && !engagement);
             return Boolean(current);
         },
         close() {
+            closed = true;
+            for (const face of fonts.values())
+                document.fonts.delete(face);
+            fonts.clear();
             window.clearInterval(slidesTimer);
             dismissProgram(current?.program);
             releaseClip();

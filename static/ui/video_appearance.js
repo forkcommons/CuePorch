@@ -165,7 +165,7 @@ useKit.onclick = () => {
     Object.assign(stored.logos, kitShelf.logos);
     logo = kit.style.logo;
     for (const [name, value] of Object.entries(kit.style)) {
-        if (name !== "logo" && value)
+        if (name !== "logo" && name !== "custom_font" && value)
             input(name).value = value;
     }
     live();

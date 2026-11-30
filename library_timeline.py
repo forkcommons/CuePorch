@@ -17,7 +17,7 @@ from library_languages import tracks_for, track_language
 from library_protected_media import managed as protected_media_managed
 from media_tools import video_properties
 import subtitles
-from team_brand_kits import written_kit
+from team_brand_kits import font_blob, written_kit
 from timeline_cards import normalize_card
 from timeline_text import normalize_text
 from timeline_text_motion import prepare_text
@@ -66,6 +66,24 @@ def valid_range(source, limit):
     return first, last
 
 
+def selected_brand(con, brand):
+    if brand is None:
+        return None
+    if not isinstance(brand, dict) or not all(isinstance(brand.get(key), str) for key in ("id", "revision")):
+        abort(422, "Choose a saved brand kit for this timeline.")
+    return written_kit(con, brand["id"], brand["revision"])
+
+
+def timeline_brand_font(con, brand):
+    digest = (brand or {}).get("style", {}).get("custom_font")
+    if not digest:
+        return None
+    asset = font_blob(con, digest)
+    if asset is None:
+        raise ValueError("The brand kit's retained font is unavailable.")
+    return asset["content"]
+
+
 def normalize(raw, get_work, root, con):
     if not isinstance(raw, dict):
         abort(422, "Enter valid editor settings.")
@@ -74,6 +92,8 @@ def normalize(raw, get_work, root, con):
             or not re.fullmatch("[a-fA-F0-9]{6}", color)
             or not isinstance(raw_clips, list) or len(raw_clips) > 128):
         abort(422, "Choose a canvas, a background color and up to 128 source clips.")
+    brand = selected_brand(con, raw.get("brand"))
+    has_font = bool((brand or {}).get("style", {}).get("custom_font"))
     clips = []
 
     for item in raw_clips:
@@ -81,7 +101,7 @@ def normalize(raw, get_work, root, con):
             abort(422, "Choose a source for each clip.")
         graphic = timeline_graphics.normalize_graphic(item.get("graphic"))
         sticker = timeline_stickers.normalize_sticker(item.get("sticker"), get_work, find_cut)
-        text_layers = normalize_text(item.get("text_layers"))
+        text_layers = normalize_text(item.get("text_layers"), brand_font=has_font)
         if "card" in item:
             clip = normalize_card(item)
             if graphic is not None:
@@ -120,11 +140,6 @@ def normalize(raw, get_work, root, con):
                 or (work.get("duration_seconds") and start >= work["duration_seconds"] * 1000)):
             abort(422, "Choose a valid audio offset and volume.")
         music = dict(work=work["id"], cut=video_version_key(work), start=start, gain=gain)
-    brand = raw.get("brand")
-    if brand is not None:
-        if not isinstance(brand, dict) or not all(isinstance(brand.get(key), str) for key in ("id", "revision")):
-            abort(422, "Choose a saved brand kit for this timeline.")
-        brand = written_kit(con, brand["id"], brand["revision"])
     return dict(ratio=ratio, color=color.lower(), clips=clips, music=music, brand=brand)
 
 
@@ -200,14 +215,20 @@ def register(app, tx, staff, get_work, root, signing_key):
         ratio = body.get("ratio")
         if not isinstance(ratio, str) or ratio not in SIZES:
             abort(422)
-        layers = normalize_text(body.get("text"))
+        with tx() as con:
+            brand = selected_brand(con, body.get("brand"))
+            try:
+                font = timeline_brand_font(con, brand)
+            except ValueError as exc:
+                abort(409, str(exc))
+        layers = normalize_text(body.get("text"), brand_font=font is not None)
         if not layers:
             abort(422)
         w, h = SIZES[ratio]
         factor = 480.0 / max(w, h)
         size = (max(1, round(w * factor)), max(1, round(h * factor)))
         with tempfile.TemporaryDirectory() as scratch:
-            out_path = prepare_text(layers, size, Path(scratch) / "preview.png")
+            out_path = prepare_text(layers, size, Path(scratch) / "preview.png", brand_font=font)
             data = out_path.read_bytes()
         response = send_file(BytesIO(data), mimetype="image/png", max_age=0)
         response.headers["Cache-Control"] = "no-store, private"

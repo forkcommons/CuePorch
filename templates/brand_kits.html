@@ -29,6 +29,9 @@
       <select name="font" id="kitFont">
         <option value="serif">Serif</option><option value="sans">Sans-serif</option><option value="mono">Monospace</option>
       </select>
+      <label>Custom font <input name="font_file" type="file" accept=".ttf,.otf,font/ttf,font/otf"></label>
+      <p>Use a TrueType or OpenType font up to 2 MiB. The title font above applies to viewer pages and embeds.</p>
+      <button type="button" id="removeKitFont" hidden>Remove custom font</button>
       <label for="kitIntro">Intro video</label>
       <select name="intro" id="kitIntro"><option value="">None</option></select>
       <label for="kitOutro">Outro video</label>

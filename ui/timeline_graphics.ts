@@ -138,7 +138,7 @@ export function mountTimelineGraphics(
   return { show };
 }
 
-export function createTimelineOverlayPreview<T>(kind: 'graphic' | 'sticker' | 'text'): (spec: T | null, ratio: string, color: string, credential: string) => void {
+export function createTimelineOverlayPreview<T>(kind: 'graphic' | 'sticker' | 'text'): (spec: T | null, ratio: string, color: string, credential: string, context?: {brand: {id: string; revision: string}}) => void {
   const suffix = { graphic: 'Graphic', sticker: 'Sticker', text: 'Text' }[kind];
   const imageId = `timeline${suffix}Preview`;
   const statusId = `timeline${suffix}Status`;
@@ -171,7 +171,7 @@ export function createTimelineOverlayPreview<T>(kind: 'graphic' | 'sticker' | 't
     img.hidden = true;
   };
 
-  return (spec, ratio, color, credential) => {
+  return (spec, ratio, color, credential, context) => {
     const canvas = document.getElementById('timelinePreviewCanvas')!;
     const img = document.getElementById(imageId)! as HTMLImageElement;
     const status = document.getElementById(statusId)!;
@@ -190,7 +190,7 @@ export function createTimelineOverlayPreview<T>(kind: 'graphic' | 'sticker' | 't
     canvas.style.setProperty('--timeline-aspect', ratio.replace(':', ' / '));
     canvas.style.setProperty('--timeline-background', `#${color.replace(/^#/, '')}`);
 
-    const key = `${JSON.stringify(spec)}|${ratio}`;
+    const key = JSON.stringify([spec, ratio, context]);
     if (key === cacheKey) return;
 
     if (controller) controller.abort();
@@ -207,7 +207,7 @@ export function createTimelineOverlayPreview<T>(kind: 'graphic' | 'sticker' | 't
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` },
-          body: JSON.stringify({ [kind]: spec, ratio }),
+          body: JSON.stringify({ [kind]: spec, ratio, ...context }),
           signal: local.signal,
         });
         if (controller !== local) return;

@@ -60,8 +60,12 @@ button("replayTimelineText").onclick = () => {
     if (!layers?.length)
         return;
     paintText(null, state.ratio, state.color, key.value);
-    paintText(layers, state.ratio, state.color, key.value);
+    showTextPreview(layers);
 };
+function showTextPreview(layers) {
+    const kit = layers?.some(layer => layer.font === "brand") ? state.brand : null;
+    paintText(layers?.length ? layers : null, state.ratio, state.color, key.value, kit ? { brand: { id: kit.id, revision: kit.revision } } : undefined);
+}
 function message(error) {
     status.textContent = error instanceof Error ? error.message : String(error);
 }
@@ -216,8 +220,8 @@ function paint() {
     paintGraphic(selectedClip?.graphic ?? null, state.ratio, state.color, key.value);
     stickerControls.show(selectedClip?.sticker ?? null, Boolean(selectedClip), [...media.values()]);
     paintSticker(selectedClip?.sticker ?? null, state.ratio, state.color, key.value);
-    textControls.show(selectedClip?.text_layers ?? [], Boolean(selectedClip));
-    paintText(selectedClip?.text_layers?.length ? selectedClip.text_layers : null, state.ratio, state.color, key.value);
+    textControls.show(selectedClip?.text_layers ?? [], Boolean(selectedClip), Boolean(state.brand?.style.custom_font));
+    showTextPreview(selectedClip?.text_layers);
     button("replayTimelineText").disabled = !selectedClip?.text_layers?.length;
     if (selectedClip && !isMedia(selectedClip)) {
         cardPreview.hidden = false;
@@ -563,12 +567,18 @@ select("timelineSubtitle").onchange = () => run(transcript);
 select("timelineRatio").onchange = () => change({ ...state, ratio: select("timelineRatio").value });
 input("timelineColor").onchange = () => change({ ...state, color: input("timelineColor").value.slice(1) });
 select("timelineBrandKit").onchange = controls;
+function useBrandKit(kit) {
+    const clips = kit?.style.custom_font ? state.clips : state.clips.map(clip => clip.text_layers?.some(layer => layer.font === "brand") ? {
+        ...clip, text_layers: clip.text_layers.map(layer => layer.font === "brand" ? { ...layer, font: "sans" } : layer),
+    } : clip);
+    change({ ...state, clips, brand: kit, color: kit ? kit.style.background.slice(1) : state.color });
+}
 button("applyTimelineKit").onclick = () => {
     const kit = kits.find(item => item.id === select("timelineBrandKit").value);
     if (kit)
-        change({ ...state, brand: kit, color: kit.style.background.slice(1) });
+        useBrandKit(kit);
 };
-button("clearTimelineKit").onclick = () => change({ ...state, brand: null });
+button("clearTimelineKit").onclick = () => useBrandKit(null);
 async function loadTimelineTemplates() {
     const description = node("timelineTemplateDescription");
     try {
