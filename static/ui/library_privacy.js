@@ -58,7 +58,7 @@ export async function openPrivacy(dialog) {
     const fields = sharingFields(body);
     const links = body.querySelector("[data-privacy-links]");
     const group = dialog.groupPlayback;
-    const refreshGroup = group ? await groupPlayback(body, group.read, group.save) : null;
+    let refreshGroup = null;
     function present(state) {
         fields.populate(state);
         links.replaceChildren();
@@ -97,4 +97,7 @@ export async function openPrivacy(dialog) {
         }
     };
     present(initial);
+    if (group) {
+        refreshGroup = await groupPlayback(body, group.read, group.save);
+    }
 }

@@ -168,6 +168,7 @@ def check_bulk_library(page, base, auth, clip):
     second = showcase("Archive shortlist", "private")
     page.goto(base + "/operator/library")
     page.get_by_role("button", name="Load library").click()
+    page.get_by_label("Search titles").fill("Batch")
     page.locator("#assetType").select_option("files")
     expect(page.locator("#items .work-title")).to_have_text(["Batch handout"])
     page.get_by_role("checkbox", name="Select Batch handout", exact=True).check()
