@@ -16,6 +16,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import library_peer_handoff
+import library_protected_media as protected_media
 import folder_slack_queue
 import group_protected
 import library_share
@@ -186,7 +187,7 @@ def try_password(con, operator, uid, value, password_hash):
 
 
 def manages_sharing(con, uid):
-    return region_managed(con, uid) or con.execute(
+    return protected_media.managed(con, uid) or region_managed(con, uid) or con.execute(
         "SELECT 1 FROM library_privacy WHERE work=? UNION ALL "
         "SELECT 1 FROM library_privacy_change WHERE work=? UNION ALL "
         "SELECT 1 FROM library_peer_handoff WHERE work=? LIMIT 1", (uid, uid, uid),
@@ -352,7 +353,7 @@ def public_oembed_eligible(con, work, permits):
     row = get_privacy(con, uid)
     if row is None:
         return False
-    if blocked(con, uid) or protected_route(con, uid):
+    if blocked(con, uid) or protected_route(con, uid) or protected_media.managed(con, uid):
         return False
     handoff = library_peer_handoff.get(con, uid)
     if handoff and handoff["state"] == "pending":
@@ -421,7 +422,7 @@ def apply_settings(con, action, work, settings, password_hash):
 
 def register(app, tx, staff, action, read_works, root, title_for, operator, permits, details_for, creator_for_work,
              operator_name, authorize_editor, sharing_access, enforce_sharing, viewing_preferences, team_origin,
-             questions_enabled, *, hubspot, hubspot_origins, current_viewer):
+             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
     embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
     rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
@@ -433,6 +434,17 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
 
     def find_work(uid):
         return next((work for work in read_works() if work["id"] == uid), None)
+
+    def protected_source(con, uid):
+        work = find_work(uid)
+        if (not work or blocked(con, uid) or protected_route(con, uid)
+                or not (editable(work) or work.get("provider") == "vimeo")
+                or work.get("asset_type", "video") != "video"):
+            return None
+        file = playback(work)
+        return file["sha256"] if file and protected_media.DIGEST.fullmatch(file["sha256"]) else None
+
+    protection.register_control(app, protected_source, protected_owner)
 
     @app.route("/api/library/upload-defaults", methods=["GET", "PUT"])
     def upload_defaults():
@@ -767,6 +779,9 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if not can_view_region(con, uid, regional_proxies):
                 abort(404)
             row = get_privacy(con, uid)
+            protection_row = protected_media.current(con, uid)
+            if protection_row and embed:
+                abort(404)
             handoff = library_peer_handoff.get(con, uid)
             if handoff and handoff["state"] == "pending":
                 abort(404)
@@ -880,6 +895,13 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if grant:
                 payload.append(grant)
             token = serializer.dumps(payload) if can_watch else None
+            protected_config = protected_cookie = None
+            if protection_row is not None and token is not None:
+                protected_cookie = protection.viewer_cookie()
+                protected_config = protection.config(protection_row, video["sha256"], token, protected_cookie)
+                if protected_config is None:
+                    return private(render_template("video_protected_unavailable.html", title=title_for(con, work)), 503)
+                panorama = "flat"
             questions = question_session(con, work, token, surface) if token else None
             title = "Protected video" if locked else title_for(con, work)
             creator = creator_for_work(con, uid) if can_watch and mode == "public" and not embed else None
@@ -928,8 +950,9 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
                             save_kind="work" if mode == "public" and not embed else None, save_slug=uid,
                             creator=creator,
-                            token=token, tracks=viewer_tracks(work), download=settings["download"],
-                            audio_tracks=library_audio.tracks_for(work) if can_watch else [],
+                            token=token, tracks=viewer_tracks(work), download=settings["download"] and not protected_config,
+                            audio_tracks=library_audio.tracks_for(work) if can_watch and not protected_config else [],
+                            protected_config=protected_config,
                             stock_credits=stock_assets.public_credits(work) if can_watch else [],
                             audio_labels=library_audio.KINDS,
                             wrong_password=locked and request.method == "POST",
@@ -956,6 +979,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             response.cache_control.no_store = True
         if embed and appearance:
             response.vary.add("Accept-Language")
+        if protected_config:
+            protection.set_cookie(response, protected_cookie)
         return response
 
     @app.route("/groups/<group_slug>/watch/<uid>", methods=("GET", "POST"))
@@ -996,6 +1021,15 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             abort(404)
         return work, video, settings, extra
 
+    def watch_grant(con, uid, token, _review, _secure):
+        work, video, _, _ = authorized_playback(con, token)
+        if work["id"] != uid:
+            abort(404)
+        return video["sha256"]
+
+    protection.register_delivery(app, "watch", watch_grant)
+    app.extensions["stop_protected_playback"] = protection.start(app)
+
     question_session = library_video_questions.register(
         app, tx, root, viewer_key, team_origin, questions_enabled, lambda con, token: authorized_playback(con, token)[0],
     )
@@ -1005,6 +1039,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     def shared_video(token, track=None, poster=False, artwork=None):
         with tx() as con:
             work, video, settings, grant = authorized_playback(con, token)
+            if not poster and artwork is None and track is None and protected_media.managed(con, work["id"]):
+                abort(404)
             download = request.args.get("download") == "1"
             if download and (poster or artwork or track is not None or not settings["download"]):
                 abort(403)
@@ -1085,6 +1121,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     def shared_audio(token, kind, language, digest):
         with tx() as con:
             work, _, settings, grant = authorized_playback(con, token)
+            if protected_media.managed(con, work["id"]):
+                abort(404)
             track = library_audio.get_track(library_audio.tracks_for(work), language, kind)
             if not track or digest != track["rendition"]["sha256"]:
                 abort(404)
