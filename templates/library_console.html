@@ -22,7 +22,6 @@
     <aside>
       <a href="/operator/event-series">Event series</a>
       <nav id="folderTree" aria-label="Folders"></nav>
-      <button type="button" id="newFolder">New folder</button>
       <button type="button" id="editFolder" hidden>Edit folder</button>
       <button type="button" id="folderPrivacy" hidden>Folder privacy</button>
       <button type="button" id="folderReviews" hidden>Folder review links</button>
@@ -34,8 +33,15 @@
     </aside>
     <section aria-labelledby="folderTitle">
       <h2 id="folderTitle">Library</h2>
+      <header class="library-workspace-header" aria-label="Library workspace">
+        <div id="libraryHeaderMembers" class="library-header-members" role="status" aria-label="Workspace members">Loading workspace members…</div>
+        <button type="button" id="uploadLibrary">Upload</button>
+        <button type="button" id="newFolder">New folder</button>
+        <nav class="library-header-nav" aria-label="Library shortcuts">
+          <a href="/operator/analytics">Analytics</a>
+        </nav>
+      </header>
       <div id="workBrowse">
-      <button type="button" id="uploadLibrary">Upload</button>
       <form id="timelineProjectCreate" class="library-tools">
         <label for="timelineProjectTitle">Project title</label>
         <input id="timelineProjectTitle" name="title" type="text" value="Untitled video" maxlength="128" required>

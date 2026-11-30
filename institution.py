@@ -1792,6 +1792,26 @@ def create_app(root, database, operator, institution, simulation=None):
         current_viewer=current_viewer,
     )
 
+    @app.get("/api/library/header")
+    def library_header():
+        staff()
+        with tx() as con:
+            rows = con.execute(
+                "SELECT CASE "
+                "WHEN m.name IS NULL OR trim(m.name) = '' "
+                "OR lower(trim(m.name)) = lower(m.email) "
+                "THEN 'Member' "
+                "ELSE trim(m.name) END AS safe_name, "
+                "COUNT(*) OVER () AS total "
+                "FROM team_member m "
+                "WHERE m.removed IS NULL "
+                "ORDER BY safe_name COLLATE NOCASE, m.id "
+                "LIMIT 5"
+            ).fetchall()
+        names = [row["safe_name"] for row in rows]
+        total = rows[0]["total"] if rows else 0
+        return dict(members=names, total=total), 200, {"Cache-Control": "private, no-store"}
+
     @app.get("/api/library")
     def library():
         actor = staff()
