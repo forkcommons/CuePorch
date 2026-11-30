@@ -14,6 +14,7 @@
   <section id="teamManagement" hidden>
     <p><a href="/team/settings">Team settings</a> · <a href="/team/workspaces">Manage workspace links</a>
       · <a href="/team/analytics">Team analytics</a> · <a href="/team/identity">Single sign-on</a></p>
+    {% include "team_roster_migration.html" %}
     <form id="teamInvite">
       <label>Invite email <input name="email" type="email" required maxlength="254"></label>
       <label>Invite role <select name="role">

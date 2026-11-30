@@ -1,3 +1,4 @@
+import {setupVimeoRoster} from "./team_roster_migration.js";
 import {checked, type Member, type Role, roleLabels, teamRequest} from "./team_api.js";
 
 interface Invitation {id: string; email: string; role: Role; expires: number}
@@ -354,3 +355,5 @@ access.onsubmit = event => {
 };
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
 if (credential.value) void task(loadMembers);
+
+setupVimeoRoster(call, () => credential.value, loadMembers);
