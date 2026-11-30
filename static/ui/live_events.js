@@ -5,6 +5,7 @@ import { relaySummary } from "./event_health.js";
 import { waitingPlayer } from "./event_waiting.js";
 import { playerColors, playerSwitches } from "./event_controls.js";
 import { setupLiveApi } from "./live_api.js";
+import { setupOrganizationLiveAnalytics } from "./organization_live_analytics.js";
 import { setupEventLandingEditor } from "./event_landing_editor.js";
 import { setupEventMail } from "./event_mail.js";
 import { setupAttendeeCsv } from "./attendee_csv.js";
@@ -203,6 +204,8 @@ async function request(path, method = "GET", body, integration = false) {
         headers["Content-Type"] = "application/json";
     if (integration)
         headers["X-CuePorch-Integration"] = "1";
+    if (body && path.startsWith("/api/operator/live-api/reporting-workspaces"))
+        headers["X-CuePorch-Team"] = "1";
     const result = await fetch(path, { method, headers, body: multipart ? body : body ? JSON.stringify(body) : undefined });
     if (!result.ok) {
         const detail = new DOMParser().parseFromString(await result.text(), "text/html").querySelector("p")?.textContent;
@@ -211,6 +214,7 @@ async function request(path, method = "GET", body, integration = false) {
     return result.status === 204 ? undefined : result.json();
 }
 setupLiveApi(request);
+setupOrganizationLiveAnalytics(request, downloadEventFile);
 const chooseLandingEvent = setupEventLandingEditor(request);
 const chooseEmailEvent = setupEventMail(request);
 const chooseCsvOccurrence = setupAttendeeCsv(request);

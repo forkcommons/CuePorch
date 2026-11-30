@@ -176,6 +176,21 @@ The API responds with HTTP 401 for missing, expired or revoked tokens, HTTP 403 
 
 When moving a Vimeo Live integration, issue a CuePorch workspace token and map Vimeo event URIs to CuePorch event IDs. Use the event calendar to select the occurrence before asking for encoder settings, health or delivery controls. Read the replay's `watch` and `embed` values from the occurrence after publication. Store those URLs separately from the series URL. Update callback verification and field names using the contract below. [Vimeo event integration reference](https://developer.vimeo.com/api/live/events)
 
+### Organization live analytics
+
+Designate one workspace as the organization’s reporting workspace. On its server, set `CUEPORCH_ORGANIZATION_REPORT_ORIGINS` to the exact space-separated HTTPS origins allowed to contribute. Include ports where required. The reporting workspace must trust each origin’s TLS certificate. A local navigation link does not enroll a workspace.
+
+In each contributing workspace, its Owner opens **Live events → Developer access** and issues a dedicated token with only **Share workspace aggregate analytics** (`analytics_share`) selected. Send the token securely to the reporting workspace’s Owner. That Owner opens **Live events → Organization live analytics** and saves the source name, HTTPS origin and token. CuePorch checks the grant against that source before enrollment. The source’s Owner can revoke it in **Developer access**. The reporting Owner can remove the enrollment or replace its grant. For client access, the reporting Owner issues **Read organization aggregate analytics** (`organization_analytics`) only to authorized organization report readers. A regular workspace `read` token cannot read the organization report.
+
+The reporting workspace’s own metrics are included. The report sums loads, plays and watch time separately for live and replay across reachable sources. Both date fields refer to UTC occurrence start dates, including both endpoints. The default is the last 30 days, and the maximum range is 366 days. The totals count playback observed by CuePorch-controlled players. The report does not combine viewer identities, unique-viewer estimates, peaks or named attendance. For an unreachable workspace or a refused grant, the report is marked partial and lists that source’s status. Its values are blank and excluded from the totals. A new report fetches current source data and does not reuse data from an earlier report.
+
+| Scope | Endpoint | Behavior |
+| --- | --- | --- |
+| `analytics_share` | `GET /api/v1/live-analytics/workspace` | Return this workspace’s aggregate `metrics.live` and `metrics.replay` objects. |
+| `organization_analytics` | `GET /api/v1/live-analytics/organization` | Return organization `totals`, contributing `workspaces` and a `complete` flag. Use `format=csv` for the same report as a CSV. |
+
+Both endpoints accept `from` and `to` as ISO dates and report `loads`, `plays` and `watched_ms`. Roster management uses `GET` or `POST /api/operator/live-api/reporting-workspaces` and `PUT` or `DELETE /api/operator/live-api/reporting-workspaces/{id}`. Use workspace Owner authentication plus `X-CuePorch-Team: 1` on JSON mutations. Send `name`, `origin` and `token` to enroll, adding `revision` to replace a grant. Send the current `revision` to remove an enrollment. The roster supports up to 32 enrolled sources. Enrollment secrets are encrypted in the reporting workspace’s private database and excluded from roster responses. Preserve the installation signing credential with an authorized private backup to recover them.
+
 ### Live event webhooks
 
 Set `CUEPORCH_EVENT_WEBHOOK_ORIGINS` to a space-separated list of exact HTTPS receiver origins, including a port when needed, and restart CuePorch. The receiver needs a TLS certificate trusted by CuePorch. Callback URLs may include a path. CuePorch rejects query strings, fragments and embedded credentials, and does not follow redirects.
