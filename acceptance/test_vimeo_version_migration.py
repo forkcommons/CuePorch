@@ -1,5 +1,7 @@
 """Exercise preserved Vimeo cuts in migration, review, and restore."""
 
+import csv
+import io
 import json
 import secrets
 import unittest
@@ -1108,6 +1110,19 @@ class VimeoVersionMigration(unittest.TestCase):
             after_old = {item["source_version"]: item for item in after[1:]}
             self.assertEqual(earlier, after_old[earlier_mp4]["key"])
             self.assertEqual([1, 1], [self.requests[path] for path in subtitle_paths])
+            response = self.client.get(
+                "/api/migration/reconciliation.csv",
+                headers=self.auth,
+            )
+            self.assertEqual(response.status_code, 200)
+            rows = csv.DictReader(io.StringIO(response.get_data(as_text=True)))
+            row = next(r for r in rows if r["source_id"] == "71")
+            text_track_recovery = row["text_track_recovery"].split("; ")
+            self.assertIn("recovered=2", text_track_recovery)
+            self.assertIn("disabled=1", text_track_recovery)
+            self.assertIn("owner_file_needed=1", text_track_recovery)
+            version_recovery = row["version_recovery"].split("; ")
+            self.assertIn("recovered=2", version_recovery)
             self.assertEqual(0, self.requests["/media/disabled-de.vtt"])
             self.assertEqual(404, viewer.request.get(denied_review).status)
 
@@ -1210,6 +1225,11 @@ class VimeoVersionMigration(unittest.TestCase):
             results.click()
             expect(page.get_by_text("Vimeo version 203 · es · dubbed · Recovered")).to_be_visible()
             self.assertEqual(404, self.client.get(f"/watch/work/{uid}").status_code)
+            response = self.client.get("/api/migration/reconciliation.csv", headers=self.auth)
+            assert response.status_code == 200
+            rows = csv.DictReader(io.StringIO(response.get_data(as_text=True)))
+            row = next(row for row in rows if row["source_id"] == "71")
+            assert row["audio_recovery"] == "inventory_unavailable=1; owner_file_needed=1; recovered=2"
             current = get_tracks()
             self.assertEqual([("es", "dubbed")], [(item["language"], item["kind"]) for item in current["tracks"]])
             confirm_source("dubbed", "es", source_paths[0])
