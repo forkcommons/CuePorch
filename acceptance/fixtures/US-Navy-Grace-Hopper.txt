@@ -1,0 +1,3 @@
+U.S. Navy photograph of Rear Admiral Grace Hopper, 1984. Public domain in the United States as a work of the federal government. The original image is also distributed as an example by Matplotlib.
+
+Source: https://github.com/matplotlib/matplotlib/blob/v3.10.0/lib/matplotlib/mpl-data/sample_data/grace_hopper.jpg

@@ -1,4 +1,4 @@
-import {drawRecording, drawStudioLogo, type Composition} from "./recording_composition.js";
+import {drawRecording, drawStudioLogo, type CameraVisual, type Composition} from "./recording_composition.js";
 import {readStudioImage, type SlideProgram} from "./live_slides.js";
 import {speakerRequest} from "./speaker_connection.js";
 
@@ -32,7 +32,7 @@ function placeImage(context: CanvasRenderingContext2D, image: HTMLImageElement, 
   context.drawImage(image, x + (w - width) / 2, y + (h - height) / 2, width, height);
 }
 
-function paint(context: CanvasRenderingContext2D, frame: SceneFrame, camera: HTMLVideoElement | null,
+function paint(context: CanvasRenderingContext2D, frame: SceneFrame, camera: CameraVisual | null,
   screen: HTMLVideoElement | null, lowerThird: boolean) {
   const {scene, brand, image, logo, video, slide} = frame;
   const {width, height} = context.canvas;
@@ -453,7 +453,7 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     async load() { showDeck(await request()); },
     ready() { return Boolean(current?.video || current?.slide || current?.scene.layout === "title"); },
     stage() { return {id: current?.scene.id ?? "", brand: current?.brand ?? deck?.brand}; },
-    draw(context: CanvasRenderingContext2D, camera: HTMLVideoElement | null, screen: HTMLVideoElement | null,
+    draw(context: CanvasRenderingContext2D, camera: CameraVisual | null, screen: HTMLVideoElement | null,
       engagement = false) {
       if (deck && panel.open && !form.hidden) {
         const scene = readForm();

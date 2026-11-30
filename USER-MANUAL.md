@@ -440,6 +440,8 @@ In the **Timeline editor**, open **Browse the stock catalog**. Filter the seven 
 
 Open **Record Studio** from the library. Choose a camera and microphone, connect them in the browser, or share a screen, window or tab. The studio can combine camera and screen side by side or as an inset. Pick the canvas ratio, output size and background.
 
+Use **Camera background** to blur the area behind you or replace it with a PNG, JPEG or WebP image up to 20 MB. Wait for the preview to be ready before recording or going live. The effect runs in your browser and applies to your local camera. Your background file stays in the browser. Screen share, guests and graphics keep their own appearance. Choose **Off** to return to the camera feed. Check that the preview preserves you in your current lighting before you start.
+
 In Record Studio or Live Studio, enter a script in **Teleprompter**. Set the font size and scroll speed, or choose **Off** to scroll by hand. Use **Play script**, **Pause script** and **Reset script** to rehearse. Starting a take opens the script and starts scrolling if enabled. CuePorch hides the script preview while sharing your screen.
 
 With the local Ollama model configured, open **Generate a script**, select a template or write a brief, and choose the duration and tone. The result goes into the existing editable teleprompter. Use **Make longer** or **Make shorter** on the current script, or generate again from the brief. If you type while a request runs, your edits stay in place and **Use generated script** is available. Your last generated script is available when you reopen the same Studio. The separate **AI scripts** approval switch starts off.
