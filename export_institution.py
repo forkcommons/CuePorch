@@ -60,15 +60,25 @@ def export(collection, database, target):
     if target.exists():
         raise ValueError("Choose an unused export directory")
     target.parent.mkdir(parents=True, exist_ok=True)
+    source_db = database.resolve()
+    private_files = {
+        source_db.with_name(source_db.name + suffix) for suffix in ("", "-journal", "-wal", "-shm")
+    }
+    private_files.add((database.parent / "operator.json").resolve())
+    excluded = shutil.ignore_patterns("*.lock", ".render-*", PROTECTED_DASH)
+
+    def exclude_private(directory, names):
+        return excluded(directory, names) | {
+            name for name in names if (Path(directory) / name).resolve() in private_files
+        }
+
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         root = Path(tmp) / "export"
         root.mkdir(mode=0o700)
-        shutil.copytree(
-            collection, root / "collection", ignore=shutil.ignore_patterns("*.lock", ".render-*", PROTECTED_DASH)
-        )
+        shutil.copytree(collection, root / "collection", ignore=exclude_private)
         verify(root / "collection")
         with closing(
-            sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
+            sqlite3.connect(source_db.as_uri() + "?mode=ro", uri=True)
         ) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")

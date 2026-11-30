@@ -66,6 +66,107 @@ def host_at(path):
     return host
 
 
+def test_private_seller_reports_survive_snapshot_but_stay_out_of_portable_export(tmp_path, peer_boundary, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+    source = tmp_path / "source"
+    source.mkdir()
+    host, collection = host_at(source), collection_at(source)
+    database = collection / "institution.sqlite"
+    key = secrets.token_urlsafe(32)
+    (database.parent / "operator.json").write_text(json.dumps({"operator": key}), encoding="utf-8")
+    auth = {"Authorization": "Bearer " + key}
+    team = TEAM | {"Authorization": "Bearer team-session"}
+    password = "Synthetic restore password"
+    path = "/api/migration/seller-exports"
+    records = [
+        ("sales", "Confidential seller ledger", b"order,email,amount\r\n123,buyer@example.test,27.00\r\n"),
+        ("fans", "Confidential consent list", b"\xef\xbb\xbfemail,opt_in\r\nfan@example.test,yes\r\n"),
+        ("analytics", "Confidential analytic report", b"video,views\r\nSeller archive,108\r\n"),
+    ]
+    expected = [
+        dict(kind=kind, label=label, digest=sha256(content).hexdigest(), rows=1, bytes=len(content))
+        for kind, label, content in records
+    ]
+
+    def app_at(cleanup, library, db):
+        app = create_app(library, db, key, "station")
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        return app
+
+    with ExitStack() as cleanup:
+        app = app_at(cleanup, collection, database)
+        operator = app.test_client()
+        account_ids = []
+        for name in ("owner", "admin"):
+            invite = operator.post("/api/team/invitations", headers=TEAM | auth,
+                                   json={"email": f"{name}@example.test", "role": "admin"})
+            assert invite.status_code == 201, invite.text
+            joined = app.test_client().post("/api/team/join", headers=TEAM, json={
+                "invitation": invite.json["path"].split("#", 1)[1], "name": name, "password": password,
+            })
+            assert joined.status_code == 201, joined.text
+            account_ids.append(joined.json["id"])
+        promoted = operator.put(f"/api/team/owner/{account_ids[0]}", headers=TEAM | auth, json={"previous": None})
+        assert promoted.status_code == 204, promoted.text
+        for stored, (kind, label, content) in zip(expected, records):
+            uploaded = operator.post(path, headers=auth, data={
+                "kind": kind, "label": label, "file": (BytesIO(content), f"{kind}.csv"),
+            })
+            assert uploaded.status_code == 201, uploaded.text
+            assert uploaded.json == {"digest": stored["digest"], "rows": 1}
+
+    portable, snapshot = tmp_path / "portable", tmp_path / "snapshot"
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        connection.execute("UPDATE vimeo_seller_export SET label=label")
+        connection.commit()
+        assert database.with_name("institution.sqlite-wal").is_file()
+        export(collection, database, portable)
+        recovery.backup(host, collection, database, snapshot)
+
+    files = [file for file in portable.rglob("*") if file.is_file()]
+    assert files
+    assert not any(file.name.startswith("institution.sqlite") or file.name == "operator.json" for file in files)
+    for file in files:
+        data = file.read_bytes()
+        assert b"vimeo_seller_export" not in data and key.encode() not in data
+        for record, (_, label, content) in zip(expected, records):
+            assert label.encode() not in data and content not in data and record["digest"].encode() not in data
+
+    restored = tmp_path / "restored"
+    recovery.restore(snapshot, restored, 29000, 21935)
+    assert json.loads((restored / "operator.json").read_text(encoding="utf-8"))["operator"] == key
+    restored_database = restored / "institution.sqlite"
+    with ExitStack() as cleanup:
+        app = app_at(cleanup, restored / "collection", restored_database)
+        owner, admin = app.test_client(), app.test_client()
+        for client, role in ((owner, "owner"), (admin, "admin")):
+            login = client.post("/api/team/session", headers=TEAM,
+                                json={"email": f"{role}@example.test", "password": password})
+            assert login.status_code == 200 and login.json["role"] == role, login.text
+        assert admin.get(path, headers=team).status_code == 403
+        assert app.test_client().get(path).status_code == 403
+        listing = owner.get(path, headers=team)
+        assert listing.status_code == 200 and listing.cache_control.no_store
+        assert {item["digest"]: item for item in listing.json["exports"]} == {
+            item["digest"]: item for item in expected
+        }
+        for record, (_, _, content) in zip(expected, records):
+            download = f"{path}/{record['kind']}/{record['digest']}"
+            assert admin.get(download, headers=team).status_code == 403
+            assert app.test_client().get(download).status_code == 403
+            detached = owner.get(download, headers=team)
+            assert detached.status_code == 200 and detached.data == content and detached.cache_control.no_store
+            assert detached.headers["Content-Disposition"].startswith("attachment;")
+        assert owner.get("/api/library", headers=team).json == []
+        with closing(sqlite3.connect(restored_database)) as connection:
+            for table in ("grant_access", "viewer_registrant", "library_mailchimp_form_delivery",
+                          "library_constant_contact_form_delivery"):
+                assert connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+
 def residue(root):
     scratch = root / "protected-dash" / ".protected-clear-abcde123"
     scratch.mkdir()
