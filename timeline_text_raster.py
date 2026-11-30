@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from io import BytesIO
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
@@ -23,13 +24,17 @@ def _font(family, size):
     return ImageFont.load_default(size=size)
 
 
-def _layout(draw, text, size, font_name, percent):
+def _layout(draw, text, size, font_name, percent, brand_font):
     width, height = size
     shortest = min(size)
     margin = max(4, round(shortest * .05))
     requested = max(4, round(shortest * percent / 100))
+    font = ImageFont.truetype(BytesIO(brand_font), requested) if font_name == "brand" else None
     for pixels in range(requested, 3, -1):
-        font = _font(font_name, pixels)
+        if font_name != "brand":
+            font = _font(font_name, pixels)
+        elif pixels != requested:
+            font = font.font_variant(size=pixels)
         pad = max(2, round(pixels * .23))
         max_width = width - 2 * (margin + pad)
         lines = [line for paragraph in text.split("\n")
@@ -92,10 +97,10 @@ def _paint_lines(draw, spec, font, lines, line_height, width, left, top, charact
         draw.text((x, y), shown, font=font, fill="#" + spec["color"], anchor="lt")
 
 
-def draw_layer(spec, size, characters=None):
+def draw_layer(spec, size, characters=None, *, brand_font=None):
     image = Image.new("RGBA", size)
     draw = ImageDraw.Draw(image)
-    font, lines, line_height, pad, margin = _layout(draw, spec["text"], size, spec["font"], spec["size"])
+    font, lines, line_height, pad, margin = _layout(draw, spec["text"], size, spec["font"], spec["size"], brand_font)
     width = max(1, round(max(draw.textlength(line, font=font) for line in lines)))
     height = len(lines) * line_height
     x = {"left": margin + pad, "center": (size[0] - width) // 2,

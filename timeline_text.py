@@ -19,7 +19,7 @@ CHOICES = {
 DEFAULT_TEXT = {"style": "title", "font": "sans", "align": "center", "position": "center", "effect": "cut"}
 
 
-def normalize_text(raw):
+def normalize_text(raw, *, brand_font=False):
     if raw is None:
         return []
     if not isinstance(raw, list) or len(raw) > 4:
@@ -36,7 +36,9 @@ def normalize_text(raw):
         for name, choices in CHOICES.items():
             default = "bottom" if name == "position" and values["style"] == "caption" else DEFAULT_TEXT[name]
             value = layer.get(name, default)
-            if not isinstance(value, str) or value not in choices:
+            if not isinstance(value, str) or (
+                value not in choices and not (name == "font" and value == "brand" and brand_font)
+            ):
                 abort(422, "Choose a valid text style, font, placement or effect.")
             values[name] = value
 

@@ -146,7 +146,7 @@ export function createTimelineOverlayPreview(kind) {
         img.removeAttribute('src');
         img.hidden = true;
     };
-    return (spec, ratio, color, credential) => {
+    return (spec, ratio, color, credential, context) => {
         const canvas = document.getElementById('timelinePreviewCanvas');
         const img = document.getElementById(imageId);
         const status = document.getElementById(statusId);
@@ -162,7 +162,7 @@ export function createTimelineOverlayPreview(kind) {
         }
         canvas.style.setProperty('--timeline-aspect', ratio.replace(':', ' / '));
         canvas.style.setProperty('--timeline-background', `#${color.replace(/^#/, '')}`);
-        const key = `${JSON.stringify(spec)}|${ratio}`;
+        const key = JSON.stringify([spec, ratio, context]);
         if (key === cacheKey)
             return;
         if (controller)
@@ -178,7 +178,7 @@ export function createTimelineOverlayPreview(kind) {
                 const res = await fetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${credential}` },
-                    body: JSON.stringify({ [kind]: spec, ratio }),
+                    body: JSON.stringify({ [kind]: spec, ratio, ...context }),
                     signal: local.signal,
                 });
                 if (controller !== local)

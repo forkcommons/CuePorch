@@ -6,7 +6,7 @@ export interface BrandKit {
   id: string;
   revision: string;
   name: string;
-  style: Record<Palette, string> & {font: string; logo: string | null};
+  style: Record<Palette, string> & {font: string; logo: string | null; custom_font?: string};
   intro: BrandClip | null;
   outro: BrandClip | null;
 }
@@ -31,11 +31,14 @@ const removeLogo = document.querySelector<HTMLButtonElement>("#removeKitLogo")!;
 const preview = document.querySelector<HTMLImageElement>("#kitLogoPreview")!;
 const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 const fileInput = field("logo_file");
+const fontInput = field("font_file");
+const removeFont = document.querySelector<HTMLButtonElement>("#removeKitFont")!;
 let library: LibraryItem[] = [];
 let shelf: BrandKits;
 let kit: BrandKit | undefined;
 let logo: string | null = null;
 let localLogo: string | null = null;
+let customFont: string | null = null;
 let busy = false;
 const signedInTeam = document.body.dataset.brandKitTeam === "yes";
 key.value = signedInTeam ? sessionMarker : sessionStorage.getItem("cueporchOperator") || "";
@@ -92,6 +95,8 @@ function show(value?: BrandKit) {
   form.reset();
   setLocalLogo(null);
   logo = kit?.style.logo || null;
+  customFont = kit?.style.custom_font || null;
+  removeFont.hidden = !customFont;
   if (kit) {
     field("name").value = kit.name;
     for (const setting of fields) field(setting).value = kit.style[setting];
@@ -145,6 +150,12 @@ removeLogo.onclick = () => {
   setLocalLogo(null);
   renderLogo();
 };
+fontInput.onchange = () => { removeFont.hidden = !customFont && !fontInput.files?.length; };
+removeFont.onclick = () => {
+  customFont = null;
+  fontInput.value = "";
+  removeFont.hidden = true;
+};
 form.onsubmit = event => {
   event.preventDefault();
   void perform(async () => {
@@ -154,11 +165,17 @@ form.onsubmit = event => {
       data.append("logo", file);
       logo = (await call<{logo: string}>("/api/review-logos", "POST", data)).logo;
     }
-    const style = {...Object.fromEntries(fields.map(name => [name, field(name).value])), logo};
+    const style = {...Object.fromEntries(fields.map(name => [name, field(name).value])), logo, custom_font: customFont};
     const payload = {name: field("name").value, style, intro: field("intro").value || null,
       outro: field("outro").value || null, revision: kit?.revision};
-    const saved = kit ? await call<BrandKit>(path + "/" + kit.id, "PUT", payload)
-      : await call<BrandKit>(path, "POST", payload);
+    const selectedFont = fontInput.files?.[0];
+    const data = selectedFont ? new FormData() : null;
+    if (data && selectedFont) {
+      data.append("font", selectedFont);
+      data.append("settings", JSON.stringify(payload));
+    }
+    const saved = kit ? await call<BrandKit>(path + "/" + kit.id, "PUT", data ?? payload)
+      : await call<BrandKit>(path, "POST", data ?? payload);
     await refresh();
     show(saved);
     status.textContent = "Brand kit saved.";
