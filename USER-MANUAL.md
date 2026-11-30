@@ -8,11 +8,9 @@
 
 If your institution already runs CuePorch, ask its operator for the site address and the credential for your role. An artist starts at `/submit`. An operator starts at `/operator`. A visitor can open the public catalog at `/`. A museum visitor starts on the museum’s authorized screening page. Only the person setting up the institution needs the installation instructions.
 
-### Install and open CuePorch
+### Open CuePorch
 
-For a signed Windows release, double-click **CuePorch-0.3.0-Windows-x64-Setup.exe**. Windows should identify Scott Converse as the verified publisher. Keep the suggested library folder for a new institution. To restore a library, close CuePorch, back up the data and select the restored folder containing both operator.json and institution.sqlite. Open **ForkCommons → CuePorch** from Start. The installer bundles the runtime and FFmpeg.
-
-Open the macOS arm64 package on an Apple Silicon Mac or install the amd64 Debian package on Ubuntu 24.04. The Mac app has an ad-hoc signature and the installer has no Apple notarization. On these platforms use the launcher's `--data PATH` option to open an existing library outside its default location.
+CuePorch 0.3.0 is in development. There is currently no downloadable installer. If your organization operates CuePorch, open its site address. Operators evaluating the source can use the [operations guide](OPERATIONS.md). The [project README](README.md) records the historical Windows, macOS and Linux installation steps for the withdrawn 0.2.0 release.
 
 Enter your institution name, select **Save setup**, then open the operator console. To publish video, connect a PeerTube host using its address and publishing account, or use **Set up a local video host** with a running Docker-compatible engine. The local desktop console opens on this computer. The operations guide describes the separate deployment for a public institutional site.
 
@@ -79,6 +77,8 @@ Open **Team members** from the Operator console. Enter the person’s email and 
 **Move a Vimeo team roster.** In Vimeo’s Workspace or Organization settings, download the members CSV. In CuePorch open **Team members**, then **Migrate a Vimeo roster**. Choose the CSV and compare it with the active CuePorch workspace. For an organization CSV, choose the source workspace and compare again. CuePorch uses the workspace role on each assignment. A source organization owner can be a Viewer in the selected workspace. [Workspace roster export](https://help.vimeo.com/hc/en-us/articles/39402166403345-How-to-add-members-and-manage-permissions-in-my-Workspace) · [Organization roster export](https://help.vimeo.com/hc/en-us/articles/39400776473233-How-to-add-and-manage-team-members-in-my-Organization)
 
 Choose **Create missing invitations** to issue new CuePorch invitations. Each recipient claims their invitation on the destination. Existing members, removed accounts, existing invitations, conflicting roles and SSO assignments appear in the comparison for separate handling. When invitation email is available, turn it on to deliver the links through your configured relay. Otherwise copy each private link and share it with its intended recipient. Keep the page open until you have collected those links. Source passwords, SSO identities and individual video grants require their own migration steps.
+
+The Library shows up to 100 matching works per page. Use **Next** and **Previous** to browse, or enter a title to search the whole filtered Library. Selections stay checked when you change pages.
 
 Administrators can open the Library and manage invitations, roles, and video access. Contributors can upload private videos to **My Library** and view videos shared with them. Viewers can play the videos you share with them. Choose **Manage media access** next to a member to share a video or a folder for viewing. A folder share includes playable videos in its subfolders. Moving a video out of that branch or revoking the folder share removes that path to it. A direct video share still applies. **Remove access** ends the member’s team sessions. Their retained uploads remain available to administrators. The installation’s operator credential remains available for owner access. Viewer accounts for public Watch are independent of team membership.
 

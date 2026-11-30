@@ -35,6 +35,46 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+LOCK_FILE = "desktop.lock"
+
+
+def _stop_app(app):
+    extensions = getattr(app, "extensions", {}) or {}
+    hooks = [
+        (name, hook)
+        for name, hook in extensions.items()
+        if isinstance(name, str) and name.startswith("stop_") and callable(hook)
+    ]
+    preferred = (
+        "stop_editor",
+        "stop_caption_jobs",
+        "stop_ai_drafts",
+        "stop_file_links",
+        "stop_event_capture",
+        "stop_integration_watches",
+        "stop_folder_slack",
+        "stop_social_publication",
+    )
+    ordered = []
+    remaining = list(hooks)
+    for name in preferred:
+        for index, (hook_name, hook) in enumerate(remaining):
+            if hook_name == name:
+                ordered.append((hook_name, hook))
+                del remaining[index]
+                break
+    ordered.extend(remaining)
+    first_error = None
+    for _name, hook in ordered:
+        try:
+            hook()
+        except Exception as exc:
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
+
+
 def main():
     if getattr(sys, "frozen", False):
         tools = Path(sys._MEIPASS) / "media-tools"
@@ -46,7 +86,7 @@ def main():
     home = parser.parse_args().data.resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle = home / "desktop-session.json"
-    lock = FileLock(home / "desktop.lock")
+    lock = FileLock(home / LOCK_FILE)
     try:
         lock.acquire(timeout=0)
     except Timeout:
@@ -206,14 +246,9 @@ def main():
             settings = new
             save(config, settings)
             if institution:
-                institution.extensions["stop_editor"]()
-                institution.extensions["stop_caption_jobs"]()
-                institution.extensions["stop_ai_drafts"]()
-                institution.extensions["stop_file_links"]()
-                institution.extensions["stop_event_capture"]()
-                institution.extensions["stop_integration_watches"]()
-                institution.extensions["stop_folder_slack"]()
-                institution.extensions["stop_social_publication"]()
+                old = institution
+                institution = None
+                _stop_app(old)
             institution = activate()
             return jsonify(ok=True)
 
@@ -247,19 +282,18 @@ def main():
         while not stopping.is_set():
             wasyncore.loop(timeout=0.2, count=1, map=server._map)
     finally:
-        server.task_dispatcher.shutdown()
-        wasyncore.close_all(server._map)
-        if institution:
-            institution.extensions["stop_editor"]()
-            institution.extensions["stop_caption_jobs"]()
-            institution.extensions["stop_ai_drafts"]()
-            institution.extensions["stop_file_links"]()
-            institution.extensions["stop_event_capture"]()
-            institution.extensions["stop_integration_watches"]()
-            institution.extensions["stop_folder_slack"]()
-            institution.extensions["stop_social_publication"]()
-        handle.unlink(missing_ok=True)
-        lock.release()
+        try:
+            server.task_dispatcher.shutdown()
+            wasyncore.close_all(server._map)
+        finally:
+            try:
+                if institution:
+                    _stop_app(institution)
+            finally:
+                try:
+                    handle.unlink(missing_ok=True)
+                finally:
+                    lock.release()
 
 
 if __name__ == "__main__":
