@@ -76,7 +76,7 @@
     <div id="eventPlayer" data-address="{{ address or '' }}" data-analytics="{{ analytics_token or '' }}"
          data-transport="{{ transport }}">
       {% if address and native_video %}
-        <video controls playsinline aria-label="Event video"></video>
+        <video controls playsinline aria-label="Event video"{% if transport and transport.startswith("library:") %} src="{{ address }}"{% endif %}></video>
       {% elif address %}
         <iframe title="Event video" src="{{ address }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
       {% elif not registration and status != "This occurrence was withdrawn" %}
