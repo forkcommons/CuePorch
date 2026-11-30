@@ -27,12 +27,13 @@ interface EventSettings {
 }
 interface RegionalPolicy {mode: "anywhere" | "allow" | "deny"; areas: string[];}
 interface Classification {rating: "unrated" | "all" | "mature"; content: string[]; advertisement: boolean; realistic_ai: boolean;}
+interface CaptionTerm {source: string; preferred: string;}
 interface StartingOptions {
   method: "browser" | "encoder";
   registration: boolean;
   preview_encoder: boolean;
   chat: {enabled: boolean; interval: number};
-  captions: {enabled: boolean; language: string};
+  captions: {enabled: boolean; language: string; vocabulary?: CaptionTerm[]};
   qa: {enabled: boolean; anonymous: boolean; review: boolean};
 }
 interface Occurrence {
@@ -64,7 +65,7 @@ interface AudienceMetrics {
   unique_viewers: number | null; identified_plays: number;
   finishes: number | null; average_watched_fraction: number | null;
 }
-interface ProductionCaptions {enabled: boolean; language: string; status: string; cue_count: number;}
+interface ProductionCaptions {enabled: boolean; language: string; status: string; cue_count: number; vocabulary: CaptionTerm[];}
 interface ReplayCaptions {state: string; language: string; revision: string; has_track: boolean; published: boolean; archived: boolean;}
 interface LibraryRecording {state: string; work: string | null; error: string | null;}
 interface ImportedReplayChoice {work: string; digest: string; title: string;}
@@ -124,6 +125,7 @@ const captionSettings = element<HTMLDetailsElement>("eventCaptionSettings");
 const captionForm = element<HTMLFormElement>("productionCaptions");
 const captionEnabled = captionForm.elements.namedItem("enabled") as HTMLInputElement;
 const captionLanguage = captionForm.elements.namedItem("language") as HTMLSelectElement;
+const captionVocabulary = captionForm.elements.namedItem("vocabulary") as HTMLTextAreaElement;
 const captionStatus = element("productionCaptionStatus");
 const replayCaptions = element<HTMLDetailsElement>("eventReplayCaptions");
 const replayCaptionForm = element<HTMLFormElement>("replaceReplayCaptions");
@@ -454,6 +456,7 @@ function choose(event: LiveEvent, instance: Occurrence) {
   hostedAnalyticsRows.replaceChildren();
   hostedAnalyticsStatus.textContent = "";
   captionSettings.open = false;
+  captionForm.reset();
   captionStatus.textContent = "";
   replayCaptions.open = false;
   replayCaptionForm.reset();
@@ -900,6 +903,18 @@ button("exportEventRegions").onclick = () => void action(async () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
+function readVocabulary(text: string): CaptionTerm[] {
+  return text.split("\n").filter(line => line.trim()).map(line => {
+    const [source, preferred = source, ...extra] = line.split("=>").map(phrase => phrase.trim());
+    if (!source || !preferred || extra.length) throw new Error("Use a name or phrase, or enter heard phrase => preferred phrase.");
+    return {source, preferred};
+  });
+}
+
+function showVocabulary(entries: CaptionTerm[] = []) {
+  return entries.map(({source, preferred}) => source === preferred ? preferred : `${source} => ${preferred}`).join("\n");
+}
+
 function showStartingOptions(options: StartingOptions) {
   field("method").value = options.method;
   field("registration").checked = options.registration;
@@ -908,6 +923,7 @@ function showStartingOptions(options: StartingOptions) {
   field("chat_interval").value = String(options.chat.interval);
   field("captions").checked = options.captions.enabled;
   field("caption_language").value = options.captions.language;
+  field("caption_vocabulary").value = showVocabulary(options.captions.vocabulary);
   field("qa").checked = options.qa.enabled;
   field("qa_anonymous").checked = options.qa.anonymous;
   field("qa_review").checked = options.qa.review;
@@ -967,7 +983,8 @@ form.onsubmit = (event) => {
       method: field("method").value, registration: field("registration").checked,
       preview_encoder: field("preview_encoder").checked,
       chat: {enabled: field("chat").checked, interval: Number(field("chat_interval").value)},
-      captions: {enabled: field("captions").checked, language: field("caption_language").value},
+      captions: {enabled: field("captions").checked, language: field("caption_language").value,
+        vocabulary: readVocabulary(field("caption_vocabulary").value)},
       qa: {enabled: field("qa").checked, anonymous: field("qa_anonymous").checked, review: field("qa_review").checked},
     };
     const created = await request<LiveEvent>(target, method, {
@@ -1866,10 +1883,12 @@ hostedAnalyticsDownload.addEventListener("click", () => {
 });
 
 async function updateCaptionSettings(update = false) {
-  const value = {enabled: captionEnabled.checked, language: captionLanguage.value};
-  const result = await request<ProductionCaptions>(mediaPath("captions"), update ? "PUT" : "GET", update ? value : undefined);
+  const value = update ? {enabled: captionEnabled.checked, language: captionLanguage.value,
+    vocabulary: readVocabulary(captionVocabulary.value)} : undefined;
+  const result = await request<ProductionCaptions>(mediaPath("captions"), update ? "PUT" : "GET", value);
   captionEnabled.checked = result.enabled;
   captionLanguage.value = result.language;
+  captionVocabulary.value = showVocabulary(result.vocabulary);
   const detail = {
     waiting_for_stream: "Waiting for the event stream",
     engine_unavailable: "Connect a local TextFlowKit streaming runtime",

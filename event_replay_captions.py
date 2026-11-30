@@ -127,7 +127,8 @@ class ReplayCaptionJobs:
                 if event_captions.generation_restriction(con, job["event"], job["opens"], policy):
                     state, cues = "blocked", None
                 elif cues:
-                    cues = team_ai_policy.apply_dictionary(cues, job["language"], policy["dictionary"])
+                    configured = event_captions.settings(con, job["event"], job["opens"])
+                    cues = event_captions.correct(cues, job["language"], policy, configured)
                 changed = con.execute(
                     "UPDATE live_replay_captions SET state=?,cues=? WHERE revision=? AND state='running'",
                     (state, json.dumps(cues) if cues else None, job["revision"]),
