@@ -43,7 +43,14 @@
 <section aria-labelledby="homeRecentHeading">
     <h2 id="homeRecentHeading">Recently added</h2>
     <ul id="homeRecentWorks"></ul>
-    <p id="homeNoRecent" hidden>Upload or import to add your first work.</p>
+    <div id="homeNoRecent" hidden>
+      <h2>No works yet</h2>
+      <p id="homeNoRecentAdvice">Upload or import to add your first work.</p>
+      <video controls preload="none" width="320" height="180" aria-label="First-use sample video" aria-describedby="homeNoRecentAdvice">
+        <source src="/static/first-use.webm" type="video/webm">
+        Your browser does not support the sample video.
+      </video>
+    </div>
   </section>
   <section aria-labelledby="homeAnalyticsHeading">
     <h2 id="homeAnalyticsHeading">Playback in the last 30 days</h2>
