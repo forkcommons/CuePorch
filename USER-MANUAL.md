@@ -654,6 +654,14 @@ In a video's **File actions**, open **Video file links** and select **Prepare fi
 
 Direct links are available for locally retained public videos that allow embedding anywhere. Anyone with a link can access its media bytes. Share the watch page or CuePorch embed to enforce a password, registration or domain restriction. Direct links stay valid for the linked cut and sharing settings until you choose **Revoke file links** or the cut or access changes.
 
+### Protected video playback
+
+Set a retained video's viewer access under **Privacy** on its details page. The installation operator or team Owner can then open **Protected playback** and select **Enable protected playback**. CuePorch stops serving the video's clear media on existing audience and direct file links immediately. If the video has a managed PeerTube copy, the watch page waits for the publishing host to confirm it is private. Other external publications must be resolved by the operator before CuePorch can activate the protected watch.
+
+When the generation is ready, share the usual CuePorch watch link. It still applies the configured viewer access and region rules. Protected video uses a supported browser's Clear Key player on the same CuePorch origin. The protected watch supports H.264 video and the primary AAC audio track. Downloads, alternate audio, embeds, showcases, channels, Roku and screenings are unavailable for the protected video.
+
+**Rotate protected generation** makes new keys and replaces the previous generation after the new one succeeds. Viewers with an open watch can reload for the new generation. **Withdraw playback** stops new requests for the protected video and leaves clear links disabled. Clear Key releases the key to eligible browsers. Viewers can retain an already issued key or capture decoded output, and copies downloaded or published before protection remain outside CuePorch's control. Clear Key provides browser playback with access checks and encryption. It is distinct from commercial DRM systems with device security and output controls.
+
 ### Delete and restore
 
 Select works and choose **Delete selected**, or open a folder and choose **Delete folder**. Deleting a folder includes its subfolders and works. Open **Recently deleted** to filter by type or operator and restore within 30 days. A deleted screening stops accepting video requests. Previously issued screening sessions expire on their original schedule. CuePorch withdraws its managed video on the original PeerTube host and reports a pending state if it cannot reach that host. Restoring a work reuses its previous link when the source still permits public viewing. Designated public records stay available. Separately managed routes must be withdrawn through their owner before deleting the work. Expired works stay withdrawn and leave the recovery list. Archival media stays in local storage.

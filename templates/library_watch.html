@@ -41,7 +41,8 @@
            {% if options.autoplay %}autoplay{% endif %}{% if options.muted %} muted{% endif %}{% if options.loop %} loop{% endif %}
            {% if poster %}poster="{{ url_for('shared_poster', token=token) }}"{% endif %}
            {% if not download %}controlslist="nodownload"{% endif %}
-           src="{{ url_for('shared_video', token=token) }}{% if start %}#t={{ start }}{% endif %}">
+           {% if protected_config %}data-protected-start="{{ start }}"{% else %}
+           src="{{ url_for('shared_video', token=token) }}{% if start %}#t={{ start }}{% endif %}"{% endif %}>
       {% for track in tracks %}
       <track kind="{{ track.kind }}" srclang="{{ track.language or 'und' }}"
              label="{{ track.language or 'Captions' }}"
@@ -49,6 +50,11 @@
              src="{{ url_for('shared_video', token=token, track=track.index, track_key=track.key) }}">
       {% endfor %}
     </video>
+    {% if protected_config %}
+    <script type="application/json" id="protectedPlayback">{{ protected_config | tojson }}</script>
+    <p id="protectedPlaybackStatus" role="status"></p>
+    <script type="module" src="/static/ui/protected_playback.js"></script>
+    {% endif %}
     {% if panorama %}
       <canvas tabindex="0" aria-label="Panoramic view" aria-describedby="panoramaHint" hidden></canvas>
       <p class="panorama-captions" data-panorama-captions hidden></p>

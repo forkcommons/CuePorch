@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/cueporch.css">
+<title>Protected playback · CuePorch</title>
+<main data-work="{{ work }}"{% if team %} data-team="yes"{% endif %}>
+  <nav aria-label="Video"><a href="{% if team %}/team/video/{{ work }}/details{% else %}/operator/videos/{{ work }}{% endif %}">Video details</a></nav>
+  <h1>Protected playback</h1>
+  {% if not team %}
+  <form id="protectedAccess">
+    <label>Installation credential <input type="password" autocomplete="current-password" required></label>
+    <button>Open protected playback</button>
+  </form>
+  {% endif %}
+  <p id="protectedStatus" role="status"></p>
+  <section id="protectedControls" hidden>
+    <p>Enabling blocks this video’s clear watch and download links immediately. It may take time before the protected player is available.</p>
+    <p>Clear Key uses temporary browser licenses. Access withdrawal stops new requests for media and licenses. Previously licensed and buffered media may still play.</p>
+    <button type="button" data-action="enable">Enable protection</button>
+    <button type="button" data-action="rotate">Rotate generation</button>
+    <button type="button" data-action="withdraw">Withdraw protected playback</button>
+    <button type="button" id="protectedRefresh">Refresh status</button>
+  </section>
+</main>
+<script type="module" src="/static/ui/video_protected_playback.js"></script>
+</html>

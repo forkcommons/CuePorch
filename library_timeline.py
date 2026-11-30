@@ -14,6 +14,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from catalog import video_version_key
 from library_languages import tracks_for, track_language
+from library_protected_media import managed as protected_media_managed
 from media_tools import video_properties
 import subtitles
 from team_brand_kits import written_kit
@@ -214,6 +215,8 @@ def register(app, tx, staff, get_work, root, signing_key):
         return response
 
     def preview_for(con, uid, version):
+        if protected_media_managed(con, uid):
+            abort(404)
         work = get_work(con, uid)
         if work.get("asset_type", "video") != "video":
             abort(404)
