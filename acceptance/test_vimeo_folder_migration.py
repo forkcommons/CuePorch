@@ -1121,6 +1121,90 @@ class VimeoFolderMigration(unittest.TestCase):
             video.evaluate("async v => { v.muted = true; await v.play(); }")
             expect(video).to_have_js_property("paused", False)
 
+    def test_collection_membership_recovers_after_denial_and_reconciles_local_edits(self):
+        self.source.channel_fixture = True
+        self.source.collection_member_ids = ["72", "71", "73"]
+        denied = {"/users/10/albums/805/videos", "/channels/901/videos"}
+        self.source.denied_collection_members = denied
+        csv_path = "/api/migration/resources.csv"
+        works = {vid: work_id("station", "vimeo", vid) for vid in ("71", "72", "73")}
+
+        def report():
+            response = self.client.get(csv_path, headers=self.auth)
+            self.assertEqual(200, response.status_code)
+            return {(row["resource"], row["source_id"]): row for row in csv.DictReader(io.StringIO(response.text))}
+
+        def media_hashes():
+            return {path.name: checksum(path) for path in (self.collection / "objects").iterdir() if path.is_file()}
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(self.base + "/operator/migration")
+
+            def transfer():
+                page.locator("#inventory").click()
+                expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+                page.locator("#transfer").click()
+                expect(page.locator("#status")).to_have_text("transferred", timeout=15000)
+
+            transfer()
+            before = report()
+            album, channel = before[("showcase", "805")], before[("channel", "901")]
+            for item in (album, channel):
+                self.assertEqual("inventory incomplete", item["state"])
+                self.assertIn("HTTP 403", item["detail"])
+            self.assertEqual(403, self.client.get(csv_path).status_code)
+            album_path, channel_path = ("/api/showcases/" + item["destination_id"] for item in (album, channel))
+            empty = self.client.get(album_path, headers=self.auth).json
+            self.assertEqual([], empty["settings"]["videos"])
+            original = self.client.get(channel_path, headers=self.auth).json
+            edited = self.client.put(channel_path, headers=self.auth, json=dict(
+                slug=original["slug"], revision=original["revision"],
+                settings=original["settings"] | {"title": "Locally curated channel", "videos": [works["71"]]},
+            ))
+            self.assertEqual(200, edited.status_code, edited.text)
+            hashes = media_hashes()
+            denied.clear()
+            transfer()
+
+            recovered = self.client.get(album_path, headers=self.auth).json
+            self.assertEqual([works[vid] for vid in ("72", "71", "73")], recovered["settings"]["videos"])
+            self.assertNotEqual(empty["revision"], recovered["revision"])
+            self.assertEqual(empty["id"], recovered["id"])
+            self.assertEqual("private", recovered["settings"]["visibility"])
+            self.assertEqual(404, self.client.get(f"/showcases/{recovered['slug']}").status_code)
+            self.assertEqual(edited.json, self.client.get(channel_path, headers=self.auth).json)
+            self.assertEqual(hashes, media_hashes())
+            records = report()
+            self.assertEqual(("mapped", works["72"]), tuple(records[("showcase video", "72")][key]
+                                                            for key in ("state", "destination_id")))
+            self.assertIn("Source position 1. Destination position 1.", records[("showcase video", "72")]["detail"])
+            self.assertEqual("destination media unavailable", records[("showcase video", "73")]["state"])
+            self.assertEqual("unmapped", records[("showcase video", "999")]["state"])
+            self.assertEqual("missing from destination collection", records[("channel video", "72")]["state"])
+            self.assertIn("Source position 2. Destination position 1.", records[("channel video", "71")]["detail"])
+            member = records[("channel video", "71")]
+            self.assertEqual(("901", channel["destination_id"], "2", "1"),
+                             tuple(member[key] for key in ("source_collection_id", "destination_collection_id",
+                                                           "source_position", "destination_position")))
+            rows = page.locator("#showcaseInventoryRows")
+            expect(rows).to_contain_text("3 of 4 source videos in destination")
+            expect(rows).to_contain_text("1 of 3 source videos in destination")
+            rows.get_by_role("link", name="Open showcase", exact=True).click()
+            page.get_by_role("button", name="Preview saved showcase").click()
+            video = page.frame_locator("#showcaseFrame").locator("video")
+            self.assertEqual(320, video.evaluate("async v => { v.muted = true; await v.play(); return v.videoWidth; }"))
+
+            page.goto(self.base + "/operator/migration")
+            transfer()
+            self.assertEqual(recovered, self.client.get(album_path, headers=self.auth).json)
+            denied.add("/users/10/albums/805/videos")
+            transfer()
+            self.assertEqual("inventory incomplete", report()[("showcase", "805")]["state"])
+            self.assertEqual(recovered, self.client.get(album_path, headers=self.auth).json)
+            self.assertEqual(hashes, media_hashes())
+
     def test_showcase_style_migration_roundtrip(self):
         self.source.channel_fixture = True
         self.source.showcase_logo_fixture = "valid"

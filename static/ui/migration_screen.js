@@ -293,6 +293,9 @@ async function poll(page = currentPage) {
             link.href = "/operator/showcases?select=" + encodeURIComponent(collection.target);
             link.textContent = collection.kind === "channel" ? "Open channel" : "Open showcase";
             target.append(link);
+            if (typeof collection.destination_member_count === "number") {
+                target.append(` · ${collection.destination_member_count} of ${collection.members.length + collection.missing.length} source videos in destination`);
+            }
         }
         else {
             target.textContent = data.state === "transferred" ? "Removed locally" : "Private on transfer";

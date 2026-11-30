@@ -73,13 +73,31 @@ VISIBILITIES = ("private", "password", "public", "embed_only")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,62}[a-z0-9]")
 
 
+def membership_complete(record):
+    if "membership_complete" in record:
+        return record["membership_complete"]
+    return not any(issue.startswith("Video list returned HTTP ") for issue in record.get("issues", []))
+
+
 def import_showcases(con, records, transfer_root):
     for record in records:
-        prior = con.execute("SELECT showcase FROM video_showcase_migration WHERE source=?", (record["uri"],)).fetchone()
+        prior = con.execute("""SELECT m.inventory, s.id, s.revision, s.settings FROM video_showcase_migration m
+            LEFT JOIN video_showcase s ON s.id=m.showcase WHERE m.source=?""", (record["uri"],)).fetchone()
         uid = record["id"]
-        snapshot = json.dumps(record)
+        snapshot = dict(record)
         if prior:
-            con.execute("UPDATE video_showcase_migration SET inventory=? WHERE source=?", (snapshot, record["uri"]))
+            pending = json.loads(prior["inventory"]).get("pending_members_revision")
+            if pending and pending == prior["revision"]:
+                if not membership_complete(record):
+                    snapshot["pending_members_revision"] = pending
+                else:
+                    settings = json.loads(prior["settings"])
+                    if settings["visibility"] == "private" and settings["videos"] != record["members"]:
+                        settings["videos"] = record["members"]
+                        con.execute("UPDATE video_showcase SET settings=?,revision=? WHERE id=?",
+                                    (json.dumps(settings), uuid.uuid4().hex, prior["id"]))
+            con.execute("UPDATE video_showcase_migration SET inventory=? WHERE source=?",
+                        (json.dumps(snapshot), record["uri"]))
         else:
             slug = uid if not con.execute("SELECT 1 FROM video_showcase WHERE slug=?", (uid,)).fetchone() else uuid.uuid4().hex
             settings = DEFAULTS | dict(title=record["title"], description=record["description"], videos=record["members"])
@@ -112,15 +130,18 @@ def import_showcases(con, records, transfer_root):
                         (asset["sha256"], *blob),
                     )
                     settings[target_key] = asset["sha256"]
+            revision = uuid.uuid4().hex
+            if not membership_complete(record):
+                snapshot["pending_members_revision"] = revision
             con.execute("INSERT INTO video_showcase VALUES(?,?,?,?,NULL,?)",
-                        (uid, slug, uuid.uuid4().hex, json.dumps(settings), datetime.now(timezone.utc).isoformat()))
-            con.execute("INSERT INTO video_showcase_migration VALUES(?,?,?)", (record["uri"], uid, snapshot))
+                        (uid, slug, revision, json.dumps(settings), datetime.now(timezone.utc).isoformat()))
+            con.execute("INSERT INTO video_showcase_migration VALUES(?,?,?)", (record["uri"], uid, json.dumps(snapshot)))
 
 
-def imported_targets(con):
-    return dict(con.execute("""SELECT migration.source, showcase.id
-        FROM video_showcase_migration migration
-        JOIN video_showcase showcase ON showcase.id=migration.showcase""").fetchall())
+def imported_collections(con):
+    return {source: (uid, json.loads(settings)["videos"]) for source, uid, settings in con.execute("""
+        SELECT m.source, s.id, s.settings FROM video_showcase_migration m JOIN video_showcase s ON s.id=m.showcase
+    """)}
 
 
 def get_showcase(con, value, by_slug=False):
