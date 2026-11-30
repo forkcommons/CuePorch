@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Session controls · CuePorch</title>
 <main>
-  <nav aria-label="Team"><a href="/team/settings">Team settings</a> · <a href="/team">Team workspace</a> {% include "interface_theme.html" %}</nav>
+  {% include "team_navigation.html" %}
   <h1>Session controls</h1>
   <form id="sessionPolicyAccess" method="post" hidden>
     <label>Installation credential <input type="password" autocomplete="current-password" required></label>

@@ -8,7 +8,8 @@
 </head>
 <body data-work="{{ work }}" data-public-url="{{ public_url }}" data-team-preview="{{ team_preview or '' }}">
   {% if team_editor %}
-  <nav aria-label="Team"><a href="/team">Team workspace</a> · <a href="/team/video/{{ work }}">Play video</a></nav>
+  {% include "team_navigation.html" %}
+  <nav aria-label="Video"><a href="/team/video/{{ work }}">Play video</a></nav>
   {% else %}
   {% include "operator_navigation.html" %}
   {% endif %}

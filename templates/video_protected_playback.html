@@ -4,6 +4,8 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Protected playback · CuePorch</title>
 <main data-work="{{ work }}"{% if team %} data-team="yes"{% endif %}>
+  {% if team %}{% include "team_navigation.html" %}
+  {% else %}{% include "operator_navigation.html" %}{% endif %}
   <nav aria-label="Video"><a href="{% if team %}/team/video/{{ work }}/details{% else %}/operator/videos/{{ work }}{% endif %}">Video details</a></nav>
   <h1>Protected playback</h1>
   {% if not team %}

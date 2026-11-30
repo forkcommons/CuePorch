@@ -7,7 +7,8 @@
   <link rel="stylesheet" href="/static/cueporch.css">
 </head>
 <body>
-  <nav><a href="{{ account_page }}">{{ "Back to team" if scope == "team" else "Back to viewer account" }}</a> {% include "interface_theme.html" %}</nav>
+  {% if scope == "team" %}{% include "team_navigation.html" %}
+  {% else %}<nav><a href="{{ account_page }}">Back to viewer account</a> {% include "interface_theme.html" %}</nav>{% endif %}
   <main id="accountSecurity" class="viewer-account" data-scope="{{ scope }}">
     <h1>Account security</h1>
     <h2>Authenticator app</h2>

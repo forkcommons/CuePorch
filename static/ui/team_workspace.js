@@ -1,5 +1,6 @@
 import { editFolderSlack } from "./folder_slack.js";
 import { uploadLibraryFile } from "./library_upload.js";
+import { showTeamNavigation } from "./operator_navigation.js";
 import { checked, roleLabels, sessionMarker, teamRequest } from "./team_api.js";
 import { requestSignInCode, resetSignInCode, signInValues } from "./sign_in_factor.js";
 const workspace = document.querySelector("#teamWorkspace");
@@ -114,14 +115,11 @@ function reveal(member) {
     }
     signIn.hidden = Boolean(member);
     library.hidden = !member;
-    const nav = library.querySelector("#teamAdminLinks");
-    const profile = library.querySelector("#editCreatorProfile");
     const managesTeam = member?.role === "admin" || member?.role === "owner";
-    nav.hidden = !managesTeam;
+    showTeamNavigation(member);
     library.querySelector("#ownerCapacityLink").hidden = member?.role !== "owner";
     library.querySelector("#teamEntitlement").textContent = member ? entitlements[member.role] : "";
     upload.hidden = !member || member.role === "viewer";
-    profile.hidden = upload.hidden;
     if (member) {
         if (managesTeam)
             sessionStorage.setItem("cueporchOperator", sessionMarker);

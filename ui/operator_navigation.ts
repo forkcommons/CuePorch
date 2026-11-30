@@ -1,16 +1,47 @@
-const navigation = document.querySelector<HTMLDetailsElement>(".operator-navigation")!;
+import {sessionMarker, teamRequest, type Member} from "./team_api.js";
 
-try {
-  const preference = "cueporchWorkspaceNavigation";
-  navigation.open = localStorage.getItem(preference) !== "collapsed";
-  function savePreference(): void {
-    localStorage.setItem(preference, navigation.open ? "expanded" : "collapsed");
+const navigation = document.querySelector<HTMLDetailsElement>(".operator-navigation");
+if (navigation) {
+  try {
+    const preference = "cueporchWorkspaceNavigation";
+    navigation.open = localStorage.getItem(preference) !== "collapsed";
+    const savePreference = () => localStorage.setItem(preference, navigation.open ? "expanded" : "collapsed");
+    navigation.addEventListener("toggle", savePreference);
+    // A navigation can unload the document before the queued toggle event fires.
+    window.addEventListener("pagehide", savePreference);
+  } catch {
+    // The native disclosure still works when storage is blocked.
   }
-  navigation.addEventListener("toggle", savePreference);
-  // A navigation can unload the document before the queued toggle event fires.
-  window.addEventListener("pagehide", savePreference);
-} catch {
-  // The native disclosure still works when storage is blocked.
 }
 
-export {};
+export function showTeamNavigation(member?: Member, operator = false, identity = false) {
+  const owner = member?.role === "owner";
+  const access: Record<string, boolean> = {
+    manager: operator || owner || member?.role === "admin",
+    creator: Boolean(member && member.role !== "viewer"),
+    owner: operator || owner,
+    identity: identity || owner,
+  };
+  for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-team-navigation] a[data-access]")) {
+    link.hidden = !access[link.dataset.access!];
+  }
+}
+
+export async function refreshTeamNavigation() {
+  const result = await teamRequest("account");
+  if (result.ok) {
+    showTeamNavigation(await result.json() as Member);
+    return;
+  }
+  const credential = sessionStorage.getItem("cueporchOperator");
+  if (credential && credential !== sessionMarker && (await teamRequest("settings", "GET", {}, credential)).ok) {
+    showTeamNavigation(undefined, true);
+    const response = await fetch("/api/team/identity", {
+      method: "HEAD", headers: {Authorization: `Bearer ${credential}`},
+    });
+    if (response.ok) showTeamNavigation(undefined, true, true);
+  }
+}
+
+const team = navigation?.querySelector("[data-team-navigation]");
+if (team && !team.closest("#teamLibrary")) void refreshTeamNavigation().catch(() => {});
