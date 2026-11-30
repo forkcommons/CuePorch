@@ -4,17 +4,20 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 from threading import Event, Thread
 from time import monotonic, time
 
 from filelock import FileLock, Timeout
-from flask import abort, make_response, request
+from flask import abort, make_response, request, url_for
 import requests
 
 import ai_usage
+from browser_account_security import TOKEN, private, same_origin, secure_site, token_hash
 import event_peer
 from event_audio import LiveAudio
+import subtitles
 import team_ai_policy
 
 
@@ -34,12 +37,22 @@ CREATE TABLE IF NOT EXISTS live_caption_job(
 CREATE TABLE IF NOT EXISTS live_caption_cue(
  event TEXT NOT NULL, opens INTEGER NOT NULL, starts INTEGER NOT NULL, ends INTEGER NOT NULL, text TEXT NOT NULL,
  PRIMARY KEY(event,opens,starts));
+CREATE TABLE IF NOT EXISTS live_caption_contributor(
+ event TEXT NOT NULL, opens INTEGER NOT NULL, digest TEXT, language TEXT NOT NULL,
+ PRIMARY KEY(event,opens));
 """
 LANGUAGES = ("en", "de", "fr", "es", "it", "nl", "pl")
 MAX_VOCABULARY = 50
 BAD_TIMES = (ValueError, TypeError, KeyError, OverflowError)
 DEFAULTS = dict(enabled=False, language="en")
 FEATURE = "live_caption"
+MAX_INPUT_BYTES = 64 * 1024
+MAX_INPUT_CUES = 100
+
+
+def contributor(con, event, opens):
+    return con.execute("SELECT digest,language FROM live_caption_contributor WHERE event=? AND opens=?",
+                       (event, opens)).fetchone()
 
 
 def require_generation(con, actor):
@@ -91,6 +104,8 @@ def settings(con, event, opens):
         value.update(enabled=bool(row["enabled"]), language=row["language"])
     if row and row["entries"] is not None:
         value["vocabulary"] = json.loads(row["entries"])
+    if contributor(con, event, opens):
+        value["enabled"] = False
     return value
 
 
@@ -110,12 +125,16 @@ def correct(cues, language, policy, configured):
     return team_ai_policy.apply_dictionary(cues, language, policy["dictionary"] + vocabulary)
 
 
-def active_track(con, event, opens):
+def automatic_track(con, event, opens):
     if not opens:
         return False
     row = settings(con, event, opens)
     present = con.execute("SELECT 1 FROM live_caption_job WHERE event=? AND opens=?", (event, opens)).fetchone()
     return bool((row and row["enabled"]) or present)
+
+
+def active_track(con, event, opens):
+    return bool(opens and (contributor(con, event, opens) or automatic_track(con, event, opens)))
 
 
 def approval_key(event, opens):
@@ -142,7 +161,9 @@ class LiveCaptionJobs:
                     FROM live_occurrence o JOIN live_event e ON o.event=e.id
                     LEFT JOIN live_caption_setting s ON s.event=o.event AND s.opens=o.opens
                     WHERE COALESCE(s.enabled,json_extract(e.settings,'$.setup.captions.enabled'),0)=1
-                      AND o.delivery='ready' AND o.opens<=?""", (int(time()),)).fetchall()
+                      AND o.delivery='ready' AND o.opens<=?
+                      AND NOT EXISTS(SELECT 1 FROM live_caption_contributor c
+                                     WHERE c.event=o.event AND c.opens=o.opens)""", (int(time()),)).fetchall()
             self.jobs = {scope: job for scope, job in self.jobs.items() if job.is_alive()}
             for row in rows:
                 scope = (row["event"], row["opens"])
@@ -278,7 +299,7 @@ class LiveCaptionJobs:
             thread.join(timeout=24)
 
 
-def register(app, tx, staff, operator_access, audience_access, ai_actor):
+def register(app, tx, staff, operator_access, audience_access, ai_actor, action, caption_slot, operator_close, origin):
     @app.route("/api/live-events/<event>/<int:opens>/captions", methods=["GET", "PUT"])
     def event_caption_settings(event, opens):
         staff()
@@ -290,6 +311,8 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor):
                 body = request.get_json()
                 if not isinstance(body, dict) or type(body.get("enabled")) is not bool or body.get("language") not in LANGUAGES:
                     abort(422, "Choose whether to caption the event and select a language.")
+                if body["enabled"] and contributor(con, event, opens):
+                    abort(409, "This occurrence is using external live captions.")
                 member = require_generation(con, ai_actor) if body["enabled"] else None
                 if state and state["language"] != body["language"]:
                     abort(409, "Choose the language before the first live caption is generated.")
@@ -306,19 +329,110 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor):
                         status="blocked" if blocked else state["state"] if state else "waiting_for_stream",
                         cue_count=available, vocabulary=prior.get("vocabulary", []))
 
+    @app.route("/api/live-events/<event>/<int:opens>/caption-contributor", methods=["GET", "POST", "DELETE"])
+    def event_caption_contributor(event, opens):
+        staff()
+        if request.method != "GET":
+            same_origin(secure_site(origin))
+        with tx() as con:
+            close = operator_close(con, event, opens)
+            row = contributor(con, event, opens)
+            gate = con.execute("SELECT status FROM action WHERE id=?", (approval_key(event, opens),)).fetchone()
+            if request.method == "DELETE":
+                if gate:
+                    con.execute("UPDATE live_caption_contributor SET digest=NULL WHERE event=? AND opens=?", (event, opens))
+                else:
+                    con.execute("DELETE FROM live_caption_contributor WHERE event=? AND opens=?", (event, opens))
+                return private("", 204)
+            result = dict(active=bool(row and row["digest"] and close > time()), language=row["language"] if row else "en",
+                          endpoint=url_for("event_caption_input", event=event, opens=opens),
+                          approval=gate["status"] if gate and row else None)
+            if request.method == "POST":
+                body = request.get_json()
+                language = body.get("language") if isinstance(body, dict) else None
+                if not isinstance(language, str) or not subtitles.LANGUAGE.fullmatch(language):
+                    abort(422, "Enter a caption language code, such as en or es-MX.")
+                language = language.lower()
+                if close <= time():
+                    abort(409, "This occurrence has ended or was withdrawn.")
+                if not row and (automatic_track(con, event, opens) or gate):
+                    abort(409, "External captions require automatic captions to be off and no automatic track to exist.")
+                if row and gate and row["language"] != language:
+                    abort(409, "Keep the caption language after the first lines are submitted.")
+                token = secrets.token_urlsafe(32)
+                con.execute("INSERT OR REPLACE INTO live_caption_contributor VALUES(?,?,?,?)",
+                            (event, opens, token_hash(token), language))
+                result.update(active=True, language=language, token=token)
+            return private(result, 201 if request.method == "POST" else 200)
+
+    @app.post("/api/live-events/<event>/<int:opens>/caption-input")
+    def event_caption_input(event, opens):
+        secure_site(origin)
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not TOKEN.fullmatch(token):
+            abort(404)
+        digest = token_hash(token)
+
+        def permitted(con):
+            row = contributor(con, event, opens)
+            if not row or not row["digest"] or not secrets.compare_digest(row["digest"], digest):
+                abort(404)
+            close = caption_slot(con, event, opens)
+            if close is None or not opens <= time() < close:
+                abort(404)
+            return close
+
+        with tx() as con:
+            permitted(con)
+        if request.mimetype != "text/vtt":
+            abort(415)
+        request.max_content_length = MAX_INPUT_BYTES
+        try:
+            cues = subtitles.parse(request.get_data(), "vtt")
+        except ValueError as error:
+            abort(422, str(error))
+        if not 1 <= len(cues) <= MAX_INPUT_CUES:
+            abort(422, f"Submit between 1 and {MAX_INPUT_CUES} WebVTT cues.")
+        now = time()
+        with tx() as con:
+            close = permitted(con)
+            # Keep the viewer's incremental watermark valid. An exact retry is safe.
+            latest = con.execute("SELECT max(starts) FROM live_caption_cue WHERE event=? AND opens=?",
+                                 (event, opens)).fetchone()[0]
+            inserted = 0
+            for cue in cues:
+                start, end = opens * 1000 + cue["start"], opens * 1000 + cue["end"]
+                if end > close * 1000 or start > (now + 30) * 1000:
+                    abort(422, "Cue timestamps must be within this occurrence and at most 30 seconds ahead.")
+                if latest is not None and start <= latest:
+                    prior = con.execute("SELECT ends,text FROM live_caption_cue WHERE event=? AND opens=? AND starts=?",
+                                        (event, opens, start)).fetchone()
+                    if prior and (prior["ends"], prior["text"]) == (end, cue["text"]):
+                        continue
+                    abort(409, "Submit new cues in chronological order with distinct start times.")
+                con.execute("INSERT INTO live_caption_cue VALUES(?,?,?,?,?)", (event, opens, start, end, cue["text"]))
+                latest = start
+                inserted += 1
+            state = action(con, approval_key(event, opens), "caption", dict(event=event, occurrence=opens))
+            return private(dict(accepted=inserted, approval=state))
+
     @app.get("/events/<slug>/<int:opens>/captions")
     def viewer_event_captions(slug, opens):
         with tx() as con:
             scope, _ = audience_access(con, slug, opens)
             uid = scope[0]
             row = settings(con, uid, opens)
+            external = contributor(con, uid, opens)
+            enabled = bool(external or row["enabled"])
             gate = con.execute("SELECT status FROM action WHERE id=?", (approval_key(uid, opens),)).fetchone()
             rows = []
-            if gate and gate["status"] == "eligible" and row and row["enabled"]:
+            if gate and gate["status"] == "eligible" and enabled:
                 query = con.execute("""SELECT starts,ends,text FROM live_caption_cue WHERE event=? AND opens=?
                                       AND starts>? ORDER BY starts LIMIT 1000""", (uid, opens, request.args.get("since", 0, type=int)))
                 rows = [dict(cue) for cue in query]
-        response = make_response(dict(cues=rows, enabled=bool(row and row["enabled"]),
-                                      language=row["language"] if row else None))
+        value = dict(cues=rows, enabled=enabled, language=external["language"] if external else row["language"])
+        if external:
+            value["source"] = "external"
+        response = make_response(value)
         response.cache_control.no_store = True
         return response

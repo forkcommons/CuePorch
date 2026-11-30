@@ -20,6 +20,7 @@ export function setupLiveCaptions(grant: string, embed: boolean, access: string)
   let since = -1;
   let delivered = false;
   let captionLanguage: string | null = null;
+  let captionKind = "captions_ai";
 
   function label() { return replay ? "Replay captions" : "Live captions"; }
 
@@ -59,7 +60,7 @@ export function setupLiveCaptions(grant: string, embed: boolean, access: string)
     if (!endpoint || !isEnabled) return "none";
     if (!shown || !track || track.mode !== "showing") return "none";
     if (!delivered) return "none";
-    return captionLanguage ? `captions_ai:${captionLanguage}` : "unknown";
+    return captionLanguage ? `${captionKind}:${captionLanguage}` : "unknown";
   }
 
   function emit() {
@@ -98,14 +99,16 @@ export function setupLiveCaptions(grant: string, embed: boolean, access: string)
       if (active !== endpoint) return;
       if (response.status === 404) { select(""); return; }
       if (!response.ok) return;
-      const received: {enabled: boolean; cues: CaptionCue[]; revision?: string; language?: string | null} = await response.json();
+      const received: {enabled: boolean; cues: CaptionCue[]; revision?: string; language?: string | null; source?: "external"} = await response.json();
       if (active !== endpoint) return;
       const enabledChanged = isEnabled !== received.enabled;
       isEnabled = received.enabled;
       region.hidden = !isEnabled;
       const nextLanguage = received.language ?? null;
-      const languageChanged = captionLanguage !== nextLanguage;
+      const nextKind = received.source === "external" ? "captions" : "captions_ai";
+      const languageChanged = captionLanguage !== nextLanguage || captionKind !== nextKind;
       captionLanguage = nextLanguage;
+      captionKind = nextKind;
       if (!isEnabled) { clear(); if (enabledChanged || languageChanged) emit(); return; }
       if (received.revision && revision !== received.revision) {
         clear();

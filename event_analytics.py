@@ -45,7 +45,7 @@ def event_track_rows(samples, watched):
     totals = defaultdict(int)
     for (audio, caption), milliseconds in track_observations(samples, watched, 2).items():
         audio_label = label(audio, ("original", "alternate"), ("unknown",))
-        caption_label = label(caption, ("captions_ai",), ("none", "unknown"))
+        caption_label = label(caption, ("captions_ai", "captions"), ("none", "unknown"))
         if milliseconds:
             totals[(*audio_label, *caption_label)] += milliseconds
     return [(*pair, milliseconds) for pair, milliseconds in totals.items()]
