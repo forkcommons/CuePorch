@@ -172,7 +172,7 @@ def measure(browser, base, keys, ffmpeg, connection, certificate):
             assert requests.get(urljoin(base + manifest, segment), timeout=5).ok
             assert requests.get(base + "/event-media/invalid/0.m3u8", timeout=5).status_code == 404
             measurements = player.evaluate(DECODE_STAMPS)
-            wait_for_delivery(production, auth, "live", 100, encoder)
+            wait_for_delivery(production, auth, "live", 100, encoder, state_field="hosted_state")
             delivery = requests.get(production + "/health", headers=auth, timeout=12).json()["delivery_settings"]
             assert delivery["latency"] == "low", delivery
             assert requests.post(production + "/rtmp", headers=auth, timeout=8).json() == destination

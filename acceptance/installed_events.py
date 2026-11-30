@@ -689,13 +689,13 @@ def check_live_delivery(base, origin, keys, home, ffmpeg, port):
             browser.close()
 
 
-def wait_for_delivery(url, auth, expected, seconds, encoder):
+def wait_for_delivery(url, auth, expected, seconds, encoder, *, state_field="state"):
     deadline = time.monotonic() + seconds
     observed = "unknown"
     while time.monotonic() < deadline:
         response = requests.get(url + "/health", headers=auth, timeout=10)
         response.raise_for_status()
-        observed = response.json()["state"]
+        observed = response.json().get(state_field, "unknown")
         if observed == expected:
             return
         if encoder is not None and encoder.poll() is not None:

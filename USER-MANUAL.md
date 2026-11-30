@@ -576,6 +576,8 @@ To check an external feed privately, select **Preview external encoder privately
 
 Use **Refresh stream status** to see the connected host's current delivery state, viewer count, latency mode and DVR window. During a browser, low-latency RTMP, SRT or scheduled program transmission that CuePorch relays, the status also shows recent encoder frame rate, bitrate and dropped frames. Live Studio updates its relay measurements while on air. An RTMP encoder connected directly to PeerTube reports through the host, so CuePorch may have only the delivery state. A viewer's measured delay can vary with the network and playback buffer.
 
+When CuePorch serves the live video directly in Low or Fail-safe mode, **Refresh stream status** shows the station’s live state and DVR window. If the connected host is still waiting or becomes unavailable, its state appears separately while station playback continues.
+
 Open **Event player** in production settings to preview and save a poster, the next broadcast time, and the recurring schedule. The same settings apply to the event page and its existing embed. A published event's poster is visible in the waiting view, including when viewers must register before playback. The live player replaces the waiting view when the stream is ready. Choose **Remove poster** and save to withdraw the old artwork.
 
 Open **Event landing page** in production to enable branding and choose a theme, layout and accent color. The landing page can use the logo and poster from **Event player** and uses the event’s existing registration and playback settings. Embedded players use their own appearance settings.

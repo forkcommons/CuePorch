@@ -196,7 +196,7 @@ def verify_delivery(browser, base, operator, path, ffmpeg, certificate):
             while monotonic() < deadline:
                 health = client.get(operation + "/health", headers=auth, timeout=12)
                 health.raise_for_status()
-                if health.json()["state"] == "live":
+                if health.json().get("hosted_state") == "live":
                     break
                 Event().wait(.5)
             else:
