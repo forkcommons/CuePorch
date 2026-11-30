@@ -136,7 +136,6 @@ function gallery(works: RecentWork[]) {
   const videos = works.filter(work => work.asset_type === "video");
   startVideo.replaceChildren(...videos.map(work => new Option(work.title, work.id)));
   project.hidden = !videos.length;
-  document.querySelector<HTMLElement>("#homeNoProjectVideo")!.hidden = Boolean(videos.length);
 }
 
 async function refresh() {

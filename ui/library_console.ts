@@ -259,6 +259,7 @@ const timelineProjectTitle = document.querySelector<HTMLInputElement>("#timeline
 const timelineProjectSubmit = document.querySelector<HTMLButtonElement>("#timelineProjectSubmit")!;
 const timelineProjectDrafts = document.querySelector<HTMLDetailsElement>("#timelineProjectDrafts")!;
 const timelineProjectList = document.querySelector<HTMLUListElement>("#timelineProjectList")!;
+let focusNewProject = location.hash === "#timelineProjectCreate";
 
 timelineProjectCreate.onsubmit = async (event) => {
   event.preventDefault();
@@ -2358,6 +2359,10 @@ async function loadInner(refreshTrash = true) {
   library.hidden = false;
   renderTree();
   renderWorks();
+  if (focusNewProject) {
+    focusNewProject = false;
+    timelineProjectTitle.focus();
+  }
   timelineProjectDrafts.hidden = true;
   void loadTimelineProjects().catch(error => { result.textContent = String(error); });
   if (section === "Recently deleted" && refreshTrash) await loadTrash();
@@ -2489,7 +2494,7 @@ action(loadButton, async () => {
     await fromWorkspace(work, next);
   }
 });
-if (key.value && (workspaceSearch || section === "Recently deleted" || slackResult || linked.has("work") && workspaceAction)) {
+if (key.value && (focusNewProject || workspaceSearch || section === "Recently deleted" || slackResult || linked.has("work") && workspaceAction)) {
   loadButton.click();
 }
 

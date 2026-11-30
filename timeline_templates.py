@@ -1,4 +1,20 @@
-from flask import jsonify
+"""Built-in templates and workspace-owned reusable timeline cards."""
+
+import json
+import uuid
+
+from flask import abort, jsonify, request
+
+from timeline_cards import normalize_card
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS team_timeline_template(
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    ratio TEXT NOT NULL,
+    opening TEXT NOT NULL,
+    closing TEXT NOT NULL);
+"""
 
 _PALETTES = [
     ("0e0b14", "f6e7d8", "ff7a45", "ffd166"),
@@ -54,10 +70,58 @@ _LAYOUTS = ("center", "left", "stripe")
 _RATIOS = ["16:9", "9:16", "1:1"]
 
 
-def register_templates(app, staff):
-    @app.get("/api/library/timeline-templates")
+def team_template(row):
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "category": "Team",
+        "description": "Shared with this workspace’s timeline editors.",
+        "ratios": [row["ratio"]],
+        "opening": json.loads(row["opening"]),
+        "closing": json.loads(row["closing"]),
+        "team": True,
+    }
+
+
+def scene(value):
+    if not isinstance(value, dict) or set(value) != {"card", "start", "end"}:
+        abort(422, "Choose a title card without extra layers or media.")
+    if not isinstance(value["card"], dict) or set(value["card"]) - {
+        "title", "subtitle", "background", "foreground", "accent", "layout",
+    }:
+        abort(422, "Choose a title card without extra layers or media.")
+    return normalize_card(value)
+
+
+def register_templates(app, tx, staff, shapes):
+    @app.route("/api/library/timeline-templates", methods=["GET", "POST"])
     def timeline_templates():
         staff()
+
+        if request.method == "POST":
+            request.max_content_length = 8192
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict) or set(body) != {"title", "ratio", "opening", "closing"}:
+                abort(422, "Provide a template name, shape, opening and closing scene.")
+            title = body["title"]
+            if not isinstance(title, str) or not 1 <= len(title.strip()) <= 128 or not title.isprintable():
+                abort(422, "Enter a template name of up to 128 characters.")
+            ratio = body["ratio"]
+            if not isinstance(ratio, str) or ratio not in shapes:
+                abort(422, "Choose a supported template shape.")
+            opening, closing = scene(body["opening"]), scene(body["closing"])
+            uid = "team-" + uuid.uuid4().hex
+            with tx() as con:
+                result = con.execute(
+                    "INSERT INTO team_timeline_template VALUES(?,?,?,?,?) ON CONFLICT(title) DO NOTHING",
+                    (uid, title.strip(), ratio, json.dumps(opening), json.dumps(closing)),
+                )
+                if not result.rowcount:
+                    abort(409, "A team template already uses that name.")
+                row = con.execute("SELECT * FROM team_timeline_template WHERE id=?", (uid,)).fetchone()
+            response = jsonify(team_template(row))
+            response.headers["Cache-Control"] = "private, no-store"
+            return response, 201
 
         out = []
         for i, (slug, category, name, open_sub, close_title, close_sub, pi) in enumerate(_PRESETS):
@@ -88,4 +152,18 @@ def register_templates(app, staff):
                 "opening": {"card": card, "start": 0, "end": 4000},
                 "closing": {"card": close_card, "start": 0, "end": 3000},
             })
-        return jsonify(templates=out)
+        with tx() as con:
+            out.extend(team_template(row) for row in con.execute(
+                "SELECT * FROM team_timeline_template ORDER BY title COLLATE NOCASE, id"
+            ))
+        response = jsonify(templates=out)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.delete("/api/library/timeline-templates/<uid>")
+    def delete_team_timeline_template(uid):
+        staff()
+        with tx() as con:
+            if not con.execute("DELETE FROM team_timeline_template WHERE id=?", (uid,)).rowcount:
+                abort(404)
+        return jsonify(id=uid)
