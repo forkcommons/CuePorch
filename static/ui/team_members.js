@@ -1,4 +1,5 @@
 import { setupVimeoRoster } from "./team_roster_migration.js";
+import { refreshTeamNavigation } from "./operator_navigation.js";
 import { checked, roleLabels, sessionMarker, teamRequest } from "./team_api.js";
 const access = document.querySelector("#teamManagementAccess");
 const credential = access.querySelector("input");
@@ -416,6 +417,7 @@ access.onsubmit = event => {
     void task(async () => {
         await loadMembers();
         sessionStorage.setItem("cueporchOperator", credential.value);
+        void refreshTeamNavigation().catch(() => { });
     });
 };
 credential.value = sessionStorage.getItem("cueporchOperator") || "";

@@ -1,13 +1,17 @@
 """Check that mapped Vimeo source rules still govern installed guest playback."""
 
 import csv
+import hashlib
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from playwright.sync_api import expect
 
 from installed_cards import select_action
+from installed_languages import (
+    HOSTED_CORRECTION_KIND, HOSTED_CORRECTION_LANGUAGE, HOSTED_CORRECTION_TEXT, hosted_caption,
+)
 from browser import chromium
 from playwright.sync_api import sync_playwright
 
@@ -158,6 +162,32 @@ def check_migrated_privacy(page, browser, base, auth, source, museum, venue):
                 missing_source_allowlist_stays_private=True, repeat_import_revokes_old_access=True)
 
 
+def check_corrected_track(page, base, expected_bytes):
+    player = page.locator("video")
+    selector = f'track[kind="{HOSTED_CORRECTION_KIND}"][srclang="{HOSTED_CORRECTION_LANGUAGE}"]'
+    track = player.locator(selector)
+    expect(track).to_have_count(1)
+    url = urljoin(base, track.get_attribute("src"))
+    assert url.startswith(base + "/shared-video/")
+    response = page.request.get(url)
+    assert response.ok and response.headers["content-type"].split(";", 1)[0] == "text/vtt"
+    assert response.body() == expected_bytes
+    track.evaluate("""element => {
+        const video = element.parentElement;
+        video.pause();
+        element.track.mode = "showing";
+        video.currentTime = .5;
+    }""")
+    page.wait_for_function("""({selector, text}) => {
+        const track = document.querySelector("video " + selector)?.track;
+        return Array.from(track?.activeCues ?? []).some(cue => cue.text === text);
+    }""", arg={"selector": selector, "text": HOSTED_CORRECTION_TEXT})
+    assert track.evaluate("element => Array.from(element.track.cues, cue => [cue.startTime, cue.endTime, cue.text])") == [
+        [0, 3, HOSTED_CORRECTION_TEXT],
+    ]
+    return hashlib.sha256(expected_bytes).hexdigest()
+
+
 def check_hosted_handoff(base, origin, keys):
     auth = {"Authorization": "Bearer " + keys["operator"]}
     jobs = requests.get(base + "/api/delivery", headers=auth, timeout=10).json()
@@ -181,6 +211,11 @@ def check_hosted_handoff(base, origin, keys):
     previous.raise_for_status()
     playlist = previous.json()["streamingPlaylists"][0]["playlistUrl"]
     assert requests.get(playlist, timeout=10).status_code == 200
+    language = HOSTED_CORRECTION_LANGUAGE
+    assert HOSTED_CORRECTION_TEXT.encode() in hosted_caption(origin, video_id, language)
+    authoring = requests.get(f"{base}/api/library/work/{uid}/languages/{language}?download=1", headers=auth, timeout=10)
+    authoring.raise_for_status()
+    assert HOSTED_CORRECTION_TEXT.encode() in authoring.content
     requested = requests.put(endpoint, headers=auth, json={}, timeout=10)
     requested.raise_for_status()
     assert requested.json()["handoff"] == "pending"
@@ -200,11 +235,11 @@ def check_hosted_handoff(base, origin, keys):
         browser = chromium(pw)
         try:
             page = browser.new_page()
-            page.goto(base + watch)
+            assert page.goto(base + watch).ok
             player = page.locator("video")
             width = player.evaluate("async v => {v.muted=true;await v.play();return v.videoWidth;}")
             assert width == 320
-            expect(player.locator("track[kind=captions]")).to_have_count(1)
+            track_digest = check_corrected_track(page, base, authoring.content)
         finally:
             browser.close()
     reject = requests.post(base + "/api/delivery/" + uid, headers=auth, timeout=10, json={"public": True})
@@ -212,4 +247,6 @@ def check_hosted_handoff(base, origin, keys):
     assert requests.get(remote, timeout=10).status_code in (401, 403, 404)
     return dict(managed_peertube_public_copy_made_private=True, old_peertube_playlist_denied=True,
                 same_cueporch_work_links=True, routed_video_width=width, caption_track_present=True,
+                corrected_published_language=language, corrected_watch_track_kind=HOSTED_CORRECTION_KIND,
+                corrected_watch_track_sha256=track_digest, corrected_watch_cue_active=True,
                 protects_designated_public_records=True, independent_republish_blocked=True)

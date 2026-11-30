@@ -12,7 +12,7 @@ def walkthrough(site, keys, started):
         b = chromium(pw)
         page = b.new_page()
         page.goto(site + "/operator")
-        page.get_by_role("link", name="Move from Vimeo").click()
+        page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
         page.wait_for_function("typeof document.querySelector('#inventory')?.onclick === 'function'")
         page.locator("#key").fill(keys["operator"])
         with page.expect_response(

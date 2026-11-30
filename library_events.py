@@ -88,6 +88,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_event(
  id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, revision TEXT NOT NULL,
  settings TEXT NOT NULL, publication TEXT, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS vimeo_live_event_cutover(
+ account TEXT NOT NULL, source_id TEXT NOT NULL, event TEXT NOT NULL UNIQUE,
+ PRIMARY KEY(account, source_id));
 CREATE TABLE IF NOT EXISTS live_occurrence(
  event TEXT NOT NULL, opens INTEGER NOT NULL, origin TEXT NOT NULL, remote TEXT NOT NULL,
  delivery TEXT NOT NULL, PRIMARY KEY(event,opens));
@@ -552,7 +555,7 @@ def overlapping(entries):
 def register(app, tx, staff, action, database, public_url, signing_key, root, read_works, institution, remember_work,
              sharing_access, enforce_sharing, ai_actor, hubspot, *, mailchimp, salesforce, youtube_live_connection,
              facebook_live_connection, facebook_profile_live_connection, linkedin_live_connection,
-             linkedin_member_live_connection, marketo=None):
+             linkedin_member_live_connection, vimeo_event_source, marketo=None):
     marketo_revision = marketo.revision(signing_key) if marketo is not None else None
     media = Gateway()
     segment_parent = SegmentParent.configured(signing_key)
@@ -728,9 +731,24 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                             direct_rtmp=bool(rtmp_config))
             body = request.get_json()
             event = edit(body)
+            vimeo_id = body.get("vimeo_event")
+            if vimeo_id is not None:
+                vimeo_account = vimeo_event_source(vimeo_id)
+                mapped = con.execute(
+                    "SELECT event FROM vimeo_live_event_cutover WHERE account=? AND source_id=?",
+                    (vimeo_account, vimeo_id),
+                ).fetchone()
+                if mapped:
+                    row, saved = read(con, mapped["event"])
+                    return summary(con, row, saved, first, last)
+                event.setdefault("embed_policy", {"mode": "disabled", "domains": []})
+                if event["visibility"] != "private" or event["embed_policy"]["mode"] != "disabled":
+                    abort(422, "Save the Vimeo event privately with embeds disabled before changing its sharing.")
             setup = validate_setup(body["starting_options"]) if "starting_options" in body else None
             reference = body.get("reuse_event")
             if reference is not None:
+                if vimeo_id is not None:
+                    abort(422, "Save the Vimeo event using its imported schedule.")
                 if not isinstance(reference, str) or not re.fullmatch(r"[a-f0-9]{32}", reference):
                     abort(422, "Choose a stored event to reuse.")
                 _, previous = read(con, reference)
@@ -762,6 +780,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             revision = uuid.uuid4().hex
             con.execute("INSERT INTO live_event VALUES(?,?,?,?,?,?)", (uid, slug, revision,
                         json.dumps(event), approval, datetime.now(timezone.utc).isoformat()))
+            if vimeo_id is not None:
+                con.execute("INSERT INTO vimeo_live_event_cutover VALUES(?,?,?)", (vimeo_account, vimeo_id, uid))
             event_webhooks.enqueue(con, "live-event-updated", uid, marker=revision, data=dict(change="created", revision=revision))
             store_access(con, uid, access)
             if setup:

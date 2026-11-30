@@ -1,4 +1,5 @@
 import {checked, teamRequest} from "./team_api.js";
+import {refreshTeamNavigation} from "./operator_navigation.js";
 
 interface Brand {label: string; accent: string; logo: string | null; revision: string; policy_links: Record<string, string>}
 
@@ -41,7 +42,7 @@ async function load() {
 
 access.onsubmit = event => {
   event.preventDefault();
-  void load();
+  void load().then(() => refreshTeamNavigation()).catch(() => {});
 };
 form.onsubmit = async event => {
   event.preventDefault();

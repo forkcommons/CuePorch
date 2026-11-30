@@ -7,7 +7,8 @@
   <link rel="stylesheet" href="/static/cueporch.css">
 </head>
 <body>
-  <nav><a href="{{ account_page }}">{{ "Back to team" if scope == "team" else "Back to viewer account" }}</a> {% include "interface_theme.html" %}</nav>
+  {% if scope == "team" %}{% include "team_navigation.html" %}
+  {% else %}<nav><a href="{{ account_page }}">Back to viewer account</a> {% include "interface_theme.html" %}</nav>{% endif %}
   <main id="accountSecurity" class="viewer-account" data-scope="{{ scope }}">
     <h1>Account security</h1>
     <h2>Authenticator app</h2>
@@ -47,6 +48,17 @@
         <button type="submit">Verify email</button>
       </form>
     </section>
+    {% if scope == "team" %}
+    <section id="weekly-analytics" aria-labelledby="weeklyAnalyticsHeading" hidden>
+      <h2 id="weeklyAnalyticsHeading">Email preferences</h2>
+      <form id="weeklyAnalyticsPreference" method="post">
+        <label><input name="enabled" type="checkbox"> Email me weekly viewing analytics</label>
+        <p>The summary covers the previous Monday through Sunday in UTC and goes to your verified team email address.</p>
+        <button type="submit">Save email preference</button>
+      </form>
+      <p id="weeklyAnalyticsStatus" role="status"></p>
+    </section>
+    {% endif %}
     <section id="emailFactor" aria-labelledby="emailFactorHeading" hidden>
       <h2 id="emailFactorHeading">Email sign-in codes</h2>
       <p id="emailFactorStatus" role="status"></p>

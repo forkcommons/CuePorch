@@ -5,6 +5,7 @@
 <title>Video file links · CuePorch</title>
 <main data-work="{{ work }}"{% if team %} data-team-access="yes"{% endif %}>
   {% if team %}
+  {% include "team_navigation.html" %}
   <nav aria-label="Video"><a href="/team/video/{{ work }}/details">Video details</a></nav>
   {% else %}
   {% include "operator_navigation.html" %}

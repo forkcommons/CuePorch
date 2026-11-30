@@ -505,6 +505,34 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             return transfer_directory / "manifest.json" if state == "transferred" else transfer_inventory
         return None
 
+    def migration_account():
+        try:
+            binding = json.loads((transfer_directory / "migration.json").read_text(encoding="utf8"))
+            account = binding["account"]
+            if binding["institution"] == institution and re.fullmatch(r"/users/[0-9]+", account):
+                return account
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
+
+    def vimeo_event_source(source_id):
+        if not isinstance(source_id, str) or not re.fullmatch(r"[0-9]+", source_id):
+            abort(422, "Choose an event from Move from Vimeo.")
+        snapshot = transfer_snapshot(transfer_status["state"])
+        account = migration_account()
+        if snapshot and account:
+            try:
+                archives = json.loads(snapshot.read_text(encoding="utf8"))["live_event_archives"]
+                if any(event["source_id"] == source_id and event.get("schedule") for event in archives):
+                    return account
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+        abort(409, "Preview the Vimeo transfer again to load that schedule.")
+
+    def vimeo_event_targets(con):
+        return dict(con.execute("""SELECT m.source_id, m.event FROM vimeo_live_event_cutover m
+            JOIN live_event e ON e.id=m.event WHERE m.account=?""", (migration_account(),)))
+
     def catalog_candidate(con, entry, current):
         if entry is None or entry.get("provider") != "vimeo":
             return None
@@ -540,9 +568,14 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                     for collection in showcases + channels:
                         collection["target"] = targets.get(collection["uri"])
                 live_events = data.get("live_event_archives", [])
-                if state == "transferred" and live_events:
+                if live_events:
                     with tx() as con:
+                        targets = vimeo_event_targets(con)
                         for event in live_events:
+                            if event["source_id"] in targets:
+                                event["target"] = targets[event["source_id"]]
+                            if state != "transferred":
+                                continue
                             for recording in event["recordings"]:
                                 uid = recording["work"]
                                 local = works.get(uid)
@@ -699,9 +732,11 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             video = library_privacy.playback(current[uid]) if uid in current else None
             return video and (root / "objects" / video["sha256"]).is_file() and not library_privacy.blocked(con, uid)
 
+        event_targets = vimeo_event_targets(con)
         for event in data.get("live_event_archives", []):
             source_id = event["source_id"]
-            yield row("live event", source_id, event["title"], "", "requires manual mapping",
+            target = event_targets.get(source_id, "")
+            yield row("live event", source_id, event["title"], target, "mapped" if target else "requires manual mapping",
                       " ".join(event["issues"]))
             if event.get("registration_required"):
                 yield row("event registration", source_id, event["title"], "", "requires manual setup",
@@ -1873,7 +1908,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                             youtube_live_connection=youtube_live_connection, facebook_live_connection=facebook_live_connection,
                             facebook_profile_live_connection=facebook_profile_live_connection,
                             linkedin_live_connection=linkedin_live_connection,
-                            linkedin_member_live_connection=linkedin_member_live_connection)
+                            linkedin_member_live_connection=linkedin_member_live_connection,
+                            vimeo_event_source=vimeo_event_source)
     event_series_pages.register(app, tx, staff, action, operator, enforce_sharing, team_origin)
     event_series_translation.register(app, tx, ai_actor, action)
     event_api.register(app, tx, team_origin, credential_owner)

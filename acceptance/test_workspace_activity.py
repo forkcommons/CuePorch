@@ -20,6 +20,8 @@ from werkzeug.serving import make_server
 
 from browser import chromium
 from installed_team_accounts import PASSWORD, TEAM
+from media_tools import LOCAL_FFMPEG, run_media
+from test_studio_scripts import serve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from institution import create_app
@@ -290,6 +292,123 @@ class WorkspaceActivity(unittest.TestCase):
                     ])
                     self.assertEqual(320, guest.locator("video").evaluate(
                         "async v => {v.muted=true; await v.play(); return v.videoWidth;}"))
+
+
+def test_navigation_spans_role_appropriate_team_and_operator_pages(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+    monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
+    (tmp_path / "objects").mkdir()
+    (tmp_path / "manifest.json").write_text(json.dumps(dict(institution="station", schema=1, works=[])))
+    operator = secrets.token_urlsafe(32)
+    auth = TEAM | {"Authorization": f"Bearer {operator}"}
+    app = create_app(tmp_path, tmp_path / "workspace.sqlite", operator, "station")
+    with sync_playwright() as playwright, chromium(playwright) as browser, ExitStack() as cleanup:
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        base = serve(cleanup, app)
+        client = app.test_client()
+        clip = tmp_path / "fixture.mp4"
+        result = run_media([*LOCAL_FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=4:d=1",
+                            "-c:v", "libx264", "-threads", "1", str(clip)], timeout=20)
+        assert result.returncode == 0, result.stderr
+        with clip.open("rb") as stream:
+            upload = client.post("/api/library/uploads", headers=auth, data={
+                "file": (stream, "fixture.mp4"), "upload_id": uuid.uuid4().hex,
+            })
+        assert upload.status_code == 201, upload.text
+        work = upload.json["id"]
+
+        def sign_in(name, role):
+            context = cleanup.enter_context(browser.new_context())
+            invite = client.post("/api/team/invitations", headers=auth, json={
+                "email": f"{name.lower()}@example.test", "role": role,
+            })
+            joined = context.request.post(base + "/api/team/join", headers=TEAM, data={
+                "invitation": invite.json["path"].split("#", 1)[1], "name": name, "password": PASSWORD,
+            })
+            assert joined.ok, joined.text()
+            page = context.new_page()
+            assert page.goto(base + "/team").ok
+            expect(page.locator("#teamIdentity")).to_contain_text(name)
+            return page, joined.json()["id"]
+
+        def expect_current(page, label, area="Team workspace navigation", current="page"):
+            nav = page.get_by_role("navigation", name=area, exact=True)
+            expect(nav.locator("a[aria-current]")).to_have_count(1)
+            expect(nav.get_by_role("link", name=label, exact=True)).to_have_attribute("aria-current", current)
+            return nav
+
+        viewer, member = sign_in("Viewer", "viewer")
+        grant = client.put(f"/api/team/members/{member}/works/{work}", headers=auth, json={"permission": "view"})
+        assert grant.status_code == 204, grant.text
+        summary = viewer.locator(".operator-navigation > summary")
+        team_nav = expect_current(viewer, "Team workspace")
+        summary.press("Enter")
+        expect(team_nav).to_be_hidden()
+        assert viewer.goto(base + "/team/integrations").ok
+        expect(team_nav).to_be_hidden()
+        summary.press("Enter")
+        expect_current(viewer, "My connected apps")
+        for path, label in (("/team/security", "Account security"), ("/team/channels", "Channel curation"),
+                            ("/help?team=1", "Help center"), ("/help/requests?team=1", "Help center"),
+                            ("/whats-new?team=1", "What's New")):
+            with viewer.expect_response(base + "/api/team/account") as resolved:
+                assert viewer.goto(base + path).ok
+            assert resolved.value.json()["role"] == "viewer"
+            nav = expect_current(viewer, label)
+            for hidden in ("Manage team members", "Team settings", "Sharing restrictions", "Edit creator profile"):
+                expect(nav.get_by_role("link", name=hidden, exact=True)).to_have_count(0)
+        assert viewer.goto(base + f"/team/video/{work}").ok
+        expect_current(viewer, "Team workspace", current="location")
+        assert viewer.request.get(base + f"/team/video/{work}/details").status == 404
+        assert viewer.request.get(base + "/api/team/settings", headers=TEAM | {
+            "Authorization": "Bearer team-session",
+        }).status == 403
+
+        admin, _ = sign_in("Manager", "admin")
+        nav = expect_current(admin, "Team workspace")
+        nav.get_by_role("link", name="Manage team members", exact=True).click()
+        nav = expect_current(admin, "Manage team members")
+        for label in ("Team settings", "Team analytics", "Session controls", "Manage workspace links"):
+            nav.get_by_role("link", name=label, exact=True).click()
+            expect_current(admin, label)
+        for hidden in ("Sharing restrictions", "AI settings", "Single sign-on"):
+            expect(nav.get_by_role("link", name=hidden, exact=True)).to_have_count(0)
+        assert admin.request.get(base + "/api/team/sharing-policy", headers=TEAM | {
+            "Authorization": "Bearer team-session",
+        }).status == 403
+
+        owner, owner_id = sign_in("Owner", "admin")
+        changed = client.put("/api/team/owner/" + owner_id, headers=auth, json={"previous": None})
+        assert changed.status_code == 204, changed.text
+        assert owner.goto(base + "/team/settings").ok
+        nav = expect_current(owner, "Team settings")
+        for label in ("Sharing restrictions", "AI settings", "Single sign-on", "Brand kits"):
+            nav.get_by_role("link", name=label, exact=True).click()
+            expect_current(owner, label)
+
+        editor, member = sign_in("Contributor", "contributor_plus")
+        grant = client.put(f"/api/team/members/{member}/works/{work}", headers=auth, json={"permission": "edit"})
+        assert grant.status_code == 204, grant.text
+        for suffix in ("details", "interactivity"):
+            assert editor.goto(base + f"/team/video/{work}/" + suffix).ok
+            nav = expect_current(editor, "Team workspace", current="location")
+            expect(nav.get_by_role("link", name="Edit creator profile")).to_be_visible()
+            expect(nav.get_by_role("link", name="Manage team members")).to_have_count(0)
+
+        console = browser.new_page()
+        console.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+        for path, label in (("/operator/exhibitions", "Exhibitions"), ("/operator/event-series", "Event Series"),
+                            ("/operator/record", "Record Studio"), ("/operator/migration", "Move from Vimeo"),
+                            (f"/operator/videos/{work}/protected-playback", "Library")):
+            assert console.goto(base + path).ok
+            expect_current(console, label, area="Operator workspace")
+        assert console.goto(base + "/team/members").ok
+        nav = expect_current(console, "Manage team members")
+        expect(nav.get_by_role("link", name="Single sign-on")).to_be_visible()
+        assert viewer.goto(base + "/account/security").ok
+        expect(viewer.locator(".operator-navigation")).to_have_count(0)
 
 
 if __name__ == "__main__":

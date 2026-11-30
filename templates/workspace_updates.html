@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>What's New · CuePorch</title>
 <body data-updates-team="{{ 'yes' if team else 'no' }}">
-{% if team %}<nav aria-label="Team"><a href="/team">Team workspace</a> {% include "interface_theme.html" %}</nav>
+{% if team %}{% include "team_navigation.html" %}
 {% else %}{% include "operator_navigation.html" %}{% endif %}
 <main>
   <h1>What's New</h1>

@@ -29,6 +29,7 @@ import library_analytics
 import mail_relay
 import media_bandwidth
 import team_analytics
+import weekly_analytics_email
 import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
                                       secure_site, token_hash, workspace_session, workspace_session_cookie)
@@ -70,7 +71,7 @@ CREATE INDEX IF NOT EXISTS team_owned_work_member ON team_owned_work(member);
 CREATE TABLE IF NOT EXISTS team_membership_event(
  sequence INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL,
  subject TEXT NOT NULL, detail TEXT, at REAL NOT NULL);
-""" + team_analytics.SCHEMA + creator_profiles.SCHEMA + creator_private_mode.SCHEMA + reminders.SCHEMA
+""" + team_analytics.SCHEMA + creator_profiles.SCHEMA + creator_private_mode.SCHEMA + reminders.SCHEMA + weekly_analytics_email.SCHEMA
 MANAGERS = ("owner", "admin")
 CONTRIBUTORS = ("contributor", "contributor_plus")
 ROLES = ("admin", *CONTRIBUTORS, "viewer")
@@ -352,6 +353,9 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     email_security = account_email.register(
         app, tx, "team", key, origin, lambda: secure_site(origin), mutation, security_account, limit,
         lambda con, actor: note(con, actor_id(actor), "email_verified", actor["id"]),
+    )
+    app.extensions["stop_weekly_analytics_email"] = weekly_analytics_email.register(
+        app, tx, origin, lambda: secure_site(origin), mutation, member, email_security, read_works, MANAGERS,
     )
     email_factor = account_email_factor.register(
         app, tx, email_security, authenticator, lambda: secure_site(origin), mutation, security_account, limit,

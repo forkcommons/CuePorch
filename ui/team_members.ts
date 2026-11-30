@@ -1,4 +1,5 @@
 import {setupVimeoRoster} from "./team_roster_migration.js";
+import {refreshTeamNavigation} from "./operator_navigation.js";
 import {checked, type Member, type Role, roleLabels, sessionMarker, teamRequest} from "./team_api.js";
 
 interface Invitation {id: string; email: string; role: Role; expires: number}
@@ -443,6 +444,7 @@ access.onsubmit = event => {
   void task(async () => {
     await loadMembers();
     sessionStorage.setItem("cueporchOperator", credential.value);
+    void refreshTeamNavigation().catch(() => {});
   });
 };
 credential.value = sessionStorage.getItem("cueporchOperator") || "";

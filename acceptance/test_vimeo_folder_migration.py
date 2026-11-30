@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from browser import chromium
-from cueporch import work_id
+from cueporch import checksum, work_id
 from demo_source import build_server
 from institution import create_app
 from test_drive_import import QuietHandler, service_worker
@@ -141,6 +141,7 @@ class VimeoFolderMigration(unittest.TestCase):
     def setUp(self):
         temp = Path(self.enterContext(TemporaryDirectory()))
         home = temp / "collection"
+        self.collection = home
         (home / "objects").mkdir(parents=True)
         (home / "manifest.json").write_text(
             json.dumps(dict(institution="station", schema=1, works=[])), encoding="utf-8",
@@ -379,7 +380,7 @@ class VimeoFolderMigration(unittest.TestCase):
             admin = browser.new_page()
             admin.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
             admin.goto(f"{self.base}/operator/live-events")
-            admin.get_by_role("link", name="Event series").click()
+            admin.get_by_role("navigation", name="Production").get_by_role("link", name="Event series", exact=True).click()
             admin.click("#seriesNew")
             admin.fill("#seriesTitle", "Council program")
             admin.fill("#seriesSlug", "council-program")
@@ -1449,6 +1450,88 @@ class VimeoFolderMigration(unittest.TestCase):
         self.assertEqual("private", rollback.json["items"][0]["state"])
         self.assertEqual(404, arts.get(f"/watch/work/{arts_work}").status_code)
         self.assertEqual(200, self.client.get(f"/watch/work/{station_work}").status_code)
+
+    def test_vimeo_event_cutover_reopens_saved_recurring_event(self):
+        self.source.live_event_fixture = True
+        endpoint = "/api/live-events"
+        query = "?from=2030-01-07&to=2030-01-26"
+        csv_path = "/api/migration/resources.csv"
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            operator = browser.new_page()
+            operator.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            operator.goto(self.base + "/operator/migration")
+            operator.get_by_role("button", name="Preview transfer").click()
+            expect(operator.locator("#status")).to_have_text("inventoried", timeout=15000)
+            operator.get_by_role("button", name="Transfer privately").click()
+            expect(operator.locator("#status")).to_have_text("transferred", timeout=15000)
+            archive = operator.locator("details").filter(has=operator.get_by_text("Council replay archive", exact=False))
+            archive.locator("summary").click()
+            before = list(csv.DictReader(io.StringIO(self.client.get(csv_path, headers=self.auth).text)))
+            before_event = next(row for row in before if row["resource"] == "live event" and row["source_id"] == "801")
+            self.assertEqual("requires manual mapping", before_event["state"])
+            self.assertEqual(403, self.client.get(csv_path).status_code)
+            media_before = {path.name: checksum(path)
+                            for path in (self.collection / "objects").iterdir() if path.is_file()}
+            setup = archive.get_by_role("link", name="Set up in Live Events")
+            href = setup.get_attribute("href")
+            setup.click()
+            expect(operator.locator("#eventEditorHeading")).to_have_text("New event")
+            expect(operator.locator('input[name="title"]')).to_have_value("Council replay archive")
+            operator.locator('input[name="title"]').fill("Locally edited council series")
+            with operator.expect_request(lambda request: request.method == "POST" and request.url.endswith(endpoint)) as save:
+                operator.get_by_role("button", name="Save event").click()
+            expect(operator.locator("#newEventForm")).to_be_hidden()
+            payload = save.value.post_data_json
+
+            events = self.client.get(endpoint + query, headers=self.auth).json["events"]
+            saved, = events
+            self.assertEqual("Locally edited council series", saved["event"]["title"])
+            self.assertEqual("private", saved["event"]["visibility"])
+            self.assertIsNone(saved["embed"])
+            self.assertEqual(404, self.client.get(saved["watch"]).status_code)
+            self.assertEqual(["2030-01-07T17:00:00+00:00", "2030-01-09T17:00:00+00:00",
+                              "2030-01-21T17:00:00+00:00", "2030-01-23T17:00:00+00:00"],
+                             [entry["start"] for entry in saved["occurrences"]])
+
+            duplicate = self.client.post(endpoint, headers=self.auth, json={**payload, "title": "Duplicate"})
+            self.assertEqual(200, duplicate.status_code)
+            self.assertEqual((saved["id"], saved["revision"]), (duplicate.json["id"], duplicate.json["revision"]))
+            unavailable = self.client.post(endpoint, headers=self.auth, json={**payload, "vimeo_event": "802"})
+            self.assertEqual(409, unavailable.status_code)
+            self.assertEqual(403, self.client.post(endpoint, json=payload).status_code)
+
+            operator.goto(self.base + "/operator/migration")
+            expect(operator.locator("#status")).to_have_text("transferred", timeout=15000)
+            archive.locator("summary").click()
+            target = archive.get_by_role("link", name="Open saved event")
+            expect(target).to_have_attribute("href", f"/operator/live-events?event={saved['id']}")
+            target.click()
+            expect(operator.locator("#eventEditorHeading")).to_have_text("Edit event")
+            expect(operator.locator('input[name="title"]')).to_have_value(saved["event"]["title"])
+
+            operator.goto(self.base + href)
+            expect(operator.locator("#eventEditorHeading")).to_have_text("Edit event")
+            self.source.council_archive_title = "Updated Vimeo council title"
+            operator.goto(self.base + "/operator/migration")
+            operator.get_by_role("button", name="Preview transfer").click()
+            expect(operator.locator("#status")).to_have_text("inventoried", timeout=15000)
+            revised = operator.locator("details").filter(has=operator.get_by_text("Updated Vimeo council title"))
+            revised.locator("summary").click()
+            expect(revised.get_by_role("link", name="Open saved event")).to_be_visible()
+            operator.get_by_role("button", name="Transfer privately").click()
+            expect(operator.locator("#status")).to_have_text("transferred", timeout=15000)
+
+        after, = self.client.get(endpoint + query, headers=self.auth).json["events"]
+        self.assertEqual(saved["id"], after["id"])
+        self.assertEqual(saved["revision"], after["revision"])
+        self.assertEqual(saved["occurrences"], after["occurrences"])
+        media_after = {path.name: checksum(path)
+                       for path in (self.collection / "objects").iterdir() if path.is_file()}
+        self.assertEqual(media_before, media_after)
+        after_rows = list(csv.DictReader(io.StringIO(self.client.get(csv_path, headers=self.auth).text)))
+        event_row = next(row for row in after_rows if row["resource"] == "live event" and row["source_id"] == "801")
+        self.assertEqual(("mapped", saved["id"]), (event_row["state"], event_row["destination_id"]))
 
     def test_live_event_recordings(self):
         self.assertEqual(403, self.client.get("/api/migration").status_code)

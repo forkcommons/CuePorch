@@ -2,6 +2,7 @@ import {viewerRequest} from "./audience_api.js";
 import {teamRequest} from "./team_api.js";
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
+type WeeklyAnalyticsPreference = {eligible: boolean; verified: boolean; available: boolean; enabled: boolean};
 
 const security = document.querySelector<HTMLElement>("#accountSecurity")!;
 const status = document.querySelector<HTMLElement>("#authenticatorStatus")!;
@@ -20,6 +21,9 @@ const factorSection = document.querySelector<HTMLElement>("#emailFactor")!;
 const factorStatus = document.querySelector<HTMLElement>("#emailFactorStatus")!;
 const factorEnable = document.querySelector<HTMLFormElement>("#emailFactorEnable")!;
 const factorDisable = document.querySelector<HTMLFormElement>("#emailFactorDisable")!;
+const weeklySection = document.querySelector<HTMLElement>("#weekly-analytics");
+const weeklyForm = document.querySelector<HTMLFormElement>("#weeklyAnalyticsPreference");
+const weeklyStatus = document.querySelector<HTMLElement>("#weeklyAnalyticsStatus");
 let setupTicket = "";
 let emailTicket = "";
 let appEnabled = false;
@@ -127,7 +131,29 @@ bind(confirmEmail, async values => {
   const result = await request("PUT", values, "email-verification");
   emailState(result.address, "Email verified.", false, false);
   await readEmailFactor();
+  await readWeeklyAnalytics();
 }, emailStatus);
+
+function showWeeklyAnalytics(result: WeeklyAnalyticsPreference) {
+  weeklySection!.hidden = !result.eligible && !result.enabled;
+  (weeklyForm!.elements.namedItem("enabled") as HTMLInputElement).checked = result.enabled;
+  const available = result.eligible && result.verified && result.available;
+  weeklyForm!.querySelector("button")!.disabled = !result.enabled && !available;
+  weeklyStatus!.textContent = !result.eligible ? "This account does not have workspace report access."
+    : !result.available ? "Email delivery is unavailable on this installation."
+    : !result.verified ? "Verify your email to receive weekly analytics."
+    : result.enabled ? "Weekly analytics email is on." : "Weekly analytics email is off.";
+}
+
+async function readWeeklyAnalytics() {
+  if (weeklySection) showWeeklyAnalytics(await request("GET", {}, "weekly-analytics"));
+}
+
+weeklyForm?.addEventListener("submit", event => {
+  event.preventDefault();
+  const enabled = (weeklyForm.elements.namedItem("enabled") as HTMLInputElement).checked;
+  void perform(async () => showWeeklyAnalytics(await request("PUT", {enabled}, "weekly-analytics")), weeklyStatus!);
+});
 
 async function readEmailFactor() {
   const factor = await request("GET", {}, "email-factor");
@@ -171,4 +197,5 @@ void perform(async () => {
     : result.available ? "Email is awaiting verification." : "Email delivery is unavailable on this installation.";
   emailState(result.address, message, !result.verified && result.available, result.pending);
   await readEmailFactor();
+  await readWeeklyAnalytics();
 });
