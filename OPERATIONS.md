@@ -85,6 +85,14 @@ The destination must be a new directory and use fresh volumes. The tool verifies
 
 Check failed or waiting jobs in the operator library and approval queue. Retrying an eligible delivery reconciles its local receipt with the destination before a new upload. Use the dry run and delivery report to distinguish absent media, missing metadata and hosting failures. Monitor free disk space, database backups, transcode queue, ingress, egress and support inbox. Before an upgrade, snapshot and restore a private copy, repeat the affected acceptance cases, and retain the last working source bundle and pinned images. Price egress and archival copies using the institution's own traffic and provider rates.
 
+## Protected live distribution
+
+The protected PeerTube live gateway can share a complete MPEG-TS segment between authorized viewers of the same occurrence. It uses a process-local cache bounded to 32 MiB, 128 segments, 2 MiB per segment and at most five seconds of origin-declared freshness. CuePorch checks the current event publication, access grant, territory and delivery state before serving media, including cache hits. Viewer responses carry `private, no-store`. Manifests, byte-range requests, replay media and local relay files keep their existing paths.
+
+Use a trusted upstream that explicitly identifies an immutable segment version with a strong ETag and `Cache-Control: public, immutable, max-age=…`. It must guarantee the bytes at that URL throughout the declared freshness period. Keep that protected origin directly connected to the gateway so its cache headers do not expose authenticated segment traffic to an intermediary. Preserve its Date and Age headers. Unknown, mutable or partial resources pass through without reuse, and origin failure after freshness expires never falls back to expired bytes. CuePorch withdrawal takes effect on the next request. For a withdrawal performed only on the origin, an already-fresh segment may be served until its short lease expires.
+
+Reuse is per CuePorch process. Each process and each site still has its own upstream reads and viewer egress. Site routing and multi-site distribution require separate infrastructure.
+
 ## Live event API
 
 Issue credentials in **Live events → Developer access**. A token belongs to a single CuePorch workspace and is revealed at creation. Send it in the `Authorization: Bearer` header to that workspace's HTTPS origin. Follow the normal watch and embed URLs for audience playback. Registration, privacy, regional restrictions and publication approval apply there as they do in the operator console.

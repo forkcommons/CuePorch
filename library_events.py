@@ -3004,6 +3004,15 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 con.execute("DELETE FROM live_event_shared_qa_vote WHERE sharing=?", (sharing,))
         return private("", 204)
 
+    @app.after_request
+    def protect_event_media_cache(response):
+        if request.endpoint == "event_media_file":
+            response.cache_control.private = True
+            response.cache_control.no_store = True
+            if response.status_code in (403, 404):
+                response.set_data(b"")
+        return response
+
     @app.get("/event-media/<token>/<filename>")
     def event_media_file(token, filename):
         try:
@@ -3052,6 +3061,19 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                         or (filename not in manifests and not event_replay_spool.SEGMENT.fullmatch(filename))):
                     abort(404)
                 response = local_hls(archive.directory, filename, manifests, playlist_limit=8 * 1024**2)
+            elif (not replay and gateway in (0, 1) and filename.endswith(".ts")
+                  and request.method == "GET" and not request.headers.get("Range")):
+                origin = delivery["origin"]
+
+                def authorize_segment():
+                    with tx() as con:
+                        current = delivered(con, uid, revision, opens, form_revision, remote, replay, embed,
+                                            attendance[0] if attendance else None)
+                        if current["origin"] != origin:
+                            abort(404)
+
+                response = media.protected_live_segment((uid, revision, opens), origin, remote, gateway,
+                                                        filename, authorize_segment)
             else:
                 response = media.media(delivery["origin"], remote, gateway, filename, request.headers.get("Range"))
         except (OSError, ValueError, requests.RequestException):

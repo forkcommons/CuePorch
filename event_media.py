@@ -1,10 +1,18 @@
 """Surface revocable private PeerTube HLS under the CuePorch viewer origin."""
 
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
 import re
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 
 from flask import Response, send_file
 import requests
+from werkzeug.http import parse_cache_control_header
 
 import event_peer
 
@@ -18,6 +26,12 @@ HLS_FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,250}\.(?:m3u8|m4s|mp4|ts|aac
 LIVE_FILE = re.compile(r"(?:master|\d+)\.m3u8|\d+-\d+\.ts")
 MANIFEST_URI = re.compile(r'\bURI="([^"\r\n]+)"')
 RANGE = re.compile(r"bytes=(?:\d+-\d*|-\d+)")
+STRONG_ETAG = re.compile(r'"[!#-~]{1,200}"')
+LIVE_CACHE_TTL = 5
+LIVE_CACHE_BYTES = 32 * 1024 * 1024
+LIVE_CACHE_ITEMS = 128
+LIVE_CACHE_FILL_SLOTS = 16
+LIVE_CACHE_SEGMENT_BYTES = 2 * 1024 * 1024
 FORMATS = {
     "m3u8": "application/vnd.apple.mpegurl",
     "m4s": "video/iso.segment",
@@ -83,7 +97,124 @@ def dash_hls(resource):
     return response
 
 
+@dataclass(frozen=True)
+class LiveRepresentation:
+    version: str
+    expires: float
+    length: int
+    authorization: bytes
+    ranges: str
+
+
+def live_representation(response, started):
+    """Require the trusted origin to identify a representation and promise it stays fresh."""
+    headers = response.headers
+    control = parse_cache_control_header(headers.get("Cache-Control"))
+    tag = headers.get("ETag", "")
+    if (response.status_code != 200 or not STRONG_ETAG.fullmatch(tag) or
+            not {"public", "immutable"} <= control.keys() or
+            {"private", "no-cache", "no-store"} & control.keys() or
+            headers.get("Vary") or headers.get("Transfer-Encoding") or
+            headers.get("Content-Encoding", "identity").lower() != "identity"):
+        return None
+    try:
+        length = int(headers["Content-Length"])
+        freshness = int(control["max-age"])
+        if "s-maxage" in control:
+            freshness = min(freshness, int(control["s-maxage"]))
+        age = int(headers.get("Age", 0))
+        if "Date" in headers:
+            stamp = parsedate_to_datetime(headers["Date"])
+            age = max(age, (datetime.now(timezone.utc) - stamp).total_seconds())
+        authorization = response.request.headers["Authorization"]
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+        return None
+    expires = started + min(LIVE_CACHE_TTL, freshness - max(0, age))
+    if 0 < length <= LIVE_CACHE_SEGMENT_BYTES and expires > monotonic():
+        return LiveRepresentation(tag, expires, length, sha256(authorization.encode()).digest(),
+                                  headers.get("Accept-Ranges", ""))
+    return None
+
+
+def cached_media(data, representation):
+    result = Response(data, mimetype=FORMATS["ts"])
+    if representation.ranges:
+        result.headers["Accept-Ranges"] = representation.ranges
+    result.cache_control.no_store = True
+    result.headers["X-Content-Type-Options"] = "nosniff"
+    return result
+
+
 class Gateway:
+    def __init__(self):
+        self.live_cache = OrderedDict()
+        self.live_cache_bytes = 0
+        self.cache_lock = Lock()
+        self.fill_locks = tuple(Lock() for _ in range(LIVE_CACHE_FILL_SLOTS))
+
+    def live_cache_get(self, key):
+        with self.cache_lock:
+            entry = self.live_cache.get(key)
+            if entry is not None:
+                representation, data = entry
+                if representation.expires <= monotonic():
+                    self.live_cache_bytes -= len(data)
+                    del self.live_cache[key]
+                    return None
+                self.live_cache.move_to_end(key)
+            return entry
+
+    def live_cache_put(self, key, representation, data):
+        with self.cache_lock:
+            previous = self.live_cache.pop(key, None)
+            if previous:
+                self.live_cache_bytes -= len(previous[1])
+            self.live_cache[key] = representation, data
+            self.live_cache_bytes += len(data)
+            while self.live_cache_bytes > LIVE_CACHE_BYTES or len(self.live_cache) > LIVE_CACHE_ITEMS:
+                _, (_, evicted) = self.live_cache.popitem(last=False)
+                self.live_cache_bytes -= len(evicted)
+
+    def protected_live_segment(self, scope, origin, remote, gateway, filename, authorize):
+        # The epoch includes the CuePorch event revision and occurrence clock. The
+        # origin's validator is only reusable while its immutable lease is fresh.
+        key = (*scope, origin, remote, gateway, filename)
+
+        def hit():
+            entry = self.live_cache_get(key)
+            if entry:
+                representation, data = entry
+                if representation.authorization == sha256(event_peer.authorization(origin).encode()).digest():
+                    authorize()
+                    if representation.expires > monotonic():
+                        return cached_media(data, representation)
+            return None
+
+        if response := hit():
+            return response
+        lock = self.fill_locks[hash(key) % len(self.fill_locks)]
+        if not lock.acquire(timeout=2):
+            authorize()
+            return self.media(origin, remote, gateway, filename, None)
+        try:
+            if response := hit():
+                return response
+            authorize()
+            response = self.media(origin, remote, gateway, filename, None)
+            representation = getattr(response, "_live_representation", None)
+            if representation is None:
+                return response
+            with response:
+                data = response.get_data()
+            if len(data) != representation.length:
+                raise ValueError("The protected segment was incomplete.")
+            authorize()
+            if representation.expires > monotonic():
+                self.live_cache_put(key, representation, data)
+            return cached_media(data, representation)
+        finally:
+            lock.release()
+
     def read(self, origin, path, byte_range=None, stream=False):
         headers = {"Authorization": event_peer.authorization(origin), "Accept-Encoding": "identity"}
         if byte_range:
@@ -107,6 +238,7 @@ class Gateway:
             raise ValueError("Unrecognized video resource.")
         suffix = filename.rsplit(".", 1)[-1]
         upstream = HLS_PREFIXES[gateway] + remote + "/" + filename
+        started = monotonic()
         response = self.read(origin, upstream, byte_range if suffix != "m3u8" else None, stream=True)
         if suffix == "m3u8":
             with response:
@@ -121,6 +253,8 @@ class Gateway:
                 if header in response.headers:
                     result.headers[header] = response.headers[header]
             result.call_on_close(response.close)
+            if suffix == "ts" and not byte_range and gateway in (0, 1):
+                result._live_representation = live_representation(response, started)
         result.cache_control.no_store = True
         result.headers["X-Content-Type-Options"] = "nosniff"
         return result
