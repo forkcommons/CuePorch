@@ -1632,6 +1632,122 @@ class VimeoFolderMigration(unittest.TestCase):
             for table in ("viewer_registrant", "live_attendance_link", "live_event_registrant", "live_event_mail_job"):
                 self.assertEqual(0, con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], table)
 
+    def test_vimeo_forms_load_as_private_drafts_and_use_existing_editor(self):
+        self.source.live_event_fixture = True
+        policy = "I agree to the council's attendance terms. " * 14
+        standard = dict(email="required", heading="Vimeo registration", first_name="required",
+                        privacy_url="https://council.example/privacy", fields=[
+                            dict(type="checkbox", label="I accept the terms", required=True,
+                                 link="https://council.example/terms"),
+                            dict(type="checkbox", label="Send me screening updates", required=False),
+                            dict(type="select", label="Venue", options=["Main", "Remote"], required=False),
+                            dict(type="description", label="Seats are limited."),
+                        ])
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+
+            def transfer():
+                page.goto(self.base + "/operator/migration")
+                page.locator("#inventory").click()
+                expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+                page.locator("#transfer").click()
+                expect(page.locator("#status")).to_have_text("transferred", timeout=15000)
+                return self.client.get("/api/migration", headers=self.auth).json
+
+            migration = transfer()
+            archive = migration["live_event_archives"][0]
+            saved = self.client.post("/api/live-events?from=2030-01-07&to=2030-01-26", headers=self.auth, json=dict(
+                title=archive["title"], visibility="private", type="live", latency="standard",
+                schedule=archive["schedule"], vimeo_event=archive["source_id"],
+            ))
+            self.assertEqual(201, saved.status_code, saved.text)
+            saved = saved.json
+            video_id = work_id("station", "vimeo", "71")
+            video = f"/api/library/work/{video_id}/registration"
+            showcase_id = migration["showcases"][0]["target"]
+            showcase = f"/api/showcases/{showcase_id}/registration"
+            event = f"/api/live-events/{saved['id']}/registration"
+            for endpoint, source, enabled in (
+                (video, "/videos/71", True), (showcase, "/users/10/albums/805", False)
+            ):
+                config = self.client.get(endpoint, headers=self.auth).json
+                self.assertEqual(source, config["vimeo_source"])
+                form = standard | {"enabled": enabled}
+                if endpoint == video:
+                    form |= {"timing": "after"}
+                document = dict(version=1, source=source, form=form)
+                loaded = self.client.post(endpoint, headers=self.auth, json=document)
+                self.assertEqual(200, loaded.status_code, loaded.text)
+                self.assertEqual("private, no-store", loaded.headers["Cache-Control"])
+                self.assertIs(loaded.json["source_enabled"], enabled)
+                draft = loaded.json["settings"]
+                self.assertFalse(draft["enabled"])
+                self.assertEqual("off", draft["last_name"])
+                self.assertEqual([True, False, False, False], [f["required"] for f in draft["fields"]])
+                self.assertIsNone(self.client.get(endpoint, headers=self.auth).json["revision"])
+                changed = self.client.put(endpoint, headers=self.auth, json=dict(
+                    revision=config["revision"], settings=draft | {"heading": "Locally edited registration"},
+                ))
+                self.assertEqual(200, changed.status_code, changed.text)
+                self.assertEqual(200, self.client.post(endpoint, headers=self.auth, json=document).status_code)
+                self.assertEqual(changed.json, self.client.get(endpoint, headers=self.auth).json)
+                self.assertEqual(403, self.client.post(endpoint, json=document).status_code)
+                wrong = document | {"source": "/videos/999"}
+                self.assertEqual(409, self.client.post(endpoint, headers=self.auth, json=wrong).status_code)
+                unknown = form | {"fields": [dict(type="checkbox", label="Consent required?")]}
+                result = self.client.post(endpoint, headers=self.auth, json=document | {"form": unknown})
+                self.assertEqual(422, result.status_code, result.text)
+
+            page.goto(self.base + "/operator/live-events")
+            page.locator("#calendarFirst").fill("2030-01-07")
+            page.locator("#calendarLast").fill("2030-01-26")
+            page.get_by_role("button", name="Apply dates").click()
+            page.get_by_role("button", name="Open production for Council replay archive at 2030-01-07", exact=False).click()
+            page.locator("#configureEventRegistration").click()
+            panel = page.locator("#vimeoFormDefinition")
+            panel.locator("summary").click()
+            with page.expect_download() as template:
+                panel.get_by_role("link", name="Download definition template").click()
+            owner_document = json.loads(template.value.path().read_text(encoding="utf-8"))
+            self.assertEqual("/live_events/801", owner_document["source"])
+            owner_document["form"] = standard | {"fields": standard["fields"] + [
+                dict(type="checkbox", label=policy.strip(), required=True),
+            ]}
+            panel.locator("#vimeoFormFile").set_input_files(
+                dict(name="owner-form.json", mimeType="application/json", buffer=json.dumps(owner_document).encode())
+            )
+            panel.get_by_role("button", name="Load Vimeo form draft").click()
+            expect(panel.get_by_role("status")).to_contain_text("leaves Vimeo's registration setting unspecified")
+            self.assertIsNone(self.client.get(event, headers=self.auth).json["revision"])
+            self.assertEqual(404, self.client.get(saved["watch"]).status_code)
+            page.get_by_role("button", name="Preview registration").click()
+            frame = page.frame_locator("#registrationPreview")
+            expect(frame.get_by_text(policy.strip())).to_be_visible()
+            expect(frame.get_by_role("checkbox", name="I accept the terms")).not_to_be_checked()
+            expect(frame.get_by_role("checkbox", name="I accept the terms")).to_have_attribute("required", "")
+            expect(frame.get_by_role("checkbox", name="Send me screening updates")).not_to_be_checked()
+            expect(frame.get_by_role("link", name="Read the terms")).to_have_attribute("href", "https://council.example/terms")
+            expect(frame.get_by_role("link", name="Privacy policy")).to_have_attribute("href", "https://council.example/privacy")
+            expect(frame.get_by_label("Last name")).to_have_count(0)
+
+            page.locator('#registrationEditor input[name="enabled"]').check()
+            page.get_by_role("button", name="Save registration").click()
+            expect(page.locator("#registrationStatus")).to_have_text("Registration saved.")
+            after = self.client.get(event, headers=self.auth).json
+            self.assertTrue(after["settings"]["enabled"])
+            self.assertEqual(policy.strip(), after["settings"]["fields"][-1]["label"])
+            self.assertEqual([], after["registrants"])
+            self.assertEqual(404, self.client.get(saved["watch"]).status_code)
+            transfer()
+            self.assertEqual(after, self.client.get(event, headers=self.auth).json)
+            report = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            registration = next(row for row in csv.DictReader(io.StringIO(report.text))
+                                if row["resource"] == "event registration")
+            self.assertEqual(("configured locally", saved["id"]),
+                             (registration["state"], registration["destination_id"]))
+
     def test_vimeo_event_cutover_reopens_saved_recurring_event(self):
         self.source.live_event_fixture = True
         endpoint = "/api/live-events"
@@ -1792,21 +1908,6 @@ class VimeoFolderMigration(unittest.TestCase):
         archive = work_id("station", "vimeo", "998")
         council = work_id("station", "vimeo", "71")
         title = "Migrated recurring replay"
-        created = self.client.post(f"/api/live-events?from={first_day}&to={last_day}", headers=self.auth, json=dict(
-            title=title, slug="migrated-recurring-replay", visibility="private", type="live",
-            latency="standard", save_replay=True, schedule=dict(
-                timezone="UTC", repeat="days", interval=1, count=2,
-                start=start.strftime("%Y-%m-%dT%H:%M"), end=end.strftime("%Y-%m-%dT%H:%M")),
-        ))
-        self.assertEqual(201, created.status_code, created.get_data(as_text=True))
-        event = created.get_json()
-        first, second = [entry["id"] for entry in event["occurrences"]]
-        base_path = f"/api/live-events/{event['id']}"
-        first_replay = f"{base_path}/{first}/imported-replay"
-        second_replay = f"{base_path}/{second}/imported-replay"
-        self.assertEqual(200, self.client.put(base_path + "/playlist", headers=self.auth,
-                         json=dict(enabled=True, autoplay_next=False, loop=False)).status_code)
-
         with sync_playwright() as playwright, chromium(playwright) as browser:
             producer = browser.new_page()
             producer.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
@@ -1816,6 +1917,29 @@ class VimeoFolderMigration(unittest.TestCase):
             producer.get_by_role("button", name="Transfer privately").click()
             expect(producer.locator("#status")).to_have_text("transferred", timeout=15000)
 
+            created = self.client.post(f"/api/live-events?from={first_day}&to={last_day}", headers=self.auth, json=dict(
+                title=title, slug="migrated-recurring-replay", visibility="private", type="live",
+                latency="standard", save_replay=True, vimeo_event="801", schedule=dict(
+                    timezone="UTC", repeat="days", interval=1, count=2,
+                    start=start.strftime("%Y-%m-%dT%H:%M"), end=end.strftime("%Y-%m-%dT%H:%M")),
+            ))
+            self.assertEqual(201, created.status_code, created.get_data(as_text=True))
+            event = created.get_json()
+            first, second = [entry["id"] for entry in event["occurrences"]]
+            base_path = f"/api/live-events/{event['id']}"
+            first_replay = f"{base_path}/{first}/imported-replay"
+            second_replay = f"{base_path}/{second}/imported-replay"
+            self.assertEqual(200, self.client.put(base_path + "/playlist", headers=self.auth,
+                             json=dict(enabled=True, autoplay_next=False, loop=False)).status_code)
+
+            def replay_report():
+                response = self.client.get("/api/migration/resources.csv", headers=self.auth)
+                self.assertEqual(200, response.status_code, response.text)
+                return {row["source_id"]: row for row in csv.DictReader(io.StringIO(response.text))
+                        if row["resource"] == "event replay"}
+
+            self.assertEqual("requires manual attachment", replay_report()["998"]["state"])
+            self.assertEqual("owner file or source access needed", replay_report()["999"]["state"])
             choices = self.client.get(first_replay, headers=self.auth).get_json()["choices"]
             by_work = {item["work"]: item for item in choices}
             chosen = by_work[archive]
@@ -1841,6 +1965,14 @@ class VimeoFolderMigration(unittest.TestCase):
             gated = self.client.put(second_replay, headers=self.auth,
                                     json=dict(work=council, digest=by_work[council]["digest"]))
             self.assertEqual("archive_pending", gated.get_json()["state"])
+            replays = replay_report()
+            self.assertEqual(("attached", "801", event["id"], event["occurrences"][0]["start"]),
+                             tuple(replays["998"][column] for column in
+                                   ("state", "source_collection_id", "destination_collection_id",
+                                    "destination_occurrence_utc")))
+            self.assertEqual("pending approval", replays["71"]["state"])
+            self.assertEqual(event["occurrences"][1]["start"], replays["71"]["destination_occurrence_utc"])
+
             actions = self.client.get("/api/actions", headers=self.auth).get_json()
             gate, = [item["id"] for item in actions if item["step"] == "replay"]
 
@@ -1897,6 +2029,14 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual(404, viewer.request.get(media).status)
             library = self.client.get("/api/library", headers=self.auth).get_json()
             self.assertIn(archive, {item["id"] for item in library})
+            replays = replay_report()
+            self.assertEqual("withdrawn", replays["998"]["state"])
+            self.assertEqual("attached media unavailable", replays["71"]["state"])
+            producer.goto(self.base + "/operator/migration")
+            panel = producer.locator("details").filter(has=producer.get_by_text("Council replay archive", exact=False))
+            panel.locator("summary").click()
+            expect(panel).to_contain_text("withdrawn")
+            expect(panel).to_contain_text("attached media unavailable")
 
     def test_migrated_creator_profile_starts_private(self):
         self.source.profile_fixture = True

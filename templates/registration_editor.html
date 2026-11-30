@@ -1,6 +1,14 @@
     <form id="registrationEditor" hidden>
       <h2>Registration</h2>
       <p id="registrationProtected" hidden>This video is a designated public record and remains open for viewing.</p>
+      <details id="vimeoFormDefinition" hidden>
+        <summary>Vimeo form definition</summary>
+        <p>Copy the settings from Vimeo's form editor into the definition template. Load it here to review the fields and privacy text before saving.</p>
+        <a id="vimeoFormTemplate" download="vimeo-form-definition.json">Download definition template</a>
+        <label>Form definition <input type="file" id="vimeoFormFile" accept=".json,application/json"></label>
+        <button type="button" id="vimeoFormLoad">Load Vimeo form draft</button>
+        <p id="vimeoFormStatus" role="status"></p>
+      </details>
       <label>Saved registration preset <select name="preset"><option value="">Choose a preset</option></select></label>
       <label><input type="checkbox" name="enabled"> <span data-registration-enabled-label>Require registration before playback</span></label>
       {% if video_registration_editor %}
@@ -154,7 +162,11 @@
         <option value="text">Text</option><option value="select">Dropdown</option>
         <option value="checkbox">Checkbox</option><option value="description">Description</option><option value="hidden">Hidden</option>
       </select></label>
+      {% if event_registration_editor %}
+      <label>Field label <textarea name="label" maxlength="1000" rows="2" required></textarea></label>
+      {% else %}
       <label>Field label <input name="label" maxlength="240" required></label>
+      {% endif %}
       <label data-field-options hidden>Choices, one per line <textarea name="options" rows="3"></textarea></label>
       <div data-field-hidden hidden>
         <label>URL parameter after reg_ <input name="parameter" maxlength="40" pattern="[a-z][a-z0-9_]{0,39}"></label>

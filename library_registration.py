@@ -114,26 +114,27 @@ def validation(body, kind="video"):
     for entry in custom:
         if not isinstance(entry, dict) or entry.get("type") not in FORM_TYPES:
             abort(422, "Choose a supported field type.")
-        key, kind = entry.get("id"), entry["type"]
+        key, field_type = entry.get("id"), entry["type"]
         if not isinstance(key, str) or not re.fullmatch(r"field_[a-z0-9_]{1,25}", key) or key in keys:
             abort(422, "Each custom field needs a unique identifier.")
         keys.add(key)
-        label = text_field(entry.get("label"), "a field label", 240, True)
-        required = entry.get("required", False) if kind not in ("description", "hidden") else False
+        limit = 1000 if kind == "event" and field_type in ("text", "checkbox", "description") else 240
+        label = text_field(entry.get("label"), "a field label", limit, True)
+        required = entry.get("required", False) if field_type not in ("description", "hidden") else False
         if type(required) is not bool:
             abort(422, "Choose whether the field is required.")
         choices = []
-        if kind == "select":
+        if field_type == "select":
             options = entry.get("options")
             if not isinstance(options, list) or not 1 <= len(options) <= 25:
                 abort(422, "A dropdown needs one to 25 choices.")
             choices = [text_field(option, "a dropdown choice", 80, True) for option in options]
             if len(set(choices)) != len(choices):
                 abort(422, "Use distinct dropdown choices.")
-        field = dict(id=key, type=kind, label=label, required=required, options=choices)
-        if kind == "checkbox":
+        field = dict(id=key, type=field_type, label=label, required=required, options=choices)
+        if field_type == "checkbox":
             field["link"] = web_link(entry.get("link", ""))
-        if kind == "hidden":
+        if field_type == "hidden":
             parameter = entry.get("parameter")
             if (not isinstance(parameter, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", parameter)
                     or parameter in parameters):
@@ -363,7 +364,67 @@ def save_preset(con, name, settings, *, replace=True):
                    settings=excluded.settings""", (name, json.dumps(settings)))
 
 
-def operator_form(con, kind, uid, protected_public=False, *, duration=None):
+def vimeo_definition(kind, source, duration):
+    if not source:
+        abort(404)
+    request.max_content_length = 128 * 1024
+    document = request.get_json()
+    if (not isinstance(document, dict) or set(document) != {"version", "source", "form"}
+            or type(document["version"]) is not int or document["version"] != 1):
+        abort(422, "Choose a version 1 Vimeo form definition.")
+    if document["source"] != source:
+        abort(409, "This form definition belongs to a different Vimeo item.")
+    form = document["form"]
+    supported = {"email", "enabled", "heading", "description", "privacy_url", "layout",
+                 "first_name", "last_name", "timing", "time_seconds", "fields", "translations"}
+    if not isinstance(form, dict) or set(form) - supported:
+        abort(422, "The definition contains unsupported form settings.")
+    if form.get("email") != "required":
+        abort(422, "Confirm that the source form required an email address.")
+    questions = form.get("fields")
+    if not isinstance(questions, list) or len(questions) > 20:
+        abort(422, "List the source custom fields in order. Use an empty list only when there were none.")
+    fields = []
+    for index, question in enumerate(questions, 1):
+        if not isinstance(question, dict):
+            abort(422, f"Describe source field {index}.")
+        field_type = question.get("type")
+        extra = {"select": {"options"}, "checkbox": {"link"}}.get(field_type, set()) if isinstance(field_type, str) else set()
+        if field_type not in ("text", "select", "checkbox", "description") or (
+            set(question) - ({"id", "type", "label", "required"} | extra)
+        ):
+            abort(422, f"Source field {index} contains unsupported settings.")
+        if field_type != "description" and type(question.get("required")) is not bool:
+            abort(422, f"Specify whether source field {index} was required.")
+        if field_type == "description" and question.get("required", False) is not False:
+            abort(422, f"Source field {index} is a disclaimer and does not record a response.")
+        fields.append({"id": f"field_vimeo_{index}"} | question)
+
+    source_enabled = form.get("enabled")
+    if "enabled" in form and type(source_enabled) is not bool:
+        abort(422, "Use true or false for the source registration setting, or omit it if unknown.")
+    settings = configured({
+        "first_name": "off", "last_name": "off",
+        **{key: value for key, value in form.items() if key not in ("email", "enabled", "fields")},
+        "fields": fields,
+    })
+    settings = validation(settings, kind)
+    check_timing(settings, duration)
+    response = make_response(dict(settings=settings, source_enabled=source_enabled))
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    return response
+
+
+def check_timing(settings, duration):
+    if (settings["timing"] == "during" and type(duration) in (int, float)
+            and 0 < duration < float("inf") and settings["time_seconds"] >= duration):
+        abort(422, "Choose a registration time before the end of the video.")
+
+
+def operator_form(con, kind, uid, protected_public=False, *, duration=None, vimeo_source=None):
+    if request.method == "POST":
+        return vimeo_definition(kind, vimeo_source, duration)
     revision, config = read_form(con, kind, uid)
     if request.method == "PUT":
         body = request.get_json()
@@ -373,9 +434,7 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None):
         if isinstance(supplied, dict) and "appearance" not in supplied:
             supplied = dict(supplied, appearance=config["appearance"])
         updated = validation(supplied, kind)
-        if (updated["timing"] == "during" and type(duration) in (int, float)
-                and 0 < duration < float("inf") and updated["time_seconds"] >= duration):
-            abort(422, "Choose a registration time before the end of the video.")
+        check_timing(updated, duration)
         check_images(con, updated)
         if updated["enabled"] and protected_public:
             abort(409, "Registration cannot gate a designated public record.")
@@ -393,7 +452,7 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None):
             config = updated
             con.execute("""INSERT INTO viewer_form VALUES(?,?,?,?) ON CONFLICT(kind,subject) DO UPDATE SET
                            revision=excluded.revision,settings=excluded.settings""", (kind, uid, revision, json.dumps(config)))
-    return dict(revision=revision, settings=config, protected_public=protected_public,
+    return dict(revision=revision, settings=config, protected_public=protected_public, vimeo_source=vimeo_source,
                 presets={row["name"]: configured(json.loads(row["settings"])) for row in con.execute(
                     "SELECT name,settings FROM viewer_form_preset ORDER BY name"
                 )},
@@ -449,16 +508,20 @@ def register(app, tx, staff, get_work, protected_public):
         response.cache_control.no_store = True
         return response
 
-    @app.route("/api/library/work/<uid>/registration", methods=["GET", "PUT"])
+    @app.route("/api/library/work/<uid>/registration", methods=["GET", "PUT", "POST"])
     def video_registration(uid):
         staff()
         with tx() as con:
             work = get_work(con, uid)
             if work.get("asset_type", "video") != "video":
                 abort(404)
+            vimeo_history = work.get("provider") == "vimeo"
+            source_id = work.get("source_id")
             payload = operator_form(con, "video", uid, protected_public(con, uid),
-                                    duration=work.get("duration_seconds"))
-            payload.update({"vimeo_history": work.get("provider") == "vimeo"})
+                                    duration=work.get("duration_seconds"),
+                                    vimeo_source=f"/videos/{source_id}" if vimeo_history and source_id else None)
+            if request.method != "POST":
+                payload["vimeo_history"] = vimeo_history
             return payload
 
     @app.post("/api/library/work/<uid>/registration/import")

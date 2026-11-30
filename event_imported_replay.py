@@ -1,9 +1,13 @@
 """Link a finished live occurrence to an exact migrated Library recording."""
 
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
 import math
 import re
 import uuid
 
+import event_program
 import event_webhooks
 from library_privacy import playback
 
@@ -40,6 +44,36 @@ def source(root, work, digest=None):
             duration = None
         return dict(path=path, digest=sha, duration=duration)
     return None
+
+
+def permitted_source(con, root, event, work, digest=None):
+    if (event["save_replay"] and work and work["provider"] == "vimeo"
+            and event_program.permitted(con, work, event["visibility"])):
+        return source(root, work, digest)
+    return None
+
+
+def cutover_attachments(con, root, account, works):
+    matches = defaultdict(list)
+    for attachment in con.execute("""
+        SELECT r.event, r.work, r.opens, r.digest, e.settings, o.delivery, a.status
+        FROM vimeo_live_event_cutover m
+        JOIN live_event e ON e.id=m.event
+        JOIN live_imported_replay r ON r.event=e.id
+        JOIN live_occurrence o ON o.event=r.event AND o.opens=r.opens AND o.remote=r.remote AND o.origin=''
+        LEFT JOIN action a ON a.id=r.approval
+        WHERE m.account=? ORDER BY r.opens
+    """, (account,)):
+        state = attachment["delivery"]
+        if state == "archive_pending":
+            state = "rejected" if attachment["status"] == "rejected" else "pending approval"
+        elif state == "replay":
+            media = permitted_source(con, root, json.loads(attachment["settings"]), works.get(attachment["work"]),
+                                     attachment["digest"])
+            state = "attached" if media else "attached media unavailable"
+        opens = datetime.fromtimestamp(attachment["opens"], timezone.utc).isoformat()
+        matches[attachment["event"], attachment["work"]].append(dict(opens=opens, state=state))
+    return matches
 
 
 def attach(con, action, uid, opens, event_title, work_id, entry):

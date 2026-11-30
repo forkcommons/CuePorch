@@ -537,6 +537,22 @@ Under **TV apps**, enable the Roku catalog and enter the channel provider, langu
 
 If Vimeo temporarily denies a showcase or channel’s video list, the migration screen and resource CSV mark the inventory as incomplete. A later successful transfer fills the recovered source order into an untouched private draft. For an edited collection, use the CSV to compare source and destination positions, find missing members, and identify retained videos that still need playable media. Collection membership counts describe the saved list. Audience playback follows the collection’s and each video’s sharing settings.
 
+For a migrated live event, **Move from Vimeo** shows which destination occurrences have a recording attached as a replay. The resource reconciliation CSV includes the source event ID, destination event ID, exact occurrence in UTC, and attachment state. Open the saved event in Live Events and select the occurrence to resolve an unattached recording. The Vimeo broadcast timestamp helps identify the source recording. CuePorch uses the explicit attachment to verify the match.
+
+### Restore Vimeo registration forms
+
+Open **Registration** on a migrated video, showcase, or event and expand **Vimeo form definition**. Download the JSON template for the selected item and copy the definition from Vimeo's form editor or your own configuration records. Keep the template's `source` and `version`. Vimeo's registrant CSV contains responses and belongs in the history import, which is a separate workflow. [Video and showcase forms](https://help.vimeo.com/hc/en-us/articles/12426216056849-How-to-add-registration-to-your-video) · [Event forms](https://help.vimeo.com/hc/en-us/articles/25844270867345-How-to-configure-the-registration-form-for-your-live-event-or-webinar) · [Registrant CSV](https://help.vimeo.com/hc/en-us/articles/27530407691281-How-to-access-registrant-data)
+
+In the template's `form` object, list each custom field under `fields` in display order. Use `text`, `select`, `checkbox` or `description` for `type`, and enter the source copy in `label`. Enter `required` as true or false for every question and consent checkbox. A `description` displays a disclaimer without recording an answer. A dropdown also needs an `options` array and a checkbox can include a `link` for terms. Here is one optional checkbox entry.
+
+```json
+{"type":"checkbox","label":"Send me screening updates","required":false,"link":"https://example.org/terms"}
+```
+
+Set `first_name` or `last_name` to `optional` or `required` if the source collects them. Omitted name fields are off. Use `heading`, `description`, and `privacy_url` for the source heading, introduction, and privacy policy. Video drafts accept `timing` of `before`, `during`, or `after`. For `during`, also supply `time_seconds` as a whole number. Set `enabled` to true or false when the source setting is known. Use the existing editor to review any appearance, translations, and institution-specific policy enforcement.
+
+Select **Load Vimeo form draft** and **Preview registration**. Check the policy text, required fields, and timing, then choose whether to enable registration and use **Save registration**. Loading leaves existing saved settings and viewing permissions in place. A new checkbox starts unchecked and a historical response or opt-out must be archived separately.
+
 ### Event series
 
 From **Live events**, select **Event series** and create a private draft. Enter the title, description, and link name, then select the events to include.

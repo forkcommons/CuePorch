@@ -49,6 +49,7 @@ import audience_accounts
 import audience_comments
 import content_rating
 import event_api
+import event_imported_replay
 import organization_live_analytics
 import event_series_pages
 import event_series_translation
@@ -576,6 +577,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 if live_events:
                     with tx() as con:
                         targets = vimeo_event_targets(con)
+                        attachments = event_imported_replay.cutover_attachments(con, root, migration_account(), works)
                         for event in live_events:
                             if event["source_id"] in targets:
                                 event["target"] = targets[event["source_id"]]
@@ -584,6 +586,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                             for recording in event["recordings"]:
                                 uid = recording["work"]
                                 local = works.get(uid)
+                                if event.get("target"):
+                                    recording["replays"] = attachments.get((event["target"], uid), [])
                                 if local and library_privacy.playback(local) and not library_trash.hidden(con, "work", uid):
                                     recording["target"] = uid
                 status.update(live_event_archives=live_events,
@@ -710,9 +714,9 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
 
     def resource_reconciliation_rows(con, data, current):
         def row(kind, source_id, title, target, state, detail="", *, source_collection="", destination_collection="",
-                source_position="", destination_position=""):
+                source_position="", destination_position="", destination_occurrence=""):
             return (kind, source_id, title, target, state, detail, source_collection, destination_collection,
-                    source_position, destination_position)
+                    source_position, destination_position, destination_occurrence)
 
         def playable(uid):
             video = library_privacy.playback(current[uid]) if uid in current else None
@@ -764,6 +768,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                               destination_position=positions.get(uid, ""))
 
         event_targets = vimeo_event_targets(con)
+        attachments = event_imported_replay.cutover_attachments(con, root, migration_account(), current)
         event_archives = dict(con.execute(
             "SELECT event, COUNT(*) FROM vimeo_event_registrant_history GROUP BY event"
         ))
@@ -773,8 +778,11 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             yield row("live event", source_id, event["title"], target, "mapped" if target else "requires manual mapping",
                       " ".join(event["issues"]))
             if event.get("registration_required"):
-                yield row("event registration", source_id, event["title"], "", "requires manual setup",
-                          "Recreate the registration form and consent settings in Live Events.")
+                active = target and library_registration.active(con, "event", target)
+                yield row("event registration", source_id, event["title"], target,
+                          "configured locally" if active else "requires manual setup",
+                          "Review the local form against the owner-supplied Vimeo definition." if active else
+                          "Load an owner-supplied form definition in Live Events and review its consent settings.")
             if event.get("registration_required") or target in event_archives:
                 count = event_archives.get(target, 0)
                 yield row("event registrants", source_id, event["title"], target,
@@ -782,10 +790,23 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                           f"{count} historical rows across selected occurrences." if count
                           else "Import an owner CSV in the matching occurrence's Vimeo registration history.")
             for recording in event["recordings"]:
-                target = recording["work"] if playable(recording["work"]) else ""
-                yield row("event recording", recording["source_id"], recording["title"], target,
-                          "mapped" if target else "unmapped",
-                          f"Vimeo event {source_id}. {recording.get('issue', '')}".strip())
+                work = recording["work"]
+                library_work = work if playable(work) else ""
+                detail = f"Vimeo event {source_id}. {recording.get('issue', '')}".strip()
+                yield row("event recording", recording["source_id"], recording["title"], library_work,
+                          "mapped" if library_work else "unmapped", detail)
+                matches = attachments.get((target, work), [])
+                if matches:
+                    for match in matches:
+                        yield row("event replay", recording["source_id"], recording["title"], work, match["state"],
+                                  detail, source_collection=source_id, destination_collection=target,
+                                  destination_occurrence=match["opens"])
+                else:
+                    state = "owner file or source access needed"
+                    if library_work:
+                        state = "requires manual attachment" if target else "requires event mapping"
+                    yield row("event replay", recording["source_id"], recording["title"], library_work, state,
+                              detail, source_collection=source_id, destination_collection=target)
 
         replacements = {(work, source): bool(enabled and expires > time.time())
                         for work, source, enabled, expires in con.execute(
@@ -830,7 +851,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             if resources:
                 writer.writerow(["resource", "source_id", "title", "destination_id", "state", "detail",
                                  "source_collection_id", "destination_collection_id",
-                                 "source_position", "destination_position"])
+                                 "source_position", "destination_position", "destination_occurrence_utc"])
             else:
                 writer.writerow([
                     "source_id", "work_id", "title", "source_visibility", "source_folder",
