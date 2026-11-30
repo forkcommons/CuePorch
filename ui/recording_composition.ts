@@ -4,9 +4,11 @@ export interface Composition {
   layout: Layout;
   color: string;
   background: "solid" | "gradient";
+  transparentCamera?: boolean;
 }
 
-type VisualSource = HTMLVideoElement | HTMLImageElement;
+export type CameraVisual = HTMLVideoElement | HTMLCanvasElement;
+type VisualSource = CameraVisual | HTMLImageElement;
 
 function fit(
   context: CanvasRenderingContext2D, source: VisualSource,
@@ -14,7 +16,8 @@ function fit(
 ) {
   if (source instanceof HTMLVideoElement && source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
   const [sourceWidth, sourceHeight] = source instanceof HTMLVideoElement
-    ? [source.videoWidth, source.videoHeight] : [source.naturalWidth, source.naturalHeight];
+    ? [source.videoWidth, source.videoHeight]
+    : source instanceof HTMLImageElement ? [source.naturalWidth, source.naturalHeight] : [source.width, source.height];
   if (!sourceWidth || !sourceHeight) return;
   const scale = Math.min(width / sourceWidth, height / sourceHeight);
   const w = scale * sourceWidth;
@@ -29,7 +32,7 @@ export function drawStudioLogo(context: CanvasRenderingContext2D, logo: HTMLImag
 
 export function drawRecording(
   context: CanvasRenderingContext2D, options: Composition,
-  camera: HTMLVideoElement | null, screen: VisualSource | null,
+  camera: CameraVisual | null, screen: VisualSource | null,
 ) {
   const {width, height} = context.canvas;
   if (options.background === "gradient") {
@@ -53,8 +56,10 @@ export function drawRecording(
     const insetHeight = height * .29;
     const left = width - insetWidth - width * .025;
     const top = height - insetHeight - height * .04;
-    context.fillStyle = options.color;
-    context.fillRect(left, top, insetWidth, insetHeight);
+    if (!options.transparentCamera) {
+      context.fillStyle = options.color;
+      context.fillRect(left, top, insetWidth, insetHeight);
+    }
     fit(context, camera, left, top, insetWidth, insetHeight);
   }
 }
@@ -65,7 +70,7 @@ export function recordingSize(shortSide: number, aspect: string) {
   return {width: 2 * Math.round(horizontal * factor / 2), height: 2 * Math.round(vertical * factor / 2)};
 }
 
-export function drawTileGrid(context: CanvasRenderingContext2D, sources: HTMLVideoElement[], color: string) {
+export function drawTileGrid(context: CanvasRenderingContext2D, sources: CameraVisual[], color: string) {
   const {width, height} = context.canvas;
   const columns = Math.ceil(Math.sqrt(sources.length * width / height));
   const rows = Math.ceil(sources.length / columns);

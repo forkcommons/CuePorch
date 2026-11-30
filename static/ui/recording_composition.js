@@ -2,7 +2,8 @@ function fit(context, source, left, top, width, height) {
     if (source instanceof HTMLVideoElement && source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA)
         return;
     const [sourceWidth, sourceHeight] = source instanceof HTMLVideoElement
-        ? [source.videoWidth, source.videoHeight] : [source.naturalWidth, source.naturalHeight];
+        ? [source.videoWidth, source.videoHeight]
+        : source instanceof HTMLImageElement ? [source.naturalWidth, source.naturalHeight] : [source.width, source.height];
     if (!sourceWidth || !sourceHeight)
         return;
     const scale = Math.min(width / sourceWidth, height / sourceHeight);
@@ -39,8 +40,10 @@ export function drawRecording(context, options, camera, screen) {
         const insetHeight = height * .29;
         const left = width - insetWidth - width * .025;
         const top = height - insetHeight - height * .04;
-        context.fillStyle = options.color;
-        context.fillRect(left, top, insetWidth, insetHeight);
+        if (!options.transparentCamera) {
+            context.fillStyle = options.color;
+            context.fillRect(left, top, insetWidth, insetHeight);
+        }
         fit(context, camera, left, top, insetWidth, insetHeight);
     }
 }

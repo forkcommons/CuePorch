@@ -123,6 +123,13 @@
           <label for="micDevice">Microphone device</label>
           <select id="micDevice"><option value="">Default</option></select>
           <button id="enableDevices" type="button">Connect camera and microphone</button>
+          <label for="cameraEffect">Camera background</label>
+          <select id="cameraEffect" aria-describedby="cameraEffectStatus">
+            <option value="off">Off</option><option value="blur">Blur</option>
+            <option value="transparent">Transparent</option><option value="image">Custom image</option>
+          </select>
+          <input id="cameraBackgroundImage" type="file" accept="image/png,image/jpeg,image/webp" aria-label="Camera background image" hidden>
+          <p id="cameraEffectStatus" role="status"></p>
           <label><input id="recordSystemAudio" type="checkbox"> Request shared-screen audio</label>
           <button id="enableScreen" type="button">Share screen</button>
           <button id="releaseScreen" type="button" hidden>Stop sharing screen</button>

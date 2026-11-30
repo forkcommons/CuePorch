@@ -1,4 +1,4 @@
-import {drawRecording, drawStudioLogo, type Composition} from "./recording_composition.js";
+import {drawRecording, drawStudioLogo, type CameraVisual, type Composition} from "./recording_composition.js";
 import {readStudioImage, type SlideProgram} from "./live_slides.js";
 import {speakerRequest} from "./speaker_connection.js";
 
@@ -32,14 +32,14 @@ function placeImage(context: CanvasRenderingContext2D, image: HTMLImageElement, 
   context.drawImage(image, x + (w - width) / 2, y + (h - height) / 2, width, height);
 }
 
-function paint(context: CanvasRenderingContext2D, frame: SceneFrame, camera: HTMLVideoElement | null,
-  screen: HTMLVideoElement | null, lowerThird: boolean) {
+function paint(context: CanvasRenderingContext2D, frame: SceneFrame, camera: CameraVisual | null,
+  screen: HTMLVideoElement | null, lowerThird: boolean, transparentCamera: boolean) {
   const {scene, brand, image, logo, video, slide} = frame;
   const {width, height} = context.canvas;
   const font = frame.font?.family ?? (brand.font === "mono" ? "monospace" : brand.font === "serif" ? "serif" : "system-ui");
   const isTitle = scene.layout === "title";
   const layout = scene.layout === "title" ? "screen" : scene.layout;
-  drawRecording(context, {layout, color: scene.color, background: scene.background}, isTitle ? null : camera,
+  drawRecording(context, {layout, color: scene.color, background: scene.background, transparentCamera}, isTitle ? null : camera,
     video || slide?.image || (isTitle ? null : screen));
   context.save();
   context.fillStyle = brand.text;
@@ -453,15 +453,15 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     async load() { showDeck(await request()); },
     ready() { return Boolean(current?.video || current?.slide || current?.scene.layout === "title"); },
     stage() { return {id: current?.scene.id ?? "", brand: current?.brand ?? deck?.brand}; },
-    draw(context: CanvasRenderingContext2D, camera: HTMLVideoElement | null, screen: HTMLVideoElement | null,
-      engagement = false) {
+    draw(context: CanvasRenderingContext2D, camera: CameraVisual | null, screen: HTMLVideoElement | null,
+      engagement: boolean, transparentCamera: boolean) {
       if (deck && panel.open && !form.hidden) {
         const scene = readForm();
         const slide = previewSlide?.presentation.id === scene.presentation ? previewSlide : undefined;
         paint(preview, {scene, brand: deck.brand, image: previews.get(scene.image || "")?.image,
-          logo: previews.get(deck.brand.logo || "")?.image, slide, font: fonts.get(deck.brand.font || "")}, camera, screen, true);
+          logo: previews.get(deck.brand.logo || "")?.image, slide, font: fonts.get(deck.brand.font || "")}, camera, screen, true, transparentCamera);
       }
-      if (current) paint(context, current, camera, screen, lowerThird && !engagement);
+      if (current) paint(context, current, camera, screen, lowerThird && !engagement, transparentCamera);
       return Boolean(current);
     },
     close() {

@@ -1,4 +1,5 @@
 import {drawRecording, drawStudioLogo, drawTileGrid, mediaPreview, recordingMime, recordingSize, type Composition} from "./recording_composition.js";
+import {CameraBackground} from "./camera_background.js";
 import type {BrandKits} from "./brand_kits.js";
 import {openRecordingStorage, type RecordingDraft} from "./recording_draft.js";
 import {uploadLibraryFile} from "./library_upload.js";
@@ -16,6 +17,9 @@ const input = (id: string) => element<HTMLInputElement>(id);
 const select = (id: string) => element<HTMLSelectElement>(id);
 const button = (id: string) => element<HTMLButtonElement>(id);
 const status = element("recordStatus");
+const cameraBackground = new CameraBackground(
+  select("cameraEffect"), input("cameraBackgroundImage"), element("cameraEffectStatus"), updateControls,
+);
 const identity = element<HTMLFormElement>("recordIdentity");
 const key = input("recordKey");
 const canvas = element<HTMLCanvasElement>("recordCanvas");
@@ -113,7 +117,8 @@ function updateControls() {
   if (mustProtectRecording()) window.addEventListener("beforeunload", warnBeforeLeaving);
   else window.removeEventListener("beforeunload", warnBeforeLeaving);
   const running = Boolean(active);
-  button("beginRecord").disabled = busy || running || kitLoading || !ready();
+  button("beginRecord").disabled = busy || running || kitLoading || !ready()
+    || !cameraBackground.ready(camera?.preview);
   const live = mode?.value === "broadcast";
   button("beginRecord").textContent = live ? "Go live" : "Start recording";
   button("pauseRecord").hidden = !running || Boolean(active?.broadcast);
@@ -209,14 +214,20 @@ audioPanel.querySelector("summary")?.addEventListener("click", () => {
 function draw(now: number) {
   requestAnimationFrame(draw);
   if (now - lastPaint < 28) return;
-  const options = {layout: select("recordLayout").value, color: input("recordColor").value,
-    background: select("recordBackground").value} as Composition;
+  paint(now);
+}
+
+function paint(now: number) {
   const guests = speakers?.activeFeeds().flatMap(feed => feed.preview ? [feed.preview] : []) || [];
-  const presenter = guests[0] || camera?.preview || null;
+  const localCamera = cameraBackground.frame(camera?.preview || null, now);
+  const presenter = guests[0] || localCamera;
+  const transparentCamera = Boolean(localCamera && !guests.length && cameraBackground.transparent);
+  const options = {layout: select("recordLayout").value, color: input("recordColor").value,
+    background: select("recordBackground").value, transparentCamera} as Composition;
   const graphic = engagement?.graphic();
-  const painted = scenes?.draw(context, presenter, screen?.preview || null, Boolean(graphic));
+  const painted = scenes?.draw(context, presenter, screen?.preview || null, Boolean(graphic), transparentCamera);
   if (!painted && guests.length > 1) {
-    const local = [screen?.preview, camera?.preview].filter(item => item != null);
+    const local = [screen?.preview, localCamera].filter(item => item != null);
     drawTileGrid(context, [...guests, ...local], options.color);
   } else if (!painted) {
     drawRecording(context, options, presenter, screen?.preview || null);
@@ -250,8 +261,13 @@ async function connectDevices() {
   }) : null;
   closeSource(camera);
   camera = stream ? {stream, preview: mediaPreview(stream)} : null;
+  cameraBackground.reset(camera?.preview || null);
   stream?.getTracks().forEach(track => track.addEventListener("ended", () => {
     if (camera?.stream !== stream) return;
+    if (!stream.getVideoTracks().some(video => video.readyState === "live")) {
+      if (camera) camera.preview = null;
+      cameraBackground.reset(null);
+    }
     wireAudio();
     if (active && !hasSource(camera) && !hasSource(screen)) stop();
     updateControls();
@@ -352,7 +368,7 @@ function canReplaceTake() {
 }
 
 async function start() {
-  if (active || busy || !ready() || !canReplaceTake()) return;
+  if (active || busy || !ready() || !cameraBackground.ready(camera?.preview) || !canReplaceTake()) return;
   capturing = true;
   busy = true;
   element("savedRecording").hidden = true;
@@ -364,6 +380,7 @@ async function start() {
       throw new Error("Use a browser with MediaRecorder and canvas capture to record here.");
     }
     await sound();
+    paint(performance.now());
     stream = canvasStream();
     if (audio && (audio.hasProgramInput || scenes)) {
       const track = audio.output.stream.getAudioTracks()[0];
@@ -443,6 +460,7 @@ async function finish(session: Session) {
   active = null;
   closeSource(camera);
   camera = null;
+  cameraBackground.reset(null);
   closeScreen();
   void session.broadcast?.finish();
   try {
@@ -612,6 +630,7 @@ async function loadRecordKits(picker: HTMLSelectElement) {
 identity.onsubmit = event => { event.preventDefault(); run(open); };
 if (key.value) run(open);
 window.addEventListener("pagehide", () => {
+  cameraBackground.close();
   engagement?.close();
   speakers?.close();
   scenes?.close();

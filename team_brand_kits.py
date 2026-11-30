@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 import uuid
 from io import BytesIO
 from struct import unpack_from
@@ -12,7 +11,7 @@ from PIL import Image, ImageFont
 
 from browser_account_security import private, same_origin, secure_site
 from catalog import video_version_key
-from library_appearance import COLORS, brand_image, imported_settings, stored_image_blob, validate
+from library_appearance import COLORS, brand_image, font_blob, imported_settings, stored_image_blob, validate
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS team_brand_kit(
@@ -25,13 +24,6 @@ CREATE TABLE IF NOT EXISTS team_brand_font(
 VISUAL_FIELDS = [name for name, _ in COLORS] + ["font", "logo"]
 FONT_BYTES = 2 * 1024 * 1024
 FONT_FORMATS = {".ttf": (b"\x00\x01\x00\x00", "font/ttf"), ".otf": (b"OTTO", "font/otf")}
-DIGEST = re.compile(r"[0-9a-f]{64}")
-
-
-def font_blob(con, digest):
-    if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
-        return None
-    return con.execute("SELECT mime,content FROM team_brand_font WHERE digest=?", (digest,)).fetchone()
 
 
 def upload_font(upload):

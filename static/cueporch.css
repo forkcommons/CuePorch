@@ -217,6 +217,7 @@ body:not(.watch-catalog) .viewer-watch-nav { margin-block-end: 1.2rem; }
 .trim-cues li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .4rem 0; }
 .trim-cues span { flex: 1 1 16rem; overflow-wrap: anywhere; }
 #recordCanvas, #takePreview { width: 100%; max-height: 34rem; object-fit: contain; background: #182629; }
+#takePreview[hidden] { display: none; }
 #recordStudio fieldset { display: grid; gap: .5rem; margin-block-end: .8rem; }
 #recordStudio label, #recordStudio aside details { margin-block: .35rem; }
 #recordPrompter { white-space: pre-wrap; overflow-wrap: anywhere; height: 8rem; min-height: 4rem; max-height: 70vh;
@@ -242,8 +243,12 @@ body:not(.watch-catalog) .viewer-watch-nav { margin-block-end: 1.2rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .themed-video-page, .appearance-preview { background: var(--viewer-background); color: var(--viewer-text); }
 .themed-video-page[data-theme="dark"], .appearance-preview[data-theme="dark"] { color-scheme: dark; }
-.themed-video-page[data-font="sans"] h1, .appearance-preview[data-font="sans"] h2 { font-family: system-ui, sans-serif; }
-.themed-video-page[data-font="mono"] h1, .appearance-preview[data-font="mono"] h2 { font-family: ui-monospace, monospace; }
+.themed-video-page, .appearance-preview { --viewer-title-fallback: "DM Serif Text", Georgia, serif; }
+.themed-video-page[data-font="sans"], .appearance-preview[data-font="sans"] { --viewer-title-fallback: system-ui, sans-serif; }
+.themed-video-page[data-font="mono"], .appearance-preview[data-font="mono"] { --viewer-title-fallback: ui-monospace, monospace; }
+.themed-video-page h1, .themed-video-page .player-brand span, .appearance-preview h2 {
+  font-family: var(--viewer-title-font, var(--viewer-title-fallback)), var(--viewer-title-fallback);
+}
 .themed-video-page[data-surface="embed"] { padding: 0; }
 .themed-video-page nav a { color: var(--viewer-text); }
 .archive-player { position: relative; background: #111; color: var(--viewer-icon); }

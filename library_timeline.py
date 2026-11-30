@@ -13,11 +13,12 @@ from flask import abort, request, send_file, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from catalog import video_version_key
+from library_appearance import font_blob
 from library_languages import tracks_for, track_language
 from library_protected_media import managed as protected_media_managed
 from media_tools import video_properties
 import subtitles
-from team_brand_kits import font_blob, written_kit
+from team_brand_kits import written_kit
 from timeline_cards import normalize_card
 from timeline_text import normalize_text
 from timeline_text_motion import prepare_text
