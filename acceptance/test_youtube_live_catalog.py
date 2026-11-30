@@ -511,7 +511,7 @@ class YouTubeLiveCatalog(unittest.TestCase):
                 self.assertEqual(active_series, api.get(later_targets + series_suffix, headers=operator_headers).json())
                 with closing(sqlite3.connect(database)) as connection:
                     connection.row_factory = sqlite3.Row
-                    connection.execute("BEGIN")
+                    connection.execute("BEGIN IMMEDIATE")
                     row = connection.execute(
                         "SELECT * FROM live_destination_series WHERE event=? AND provider='youtube-live'",
                         (series_event["id"],),
