@@ -106,6 +106,32 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
     return duration[-1] / 1_000_000 if duration else None
 
 
+def prepare_hdr_playback(source, target, input_format=None):
+    """Encode only the program picture and first sound track for HDR viewing."""
+    decoder = ["-f", input_format] if input_format else []
+    media = probe_video(source, decoder=decoder)
+    transfer = media.get("color_transfer")
+    if transfer not in HDR_TRANSFERS or media.get("color_primaries") != "bt2020":
+        return None
+    if media.get("color_space") not in ("bt2020nc", "bt2020c"):
+        return None
+    result = run_media([
+        *LOCAL_FFMPEG, "-v", "error", "-filter_threads", "2", *decoder, "-i", str(source),
+        "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_metadata:s", "-1",
+        "-map_chapters", "-1",
+        "-vf", "scale=w='min(3840,iw)':h='min(2160,ih)':force_original_aspect_ratio=decrease:"
+               "force_divisible_by=2:out_range=tv,format=yuv420p10le,sidedata=mode=delete",
+        "-af", "asidedata=mode=delete",
+        "-c:v", "libvpx-vp9", "-profile:v", "2", "-deadline", "realtime", "-cpu-used", "6",
+        "-crf", "24", "-b:v", "0", "-row-mt", "1", "-threads", "2",
+        "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", media["color_space"],
+        "-color_range", "tv", "-c:a", "libopus", str(target),
+    ])
+    if result.returncode == 0 and target.is_file() and target.stat().st_size:
+        return target
+    return None
+
+
 def make_gif(source, target, start, end):
     result = run_media(
         [
@@ -199,7 +225,7 @@ def probe_video(path, *, decoder=(), stopping=None):
         # FFmpeg lists matrix, primaries and transfer in this order. It
         # collapses the tuple when all three descriptors use the same name.
         colors = re.search(r", \w+\((?:(?:tv|pc), )?([\w-]+)(?:/([\w-]+)/([\w-]+))?[,)]", line)
-        transfer = None
+        matrix = primaries = transfer = None
         dynamic_range = None
         if colors:
             matrix, primaries, transfer = colors.groups()
@@ -213,6 +239,8 @@ def probe_video(path, *, decoder=(), stopping=None):
             "height": int(size[2]) if size else None,
             "fps": float(rate[1]) if rate else None,
             "audio": audio_info,
+            "color_space": matrix,
+            "color_primaries": primaries,
             "color_transfer": transfer,
             "dynamic_range": dynamic_range,
             "duration": (int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])) if duration else None,

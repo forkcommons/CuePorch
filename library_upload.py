@@ -17,7 +17,7 @@ import folder_slack_queue
 from library_folder_privacy import closest as folder_privacy
 from library_privacy import DEFAULTS, actor_defaults, apply_pending, apply_settings, get_privacy, requested_settings
 from library_trash import hidden
-from media_tools import prepare_screening
+from media_tools import prepare_hdr_playback, prepare_screening
 from review_settings import new_upload
 from stock_assets import normalize_upload
 import stock_catalog
@@ -177,6 +177,8 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 except ValueError:
                     abort(422, "CuePorch could not decode the media. Check the file or export another copy.")
                 files.append(dict(role="playback", path=rendition, format=Path(rendition).suffix[1:]))
+                if kind == "video" and (hdr := prepare_hdr_playback(source, scratch / "hdr.webm", decoder)):
+                    files.append(dict(role="hdr_playback", path=hdr.name, format="webm"))
             staged = build_intake(
                 scratch, institution, identity, title, files,
                 dict(asset_type=kind, source_creator=actor, source_privacy="private",
