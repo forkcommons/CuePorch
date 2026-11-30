@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -32,7 +33,8 @@ class ShowcaseDistribution(unittest.TestCase):
             (root / "manifest.json").write_text(json.dumps(dict(institution="station", schema=1, works=[])))
             operator = secrets.token_urlsafe(32)
             relay = cleanup.enter_context(patch("mail_relay.deliver", return_value=True))
-            with (patch("institution.library_worker.start", return_value=lambda: None),
+            with (patch.dict(os.environ, {"CUEPORCH_ANALYTICS_PROXIES": "127.0.0.2"}),
+                  patch("institution.library_worker.start", return_value=lambda: None),
                   patch("mail_relay.configured", return_value=("relay.example.invalid", 465, "station@example.invalid", "", ""))):
                 app = create_app(root, root / "workspace.sqlite", operator, "station")
             for name, stop in app.extensions.items():
@@ -123,7 +125,9 @@ class ShowcaseDistribution(unittest.TestCase):
                 video_state = video.evaluate("async v => { v.muted = true; await v.play(); return { videoWidth: v.videoWidth, currentSrc: v.currentSrc || v.src }; }")
                 self.assertEqual(320, video_state["videoWidth"])
                 copied_media_url = video_state["currentSrc"]
-                self.assertEqual(200, requests.get(copied_media_url,timeout=10).status_code)
+                copied_media = requests.get(copied_media_url,timeout=10)
+                self.assertEqual(200, copied_media.status_code)
+                self.assertTrue(copied_media.content)
                 viewer.goto(base + f"/watch/work/{work}")
                 expect(viewer.locator("input[type='password']")).to_be_visible()
                 viewer.goto(base + channel_draft["watch"])
@@ -195,6 +199,55 @@ class ShowcaseDistribution(unittest.TestCase):
                 }"""))
                 cover = entries[1]["thumbnail"]
                 self.assertEqual("image/jpeg", requests.get(cover, timeout=10).headers["Content-Type"])
+                original_movie = requests.get(movie["url"], timeout=10)
+                self.assertEqual(200, original_movie.status_code)
+                original_cover = requests.get(cover, timeout=10)
+                self.assertEqual(200, original_cover.status_code)
+                regions_path = f"/api/library/work/{first}/regions"
+                original_regions = send("GET", regions_path)
+                send("PUT", regions_path, {"mode": "allow", "areas": ["US-CO"]})
+                viewer_api = app.test_client()
+
+                def region_path(url, region):
+                    split = urlsplit(url)
+                    path = split.path + (("?" + split.query) if split.query else "")
+                    return viewer_api.open(path, method="GET", base_url=base,
+                        environ_overrides={"REMOTE_ADDR": "127.0.0.2", "HTTP_X_CUEPORCH_REGION": region})
+
+                allowed = region_path(feed_url, "US-CO")
+                self.assertEqual(200, allowed.status_code, allowed.get_data(as_text=True))
+                allowed_catalog = allowed.get_json()
+                allowed_entries = allowed_catalog["shortFormVideos"]
+                allowed_ids = [item["id"] for item in allowed_entries]
+                self.assertIn(first, allowed_ids)
+                self.assertIn(second, allowed_ids)
+                stage_entry = next(item for item in allowed_entries if item["id"] == first)
+                allowed_movie_url = stage_entry["content"]["videos"][0]["url"]
+                allowed_thumbnail_url = stage_entry["thumbnail"]
+                for url, original in ((allowed_movie_url, original_movie.content),
+                                      (allowed_thumbnail_url, original_cover.content)):
+                    served = region_path(url, "US-CO")
+                    try:
+                        self.assertEqual(200, served.status_code, served.status)
+                        self.assertEqual(original, served.data)
+                    finally:
+                        served.close()
+
+                denied = region_path(feed_url, "CA-ON")
+                self.assertEqual(200, denied.status_code, denied.get_data(as_text=True))
+                denied_ids = [item["id"] for item in denied.get_json()["shortFormVideos"]]
+                self.assertNotIn(first, denied_ids)
+                self.assertIn(second, denied_ids)
+                for url, original in ((allowed_movie_url, original_movie.content),
+                                      (allowed_thumbnail_url, original_cover.content)):
+                    refused = region_path(url, "CA-ON")
+                    try:
+                        self.assertIn(refused.status_code, (403, 404), refused.status)
+                        self.assertNotEqual(original, refused.data)
+                    finally:
+                        refused.close()
+
+                send("PUT", regions_path, original_regions["current"])
                 guest.goto(watch)
                 guest.get_by_role("button", name="Stage recording").click()
                 expect(guest.locator("#nowPlaying")).to_have_text("Stage recording")

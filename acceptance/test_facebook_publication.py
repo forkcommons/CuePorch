@@ -339,6 +339,7 @@ class FacebookPublication(unittest.TestCase):
                 with page.expect_response(lambda response: response.url.startswith(live_callback)) as response:
                     page.get_by_role("button", name="Connect Facebook Live", exact=True).click()
                 self.assertEqual(403, response.value.status)
+                page.wait_for_url(lambda url: url.startswith(live_callback), wait_until="load")
                 self.assertEqual(409, api.get(catalog, headers=auth).status)
                 page.goto(base + "/operator/integrations")
                 checkpoints["live_permission"] = True
