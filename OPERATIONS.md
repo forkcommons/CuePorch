@@ -195,3 +195,23 @@ For a local desktop library, shut down CuePorch, then copy its entire data direc
 Configure named editorial contacts with CUEPORCH_OPERATOR_KEYS and publish CUEPORCH_SUPPORT_CONTACT, CUEPORCH_SUPPORT_HOURS, CUEPORCH_ESCALATION_CONTACT and CUEPORCH_RECOVERY_CONTACT. The institution owns these contacts and monitors the case inbox.
 
 The **Source cutover** workflow can also exercise the grouped feature rehearsal on macOS and Linux. Select **features** to exercise the Library, privacy, review, registration, analytics, creator and event workflows against the source service. Select **cutover** for the synthetic account move, rights checks and isolated restore. Each run attaches a receipt identified by scenario, operating system and checkout. The native package workflow covers installed behavior separately.
+
+## Optional Widevine partner proxy for protected video
+
+CuePorch supports one provisioned Widevine profile for a current retained H.264/AAC rendition in MPEG CENC. Clear Key remains the default. To opt in, set `CUEPORCH_WIDEVINE_PROXY_URL` on the server to the fixed HTTPS license endpoint of a proxy you operate or trust. Use a trusted server certificate. The URL uses a fixed path with no credentials, query or fragment. CuePorch connects directly and rejects redirects. Reprovision the rendition if the endpoint URL changes.
+
+Provision the asset with your Widevine partner first. Keep the content key and proxy bearer out of command histories, logs and deployment examples. Using the installation operator or team Owner session, send a same-origin GET to `/api/library/work/<work-id>/protected-playback` to obtain `renditionDigest`. Send a JSON PUT to the same path with `X-CuePorch-Team: 1`. Use `"action": "enable"` for first activation or `"action": "rotate"` with a fresh KID and key. Include a `widevine` object with five fields.
+
+| Field | Value |
+| --- | --- |
+| `source` | The returned `renditionDigest` for the intended retained MP4 |
+| `kid` | The provider's content key ID as a UUID |
+| `key` | The corresponding AES-128 content key as 32 hex digits |
+| `pssh` | The provider's complete Widevine PSSH box as standard base64, up to 4 KiB decoded |
+| `bearer` | A proxy bearer credential scoped to this rendition's KID |
+
+CuePorch posts the opaque CDM challenge as `application/octet-stream` with the provisioned `Authorization: Bearer …` and the server-derived `X-CuePorch-Key-ID`. The partner proxy must check that the challenge is for that KID and that the bearer permits only that KID before issuing a license. It returns the raw CDM license as HTTP 200 with `application/octet-stream`. CuePorch limits challenges to 64 KiB and responses to 256 KiB. The bearer remains encrypted under the installation credential in local state. CuePorch clears the wrapped content key from active state after packaging. Preserve the configuration and installation credential when restoring the protected media and database.
+
+Commercial provisioning applies only to the selected current rendition. Historical review cuts are unavailable while Widevine is active. Enable or rotate fails closed while external public delivery remains unresolved. Use `{"action":"rotate","keySystem":"clear-key"}` only if you intend to switch an active Widevine work to Clear Key. Withdrawal stops future CuePorch license requests. The partner controls expiry of issued licenses. Use a browser with a provisioned Widevine CDM and a partner proxy that accepts the direct binary contract above.
+
+Source acceptance exercises this CuePorch contract with local HTTPS. A real partner license, CDM policy, hardware robustness, Widevine individualization, PlayReady and FairPlay require separate validation or integration. Google requires a Widevine partner agreement for use of its products or services. [Google Widevine architecture](https://developers.google.com/widevine/drm/overview), [W3C CENC initialization data](https://www.w3.org/html/media/format-registry/initdata/cenc.html)

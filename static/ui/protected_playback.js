@@ -65,6 +65,7 @@ function update(buffer, operation) {
     });
 }
 async function enable(video, settings, message) {
+    const widevine = settings.keySystem === "com.widevine.alpha";
     const requests = new AbortController();
     let failed = false, filling = false, licensed = false;
     const fail = () => {
@@ -79,7 +80,8 @@ async function enable(video, settings, message) {
         const response = await fetch(url, {
             method: body ? "POST" : "GET", body, cache: "no-store", mode: "same-origin",
             redirect: "error", signal: requests.signal,
-            headers: { "X-CuePorch-Protected-Grant": settings.grant, ...(body ? { "Content-Type": "application/json" } : {}) },
+            headers: { "X-CuePorch-Protected-Grant": settings.grant,
+                ...(body ? { "Content-Type": widevine ? "application/octet-stream" : "application/json" } : {}) },
         });
         if (!response.ok)
             throw new Error("Protected playback access expired.");
@@ -92,7 +94,7 @@ async function enable(video, settings, message) {
         const capabilities = (format) => manifest.tracks.filter(track => track.mime.startsWith(format))
             .map(track => ({ contentType: track.mime }));
         const audio = capabilities("audio/");
-        const access = await navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{
+        const access = await navigator.requestMediaKeySystemAccess(widevine ? "com.widevine.alpha" : "org.w3.clearkey", [{
                 initDataTypes: ["cenc"], sessionTypes: ["temporary"], videoCapabilities: capabilities("video/"),
                 ...(audio.length ? { audioCapabilities: audio } : {}),
             }]);
@@ -106,6 +108,10 @@ async function enable(video, settings, message) {
             try {
                 const session = keys.createSession("temporary");
                 session.addEventListener("message", async (message) => {
+                    if (message.messageType !== "license-request" && message.messageType !== "license-renewal") {
+                        fail();
+                        return;
+                    }
                     try {
                         await session.update(await (await load(settings.license, message.message)).arrayBuffer());
                     }
