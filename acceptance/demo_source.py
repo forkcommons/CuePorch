@@ -300,7 +300,8 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                     following = path + "?per_page=100&page=2" if page == "1" else None
                     total = 2
                     if page == "1":
-                        values = [{"uri": "/live_events/801", "title": "Council replay archive",
+                        values = [{"uri": "/live_events/801",
+                                   "title": getattr(self.server, "council_archive_title", "Council replay archive"),
                                    "stream_privacy": {"view": "team"},
                                    "stream_description": "Recurring council meeting",
                                    "preferred_stream_method": "encoder", "latency": "low",

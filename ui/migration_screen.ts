@@ -316,10 +316,11 @@ async function poll(page = currentPage) {
     const summary = document.createElement("summary");
     summary.textContent = `${event.title} · Vimeo event ${event.source_id} · ${event.source_visibility}`;
     details.append(summary);
-    if (event.schedule) {
+    if (event.target || event.schedule) {
       const link = document.createElement("a");
-      link.textContent = "Set up in Live Events";
-      link.href = "/operator/live-events?create=1&vimeoEvent=" + encodeURIComponent(event.source_id);
+      link.textContent = event.target ? "Open saved event" : "Set up in Live Events";
+      link.href = event.target ? "/operator/live-events?event=" + encodeURIComponent(event.target)
+        : "/operator/live-events?create=1&vimeoEvent=" + encodeURIComponent(event.source_id);
       details.append(link);
     }
     if (event.issues.length || !event.recordings.length) {
