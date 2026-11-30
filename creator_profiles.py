@@ -13,10 +13,12 @@ import audience_comments
 import content_rating
 import creator_blocks
 import creator_private_mode
+import library_privacy
 import library_registration
 import library_showcases
 import team_branding
 import viewer_locale
+import vimeo_privacy
 from browser_account_security import private, same_origin, secure_site
 from library_interactivity import text_field, web_link
 from library_trash import hidden
@@ -389,7 +391,7 @@ def register_audience(app, tx, viewer, mutation, listing, entry_payload, ordered
                                        **viewer_locale.template_context(preference)))
 
 
-def register(app, tx, origin, member, mutation, listing, entry_payload, read_works, title_for, note):
+def register(app, tx, origin, member, mutation, listing, entry_payload, read_works, title_for, note, viewing_preferences):
     def creator(con, secure):
         row = member(con, secure)
         if row["role"] == "viewer":
@@ -583,14 +585,20 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
             if not row:
                 abort(404)
             owned = {item[0] for item in con.execute("SELECT work FROM team_owned_work WHERE member=?", (row["member"],))}
-            videos = {slug: entry_payload(entry) for (kind, slug), entry in listing(con).items()
-                      if kind == "work" and slug in owned}
+            entries = {slug: entry for (kind, slug), entry in listing(con).items() if kind == "work" and slug in owned}
+            videos = {slug: entry_payload(entry) for slug, entry in entries.items()}
             cover = videos.get(row["cover"])
-            featured = [videos[uid] for uid in json.loads(row["featured"]) if uid in videos]
             display = display_settings(con, row["member"])
+            works = read_works() if cover or display["show_upload_dates"] else ()
+            cover_embed = None
+            if cover and not content_rating.filtered(viewing_preferences(con), entries[cover["slug"]]):
+                work = next((work for work in works if work["id"] == cover["slug"]), None)
+                if library_privacy.public_oembed_eligible(con, work, vimeo_privacy.permits):
+                    cover_embed = url_for("embed_watch", kind="work", slug=cover["slug"], autoplay=0)
+            featured = [videos[uid] for uid in json.loads(row["featured"]) if uid in videos]
             dates = {}
             if display["show_upload_dates"]:
-                dates = {work["id"]: upload_date(work) for work in read_works() if work["id"] in videos}
+                dates = {work["id"]: upload_date(work) for work in works if work["id"] in videos}
             for uid, video in videos.items():
                 video.update(upload_date=dates.get(uid), work_metadata=display["work_metadata"].get(uid))
             avatar = (url_for("creator_public_avatar", handle=handle, digest=display["avatar"])
@@ -598,7 +606,7 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
             followers = follower_count(con, row["member"])
         response = make_response(render_template("creator_profile.html", name=row["name"], bio=row["bio"],
                                                  handle=row["handle"], links=json.loads(row["links"]),
-                                                 cover=cover, featured=featured, video_count=len(videos),
+                                                 cover=cover, cover_embed=cover_embed, featured=featured, video_count=len(videos),
                                                  followers=followers, location=display["location"], avatar=avatar))
         response.cache_control.no_store = True
         return response

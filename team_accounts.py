@@ -235,7 +235,7 @@ def group_selection(values, available, label):
 
 
 def register(app, tx, origin, key, workspace_brand, operator_name, read_works, title_for, root, public_listing,
-             entry_payload, sharing_access, remove_member_connections, protection):
+             entry_payload, sharing_access, remove_member_connections, protection, viewing_preferences):
     trusted_proxies = library_analytics.configured_proxies()
     rate_key = hmac.digest(key.encode(), b"CuePorch team attempts", "sha256")
     dummy = generate_password_hash(secrets.token_urlsafe(24))
@@ -1080,5 +1080,5 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
 
     team_workspaces.register(app, tx, origin, manager, note)
     creator_profiles.register(app, tx, origin, member, mutation, public_listing, entry_payload, read_works,
-                              title_for, note)
+                              title_for, note, viewing_preferences)
     return authorize_editor, access, can_edit
