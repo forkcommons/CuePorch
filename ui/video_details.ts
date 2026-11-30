@@ -505,11 +505,13 @@ async function loadWorkspace() {
   const activeReview = reviews.find((link) => link.enabled && link.expires * 1000 > Date.now());
   copyReview.hidden = reviewLink.parentElement!.hidden = !activeReview;
   reviewLink.value = activeReview ? address(activeReview.path).href : "";
-  preview.hidden = !info.preview;
   previewMessage.hidden = Boolean(info.preview);
   if (info.preview) {
     const ticket = await call<{preview: string}>("/ticket", "POST", {sha256: info.preview});
     preview.src = ticket.preview;
+    preview.hidden = false;
+  } else {
+    preview.hidden = true;
   }
   await loadEmailGifs();
   populateCustom();
