@@ -350,7 +350,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                             if job["apply_now"]:
                                 library_ai_dubbing.save(root, current, job, result, remember_work)
                             status(con, job, "saved" if job["apply_now"] else "draft", result=result)
-                            ai_usage.record(con, job["id"], job["step"], ("Windows Speech", result["voice"]),
+                            ai_usage.record(con, job["id"], job["step"], (result["backend"], result["voice"]),
                                             work=job["work"], language=job["source_language"], cues=result["cues"])
                     return
                 backend = ai_usage.generation_backend()

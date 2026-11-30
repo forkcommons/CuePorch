@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 from subprocess import TimeoutExpired
+import sys
+from time import monotonic
 import wave
 
 from flask import abort
@@ -22,6 +24,18 @@ import subtitles
 
 STEP = "ai_dubbing"
 RATE = 24000
+BACKENDS = {"sapi": "Windows Speech", "flite": "Flite", "say": "macOS Speech"}
+SAY = "/usr/bin/say"
+# Restrict discovery to stock voices and known locales. Personal Voice and custom voices are excluded.
+MAC_STOCK = {
+    ("Samantha", "en-us"), ("Alex", "en-us"), ("Fred", "en-us"), ("Daniel", "en-gb"),
+    ("Karen", "en-au"), ("Moira", "en-ie"), ("Tessa", "en-za"), ("Amelie", "fr-ca"),
+    ("Thomas", "fr-fr"), ("Alice", "it-it"), ("Anna", "de-de"), ("Mónica", "es-es"),
+    ("Monica", "es-es"), ("Jorge", "es-es"), ("Kyoko", "ja-jp"), ("Yuna", "ko-kr"),
+}
+FLITE_STOCK = {"awb": "en-gb", "kal": "en-us", "kal16": "en-us", "rms": "en-us", "slt": "en-us"}
+SAY_VOICE = re.compile(r"^(.+?)\s+([a-z]{2,3}_[A-Z]{2})\s+#", re.MULTILINE)
+FLITE_VOICE = re.compile(r"^\[Parsed_flite_0 [^\n]+?\] ([a-z0-9]+)\s*$", re.MULTILINE)
 SAPI = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -63,16 +77,41 @@ def sapi(plan=None, stopping=None):
     return result.stdout
 
 
-@lru_cache(maxsize=1)
-def installed_voices():
+def configured_engine():
+    engine = os.getenv("CUEPORCH_LOCAL_DUBBING")
+    return engine if (
+        (engine == "sapi" and sys.platform == "win32")
+        or (engine == "flite" and sys.platform.startswith("linux"))
+        or (engine == "say" and sys.platform == "darwin")
+    ) else None
+
+
+@lru_cache(maxsize=3)
+def installed_voices(engine):
     try:
-        return json.loads(sapi())
+        if engine == "sapi":
+            return json.loads(sapi())
+        if engine == "flite":
+            result = run_media([*LOCAL_FFMPEG, "-hide_banner", "-f", "lavfi", "-i",
+                                "flite=list_voices=1", "-f", "null", "-"], timeout=15)
+            # FFmpeg exits from filter initialization after listing voices.
+            names = FLITE_VOICE.findall(result.stderr.decode("utf8", errors="replace"))
+            return [dict(id="flite:" + name, label="Flite " + name, language=FLITE_STOCK[name])
+                    for name in names if name in FLITE_STOCK]
+        if engine == "say":
+            result = run_media([SAY, "-v", "?"], timeout=15)
+            if not result.returncode:
+                return [dict(id="say:" + name, label=name, language=language)
+                        for name, locale in SAY_VOICE.findall(result.stdout.decode("utf8", errors="replace"))
+                        if (name, language := locale.lower().replace("_", "-")) in MAC_STOCK]
     except (ValueError, OSError, TimeoutExpired):
-        return []
+        pass
+    return []
 
 
 def voices():
-    return installed_voices() if os.name == "nt" and os.getenv("CUEPORCH_LOCAL_DUBBING") == "sapi" else []
+    engine = configured_engine()
+    return installed_voices(engine) if engine else []
 
 
 def matching_voices(language):
@@ -163,6 +202,41 @@ class Cancellation:
         return state["state"] == "cancelled"
 
 
+def synthesize(engine, voice, texts, scratch, stopping):
+    if engine == "sapi":
+        plan = scratch / "speech.json"
+        plan.write_text(json.dumps({"voice": voice, "cues": texts}, ensure_ascii=False), encoding="utf8")
+        sapi(plan, stopping)
+        return
+
+    deadline = monotonic() + 1800
+    textfile = scratch / "speech.txt"
+    name = voice.split(":", 1)[1]
+    for index, text in enumerate(texts):
+        if stopping.is_set():
+            raise InterruptedError("Dubbing was interrupted.")
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise ValueError("The local speech engine exceeded the dubbing time limit.")
+        # Apple speech directives use double brackets. Submit plain dialogue only.
+        textfile.write_text(re.sub(r"\[{2,}", "[", text) if engine == "say" else text, encoding="utf8")
+        if engine == "flite":
+            source = ["-f", "lavfi", "-i", f"flite=textfile=speech.txt:voice={name}"]
+        else:
+            voice_result = run_media([SAY, "-v", name, "-f", "speech.txt", "-o", "speech.aiff"],
+                                     timeout=min(remaining, 30), stopping=stopping, cwd=scratch)
+            if voice_result.returncode:
+                raise ValueError(f"The macOS voice could not render cue {index + 1}.")
+            source = ["-i", "speech.aiff"]
+        result = run_media([*LOCAL_FFMPEG, "-v", "error", *source, "-c:a", "pcm_s16le", "-ac", "1",
+                            "-ar", str(RATE), f"{index}.wav"], timeout=min(remaining, 30),
+                           stopping=stopping, cwd=scratch)
+        if result.returncode:
+            raise ValueError(f"The local voice could not render cue {index + 1}.")
+        if engine == "say":
+            (scratch / "speech.aiff").unlink()
+
+
 def render(root, work, job, scratch, stopping):
     media = playback(work)
     if not media:
@@ -176,15 +250,13 @@ def render(root, work, job, scratch, stopping):
     voice = next((item for item in matching_voices(job["source_language"]) if item["id"] == job["prompt"]), None)
     if voice is None:
         raise ValueError("The selected local voice is no longer available for this subtitle language.")
-    plan = scratch / "speech.json"
-    plan.write_text(json.dumps({"voice": voice["id"], "cues": [text for _, _, text in cues]}, ensure_ascii=False),
-                    encoding="utf8")
-    sapi(plan, stopping)
+    engine = configured_engine()
+    synthesize(engine, voice["id"], [text for _, _, text in cues], scratch, stopping)
     source, rendition = scratch / "dub.wav", scratch / "dub.mp4"
     timed_audio(scratch, cues, duration_ms, source, stopping)
     library_audio.render_audio(video, source, rendition, "wav", stopping=stopping)
     return dict(source=library_audio.object_info(source, "wav"), rendition=library_audio.object_info(rendition, "mp4"),
-                voice=voice["label"], cues=len(cues))
+                voice=voice["label"], backend=BACKENDS[engine], cues=len(cues))
 
 
 def save(root, work, job, result, remember_work):

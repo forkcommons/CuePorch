@@ -1,10 +1,10 @@
-"""Exercise native Windows speech, timing, approvals and alternate audio playback."""
+"""Exercise native stock speech, timing, approvals and alternate audio playback."""
 
 from array import array
 from contextlib import ExitStack
 import io
 import json
-import os
+import sys
 from secrets import token_hex, token_urlsafe
 import sqlite3
 from threading import Event
@@ -20,11 +20,12 @@ from browser import chromium
 from installed_audio_tracks import make_media
 from institution import create_app
 import library_ai_dubbing
-from media_tools import LOCAL_FFMPEG, run_media
+from media_tools import LOCAL_FFMPEG, run_media, video_properties
 from test_drive_import import QuietHandler, service_worker
 
 
-pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows Speech is a Windows-only local engine.")
+NATIVE = {"win32": ("sapi", "Windows Speech"), "linux": ("flite", "Flite"), "darwin": ("say", "macOS Speech")}
+pytestmark = pytest.mark.skipif(sys.platform not in NATIVE, reason="No supported local dubbing engine for this OS.")
 
 
 def assert_timed_audio(pcm, sample_rate, tolerance=0):
@@ -43,13 +44,14 @@ def assert_timed_audio(pcm, sample_rate, tolerance=0):
 
 
 def test_local_dub_generation(tmp_path, monkeypatch):
-    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "sapi")
+    engine, backend = NATIVE[sys.platform]
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", engine)
     monkeypatch.setenv("CUEPORCH_OLLAMA_MODEL", "")
     monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
     monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
     voice = next((voice for voice in library_ai_dubbing.voices() if voice["language"] == "en-us"), None)
     if voice is None:
-        pytest.skip("This host has no installed US English Windows desktop voice.")
+        pytest.skip(f"No installed US English stock voice for {backend}.")
     media = make_media(tmp_path / "source.mp4", 440, video=True)
     replacement = make_media(tmp_path / "replacement.mp4", 660, video=True)
     root = tmp_path / "collection"
@@ -77,6 +79,8 @@ def test_local_dub_generation(tmp_path, monkeypatch):
         assert upload.status_code == 201
         uid = upload.json["id"]
         work = f"/api/library/work/{uid}"
+        video_digest = client.get(work, headers=auth).json["preview"]
+        duration_ms = round(video_properties(root / "objects" / video_digest)["duration"] * 1000)
         languages = work + "/languages"
         audio = work + "/audio-tracks"
         drafts = work + "/ai-drafts"
@@ -148,7 +152,7 @@ def test_local_dub_generation(tmp_path, monkeypatch):
         preview = client.get(draft_link, headers=auth)
         assert preview.status_code == 200
         with wave.open(io.BytesIO(preview.data), "rb") as spoken:
-            assert spoken.getnframes() == 6 * spoken.getframerate()
+            assert spoken.getnframes() == duration_ms * spoken.getframerate() // 1000
             assert_timed_audio(spoken.readframes(spoken.getnframes()), spoken.getframerate())
         page.get_by_role("button", name="Load dub preview").click(timeout=12000)
         expect(page.locator("#dubPreview")).to_be_visible()
@@ -159,7 +163,7 @@ def test_local_dub_generation(tmp_path, monkeypatch):
         assert tracks["version"] == version and [(track["kind"], track["language"]) for track in tracks["tracks"]] == [("dubbed", "en")]
         revision = tracks["tracks"][0]["revision"]
         usage = client.get(team_url, headers=auth).json["usage"]
-        assert usage["completed"] == 1 and usage["backends"][0]["backend"] == "Windows Speech"
+        assert usage["completed"] == 1 and usage["backends"][0]["backend"] == backend
         assert client.post(drafts, headers=auth, json=data | {"revision": revision}).status_code == 403
 
         viewer = browser.new_page()
@@ -187,11 +191,12 @@ def test_local_dub_generation(tmp_path, monkeypatch):
         automatic = client.post(drafts, headers=auth, json=data | {"revision": revision}).json["jobs"]["ai_dubbing"]
         assert automatic["state"] == "queued"
         wait(automatic["id"], "saved")
+        revision = client.get(audio, headers=auth).json["tracks"][0]["revision"]
         assert client.get(team_url, headers=auth).json["usage"]["completed"] == 2
 
         started, stopped = Event(), Event()
 
-        def hold_synthesis(plan, stopping):
+        def hold_synthesis(engine, voice, texts, scratch, stopping):
             started.set()
             deadline = monotonic() + 8
             while monotonic() < deadline:
@@ -202,7 +207,7 @@ def test_local_dub_generation(tmp_path, monkeypatch):
             raise ValueError("The test did not cancel the running job.")
 
         with monkeypatch.context() as guard:
-            guard.setattr(library_ai_dubbing, "sapi", hold_synthesis)
+            guard.setattr(library_ai_dubbing, "synthesize", hold_synthesis)
             pending = client.post(drafts, headers=auth, json=data | {"revision": revision}).json["jobs"]["ai_dubbing"]
             assert started.wait(10) and current()["state"] == "running"
             assert client.delete(drafts, headers=auth, json=data | {"id": pending["id"]}).status_code == 200
