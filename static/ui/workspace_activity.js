@@ -3,6 +3,8 @@ for (const panel of document.querySelectorAll(".workspace-activity")) {
     const list = panel.querySelector("[data-activity-items]");
     const status = panel.querySelector("[data-activity-status]");
     const more = panel.querySelector("[data-activity-more]");
+    const categories = panel.querySelector("[data-activity-categories]");
+    const labels = { share: "Shared videos", support: "Support requests", event: "Live events" };
     const credential = () => panel.dataset.activityMode === "team" ? sessionMarker
         : sessionStorage.getItem("cueporchOperator") || "";
     let active = 0;
@@ -47,6 +49,7 @@ for (const panel of document.querySelectorAll(".workspace-activity")) {
     }
     function reset() {
         active += 1;
+        categories.hidden = true;
         cursor = undefined;
         list.replaceChildren();
         status.textContent = "";
@@ -68,6 +71,38 @@ for (const panel of document.querySelectorAll(".workspace-activity")) {
             const page = await response.json();
             if (generation !== active || !panel.open)
                 return;
+            if (!older) {
+                categories.querySelectorAll("label").forEach(label => label.remove());
+                for (const [category, enabled] of Object.entries(page.categories)) {
+                    const label = document.createElement("label");
+                    const input = document.createElement("input");
+                    input.type = "checkbox";
+                    input.checked = enabled;
+                    input.onchange = async () => {
+                        categories.disabled = true;
+                        try {
+                            await checked(await teamRequest("activity", "PUT", { category, enabled: input.checked }, key));
+                            if (generation === active && panel.open) {
+                                reset();
+                                await display();
+                                categories.querySelector(`input[value="${category}"]`)?.focus();
+                            }
+                        }
+                        catch (error) {
+                            input.checked = enabled;
+                            if (generation === active)
+                                status.textContent = error instanceof Error ? error.message : String(error);
+                        }
+                        finally {
+                            categories.disabled = false;
+                        }
+                    };
+                    input.value = category;
+                    label.append(input, labels[category]);
+                    categories.append(label);
+                }
+                categories.hidden = false;
+            }
             const rows = page.items.map(item => row(item, generation));
             cursor = page.items.at(-1) ?? cursor;
             list.append(...rows);
