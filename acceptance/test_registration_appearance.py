@@ -15,10 +15,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import patch
 import uuid
 
+from itsdangerous import TimestampSigner
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 import requests
@@ -32,9 +34,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from institution import create_app
 
 
+def wait_for_delivery(delivered, timeout):
+    deadline = time.monotonic() + timeout
+    while not delivered.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(remaining, 0.05))
+    return True
+
+
 class RegistrationAppearance(unittest.TestCase):
     def test_preset_preview_and_viewer(self):
         with ExitStack() as cleanup:
+            # Keep signed enrollment tickets on one advancing clock even if WSL
+            # resynchronizes its wall clock between two browser requests.
+            wall_start, steady_start = time.time(), time.monotonic()
+
+            def token_timestamp(_signer):
+                return int(wall_start + (time.monotonic() - steady_start))
+
+            cleanup.enter_context(patch.object(TimestampSigner, "get_timestamp", token_timestamp))
             root = Path(cleanup.enter_context(TemporaryDirectory()))
             (root / "objects").mkdir()
             (root / "manifest.json").write_text(json.dumps(dict(institution="station", schema=1, works=[])))
@@ -101,10 +121,12 @@ class RegistrationAppearance(unittest.TestCase):
                 settings=gallery["settings"] | dict(title="Screening gallery", videos=[member], visibility="public"),
             ))
             now = datetime.now(timezone.utc)
+            event_start = now + timedelta(minutes=30)
+            event_day = event_start.date().isoformat()
             event = send("POST", "/api/live-events", dict(
                 title="Station appearance test", slug="registration-event", type="live", latency="standard",
                 visibility="public", dvr_seconds=120, save_replay=False, schedule=dict(timezone="UTC", repeat="none",
-                    start=(now + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M"),
+                    start=event_start.strftime("%Y-%m-%dT%H:%M"),
                     end=(now + timedelta(minutes=55)).strftime("%Y-%m-%dT%H:%M"))))
 
             def check_design(view, heading="Register for screenings"):
@@ -239,6 +261,9 @@ class RegistrationAppearance(unittest.TestCase):
                     expect(translated.get_by_role("button", name="Enviar código")).to_be_visible()
 
                 page.goto(base + "/operator/live-events")
+                page.locator("#calendarFirst").fill(event_day)
+                page.locator("#calendarLast").fill(event_day)
+                page.get_by_role("button", name="Apply dates").click()
                 page.get_by_role("button", name="Open production for Station appearance test", exact=False).click()
                 page.get_by_role("button", name="Registration", exact=True).click()
                 editor.get_by_label("Saved registration preset").select_option("Arts screenings")
@@ -280,9 +305,15 @@ class RegistrationAppearance(unittest.TestCase):
                             check_design(visitor, "Already registered")
                             visitor.get_by_label("Email", exact=True).fill(email.upper())
                             relay.delivered.clear()
-                            visitor.get_by_role("button", name="Send code").click()
+                            return_url = visitor.url
+                            with visitor.expect_response(
+                                lambda response: response.request.method == "POST" and response.url == return_url
+                            ) as submitted:
+                                visitor.get_by_role("button", name="Send code").click()
+                            self.assertEqual(200, submitted.value.status, f"Send code for {path} failed.")
                             expect(visitor.get_by_label("Registration code")).to_be_visible()
-                            self.assertTrue(relay.delivered.wait(5), "No code reached the TLS fixture")
+                            # Allow the queued delivery to use its six-second SMTP timeout.
+                            self.assertTrue(wait_for_delivery(relay.delivered, 12), f"No code for {email} reached the TLS fixture.")
                             message = relay.deliveries[-1]
                             self.assertEqual(email, message["To"])
                             code = re.search(r"\b[0-9]{8}\b", message.get_content())[0]
@@ -293,20 +324,29 @@ class RegistrationAppearance(unittest.TestCase):
                                 other = guests.new_page()
                                 other.goto(base + gallery["watch"])
                                 wrong_scope = details | {"enrollment": other.locator("[name=enrollment]").input_value()}
-                                self.assertEqual(422, other.request.post(other.url, form=wrong_scope).status)
+                                denied = other.request.post(other.url, form=wrong_scope)
+                                self.assertEqual(422, denied.status)
+                                self.assertIn("The code was invalid or expired.", denied.text())
                                 other.close()
                                 visitor.get_by_label("Registration code").fill("00000000" if code != "00000000" else "99999999")
                                 visitor.get_by_role("button", name="Open registration").click()
                                 expect(visitor.get_by_role("alert")).to_have_text("The code was invalid or expired.")
                             visitor.get_by_label("Registration code").fill(code)
-                            visitor.get_by_role("button", name="Open registration").click()
+                            with visitor.expect_response(
+                                lambda response: response.request.method == "POST" and response.url == return_url
+                            ) as returned:
+                                visitor.get_by_role("button", name="Open registration").click()
+                            self.assertEqual(200, returned.value.status,
+                                             f"Registration code verification for {path} failed.")
                             expect(visitor.locator(".registration-gate")).to_have_count(0)
                             if playable:
                                 self.assertEqual(320, visitor.locator("video").evaluate(
                                     "async v => {v.muted=true; await v.play(); return v.videoWidth;}"))
                             else:
                                 self.assertTrue(visitor.locator("#eventLobby").get_attribute("data-viewer-grant"))
-                            self.assertEqual(422, visitor.request.post(base + path, form=details).status)
+                            reused = visitor.request.post(base + path, form=details)
+                            self.assertEqual(422, reused.status)
+                            self.assertIn("The code was invalid or expired.", reused.text())
 
                 self.assertEqual(6, len(relay.deliveries))
                 for index, form_path in enumerate((endpoint, f"/api/showcases/{gallery['id']}/registration",
@@ -341,7 +381,7 @@ class RegistrationAppearance(unittest.TestCase):
                     relay.delivered.clear()
                     visitor.get_by_role("button", name="Send code").click()
                     expect(visitor.get_by_text("If that address has a registration", exact=False)).to_be_visible()
-                    self.assertFalse(relay.delivered.wait(1))
+                    self.assertFalse(wait_for_delivery(relay.delivered, 1))
                     visitor.get_by_role("button", name="Back to registration").click()
                     expect(visitor.get_by_label("I agree to the new terms")).to_be_visible()
                     expect(visitor.get_by_role("link", name="Read the terms")).to_have_attribute(
