@@ -22,6 +22,13 @@ export interface Chapter {
   index: number;
 }
 
+export interface CameraProps {
+  yaw: number;
+  pitch: number;
+  roll: number;
+  fov: number;
+}
+
 export interface TextTrackInfo {
   language: string;
   kind: string;
@@ -51,6 +58,7 @@ interface PlayerEvents {
   playbackratechange: {playbackRate: number};
   texttrackchange: TextTrackInfo | {language: null; kind: null; label: null; mode: "disabled"};
   chapterchange: Chapter;
+  camerachange: CameraProps;
   cuepoint: CuePoint;
   cuechange: {cues: Array<{text: string; startTime: number; endTime: number}>};
   fullscreenchange: {fullscreen: boolean};
@@ -164,6 +172,10 @@ export class Player {
   getPlayed() { return this.invoke<TimeRange[]>("getPlayed"); }
   getSeekable() { return this.invoke<TimeRange[]>("getSeekable"); }
   getPaused() { return this.invoke<boolean>("getPaused"); }
+  getAutopause() { return this.invoke<boolean>("getAutopause"); }
+  setAutopause(autopause: boolean) { return this.invoke<boolean>("setAutopause", autopause); }
+  getCameraProps() { return this.invoke<CameraProps>("getCameraProps"); }
+  setCameraProps(properties: Partial<CameraProps>) { return this.invoke<CameraProps>("setCameraProps", properties); }
   getEnded() { return this.invoke<boolean>("getEnded"); }
   getSeeking() { return this.invoke<boolean>("getSeeking"); }
   getPlaybackRate() { return this.invoke<number>("getPlaybackRate"); }

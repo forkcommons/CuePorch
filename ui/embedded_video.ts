@@ -1,5 +1,6 @@
 import { archiveAudio } from "./archive_audio.js";
-import { PLAYER_CHANNEL, type CuePoint, type PlayerEvent, type TextTrackInfo, type TimeRange } from "./embed_player.js";
+import { PLAYER_CHANNEL, type CameraProps, type CuePoint, type PlayerEvent, type TextTrackInfo, type TimeRange } from "./embed_player.js";
+import { panoramaCamera } from "./panorama_playback.js";
 
 const video = document.querySelector<HTMLVideoElement>("video")!;
 const player = video.closest<HTMLElement>(".archive-player");
@@ -11,6 +12,7 @@ const displayMethods = new Set([
   "checkFullscreen", "requestFullscreen", "exitFullscreen", "requestPictureInPicture", "exitPictureInPicture",
 ]);
 let parentOrigin: string | null = null;
+let autopause = video.dataset.autopause !== "off";
 
 function namedError(name: string, message: string) {
   const error = new Error(message);
@@ -136,6 +138,42 @@ function isFullscreen() {
   return document.fullscreenElement === fullscreenTarget || document.fullscreenElement === video;
 }
 
+function camera() {
+  if (!panoramaCamera?.supportsCamera()) {
+    throw namedError("UnsupportedError", "Camera control requires active 360° playback.");
+  }
+  return panoramaCamera;
+}
+
+function coordinateAutopause() {
+  const signal = PLAYER_CHANNEL + "-autopause";
+  let started = 0;
+  const siblings = () => Array.from({length: window.parent.length}, (_, index) => window.parent.frames[index]);
+  const participates = (frame: Window) => {
+    try {
+      return frame !== window && Boolean(frame.document.querySelector("video[data-player-api]"));
+    } catch {
+      return false;
+    }
+  };
+  const announce = () => {
+    started = performance.timeOrigin + performance.now();
+    for (const frame of siblings()) {
+      if (participates(frame)) frame.postMessage({signal, started}, location.origin);
+    }
+  };
+  video.addEventListener("play", announce);
+  if (!video.paused) announce();
+  window.addEventListener("message", ({source, origin, data}: MessageEvent) => {
+    if (!autopause || video.paused || source === window || origin !== location.origin ||
+        data?.signal !== signal || !Number.isFinite(data.started)) return;
+    const frames = siblings();
+    const peer = frames.findIndex(frame => frame === source);
+    if (peer < 0 || !participates(frames[peer])) return;
+    if (data.started > started || (data.started === started && peer > frames.indexOf(window))) video.pause();
+  });
+}
+
 const commands: Record<string, (value: unknown) => unknown> = {
   ready: () => null,
   getVersion: () => 1,
@@ -153,6 +191,10 @@ const commands: Record<string, (value: unknown) => unknown> = {
   getPlayed: () => ranges(video.played),
   getSeekable: async () => { await metadata(); return canSeek ? ranges(video.seekable) : []; },
   getPaused: () => video.paused,
+  getAutopause: () => autopause,
+  setAutopause: (value) => autopause = boolean(value),
+  getCameraProps: () => camera().get(),
+  setCameraProps: (value) => camera().set(value),
   getEnded: () => video.ended,
   getSeeking: () => video.seeking,
   getPlaybackRate: () => video.playbackRate,
@@ -208,7 +250,8 @@ const commands: Record<string, (value: unknown) => unknown> = {
     if (!video.requestPictureInPicture) {
       throw namedError("NotSupportedError", "Picture-in-picture is unavailable in this browser.");
     }
-    if ((player && !player.querySelector("[data-control=pip]")) || video.disablePictureInPicture) {
+    if ((player && !player.querySelector("[data-control=pip]")) || video.disablePictureInPicture ||
+        video.closest('[data-panorama][data-active="true"]')) {
       throw namedError("NotAllowedError", "Picture-in-picture is disabled for this embed.");
     }
     if (document.pictureInPictureElement !== video) await video.requestPictureInPicture();
@@ -220,6 +263,7 @@ const commands: Record<string, (value: unknown) => unknown> = {
 };
 
 if (window.parent !== window) {
+  coordinateAutopause();
   const emit = (event: PlayerEvent, value?: unknown) => {
     if (parentOrigin) window.parent.postMessage({channel: PLAYER_CHANNEL, event, value}, parentOrigin);
   };
@@ -275,6 +319,7 @@ if (window.parent !== window) {
   document.addEventListener("fullscreenchange", () => emit("fullscreenchange", {fullscreen: isFullscreen()}));
   video.addEventListener("enterpictureinpicture", () => emit("enterpictureinpicture"));
   video.addEventListener("leavepictureinpicture", () => emit("leavepictureinpicture"));
+  video.addEventListener("camerachange", event => emit("camerachange", (event as CustomEvent<CameraProps>).detail));
   let active = allowedTextTracks().find(track => track.mode !== "disabled");
   let activeMode = active?.mode;
   video.textTracks.addEventListener("change", () => {

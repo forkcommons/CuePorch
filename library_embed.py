@@ -10,6 +10,7 @@ def options(args, saved=None):
         name: (saved or {}).get(name, False)
         for name in ("autoplay", "muted", "loop", "api", "dnt")
     }
+    values["autopause"] = True
     for name in values:
         if args.get(name) in {"1", "true", "0", "false"}:
             values[name] = args[name] in {"1", "true"}

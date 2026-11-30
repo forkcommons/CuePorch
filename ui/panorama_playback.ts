@@ -1,3 +1,5 @@
+import type { CameraProps } from "./embed_player.js";
+
 const vertex = `
   attribute vec2 corner;
   varying vec2 screenPoint;
@@ -12,13 +14,16 @@ const fragment = `
   varying vec2 screenPoint;
   uniform sampler2D frame;
   uniform vec2 viewport;
-  uniform vec2 direction;
+  uniform vec3 direction;
+  uniform float lens;
   uniform float halfSphere;
   uniform int stereo;
   const float PI = 3.14159265;
   void main() {
-    // A 64-degree vertical field of view and a longitude centered on the source.
-    vec3 ray = normalize(vec3(screenPoint * vec2(viewport.x / viewport.y, 1.0) * 0.625, 1.0));
+    vec2 plane = screenPoint * vec2(viewport.x / viewport.y, 1.0) * lens;
+    float roll = direction.z;
+    plane = mat2(cos(roll), sin(roll), -sin(roll), cos(roll)) * plane;
+    vec3 ray = normalize(vec3(plane, 1.0));
     float pitch = direction.y;
     ray.yz = mat2(cos(pitch), -sin(pitch), sin(pitch), cos(pitch)) * ray.yz;
     float longitude = atan(ray.x, ray.z) + direction.x;
@@ -27,7 +32,7 @@ const fragment = `
       gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
       return;
     }
-    vec2 uv = vec2(0.5 + longitude / (2.0 * halfSphere), 0.5 + asin(ray.y) / PI);
+    vec2 uv = vec2(0.5 + longitude / (2.0 * halfSphere), 0.5 + asin(clamp(ray.y, -1.0, 1.0)) / PI);
     // In a conventional browser, preview the left eye of a stereo master.
     if (stereo == 1) uv.y = 0.5 + uv.y * 0.5;
     if (stereo == 2) uv.x *= 0.5;
@@ -72,6 +77,7 @@ function renderer(canvas: HTMLCanvasElement) {
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
   const viewport = gl.getUniformLocation(program, "viewport");
   const direction = gl.getUniformLocation(program, "direction");
+  const lens = gl.getUniformLocation(program, "lens");
   const halfSphere = gl.getUniformLocation(program, "halfSphere");
   const stereo = gl.getUniformLocation(program, "stereo");
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
@@ -83,7 +89,7 @@ function renderer(canvas: HTMLCanvasElement) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       if (gl.getError() !== gl.NO_ERROR) throw new Error("Unable to use this video as a panoramic texture.");
     },
-    draw(yaw: number, pitch: number, hemisphere: boolean, layout: number) {
+    draw(camera: CameraProps, hemisphere: boolean, layout: number) {
       const ratio = Math.min(devicePixelRatio, 2);
       const width = Math.min(1920, Math.max(1, Math.round(canvas.clientWidth * ratio)));
       const height = Math.max(1, Math.round(width * canvas.clientHeight / Math.max(1, canvas.clientWidth)));
@@ -93,12 +99,36 @@ function renderer(canvas: HTMLCanvasElement) {
       }
       gl.viewport(0, 0, width, height);
       gl.uniform2f(viewport, width, height);
-      gl.uniform2f(direction, yaw, pitch);
+      const radians = Math.PI / 180;
+      gl.uniform3f(direction, camera.yaw * radians, camera.pitch * radians, camera.roll * radians);
+      gl.uniform1f(lens, Math.tan(camera.fov * radians / 2));
       gl.uniform1f(halfSphere, hemisphere ? Math.PI / 2 : Math.PI);
       gl.uniform1i(stereo, layout);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     },
   };
+}
+
+const defaultCamera: CameraProps = {yaw: 0, pitch: 0, roll: 0, fov: 64};
+const cameraLimits = {
+  yaw: [0, 360], pitch: [-90, 90], roll: [-180, 180], fov: [1, 179],
+} as const satisfies Record<keyof CameraProps, readonly [number, number]>;
+
+function readCamera(input: unknown): Partial<CameraProps> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new TypeError("Supply 360° camera properties.");
+  }
+  const result: Partial<CameraProps> = {};
+  for (const [name, value] of Object.entries(input)) {
+    if (!Object.hasOwn(cameraLimits, name)) throw new TypeError("Unknown camera property.");
+    const key = name as keyof CameraProps;
+    const [min, max] = cameraLimits[key];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+      throw new RangeError(`${name} must be between ${min} and ${max} degrees.`);
+    }
+    result[key] = value;
+  }
+  return result;
 }
 
 function connectPanorama(stage: HTMLElement) {
@@ -117,13 +147,12 @@ function connectPanorama(stage: HTMLElement) {
   let surface: ReturnType<typeof renderer> | undefined;
   let ready = false;
   let active = false;
-  let yaw = 0;
-  let pitch = 0;
+  let camera: CameraProps = {...defaultCamera};
   let frameRequest: number | undefined;
   let pointer: number | undefined;
 
   function draw() {
-    if (active && ready) surface?.draw(yaw, pitch, hemisphere, layout);
+    if (active && ready) surface?.draw(camera, hemisphere, layout);
   }
 
   function showCaptions() {
@@ -184,15 +213,25 @@ function connectPanorama(stage: HTMLElement) {
     }
   }
 
-  function look(dx: number, dy: number) {
-    yaw += dx;
-    yaw = hemisphere ? Math.max(-Math.PI / 2, Math.min(Math.PI / 2, yaw))
-      : ((yaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
-    pitch = Math.max(-1.5, Math.min(1.5, pitch + dy));
+  function setCamera(patch: Partial<CameraProps>) {
+    const next = {...camera, ...patch};
+    if (Object.keys(next).every(key => next[key as keyof CameraProps] === camera[key as keyof CameraProps])) return {...camera};
+    camera = next;
     draw();
+    if (!hemisphere) video.dispatchEvent(new CustomEvent("camerachange", {detail: {...camera}}));
+    return {...camera};
   }
 
-  reset.onclick = () => { yaw = pitch = 0; draw(); };
+  function look(dx: number, dy: number) {
+    const degrees = 180 / Math.PI;
+    const yaw = camera.yaw + dx * degrees;
+    setCamera({
+      yaw: hemisphere ? Math.max(-90, Math.min(90, yaw)) : (yaw % 360 + 360) % 360,
+      pitch: Math.max(-90, Math.min(90, camera.pitch + dy * degrees)),
+    });
+  }
+
+  reset.onclick = () => setCamera(defaultCamera);
   toggle.onclick = () => { if (active) update(false); else open(); };
   canvas.onkeydown = event => {
     const step = 0.18;
@@ -236,7 +275,12 @@ function connectPanorama(stage: HTMLElement) {
   video.addEventListener("emptied", () => { ready = false; });
   buttons.hidden = false;
   open();
+  return {
+    supportsCamera: () => !hemisphere && active && !video.error,
+    get: () => ({...camera}),
+    set: (value: unknown) => setCamera(readCamera(value)),
+  };
 }
 
 const stage = document.querySelector<HTMLElement>("[data-panorama]");
-if (stage) connectPanorama(stage);
+export const panoramaCamera = stage ? connectPanorama(stage) : undefined;
