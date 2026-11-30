@@ -57,6 +57,10 @@ def export_presets(db, root):
 
 
 def export(collection, database, target):
+    collection = collection.resolve()
+    target = target.parent.resolve() / target.name
+    if target.parent.is_relative_to(collection):
+        raise ValueError("Choose an export directory outside the source collection")
     if target.exists():
         raise ValueError("Choose an unused export directory")
     target.parent.mkdir(parents=True, exist_ok=True)
