@@ -7,7 +7,7 @@
 <body{% if personal %} data-personal="1"{% endif %}>
 <main>
   {% if personal %}
-  <nav aria-label="Team"><a href="/team">Back to team</a></nav>
+  {% include "team_navigation.html" %}
   {% else %}
   {% include "operator_navigation.html" %}
   {% endif %}

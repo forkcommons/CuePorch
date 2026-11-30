@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Sharing restrictions · CuePorch</title>
 <main>
-  <nav aria-label="Team"><a href="/team/settings">Team settings</a> · <a href="/team/members">Team members</a> {% include "interface_theme.html" %}</nav>
+  {% include "team_navigation.html" %}
   <h1>Sharing restrictions</h1>
   <form id="sharingPolicyAccess">
     <label>Operator credential <input type="password" required autocomplete="current-password"></label>

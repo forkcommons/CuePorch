@@ -5,9 +5,9 @@
 <title>Manage announcements · CuePorch</title>
 <body data-updates-team="{{ 'yes' if team else 'no' }}">
 <main>
-  <p><a href="{{ url_for('whats_new', team=1 if team else none) }}">What's New</a></p>
+  {% if team %}{% include "team_navigation.html" %}
+  {% else %}{% include "operator_navigation.html" %}{% endif %}
   <h1>Manage announcements</h1>
-  {% if team %}<p><a href="/team">Team workspace</a></p>{% endif %}
   <form id="updateAccess" method="post"{% if team %} hidden{% endif %}>
     <label>Operator credential <input type="password" required autocomplete="current-password"></label>
     <button>Open announcement editor</button>

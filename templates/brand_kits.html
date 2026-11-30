@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Brand kits · CuePorch</title>
 <body data-brand-kit-team="{{ 'yes' if team else 'no' }}">
-{% if team %}<nav aria-label="Team"><a href="/team">Team workspace</a> {% include "interface_theme.html" %}</nav>
+{% if team %}{% include "team_navigation.html" %}
 {% else %}{% include "operator_navigation.html" %}{% endif %}
 <main>
   <h1>Brand kits</h1>

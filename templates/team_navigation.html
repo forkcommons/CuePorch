@@ -1,18 +1,31 @@
 {% set active = request.path %}
 {% set destinations = [
-  ('Team workspace', '/team', active == '/team'),
-  ('Public Watch', url_for('catalog'), active == url_for('catalog')),
-  ('Help center', url_for('help_center', team=1), active.startswith('/help')),
-  ("What's New", url_for('whats_new', team=1), active.startswith('/whats-new')),
-  ('Account security', url_for('team_security_page'), active == url_for('team_security_page')),
-  ('My connected apps', '/team/integrations', active == '/team/integrations'),
-  ('Channel curation', '/team/channels', active == '/team/channels')
+  ('Team workspace', '/team', active == '/team' or active.startswith(('/team/video/', '/operator/videos/')), none),
+  ('Public Watch', url_for('catalog'), false, none),
+  ('Help center', url_for('help_center', team=1), active.startswith('/help'), none),
+  ("What's New", url_for('whats_new', team=1), active.startswith('/whats-new'), none),
+  ('Account security', url_for('team_security_page'), active == url_for('team_security_page'), none),
+  ('My connected apps', '/team/integrations', active == '/team/integrations', none),
+  ('Channel curation', '/team/channels', active == '/team/channels', none),
+  ('Edit creator profile', '/team/profile', active == '/team/profile', 'creator'),
+  ('Operator console', '/operator', false, 'manager'),
+  ('Manage Library', '/operator/library', false, 'manager'),
+  ('Showcases', '/operator/showcases', false, 'manager'),
+  ('Manage team members', '/team/members', active == '/team/members', 'manager'),
+  ('Team settings', '/team/settings', active == '/team/settings', 'manager'),
+  ('Session controls', '/team/session-policy', active == '/team/session-policy', 'manager'),
+  ('Sharing restrictions', '/team/sharing-policy', active == '/team/sharing-policy', 'owner'),
+  ('AI settings', '/team/ai', active == '/team/ai', 'owner'),
+  ('Team analytics', '/team/analytics', active == '/team/analytics', 'manager'),
+  ('Single sign-on', '/team/identity', active == '/team/identity', 'identity'),
+  ('Manage workspace links', '/team/workspaces', active == '/team/workspaces', 'manager'),
+  ('Brand kits', url_for('brand_kits_page', team=1), active == '/operator/brand-kits', 'manager')
 ] %}
 <details class="operator-navigation" open>
   <summary>Workspace navigation</summary>
-  <nav aria-label="Team workspace navigation">
-    {% for title, address, selected in destinations %}
-      <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+  <nav aria-label="Team workspace navigation" data-team-navigation>
+    {% for title, address, selected, access in destinations %}
+      <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
     {% endfor %}
   </nav>
   {% if not theme_control_shown %}{% include "interface_theme.html" %}{% endif %}

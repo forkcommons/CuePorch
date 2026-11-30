@@ -1,4 +1,5 @@
 import { checked, teamRequest } from "./team_api.js";
+import { refreshTeamNavigation } from "./operator_navigation.js";
 const access = document.querySelector("#teamSettingsAccess");
 const key = access.querySelector("input");
 const status = document.querySelector("#teamSettingsStatus");
@@ -38,7 +39,7 @@ async function load() {
 }
 access.onsubmit = event => {
     event.preventDefault();
-    void load();
+    void load().then(() => refreshTeamNavigation()).catch(() => { });
 };
 form.onsubmit = async (event) => {
     event.preventDefault();
