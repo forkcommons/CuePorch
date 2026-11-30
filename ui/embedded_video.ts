@@ -1,10 +1,21 @@
-import { PLAYER_CHANNEL, type PlayerEvent } from "./embed_player.js";
+import { archiveAudio } from "./archive_audio.js";
+import { PLAYER_CHANNEL, type PlayerEvent, type TextTrackInfo, type TimeRange } from "./embed_player.js";
 
 const video = document.querySelector<HTMLVideoElement>("video")!;
+const player = video.closest<HTMLElement>(".archive-player");
+const canSeek = player?.dataset.seek !== "no";
+const captions = player?.querySelector("[data-control=captions]");
+const speed = player?.querySelector("[data-control=speed]");
 let parentOrigin: string | null = null;
 
-function bounded(value: unknown, max: number) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > max) {
+function namedError(name: string, message: string) {
+  const error = new Error(message);
+  error.name = name;
+  return error;
+}
+
+function bounded(value: unknown, max: number, min = 0) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
     throw new RangeError("That value is outside the player range.");
   }
   return value;
@@ -17,6 +28,7 @@ function boolean(value: unknown) {
 
 function metadata() {
   if (video.readyState >= 1) return Promise.resolve();
+  if (video.error) return Promise.reject(namedError("MediaError", "Video metadata is not available."));
   return new Promise<void>((resolve, reject) => {
     const finish = () => {
       video.removeEventListener("loadedmetadata", ready);
@@ -24,40 +36,103 @@ function metadata() {
       clearTimeout(timer);
     };
     const ready = () => { finish(); resolve(); };
-    const failed = () => { finish(); reject(new Error("Video metadata is not available.")); };
+    const failed = () => { finish(); reject(namedError("MediaError", "Video metadata is not available.")); };
     const timer = setTimeout(failed, 8000);
     video.addEventListener("loadedmetadata", ready);
     video.addEventListener("error", failed);
   });
 }
 
+function ranges(value: TimeRanges): TimeRange[] {
+  return Array.from({length: value.length}, (_, index) => [value.start(index), value.end(index)]);
+}
+
+function allowedTextTracks() {
+  if (player && !captions) return [];
+  return Array.from(video.querySelectorAll("track"), item => item.track)
+    .filter(track => track.kind === "captions" || track.kind === "subtitles");
+}
+
+function trackInfo(track: TextTrack): TextTrackInfo {
+  const {language, kind, label, mode} = track;
+  return {language, kind, label, mode};
+}
+
+function selection(value: unknown) {
+  if (typeof value !== "object" || value === null) throw new TypeError("Choose a track language.");
+  const fields = value as {language?: unknown; kind?: unknown; showing?: unknown};
+  const {language, kind, showing = true} = fields;
+  if (typeof language !== "string" || !language || (kind != null && typeof kind !== "string")
+      || typeof showing !== "boolean") throw new TypeError("Invalid track selection.");
+  return {language, kind: kind ?? undefined, showing};
+}
+
+function availableAudio() {
+  if (!archiveAudio) throw namedError("NoAlternateAudioTracksError", "No alternate audio is available in this embed.");
+  return archiveAudio;
+}
+
 const commands: Record<string, (value: unknown) => unknown> = {
   ready: () => null,
+  getVersion: () => 1,
   play: () => video.play(),
   pause: () => video.pause(),
   getCurrentTime: () => video.currentTime,
   setCurrentTime: async (value) => {
-    if (video.closest<HTMLElement>(".archive-player")?.dataset.seek === "no") {
-      throw new Error("Seeking is disabled for this player.");
-    }
+    if (!canSeek) throw namedError("NotAllowedError", "Seeking is disabled for this player.");
     await metadata();
     video.currentTime = bounded(value, video.duration);
     return video.currentTime;
   },
   getDuration: async () => { await metadata(); return video.duration; },
+  getBuffered: async () => { await metadata(); return ranges(video.buffered); },
+  getPlayed: () => ranges(video.played),
+  getSeekable: async () => { await metadata(); return canSeek ? ranges(video.seekable) : []; },
+  getPaused: () => video.paused,
+  getEnded: () => video.ended,
+  getSeeking: () => video.seeking,
+  getPlaybackRate: () => video.playbackRate,
+  setPlaybackRate: (value) => {
+    if (player && !speed) throw namedError("NotAllowedError", "Speed control is disabled for this player.");
+    video.playbackRate = bounded(value, 2, .5);
+    return video.playbackRate;
+  },
+  getVideoTitle: () => video.getAttribute("aria-label") || "",
+  getVideoWidth: async () => { await metadata(); return video.videoWidth; },
+  getVideoHeight: async () => { await metadata(); return video.videoHeight; },
   getVolume: () => video.volume,
   setVolume: (value) => video.volume = bounded(value, 1),
   getMuted: () => video.muted,
   setMuted: (value) => video.muted = boolean(value),
   getLoop: () => video.loop,
   setLoop: (value) => video.loop = boolean(value),
+  getTextTracks: () => allowedTextTracks().map(trackInfo),
+  enableTextTrack: (value) => {
+    const {language, kind, showing} = selection(value);
+    const tracks = allowedTextTracks();
+    const localized = tracks.filter(track => track.language.toLowerCase() === language.toLowerCase());
+    if (!localized.length) throw namedError("InvalidTrackLanguageError", "That caption language is unavailable.");
+    const selected = localized.find(track => !kind || kind === track.kind);
+    if (!selected) throw namedError("InvalidTrackError", "That caption kind is unavailable.");
+    for (const track of tracks) track.mode = track === selected ? (showing ? "showing" : "hidden") : "disabled";
+    return trackInfo(selected);
+  },
+  disableTextTrack: () => { for (const track of allowedTextTracks()) track.mode = "disabled"; },
+  getAudioTracks: () => archiveAudio?.list() ?? [],
+  getEnabledAudioTrack: () => availableAudio().current(),
+  getDefaultAudioTrack: () => availableAudio().defaultTrack(),
+  selectAudioTrack: (value) => {
+    const {language, kind} = selection(value);
+    return availableAudio().selectTrack(language, kind);
+  },
+  selectDefaultAudioTrack: () => availableAudio().selectDefault(),
 };
 
 if (window.parent !== window) {
   window.addEventListener("message", async ({ source, origin, data }) => {
     if (source !== window.parent || !/^https?:\/\//.test(origin) || data?.channel !== PLAYER_CHANNEL
         || typeof data.id !== "string" || typeof data.method !== "string") return;
-    if (data.method === "ready") parentOrigin = origin;
+    if (data.method === "ready") parentOrigin ??= origin;
     if (parentOrigin !== origin) return;
     const send = (result: object) => window.parent.postMessage({channel: PLAYER_CHANNEL, id: data.id, ...result}, origin);
     try {
@@ -65,18 +140,51 @@ if (window.parent !== window) {
       const value = await commands[data.method](data.value);
       send({value});
     } catch (error) {
-      send({error: error instanceof Error ? error.message : "Playback operation failed."});
+      send({error: error instanceof Error ? error.message : "Playback operation failed.",
+        errorName: error instanceof Error || error instanceof DOMException ? error.name : "Error"});
     }
   });
-  const events: PlayerEvent[] = ["play", "pause", "ended", "timeupdate", "seeking", "seeked", "volumechange"];
+  const emit = (event: PlayerEvent, value: unknown) => {
+    if (parentOrigin) window.parent.postMessage({channel: PLAYER_CHANNEL, event, value}, parentOrigin);
+  };
+  const events: PlayerEvent[] = [
+    "play", "playing", "pause", "ended", "timeupdate", "seeking", "seeked", "volumechange", "durationchange",
+  ];
   for (const event of events) {
     video.addEventListener(event, () => {
-      if (!parentOrigin) return;
       const duration = Number.isFinite(video.duration) ? video.duration : null;
-      window.parent.postMessage({channel: PLAYER_CHANNEL, event, value: {
+      emit(event, {
         seconds: video.currentTime, duration, percent: duration ? video.currentTime / duration : 0,
         volume: video.volume, muted: video.muted,
-      }}, parentOrigin);
+      });
+    });
+  }
+  video.addEventListener("progress", () => {
+    const duration = Number.isFinite(video.duration) ? video.duration : null;
+    const seconds = video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0;
+    emit("progress", {seconds, duration, percent: duration ? seconds / duration : 0});
+  });
+  video.addEventListener("ratechange", () => emit("playbackratechange", {playbackRate: video.playbackRate}));
+  video.addEventListener("error", () => emit("error", {
+    name: "MediaError", message: "The embedded video could not play.", code: video.error?.code ?? 0,
+  }));
+  let active = allowedTextTracks().find(track => track.mode !== "disabled");
+  let activeMode = active?.mode;
+  video.textTracks.addEventListener("change", () => {
+    const selected = allowedTextTracks().find(track => track.mode !== "disabled");
+    if (selected === active && selected?.mode === activeMode) return;
+    active = selected;
+    activeMode = selected?.mode;
+    emit("texttrackchange", selected ? trackInfo(selected) : {
+      language: null, kind: null, label: null, mode: "disabled",
+    });
+  });
+  for (const track of allowedTextTracks()) {
+    track.addEventListener("cuechange", () => {
+      if (track.mode === "disabled") return;
+      const cues = Array.from(track.activeCues ?? []).filter((cue): cue is VTTCue => cue instanceof VTTCue)
+        .map(({text, startTime, endTime}) => ({text, startTime, endTime}));
+      emit("cuechange", {cues});
     });
   }
 }
