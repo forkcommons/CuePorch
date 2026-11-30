@@ -124,6 +124,7 @@ import team_group_roles
 import team_sessions
 import team_brand_kits
 import team_branding
+import vimeo_seller_exports
 import team_sharing_policy
 import team_workspaces
 import timeline_jobs
@@ -220,6 +221,7 @@ def create_app(root, database, operator, institution, simulation=None):
             + team_scim.SCHEMA
             + team_group_roles.SCHEMA
             + team_sessions.SCHEMA
+            + vimeo_seller_exports.SCHEMA
             + team_branding.SCHEMA
             + team_brand_kits.SCHEMA
             + team_sharing_policy.SCHEMA
@@ -360,6 +362,7 @@ def create_app(root, database, operator, institution, simulation=None):
             abort(403, "Only the workspace Owner can manage these credentials.")
         return actor
 
+    vimeo_seller_exports.register(app, tx, credential_owner, team_origin)
     workspace_brand = team_branding.register(app, tx, staff, institution, team_origin)
     ai_actor = team_ai_policy.register(app, tx, team_origin, operator_name, team_member)
     workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member)
