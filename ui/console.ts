@@ -5,6 +5,7 @@ const settings = document.querySelector<HTMLElement>("div#settings")!;
 const policyLabels: Record<string, string> = {
   public_comments: "public comments", ai_details: "AI video details", ai_chapters: "AI chapters", ai_script: "AI scripts",
   ai_highlights: "AI highlights",
+  ai_dubbing: "AI dubbed audio",
   event_contact_sync: "Event registration delivery",
   event_engagement_sync: "Event engagement delivery",
 };

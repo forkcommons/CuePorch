@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS team_ai_policy(
 """ + ai_usage.SCHEMA
 FEATURES = {"caption": "Generate captions", "translation": "Translate subtitles",
             "ai_details": "Generate video details", "ai_chapters": "Generate chapters",
-            "ai_script": "Generate scripts", "ai_highlights": "Generate highlights",
+            "ai_script": "Generate scripts", "ai_highlights": "Generate highlights", "ai_dubbing": "Generate dubbed audio",
             "live_caption": "Generate live and replay captions"}
 DEFAULTS = {
     "features": {key: {"enabled": True, "administrators": True} for key in FEATURES},
@@ -54,6 +54,8 @@ def validate(settings, previous):
     if type(settings["viewer_questions"]) is not bool:
         abort(400, "Choose whether viewers can ask video questions.")
     features = settings["features"]
+    if isinstance(features, dict) and features.keys() == FEATURES.keys() - {"ai_dubbing"}:
+        features = features | {"ai_dubbing": previous["features"]["ai_dubbing"]}
     if not isinstance(features, dict) or features.keys() != FEATURES.keys():
         abort(400, "Choose settings for the listed generation workflows.")
     for rule in features.values():

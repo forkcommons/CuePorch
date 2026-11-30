@@ -26,7 +26,7 @@ def get_track(tracks, language, kind):
     return next((track for track in tracks if (track["language"], track["kind"]) == (language, kind)), None)
 
 
-def render_audio(video, alternate, target, decoder):
+def render_audio(video, alternate, target, decoder, *, stopping=None):
     duration = video_properties(video).get("duration")
     if not duration:
         raise ValueError("Unable to determine the playback duration.")
@@ -36,7 +36,7 @@ def render_audio(video, alternate, target, decoder):
         "-f", decoder, "-i", str(alternate), "-map", "0:V:0", "-map", "1:a:0",
         "-map_metadata", "-1", "-map_chapters", "-1", "-c:v", "copy",
         "-af", audio, "-c:a", "aac", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart", str(target),
-    ], timeout=3600)
+    ], timeout=3600, stopping=stopping)
     if result.returncode or not target.is_file() or not target.stat().st_size:
         raise ValueError("Unable to prepare the alternate audio.")
 
