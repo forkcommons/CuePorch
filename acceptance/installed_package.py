@@ -1,6 +1,6 @@
 """Exercise the installed launcher or run a fresh headless source rehearsal."""
 
-import argparse, hashlib, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import argparse, hashlib, json, os, platform, shutil, socket, subprocess, sys, tempfile, threading, time
 from contextlib import ExitStack
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -92,11 +92,71 @@ if args.only == "0.2.0" and not args.windows_baseline_setup:
     p.error("--only 0.2.0 requires --windows-baseline-setup")
 results = []
 
+def streamed_sha256(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 def save_report():
-    execution = "source" if args.source else "installed"
-    report = [dict(result, execution=execution) for result in results]
-    args.report.write_text(json.dumps(report, indent=2), encoding="utf8")
+    proof = dict(
+        execution="source" if args.source else "installed",
+        platform=platform.system(),
+        machine=platform.machine(),
+        launcher_sha256=streamed_sha256(args.launcher),
+    )
+
+    if args.source:
+        repo = args.launcher.resolve().parent
+        source_commit = None
+        source_dirty = None
+        try:
+            source_commit = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            ).stdout.strip()
+            _diff_proc = subprocess.run(
+                ["git", "-C", str(repo), "diff", "--quiet", "HEAD", "--"],
+                capture_output=True,
+                timeout=10,
+            )
+            if _diff_proc.returncode not in (0, 1):
+                raise subprocess.CalledProcessError(
+                    _diff_proc.returncode,
+                    _diff_proc.args,
+                    _diff_proc.stdout,
+                    _diff_proc.stderr,
+                )
+            _untracked_proc = subprocess.run(
+                ["git", "-C", str(repo), "ls-files", "--others", "--exclude-standard", "-z"],
+                capture_output=True,
+                timeout=10,
+            )
+            if _untracked_proc.returncode != 0:
+                raise subprocess.CalledProcessError(
+                    _untracked_proc.returncode,
+                    _untracked_proc.args,
+                    _untracked_proc.stdout,
+                    _untracked_proc.stderr,
+                )
+            source_dirty = (_diff_proc.returncode == 1) or bool(_untracked_proc.stdout)
+        except (OSError, subprocess.SubprocessError):
+            source_dirty = None
+
+        proof["source_commit"] = source_commit
+        proof["source_dirty"] = source_dirty
+
+        ui_package = repo / "ui" / "package.json"
+        if ui_package.exists():
+            proof["product_version"] = json.loads(ui_package.read_text(encoding="utf8"))["version"]
+    elif args.windows_setup:
+        proof["installer_sha256"] = streamed_sha256(args.windows_setup)
+
+    args.report.write_text(
+        json.dumps([dict(row, **proof) for row in results], indent=2),
+        encoding="utf8",
+    )
 
 
 def serve(server):
