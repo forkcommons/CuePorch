@@ -4,9 +4,13 @@ import os
 import tempfile
 from pathlib import Path
 
+from filelock import FileLock, Timeout
 from flask import abort, request
 
-from catalog import VideoReplacement, update_video_version, video_version_key
+from catalog import VideoReplacement, attach_hdr_viewing, prepare_retained_hdr, update_video_version, video_version_key
+from cueporch import checksum
+from library_privacy import hdr_playback
+from library_protected_media import managed
 from media_tools import prepare_hdr_playback, prepare_screening
 
 
@@ -24,12 +28,20 @@ def register(app, tx, staff, get_work, root, remember_work):
             key = video_version_key(version)
             if key not in seen:
                 seen.add(key)
+                rendition = hdr_playback(version)
+                hdr_status = version.get("hdr_status")
+                if rendition:
+                    hdr_status = (
+                        "HDR ready" if (root / "objects" / rendition["sha256"]).is_file()
+                        else "HDR viewing copy unavailable"
+                    )
                 versions.append(
                     {
                         "key": key,
                         "current": index == 0,
                         "saved_at": version.get("version_saved_at"),
                         "duration_seconds": version.get("duration_seconds"),
+                        "hdr_status": hdr_status,
                         **({"source_version": version["source_version"],
                             "source_version_number": version.get("source_version_number")}
                            if version.get("source_version") else {}),
@@ -99,5 +111,47 @@ def register(app, tx, staff, get_work, root, remember_work):
         ):
             abort(400, "Choose a retained version to restore.")
         return apply(uid, body["current"], restore_key=body["restore"])
+
+    @app.post("/api/library/work/<uid>/versions/prepare-hdr")
+    def prepare_hdr(uid):
+        staff()
+        body = request.get_json()
+        if not isinstance(body, dict) or not isinstance(body.get("current"), str):
+            abort(400, "Choose the current video version.")
+        expected = body["current"]
+
+        def current(con):
+            work = get_work(con, uid)
+            if work.get("asset_type", "video") != "video":
+                abort(404)
+            if video_version_key(work) != expected:
+                abort(409, "The video changed. Reload the current version.")
+            if managed(con, uid):
+                abort(409, "This video uses protected playback.")
+            return work
+
+        with tx() as con:
+            current(con)
+        try:
+            with FileLock(str(root / "objects" / f".{uid}.hdr.lock"), timeout=0):
+                with tx() as con:
+                    work = current(con)
+                rendition = hdr_playback(work)
+                if rendition:
+                    path = root / "objects" / rendition["sha256"]
+                    if path.is_file() and checksum(path) == rendition["sha256"]:
+                        return {"hdr_status": "HDR ready"}
+                with tempfile.TemporaryDirectory(dir=root / "objects") as tmp:
+                    status, files = prepare_retained_hdr(root, work, Path(tmp), verify_original=True)
+                    with tx() as con:
+                        current(con)
+                        try:
+                            updated = attach_hdr_viewing(root, uid, expected, status, files)
+                        except ValueError as error:
+                            abort(409, str(error))
+                        remember_work(updated)
+                return {"hdr_status": status}
+        except Timeout:
+            abort(409, "HDR preparation is already running. Try again after it finishes.")
 
     return replace

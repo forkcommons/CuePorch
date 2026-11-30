@@ -38,7 +38,7 @@ import creator_private_mode
 import viewer_locale
 import stock_assets
 import media_bandwidth
-from catalog import video_version_key
+from catalog import HDR_PREPARATION_FAILED, video_version_key
 from library_thumbnail import selected_thumbnail, thumbnail_type
 from library_trash import hidden
 
@@ -94,10 +94,13 @@ def can_view_region(con, uid, proxies):
 
 
 def playback(work):
+    roles = ("sdr_playback", "playback", "original")
+    if work.get("hdr_status") == HDR_PREPARATION_FAILED:
+        roles = ("sdr_playback", "playback")
     return next(
         (
             item
-            for role in ("playback", "original")
+            for role in roles
             for item in work["files"]
             if item["role"] == role and item["format"] == "mp4"
         ),
@@ -106,6 +109,8 @@ def playback(work):
 
 
 def hdr_playback(work):
+    if work.get("hdr_status") == HDR_PREPARATION_FAILED:
+        return None
     originals = {item["sha256"] for item in work["files"] if item["role"] == "original"}
     return next((item for item in work["files"] if item["role"] == "hdr_playback"
                  and item["format"] == "webm" and item["sha256"] not in originals), None)

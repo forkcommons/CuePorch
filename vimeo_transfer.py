@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import event_schedule
+from catalog import HDR_PREPARATION_FAILED, HDR_RENDITION_ROLES, prepare_retained_hdr, store_rendition
 from cueporch import checksum, dump, verify, work_id
 from vimeo_appearance import custom_logo, embed_appearance, embed_ending, watch_appearance
 
@@ -629,7 +630,7 @@ def verified_version_objects(root, files):
         if not re.fullmatch(r"[0-9a-f]{64}", digest):
             return False
         path = root / "objects" / digest
-        if path.stat().st_size != file["bytes"] or checksum(path) != digest:
+        if not path.is_file() or path.stat().st_size != file["bytes"] or checksum(path) != digest:
             return False
     return True
 
@@ -1728,14 +1729,14 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
                 signature,
                 record,
             ):
-                verify_objects = saved["files"]
-                if all(
-                    re.fullmatch("[0-9a-f]{64}", f["sha256"])
-                    and (root / "objects" / f["sha256"]).is_file()
-                    and checksum(root / "objects" / f["sha256"]) == f["sha256"]
-                    for f in verify_objects
-                ):
-                    record["files"] = verify_objects
+                saved_files = saved["files"]
+                fetched = [file for file in saved_files if file["role"] not in HDR_RENDITION_ROLES]
+                if verified_version_objects(root, fetched):
+                    copies = [file for file in saved_files if file["role"] in HDR_RENDITION_ROLES]
+                    copies_intact = not copies or verified_version_objects(root, copies)
+                    record["files"] = saved_files if copies_intact else fetched
+                    if copies_intact and saved.get("hdr_status") != HDR_PREPARATION_FAILED:
+                        record["hdr_status"] = saved.get("hdr_status")
                     if saved.get("caption_status"):
                         record["caption_status"] = saved["caption_status"]
         if not dry_run and not record["files"]:
@@ -1796,6 +1797,11 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
                 "playback copy only": "playback available",
             }.get(record["disposition"], record["disposition"])
         if not dry_run:
+            if not record.get("hdr_status"):
+                with tempfile.TemporaryDirectory(dir=root / "objects") as temporary:
+                    status, renditions = prepare_retained_hdr(root, record, Path(temporary))
+                    record["files"].extend(store_rendition(root, role, path) for role, path in renditions.items())
+                    record["hdr_status"] = status
             if captioner is None:
                 from caption_adapter import caption_work
 
@@ -1813,6 +1819,7 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
                         metadata=metadata,
                         files=record["files"],
                         caption_status=record.get("caption_status"),
+                        hdr_status=record["hdr_status"],
                     ),
                 )
         if uri in folder_map:

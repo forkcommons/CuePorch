@@ -651,6 +651,11 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 caption_status = "no captions retained"
             else:
                 caption_status = "not transferred"
+        hdr_status = entry.get("hdr_status")
+        if local:
+            hdr_status = local.get("hdr_status") or (
+                "HDR ready" if library_privacy.hdr_playback(local) else "Not prepared"
+            )
         values = (
             entry.get("source_id"), uid, entry.get("title"), entry.get("source_privacy"),
             entry.get("source_folder_path"), entry.get("disposition"), media,
@@ -661,6 +666,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             caption_tracks,
             generated_caption_tracks,
             caption_status,
+            hdr_status,
         )
         return tuple(team_accounts.spreadsheet_cell(str(value or "")) for value in values)
 
@@ -754,7 +760,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                     "transfer_result", "destination_media", "public_catalog", "media_issues",
                     "unavailable_source_metadata",
                     "version_recovery", "text_track_recovery", "audio_recovery",
-                    "caption_tracks", "generated_caption_tracks", "caption_status",
+                    "caption_tracks", "generated_caption_tracks", "caption_status", "hdr_viewing",
                 ])
             with tx() as con:
                 current = {work["id"]: work for work in read_library_works()}
