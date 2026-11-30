@@ -53,6 +53,14 @@ const mediaIssueLabels = {
     invalid_image_type: "Unsupported image format",
     unexpected_logo_origin: "Image source is unavailable",
     logo_redirect_limit: "Too many image redirects",
+    invalid_adaptive_playlist: "Invalid Vimeo HLS playlist",
+    unsupported_adaptive_playlist: "Encrypted or unsupported Vimeo HLS playlist",
+    adaptive_recording_not_complete: "Vimeo HLS recording is unfinished",
+    adaptive_playlist_too_large: "Vimeo HLS playlist exceeds the transfer limit",
+    adaptive_recording_too_large: "Vimeo HLS recording exceeds the transfer limit",
+    unexpected_adaptive_media_origin: "Vimeo HLS redirected outside the permitted media origin",
+    adaptive_redirect_limit: "Too many Vimeo HLS redirects",
+    adaptive_media_processing_failed: "Could not create an MP4 playback copy from Vimeo HLS",
 };
 const headers = () => ({
     Authorization: "Bearer " + key.value,

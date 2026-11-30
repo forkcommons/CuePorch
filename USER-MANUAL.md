@@ -541,6 +541,8 @@ If Vimeo temporarily denies a showcase or channel’s video list, the migration 
 
 For a migrated live event, **Move from Vimeo** shows which destination occurrences have a recording attached as a replay. The resource reconciliation CSV includes the source event ID, destination event ID, exact occurrence in UTC, and attachment state. Open the saved event in Live Events and select the occurrence to resolve an unattached recording. The Vimeo broadcast timestamp helps identify the source recording. CuePorch uses the explicit attachment to verify the match.
 
+When a video has only an adaptive source, CuePorch can retain a private playback copy if Vimeo explicitly allows downloads and supplies a supported unencrypted HLS recording. The transfer report identifies it as a playback copy. For encrypted, unfinished or unsupported streams, use an owner-supplied file.
+
 ### Restore Vimeo registration forms
 
 Open **Registration** on a migrated video, showcase, or event and expand **Vimeo form definition**. Download the JSON template for the selected item and copy the definition from Vimeo's form editor or your own configuration records. Keep the template's `source` and `version`. Vimeo's registrant CSV contains responses and belongs in the history import, which is a separate workflow. [Video and showcase forms](https://help.vimeo.com/hc/en-us/articles/12426216056849-How-to-add-registration-to-your-video) · [Event forms](https://help.vimeo.com/hc/en-us/articles/25844270867345-How-to-configure-the-registration-form-for-your-live-event-or-webinar) · [Registrant CSV](https://help.vimeo.com/hc/en-us/articles/27530407691281-How-to-access-registrant-data)

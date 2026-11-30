@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import event_schedule
+import vimeo_adaptive
 from catalog import HDR_PREPARATION_FAILED, HDR_RENDITION_ROLES, prepare_retained_hdr, store_rendition
 from cueporch import checksum, dump, verify, work_id
 from vimeo_appearance import custom_logo, embed_appearance, embed_ending, watch_appearance
@@ -83,9 +84,21 @@ class Source:
                 raise ValueError("Set VIMEO_ACCESS_TOKEN for the source account")
         self.opener = build_opener(NoRedirect())
 
-    def open(self, url, authenticated=False, *, vimeo_image=False):
+    def open(self, url, authenticated=False, *, vimeo_image=False, vimeo_adaptive_media=False):
         for redirects in range(7):
-            if vimeo_image:
+            if vimeo_adaptive_media:
+                try:
+                    parts = urlsplit(url)
+                    if self.simulation:
+                        allowed = (parts.scheme, parts.netloc) == ("http", urlsplit(self.base).netloc)
+                    else:
+                        allowed = (parts.scheme == "https" and parts.port in (None, 443)
+                                   and (parts.hostname or "").endswith(".vimeocdn.com"))
+                except ValueError:
+                    allowed = False
+                if not allowed or authenticated or parts.username is not None or parts.password is not None or parts.fragment:
+                    raise MediaFailure("unexpected_adaptive_media_origin")
+            elif vimeo_image:
                 try:
                     parts = urlsplit(url)
                     port = parts.port
@@ -139,6 +152,8 @@ class Source:
                     code = exc.code
                     exc.close()
                     raise SourceFailure(code) from None
+        if vimeo_adaptive_media:
+            raise MediaFailure("adaptive_redirect_limit")
         if vimeo_image:
             raise MediaFailure("logo_redirect_limit")
         raise ValueError("Media redirect limit exceeded")
@@ -420,6 +435,8 @@ def assets(video, tracks):
             media.get("size"),
             media.get("md5") or None,
         )
+    elif (adaptive := vimeo_adaptive.link(video)):
+        yield adaptive, dict(role="playback", format="mp4", provenance="Vimeo HLS"), None, None
     for track in tracks:
         if not track.get("link"):
             raise ValueError("Caption track has no accessible download link")
@@ -1759,6 +1776,18 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
                             max_bytes=5*1024**2,
                             check_image=True,
                         )
+                    elif meta.get("provenance") == "Vimeo HLS":
+                        try:
+                            with tempfile.TemporaryDirectory(dir=root / "objects") as temporary:
+                                stored = vimeo_adaptive.store(
+                                    root, Path(temporary),
+                                    lambda url: source.open(url, vimeo_adaptive_media=True),
+                                    link, lambda needed: _require_capacity(root, needed),
+                                )
+                        except vimeo_adaptive.AdaptiveFailure as exc:
+                            raise MediaFailure(str(exc)) from None
+                        except INTERRUPTED:
+                            raise MediaFailure("media_connection_interrupted") from None
                     else:
                         stored = store(root, source, link, size, source_md5)
                     record["files"].append(dict(meta, **stored))
