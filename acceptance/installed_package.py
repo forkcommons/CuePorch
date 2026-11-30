@@ -360,7 +360,7 @@ def prepare_previous_windows(home, source, venue):
             page.get_by_label("Institution name").fill("Upgrade from 0.2.0")
             page.get_by_role("button", name="Save setup").click()
             page.get_by_role("link", name="Open operator console").click()
-            page.get_by_role("link", name="Move from Vimeo").click()
+            page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
             page.get_by_role("button", name="Preview transfer").click()
             page.wait_for_function("document.querySelector('#status').textContent.startsWith('inventoried')")
             page.get_by_role("button", name="Transfer privately").click()
@@ -502,7 +502,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             frames = [line for line in service_log.splitlines() if line.startswith(("  File ", "AssertionError", "Traceback"))]
                             raise AssertionError(f"Desktop setup returned {response.status}\n" + "\n".join(frames[-14:]))
                     page.get_by_role("link", name="Open operator console").click()
-                    page.get_by_role("link", name="Move from Vimeo").click()
+                    page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
                     start_preview = time.monotonic()
                     page.get_by_role("button", name="Preview transfer").click()
                     page.wait_for_function(
