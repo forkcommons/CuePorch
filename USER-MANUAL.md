@@ -106,6 +106,8 @@ Owners and Administrators can open **Team analytics** from **Team members**. Nam
 
 Use **Edit creator profile** in your team workspace to save a creator name, handle, biography and links. Select a cover video and order the featured section from your own uploads. Turn on **Publish profile** when you want to share the profile link. Only your videos currently available in public Watch appear. If an administrator withdraws a video or makes it private, it disappears from the profile too.
 
+Add a location and a JPEG or PNG avatar in **Edit creator profile**. Turn on **Show video upload dates on my profile** to share dates for your cover and featured videos. Dates start hidden. Under **Work details**, select one of your videos and enter your role, project type, and intended use. These details appear with that video when it is eligible to appear on your published profile. You can update or clear these fields, remove your avatar, or unpublish the profile at any time.
+
 Sign in with a viewer account to **Follow creator** from a public profile or one of the creator's public videos. Open **Feed** in Watch to see their new public videos. **Unfollow creator** removes that creator's videos from your feed. Private videos and unpublished profiles stay out of the feed.
 
 Under **Manage your feed**, choose **Videos**, **Appearances**, and **Likes** for each followed creator and select **Save activity preferences**. In the Library, an editor can link a creator to a video through **Creator appearances** in the video details. Enter one public creator profile handle per line. Appearances respect the video's current visibility.

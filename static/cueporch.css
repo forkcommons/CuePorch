@@ -131,6 +131,7 @@ main { max-width: 65rem; }
 .watch-card { display: grid; gap: .45rem; color: var(--watch-ink); overflow-wrap: anywhere; }
 .watch-card img, .watch-card-cover { width: 100%; aspect-ratio: 16/9; border-radius: .45rem; background: var(--watch-sea); }
 .watch-card img { object-fit: contain; }
+.creator-avatar { border-radius: 50%; object-fit: cover; }
 .watch-card-cover { display: grid; place-items: center; font-size: 1.65rem; }
 .watch-grid [data-remove-video] { margin-block-start: .55rem; }
 .viewer-account .account-entrance:not([hidden]) {
