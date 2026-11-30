@@ -144,6 +144,7 @@ def test_fairplay_packaging_and_license_relay(tmp_path, monkeypatch):
         master = client.get(player["manifest"], headers=US)
         assert master.status_code == 200 and master.mimetype == "application/vnd.apple.mpegurl"
         assert master.cache_control.no_store
+        sent = len(master.data)
         assert app.test_client().get(player["manifest"], headers=US).status_code == 404
         assert client.get(player["manifest"], headers={"X-CuePorch-Region": "CA"}).status_code == 404
         assert client.get(urljoin(player["manifest"], "dash.mpd"), headers=US).status_code == 404
@@ -160,6 +161,9 @@ def test_fairplay_packaging_and_license_relay(tmp_path, monkeypatch):
             assert key.encode() not in init + segment and bytes.fromhex(key) not in init + segment
             response = client.get(segment_path, headers=US | {"Range": "bytes=0-15"})
             assert response.status_code == 206 and response.data == segment[:16]
+            sent += len(playlist.data) + len(init) + len(segment) + len(response.data)
+            assert client.head(segment_path, headers=US | {"Range": "bytes=0-15"}).status_code == 206
+            assert client.get(segment_path, headers=US | {"Range": "bytes=999999999-"}).status_code == 416
             encoded, decoded = tmp_path / f"{track}-cipher.mp4", tmp_path / f"{track}-decoded.mp4"
             encoded.write_bytes(init + segment)
             flags = f"--enable_raw_key_decryption\n--keys=label=FPS:key_id={kid.hex}:key={key}\n"
@@ -187,6 +191,9 @@ def test_fairplay_packaging_and_license_relay(tmp_path, monkeypatch):
         assert seen[0][0] == spc and seen[0][1]["authorization"] == f"Bearer {bearer}"
         assert seen[0][1]["x-cueporch-key-id"] == str(kid) and "cookie" not in seen[0][1]
         assert client.post(player["license"], headers=headers, data=b"denied").status_code == 502
+        bandwidth = client.post("/api/analytics/bandwidth-report", headers=auth, json={"videos": [work]})
+        assert bandwidth.status_code == 200
+        assert bandwidth.json["totals"]["vod_bytes"] == sent > 0
         workspace = stack.enter_context(make_server("127.0.0.1", 0, app, threaded=True))
         workspace_worker = Thread(target=workspace.serve_forever, daemon=True)
         workspace_worker.start()

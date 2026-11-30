@@ -2898,11 +2898,13 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     registration_id = None
 
                     def returning(email_key):
-                        nonlocal registration_id
+                        nonlocal registration_id, sharing
                         registration_id = con.execute(
                             "SELECT id FROM live_event_active_registrant WHERE event=? AND opens=? AND email_key=?",
                             (row["id"], shown["id"], email_key),
                         ).fetchone()["id"]
+                        if offer_sharing and request.form.get("share_watch_time") == "yes":
+                            sharing = event_registrants.share(con, registration_id)
 
                     def remember(email, answers):
                         nonlocal sharing, registration_id

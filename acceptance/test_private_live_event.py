@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from io import BytesIO, StringIO
 from pathlib import Path
+from queue import Queue
 from time import monotonic
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -404,17 +405,61 @@ class PrivateLiveEventTest(unittest.TestCase):
         venue.add_url_rule("/", view_func=lambda: f'<iframe name="event" src="{base}{created["watch"]}/embed"></iframe>')
         external = make_server("127.0.0.1", 0, venue, threaded=True, request_handler=QuietHandler)
         venue_url = f"http://localhost:{external.server_port}"
+        mail = Queue()
+        sign_on = self.app.extensions["registration_sign_on"]
+        self.enterContext(patch.object(sign_on, "relay", object()))
+        self.enterContext(patch("registration_return.mail_relay.deliver",
+                                side_effect=lambda relay, address, subject, body: mail.put((address, body))))
         with service_worker(server), service_worker(external), patch.object(Gateway, "metadata", return_value=metadata), patch.object(
             Gateway, "media", side_effect=lambda origin, remote, gateway, filename, byte_range: local_hls(self.root, filename),
         ), sync_playwright() as pw, chromium(pw) as browser:
-            page = browser.new_page()
-            page.goto(venue_url)
-            frame = page.frame_locator('iframe')
-            frame.locator('input[name="password"]').fill(password)
-            frame.locator('button[type="submit"]').click()
-            frame.locator('input[name="email"]').fill("viewer@example.test")
-            frame.locator('input[name="share_watch_time"]').check()
-            frame.get_by_role("button", name="Register and watch", exact=True).click()
+            def returning_viewer(email, consent, *, privacy_control=False):
+                signup = browser.new_page()
+                signup.goto(venue_url)
+                form = signup.frame_locator("iframe")
+                form.locator('[name="password"]').fill(password)
+                form.locator('button[type="submit"]').click()
+                form.locator('[name="email"]').fill(email)
+                form.get_by_role("button", name="Register and watch", exact=True).click()
+                expect(form.locator("#eventStatus")).to_have_text("Replay")
+                signup.close()
+
+                headers = {"Sec-GPC": "1"} if privacy_control else {}
+                visitor = browser.new_page(extra_http_headers=headers)
+                visitor.goto(venue_url)
+                form = visitor.frame_locator("iframe")
+                form.locator('[name="password"]').fill(password)
+                form.locator('button[type="submit"]').click()
+                form.get_by_role("button", name="Already registered?").click()
+                form.locator('[name="return_email"]').fill(email)
+                form.get_by_role("button", name="Send code").click()
+                address, message = mail.get(timeout=10)
+                self.assertEqual(email, address)
+                code = re.search(r"\b[0-9]{8}\b", message)[0]
+                choice = form.locator('[name="share_watch_time"]')
+                if privacy_control:
+                    expect(choice).to_have_count(0)
+                    form.locator('[name="return_code"]').evaluate("""input => {
+                        const forged = document.createElement('input');
+                        forged.type = 'hidden';
+                        forged.name = 'share_watch_time';
+                        forged.value = 'yes';
+                        input.form.append(forged);
+                    }""")
+                else:
+                    expect(choice).not_to_be_checked()
+                if consent:
+                    choice.check()
+                    form.locator('[name="return_code"]').fill("00000000" if code != "00000000" else "99999999")
+                    form.get_by_role("button", name="Open registration").click()
+                    expect(form.get_by_role("alert")).to_have_text("The code was invalid or expired.")
+                    with self.tx() as con:
+                        self.assertEqual(0, con.execute("SELECT count(*) FROM live_attendee_sharing").fetchone()[0])
+                form.locator('[name="return_code"]').fill(code)
+                form.get_by_role("button", name="Open registration").click()
+                return visitor, form
+
+            page, frame = returning_viewer("viewer@example.test", True)
             expect(frame.locator("#eventStatus")).to_have_text("Replay")
             video = frame.locator("#eventPlayer video")
             player = page.frame(name="event")
@@ -451,13 +496,7 @@ class PrivateLiveEventTest(unittest.TestCase):
             rows = list(csv.DictReader(StringIO(exported.get_data(as_text=True))))
             self.assertEqual(fraction, float(rows[0]["replay_watched_fraction"]))
 
-            declined = browser.new_page()
-            declined.goto(venue_url)
-            iframe = declined.frame_locator("iframe")
-            iframe.locator('input[name="password"]').fill(password)
-            iframe.locator('button[type="submit"]').click()
-            iframe.locator('input[name="email"]').fill("declined@example.test")
-            iframe.get_by_role("button", name="Register and watch", exact=True).click()
+            declined, iframe = returning_viewer("declined@example.test", False)
             other_video = iframe.locator("#eventPlayer video")
             other_player = declined.frame(name="event")
             other_player.wait_for_function("() => document.querySelector('video')?.readyState >= 2")
@@ -466,8 +505,15 @@ class PrivateLiveEventTest(unittest.TestCase):
             with declined.expect_response(paused_sample, timeout=10000) as anonymous:
                 other_video.evaluate("v => v.pause()")
             self.assertEqual(204, anonymous.value.status)
+            opted_out, opted_out_frame = returning_viewer("opted-out@example.test", False, privacy_control=True)
+            expect(opted_out_frame.locator("#eventStatus")).to_have_text("Replay")
+            expect(opted_out_frame.locator("#stopAttendeeSharing")).to_have_count(0)
+            opted_out.close()
             attendees = self.client.get(roster_path, headers=self.auth).get_json()["attendees"]
             self.assertIsNone(next(row for row in attendees if row["email"] == "declined@example.test")["watch_time"])
+            self.assertIsNone(next(row for row in attendees if row["email"] == "opted-out@example.test")["watch_time"])
+            with self.tx() as con:
+                self.assertEqual(1, con.execute("SELECT count(*) FROM live_attendee_sharing").fetchone()[0])
 
             with page.expect_response(lambda response: response.url.endswith("/api/event-playback/withdraw-sharing")) as stopped:
                 frame.locator("#stopAttendeeSharing").click()
