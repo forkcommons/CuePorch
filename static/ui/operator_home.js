@@ -10,6 +10,59 @@ const startVideo = project.querySelector("select");
 const format = new Intl.NumberFormat();
 let folders = [];
 let credential = "";
+const checkStorage = document.querySelector("#homeCheckStorage");
+const storageStatus = document.querySelector("#homeStorageStatus");
+function formatBytes(bytes) {
+    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit += 1;
+    }
+    const digits = unit === 0 ? 0 : value < 10 ? 2 : value < 100 ? 1 : 0;
+    const rounded = Number(value.toFixed(digits));
+    return `${format.format(rounded)} ${units[unit]}`;
+}
+checkStorage.addEventListener("click", async () => {
+    const access = key.value;
+    if (!access) {
+        storageStatus.textContent = "Enter an operator credential to check storage.";
+        return;
+    }
+    const requestedFor = access;
+    checkStorage.disabled = true;
+    storageStatus.textContent = "Checking storage…";
+    try {
+        const response = await fetch("/api/library/storage", {
+            headers: { "Authorization": "Bearer " + access },
+        });
+        if (key.value !== requestedFor)
+            return;
+        if (response.status === 403)
+            throw new Error("Open the workspace with an Administrator session or operator credential.");
+        if (!response.ok)
+            throw new Error("Could not read storage.");
+        const data = await response.json();
+        if (key.value !== requestedFor)
+            return;
+        const objects = Number(data.archive_objects) || 0;
+        const bytes = Number(data.archive_object_bytes) || 0;
+        const free = Number(data.host_volume_free_bytes) || 0;
+        const archivePart = objects === 0
+            ? "Archive: empty (0 B)."
+            : `Archive: ${format.format(objects)} object${objects === 1 ? "" : "s"} (${formatBytes(bytes)}).`;
+        storageStatus.textContent = `${archivePart} Host disk free: ${formatBytes(free)}.`;
+    }
+    catch (error) {
+        if (key.value !== requestedFor)
+            return;
+        storageStatus.textContent = error instanceof Error ? error.message : "Could not read storage.";
+    }
+    finally {
+        checkStorage.disabled = false;
+    }
+});
 async function load(path, access, filters) {
     const response = await fetch(path, {
         method: filters ? "POST" : "GET",
@@ -72,7 +125,7 @@ async function refresh() {
     }
 }
 identity.onsubmit = event => { event.preventDefault(); void refresh(); };
-key.addEventListener("input", () => { overview.hidden = true; status.textContent = ""; });
+key.addEventListener("input", () => { overview.hidden = true; status.textContent = ""; storageStatus.textContent = ""; });
 project.onsubmit = event => {
     event.preventDefault();
     if (startVideo.value)
