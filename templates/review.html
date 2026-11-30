@@ -67,7 +67,7 @@
       <label>Playback quality
         <select id="reviewQuality">
           {% for item in renditions %}
-          <option value="{{ url_for('review_media', uid=uid, version=selected, rendition=item.role) }}" data-rate="{{ item.fps or '' }}">{{ item.label }}{% if item.width and item.height %} · {{ item.width }} × {{ item.height }}{% endif %}</option>
+          <option value="{{ url_for('review_media', uid=uid, version=selected, rendition=item.role) }}" data-rate="{{ item.fps or '' }}">{{ item.label }}{% if item.dynamic_range %} · {{ item.dynamic_range }}{% endif %}{% if item.width and item.height %} · {{ item.width }} × {{ item.height }}{% endif %}</option>
           {% endfor %}
         </select>
       </label>

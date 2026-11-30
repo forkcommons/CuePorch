@@ -194,11 +194,14 @@ def register(app, tx, authorize_editor, root, get_work, title_for, save_title):
                    WHERE a.work=? ORDER BY p.handle""", (uid,),
             )]
             title = title_for(con, work)
-        media = next((item for item in work["files"] if item["role"] == "original"), None) or playback(work)
+        rendition = playback(work)
+        media = next((item for item in work["files"] if item["role"] == "original"), None) or rendition
         measured = video_properties(root / "objects" / media["sha256"]) if media else {}
+        rendered = video_properties(root / "objects" / rendition["sha256"]) if rendition and rendition != media else {}
         return private(dict(
             **state, title=title, embed_pages=embed_pages,
             media=dict(**measured, format=media["format"], bytes=media["bytes"]) if media else None,
+            playback_dynamic_range=rendered.get("dynamic_range"),
             duration_seconds=work.get("duration_seconds"),
             projection=work.get("source_projection"),
             added_at=work.get("source_created_time") or work.get("library_added_at"),

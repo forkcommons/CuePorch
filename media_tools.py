@@ -11,6 +11,7 @@ from threading import BoundedSemaphore
 LOCAL_FFMPEG = ["ffmpeg", "-nostdin", "-protocol_whitelist", "file,pipe"]
 REVIEW_FRAME_PROBES = BoundedSemaphore(2)
 REVIEW_FRAME_OUTPUT_LIMIT = 1024 * 1024
+HDR_TRANSFERS = {"smpte2084": "HDR (PQ)", "arib-std-b67": "HDR (HLG)"}
 
 
 def run_media(args, timeout=None, stopping=None):
@@ -37,13 +38,27 @@ def run_media(args, timeout=None, stopping=None):
 
 
 def prepare_screening(source, target, input_format=None, *, interval=None, full_resolution=False, stopping=None, credit_metadata=None):
-    decoder = ["-f", input_format] if input_format else []
+    format_option = ["-f", input_format] if input_format else []
+    decoder = list(format_option)
     clip = []
     if interval is not None:
         start, end = interval
         decoder.extend(["-ss", f"{start:.3f}"])
         clip = ["-t", f"{end - start:.3f}"]
-    width = "iw" if full_resolution else "min(1280,iw)"
+    width = "trunc(iw/2)*2" if full_resolution else "min(1280,iw)"
+    filters = f"scale=w='{width}':h=-2"
+    properties = probe_video(source, decoder=format_option, stopping=stopping)
+    output_color = []
+    if properties.get("color_transfer") in HDR_TRANSFERS:
+        filters += (
+            ",zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable:desat=0"
+            ",zscale=p=bt709:t=bt709:m=bt709:r=limited,format=yuv420p"
+            ",sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA"
+            ",sidedata=mode=delete:type=CONTENT_LIGHT_LEVEL"
+            ",sidedata=mode=delete:type=DYNAMIC_HDR_PLUS"
+        )
+        output_color = ["-color_primaries", "bt709", "-color_trc", "bt709",
+                        "-colorspace", "bt709", "-color_range", "tv"]
     result = run_media(
         [
             *LOCAL_FFMPEG,
@@ -61,7 +76,8 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
             "-map_metadata",
             "1" if credit_metadata else "-1",
             "-vf",
-            f"scale=w='trunc({width}/2)*2':h=-2" if full_resolution else "scale=w='min(1280,iw)':h=-2",
+            filters,
+            *output_color,
             "-c:v",
             "libx264",
             "-threads",
@@ -152,16 +168,22 @@ def review_frame_times(path, bucket):
 
 @lru_cache(maxsize=256)
 def video_properties(path):
-    """Read dimensions and nominal frame rate from the packaged FFmpeg."""
+    """Read the primary video stream's dimensions, frame rate and color tags."""
+    return probe_video(path)
+
+
+def probe_video(path, *, decoder=(), stopping=None):
     try:
         result = run_media(
             [
                 *LOCAL_FFMPEG,
                 "-hide_banner",
+                *decoder,
                 "-i",
                 str(path),
             ],
             timeout=10,
+            stopping=stopping,
         )
     except (OSError, subprocess.TimeoutExpired):
         return {}
@@ -174,11 +196,25 @@ def video_properties(path):
             continue
         size = re.search(r"\b([1-9]\d{1,4})x([1-9]\d{1,4})\b", line)
         rate = re.search(r"(\d+(?:\.\d+)?) fps\b", line)
+        # FFmpeg lists matrix, primaries and transfer in this order. It
+        # collapses the tuple when all three descriptors use the same name.
+        colors = re.search(r", \w+\((?:(?:tv|pc), )?([\w-]+)(?:/([\w-]+)/([\w-]+))?[,)]", line)
+        transfer = None
+        dynamic_range = None
+        if colors:
+            matrix, primaries, transfer = colors.groups()
+            if primaries is None and transfer is None:
+                primaries = transfer = matrix
+            dynamic_range = HDR_TRANSFERS.get(transfer)
+            if matrix == primaries == transfer == "bt709":
+                dynamic_range = "SDR (BT.709)"
         return {
             "width": int(size[1]) if size else None,
             "height": int(size[2]) if size else None,
             "fps": float(rate[1]) if rate else None,
             "audio": audio_info,
+            "color_transfer": transfer,
+            "dynamic_range": dynamic_range,
             "duration": (int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])) if duration else None,
         }
     return {}
