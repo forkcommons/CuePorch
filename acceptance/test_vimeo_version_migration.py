@@ -342,6 +342,13 @@ class VimeoVersionMigration(unittest.TestCase):
         reg = self.client.get(registration_path, headers=self.auth)
         assert reg.status_code == 200
         assert reg.json["registrants"] == []
+        resources = self.client.get("/api/migration/resources.csv", headers=self.auth)
+        assert resources.status_code == 200
+        archive, = (row for row in csv.DictReader(io.StringIO(resources.text))
+                    if row["resource"] == "registration history")
+        assert (archive["destination_id"], archive["state"]) == (uid, "archived")
+        assert "1 historical rows" in archive["detail"]
+        assert "archive@example.test" not in resources.text
 
         invalid_row = b"=1+1,Row,archive@example.test,invalid-date,0,,embed,https://example.test/\n"
         bad_payload = header + valid_row_bytes.replace(b"archive@", b"second@") + invalid_row
@@ -861,6 +868,9 @@ class VimeoVersionMigration(unittest.TestCase):
             self.assertEqual({'status': 'In progress', 'version': older_key}, editorial_status())
 
     def test_migration_replaces_vimeo_review_links(self):
+        import csv
+        import io
+
         from installed_cards import select_action
 
         uid = work_id("station", "vimeo", "71")
@@ -937,6 +947,15 @@ class VimeoVersionMigration(unittest.TestCase):
                 self.assertFalse(link[flag], flag)
             self.assertIsNone(link["logo"])
             self.assertEqual(1, len(self.client.get(work + "/review-links", headers=self.auth).json))
+            resources = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            self.assertEqual(200, resources.status_code)
+            rows = {row["title"]: row for row in csv.DictReader(io.StringIO(resources.text))
+                    if row["resource"] == "review link"}
+            self.assertEqual((uid, "mapped"), (rows["Panel feedback"]["destination_id"], rows["Panel feedback"]["state"]))
+            self.assertEqual(("", "unmapped"),
+                             (rows["Expired panel feedback"]["destination_id"], rows["Expired panel feedback"]["state"]))
+            for value in (*secrets_to_exclude, local_password, replacement_path):
+                self.assertNotIn(value, resources.text)
 
             viewer = browser.new_page()
             viewer.goto(self.base + replacement_path)

@@ -553,6 +553,8 @@ def create_app(root, database, operator, institution, simulation=None):
                             current = {work["id"]: work for work in read_library_works()}
                             for entry in entries:
                                 entry["catalog"] = catalog_candidate(con, entry, current)
+                                if entry["id"] in current:
+                                    entry["catalog_restore_revision"] = vimeo_privacy.catalog_restore_revision(con, entry["id"])
                     for entry in entries:
                         recovery = entry.get("version_recovery", [])
                         if not recovery:
@@ -572,7 +574,7 @@ def create_app(root, database, operator, institution, simulation=None):
                               folders=data.get("folders", []), folder_issue=data.get("folder_issue"))
             except (ValueError, OSError, KeyError):
                 return dict(state="failed", detail="The saved inventory is unavailable. Preview the transfer again.")
-        return status
+        return private(status)
 
     @app.get("/api/library/storage")
     def library_storage():
@@ -674,7 +676,71 @@ def create_app(root, database, operator, institution, simulation=None):
         )
         return tuple(team_accounts.spreadsheet_cell(str(value or "")) for value in values)
 
+    def resource_reconciliation_rows(con, data, current):
+        def row(kind, source_id, title, target, state, detail=""):
+            return kind, source_id, title, target, state, detail
+
+        for collection_type, issue in (("folder", "folder_issue"), ("showcase", "showcase_issue"),
+                                       ("channel", "channel_issue"), ("live event", "live_event_archives_issue")):
+            if data.get(issue):
+                yield row(collection_type, "", "", "", "inventory incomplete", data[issue])
+
+        folders = {folder["id"] for folder in library_folders.visible_folders(con)}
+        for folder in data.get("folders", []):
+            target = folder["id"] if folder["id"] in folders else ""
+            yield row("folder", folder.get("source_uri", ""), folder["path"], target,
+                      "mapped" if target else "unmapped")
+
+        targets = library_showcases.imported_targets(con)
+        for key, kind in (("showcases", "showcase"), ("channels", "channel")):
+            for collection in data.get(key, []):
+                target = targets.get(collection["uri"], "")
+                yield row(kind, collection["source_id"], collection["title"], target,
+                          "mapped" if target else "unmapped", " ".join(collection["issues"]))
+                for source_id in collection["missing"]:
+                    yield row(kind + " video", source_id, collection["title"], "", "unmapped",
+                              f"Outside the account inventory for {kind} {collection['source_id']}.")
+
+        def playable(uid):
+            video = library_privacy.playback(current[uid]) if uid in current else None
+            return video and (root / "objects" / video["sha256"]).is_file() and not library_privacy.blocked(con, uid)
+
+        for event in data.get("live_event_archives", []):
+            source_id = event["source_id"]
+            yield row("live event", source_id, event["title"], "", "requires manual mapping",
+                      " ".join(event["issues"]))
+            if event.get("registration_required"):
+                yield row("event registration", source_id, event["title"], "", "requires manual setup",
+                          "Recreate the registration form and consent settings in Live Events.")
+            for recording in event["recordings"]:
+                target = recording["work"] if playable(recording["work"]) else ""
+                yield row("event recording", recording["source_id"], recording["title"], target,
+                          "mapped" if target else "unmapped",
+                          f"Vimeo event {source_id}. {recording.get('issue', '')}".strip())
+
+        replacements = {(work, source): bool(enabled and expires > time.time())
+                        for work, source, enabled, expires in con.execute(
+            """SELECT migration.work, migration.source, link.enabled, link.expires
+               FROM vimeo_review_replacement migration
+               LEFT JOIN review_link link ON link.id=migration.link AND link.work=migration.work"""
+        )}
+        registration_counts = dict(con.execute("SELECT work, COUNT(*) FROM vimeo_registration_history GROUP BY work"))
+        for work in data["works"]:
+            uid, source_id = work["id"], work["source_id"]
+            review = work.get("source_review", {})
+            if review.get("state") == "unavailable":
+                yield row("review links", source_id, work["title"], "", "inventory incomplete")
+            for link in review.get("links", []):
+                mapped = playable(uid) and replacements.get((uid, link["id"]))
+                yield row("review link", source_id, link["name"], uid if mapped else "",
+                          "mapped" if mapped else "unmapped",
+                          "" if mapped else "Review sharing in the Library.")
+            if count := registration_counts.get(uid):
+                yield row("registration history", source_id, work["title"], uid, "archived",
+                          f"{count} historical rows. Review the active registration form separately.")
+
     @app.get("/api/migration/reconciliation.csv")
+    @app.get("/api/migration/resources.csv")
     def migration_reconciliation_csv():
         staff()
         if not transfer_lock.acquire(blocking=False):
@@ -684,35 +750,55 @@ def create_app(root, database, operator, institution, simulation=None):
                 abort(409, "Transfer the Vimeo inventory privately first.")
             try:
                 snapshot = transfer_snapshot("transferred")
-                entries = json.loads(snapshot.read_text(encoding="utf8"))["works"]
+                data = json.loads(snapshot.read_text(encoding="utf8"))
+                entries = data["works"]
             except (OSError, ValueError, KeyError, TypeError):
                 abort(409, "The saved transfer inventory is unavailable.")
 
             buf = io.StringIO(newline="")
             writer = csv.writer(buf)
-            writer.writerow([
-                "source_id", "work_id", "title", "source_visibility", "source_folder",
-                "transfer_result", "destination_media", "public_catalog", "media_issues",
-                "unavailable_source_metadata",
-                "version_recovery", "text_track_recovery", "audio_recovery",
-                "caption_tracks", "generated_caption_tracks", "caption_status",
-            ])
+            resources = request.path.endswith("/resources.csv")
+            if resources:
+                writer.writerow(["resource", "source_id", "title", "destination_id", "state", "detail"])
+            else:
+                writer.writerow([
+                    "source_id", "work_id", "title", "source_visibility", "source_folder",
+                    "transfer_result", "destination_media", "public_catalog", "media_issues",
+                    "unavailable_source_metadata",
+                    "version_recovery", "text_track_recovery", "audio_recovery",
+                    "caption_tracks", "generated_caption_tracks", "caption_status",
+                ])
             with tx() as con:
                 current = {work["id"]: work for work in read_library_works()}
-                writer.writerows(reconciliation_row(con, entry, current) for entry in entries)
+                if resources:
+                    for row in resource_reconciliation_rows(con, data, current):
+                        writer.writerow(team_accounts.spreadsheet_cell(str(value or "")) for value in row)
+                else:
+                    writer.writerows(reconciliation_row(con, entry, current) for entry in entries)
+            name = "resources" if resources else "reconciliation"
             return private(Response(
                 buf.getvalue(),
                 mimetype="text/csv",
-                headers={"Content-Disposition": "attachment; filename=cueporch-vimeo-reconciliation.csv"},
+                headers={"Content-Disposition": f"attachment; filename=cueporch-vimeo-{name}.csv"},
             ))
         finally:
             transfer_lock.release()
 
     @app.post("/api/migration/public-catalog")
+    @app.delete("/api/migration/public-catalog")
     def migration_public_catalog():
         staff()
         body = request.get_json()
-        requested = body.get("works") if isinstance(body, dict) else None
+        undo = request.method == "DELETE"
+        revisions = body.get("revisions") if undo and isinstance(body, dict) else None
+        if undo and (not isinstance(revisions, dict) or any(
+            not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{32}", revision)
+            for revision in revisions.values()
+        )):
+            abort(400, "Select current migration listing revisions.")
+        if not isinstance(body, dict):
+            abort(400, "Select works to update.")
+        requested = list(revisions) if undo else body.get("works")
         if (not isinstance(requested, list) or not 1 <= len(requested) <= 100
                 or any(not isinstance(uid, str) or not uid for uid in requested)
                 or len(set(requested)) != len(requested)):
@@ -729,13 +815,24 @@ def create_app(root, database, operator, institution, simulation=None):
                 abort(409, "The saved transfer inventory is unavailable.")
             with tx() as con:
                 current = {work["id"]: work for work in read_library_works()}
+                if undo:
+                    items = []
+                    for uid in requested:
+                        state = "skipped"
+                        if uid in entries and uid in current and revisions[uid] == vimeo_privacy.catalog_restore_revision(con, uid):
+                            library_privacy.apply_settings(con, action, current[uid], library_privacy.DEFAULTS, None)
+                            state = "private"
+                        items.append(dict(work=uid, state=state))
+                    return private(dict(items=items))
                 for uid in requested:
                     candidate = catalog_candidate(con, entries.get(uid), current)
                     if candidate and candidate["state"] == "ready":
                         work = current[uid]
                         settings, _ = vimeo_privacy.target_settings(work)
                         enforce_sharing(con, settings=settings, prior=library_privacy.DEFAULTS)
-                        library_privacy.apply_settings(con, action, work, settings, None)
+                        library_privacy.apply_settings(
+                            con, action, work, settings, None, source=vimeo_privacy.CATALOG_RESTORE,
+                        )
                 library_privacy.apply_pending(con)
                 items = []
                 for uid in requested:
@@ -2018,13 +2115,13 @@ def create_app(root, database, operator, institution, simulation=None):
                         site,
                     ]
                 )
-        return Response(
+        return private(Response(
             buf.getvalue(),
             mimetype="text/csv",
             headers={
                 "Content-Disposition": "attachment; filename=cueporch-embed-map.csv"
             },
-        )
+        ))
 
     @app.get("/operator/library")
     def library_console():

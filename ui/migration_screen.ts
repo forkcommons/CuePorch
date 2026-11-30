@@ -21,9 +21,11 @@ const creatorProfile = document.querySelector<HTMLElement>("#migrationCreatorPro
 const cutover = document.querySelector<HTMLElement>("#migrationCutover")!;
 const exportMap = document.querySelector<HTMLButtonElement>("#migrationExportMap")!;
 const exportReconciliation = document.querySelector<HTMLButtonElement>("#migrationExportReconciliation")!;
+const exportResources = document.querySelector<HTMLButtonElement>("#migrationExportResources")!;
 const cutoverStatus = document.querySelector<HTMLElement>("#migrationCutoverStatus")!;
 const catalogColumn = document.querySelector<HTMLTableCellElement>("#migrationCatalogColumn")!;
 const restoreCatalog = document.querySelector<HTMLButtonElement>("#migrationRestoreCatalog")!;
+const undoCatalog = document.querySelector<HTMLButtonElement>("#migrationUndoCatalog")!;
 const catalogStatus = document.querySelector<HTMLElement>("#migrationCatalogStatus")!;
 let catalogBusy = false;
 const catalogLabels: Record<string, string> = {
@@ -54,8 +56,13 @@ function selectedCatalogIds() {
   return Array.from(rows.querySelectorAll<HTMLInputElement>('input[name="migrationCatalog"]:checked'),
     (input) => input.value);
 }
+function selectedUndoRevisions() {
+  const selected = rows.querySelectorAll<HTMLInputElement>('input[name="migrationUndoCatalog"]:checked');
+  return Object.fromEntries(Array.from(selected, (input) => [input.value, input.dataset.revision!]));
+}
 function updateRestoreCatalog() {
   restoreCatalog.disabled = cutover.hidden || catalogBusy || selectedCatalogIds().length === 0;
+  undoCatalog.disabled = cutover.hidden || catalogBusy || !Object.keys(selectedUndoRevisions()).length;
 }
 async function run(dry: boolean) {
   inventory.disabled = transfer.disabled = true;
@@ -247,12 +254,14 @@ async function poll(page = currentPage) {
     if (!catalogColumn.hidden) {
       const cell = row.insertCell();
       const candidate = w.catalog;
-      if (candidate?.state === "ready") {
+      const revision = w.catalog_restore_revision;
+      if (candidate?.state === "ready" || revision) {
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
-        checkbox.name = "migrationCatalog";
+        checkbox.name = revision ? "migrationUndoCatalog" : "migrationCatalog";
         checkbox.value = w.id;
-        checkbox.setAttribute("aria-label", `Restore public listing for ${w.title}`);
+        if (revision) checkbox.dataset.revision = revision;
+        checkbox.setAttribute("aria-label", `${revision ? "Undo" : "Restore"} public listing for ${w.title}`);
         cell.append(checkbox, " ");
       }
       cell.append(catalogLabels[candidate?.state] || "—");
@@ -393,6 +402,44 @@ exportReconciliation.onclick = async () => {
     cutoverStatus.textContent = error instanceof Error ? error.message : "Could not download reconciliation CSV.";
   } finally {
     exportReconciliation.disabled = false;
+  }
+};
+undoCatalog.onclick = async () => {
+  if (undoCatalog.disabled) return;
+  const revisions = selectedUndoRevisions();
+  catalogBusy = true;
+  updateRestoreCatalog();
+  catalogStatus.textContent = "Undoing public listings…";
+  try {
+    const response = await fetch("/api/migration/public-catalog", {
+      method: "DELETE",
+      headers: headers(),
+      body: JSON.stringify({ revisions }),
+    });
+    if (!response.ok) throw new Error(`Could not undo public listings (${response.status}).`);
+    const result: { items: { work: string; state: string }[] } = await response.json();
+    const withdrawn = result.items.filter((item) => item.state === "private").length;
+    catalogStatus.textContent = `${withdrawn} now private · ${result.items.length - withdrawn} skipped`;
+    await poll();
+  } catch (error) {
+    catalogStatus.textContent = error instanceof Error ? error.message : "Could not undo public listings.";
+  } finally {
+    catalogBusy = false;
+    updateRestoreCatalog();
+  }
+};
+exportResources.onclick = async () => {
+  cutoverStatus.textContent = "Preparing resource reconciliation CSV…";
+  exportResources.disabled = true;
+  try {
+    const response = await fetch("/api/migration/resources.csv", { headers: headers() });
+    if (!response.ok) throw new Error(`Could not download resource reconciliation CSV (${response.status}).`);
+    await saveEmbedMap(response, "cueporch-vimeo-resources.csv");
+    cutoverStatus.textContent = "Resource reconciliation CSV downloaded.";
+  } catch (error) {
+    cutoverStatus.textContent = error instanceof Error ? error.message : "Could not download resource reconciliation CSV.";
+  } finally {
+    exportResources.disabled = false;
   }
 };
 exportMap.onclick = async () => {
