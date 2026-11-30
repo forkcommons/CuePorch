@@ -541,7 +541,7 @@ If Vimeo temporarily denies a showcase or channel’s video list, the migration 
 
 For a migrated live event, **Move from Vimeo** shows which destination occurrences have a recording attached as a replay. The resource reconciliation CSV includes the source event ID, destination event ID, exact occurrence in UTC, and attachment state. Open the saved event in Live Events and select the occurrence to resolve an unattached recording. The Vimeo broadcast timestamp helps identify the source recording. CuePorch uses the explicit attachment to verify the match.
 
-When a video has only an adaptive source, CuePorch can retain a private playback copy if Vimeo explicitly allows downloads and supplies a supported unencrypted HLS recording. The transfer report identifies it as a playback copy. For encrypted, unfinished or unsupported streams, use an owner-supplied file.
+When a video has only an adaptive source, CuePorch can retain a private playback copy if Vimeo explicitly allows downloads and supplies a supported unencrypted HLS or static DASH recording. For DASH, CuePorch retains the highest-resolution representation in each supported video group and an audio track from each supported audio group. The transfer report identifies the result as a playback copy. Use an owner-supplied file for encrypted, unfinished or unsupported streams.
 
 ### Restore Vimeo registration forms
 

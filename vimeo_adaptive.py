@@ -1,4 +1,4 @@
-"""Stage explicitly authorized Vimeo HLS VOD as a local playback copy."""
+"""Stage explicitly authorized Vimeo adaptive VOD as a local playback copy."""
 
 import re
 import subprocess
@@ -12,6 +12,7 @@ MAX_PLAYLIST = 4 * 1024**2
 MAX_SEGMENT = 128 * 1024**2
 MAX_RECORDING = 32 * 1024**3
 MAX_SEGMENTS = 20000
+PROTECTION_BOX = re.compile(rb"encv|enca|pssh|tenc|senc")
 ATTRIBUTES = re.compile(r'(?:^|,)([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 
 
@@ -19,12 +20,12 @@ class AdaptiveFailure(ValueError):
     pass
 
 
-def link(video):
+def link(video, method):
     # Playback-only URLs alone do not establish permission to retain a copy.
     if (video.get("privacy") or {}).get("download") is not True:
         return None
-    hls = (video.get("play") or {}).get("hls")
-    return hls["link"] if isinstance(hls, dict) and isinstance(hls.get("link"), str) and hls["link"] else None
+    media = (video.get("play") or {}).get(method)
+    return media["link"] if isinstance(media, dict) and isinstance(media.get("link"), str) and media["link"] else None
 
 
 def attributes(line):
@@ -100,22 +101,39 @@ def stage_track(fetch, manifest, path, capacity, remaining):
             awaiting = False
     if not segments or awaiting or len(segments) > MAX_SEGMENTS:
         raise AdaptiveFailure("invalid_adaptive_playlist")
-    with path.open("wb") as output:
-        for segment in ([init] if init else []) + segments:
+    return stage_segments(fetch, base, init, segments, path, capacity, remaining)
+
+
+def stage_segments(fetch, base, init, segments, path, capacity, remaining):
+    with path.open("w+b") as output:
+        for index, segment in enumerate(([init] if init else []) + segments):
+            initialization = init and index == 0
+            limit = min(MAX_PLAYLIST if initialization else MAX_SEGMENT, remaining)
             with fetch(urljoin(base, segment)) as response:
                 announced = response.headers.get("Content-Length")
-                if announced is not None and (not announced.isdigit() or int(announced) > min(MAX_SEGMENT, remaining)):
+                if announced is not None and (not announced.isdigit() or int(announced) > limit):
                     raise AdaptiveFailure("adaptive_recording_too_large")
-                capacity(int(announced) if announced else min(MAX_SEGMENT, remaining))
+                capacity(int(announced) if announced else limit)
                 received = 0
                 while block := response.read(1024 * 1024):
                     received += len(block)
                     remaining -= len(block)
-                    if received > MAX_SEGMENT or remaining < 0:
+                    if received > limit:
                         raise AdaptiveFailure("adaptive_recording_too_large")
                     output.write(block)
                 if not received or (announced is not None and received != int(announced)):
                     raise AdaptiveFailure("incomplete_media")
+            if initialization:
+                output.seek(0)
+                header = output.read()
+                # A protected sample entry or encryption box can appear even when
+                # the manifest omits its protection declaration.
+                for box in PROTECTION_BOX.finditer(header):
+                    offset = box.start() - 4
+                    if offset >= 0:
+                        size = int.from_bytes(header[offset:box.start()], "big")
+                        if size in (0, 1) or 8 <= size <= len(header) - offset:
+                            raise AdaptiveFailure("unsupported_adaptive_playlist")
     return ["-f", "mov" if init else "mpegts", "-i", str(path)], remaining
 
 
@@ -125,13 +143,17 @@ def store(root, temporary, fetch, url, capacity):
     if audio:
         audio_options, left = stage_track(fetch, audio, temporary / "audio", capacity, left)
         options.extend(audio_options)
+    maps = ["-map", "0:V:0", "-map", "1:a:0" if audio else "0:a:0?"]
+    return assemble(root, temporary, options, maps, capacity, left)
+
+
+def assemble(root, temporary, inputs, maps, capacity, left, metadata=()):
     capacity(MAX_RECORDING - left)
     target = temporary / "playback.mp4"
     try:
         result = run_media([
-            *LOCAL_FFMPEG, "-v", "error", "-xerror", *options, "-map", "0:V:0",
-            "-map", "1:a:0" if audio else "0:a:0?", "-c", "copy", "-map_metadata", "-1",
-            "-map_metadata:s", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(target),
+            *LOCAL_FFMPEG, "-v", "error", "-xerror", *inputs, *maps, "-c", "copy", "-map_metadata", "-1",
+            "-map_metadata:s", "-1", "-map_chapters", "-1", *metadata, "-movflags", "+faststart", str(target),
         ], timeout=3600)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         raise AdaptiveFailure("adaptive_media_processing_failed") from None
