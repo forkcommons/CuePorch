@@ -23,6 +23,7 @@ from browser_account_security import (email_key, json_mutation, password, privat
 import community_analytics
 import content_rating
 import creator_profiles
+import team_branding
 import viewer_locale
 from library_analytics import source_origin
 from library_discovery import PAGE_SIZE, entry_payload, ordered
@@ -169,8 +170,9 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
         scheme()
         destination = request.args.get("next", "")
         with tx() as con:
+            links = team_branding.policy_links(con)
             language_context = viewer_locale.template_context(viewing_preferences(con))
-        return private(render_template("viewer_account.html", content_choices=content_rating.PREFERENCE_CHOICES,
+        return private(render_template("viewer_account.html", policy_links=links, content_choices=content_rating.PREFERENCE_CHOICES,
                                        can_recover=bool(email_security.config),
                                        destination=destination if VIEWER_RETURN_PATH.fullmatch(destination) else "",
                                        browser_language=viewer_locale.choose({}), **language_context))
