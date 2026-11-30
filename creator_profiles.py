@@ -12,6 +12,7 @@ from flask import Response, abort, make_response, render_template, request, url_
 import audience_comments
 import content_rating
 import creator_blocks
+import creator_private_mode
 import library_registration
 import library_showcases
 import team_branding
@@ -53,7 +54,8 @@ CREATE TABLE IF NOT EXISTS audience_category_follow(
  PRIMARY KEY(account,key));
 """ + creator_blocks.SCHEMA
 HANDLE = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])")
-VISIBLE = "m.removed IS NULL AND m.role IN ('owner','admin','contributor','contributor_plus') AND p.visible=1"
+VISIBLE = """m.removed IS NULL AND m.role IN ('owner','admin','contributor','contributor_plus') AND p.visible=1
+    AND NOT EXISTS (SELECT 1 FROM creator_private_mode pm WHERE pm.member=p.member AND pm.enabled=1)"""
 WORK_FIELDS = ("role", "project_type", "intended_use")
 
 
@@ -464,6 +466,8 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
                     abort(409, "That creator handle is already in use.")
                 if type(visible) is not bool or (cover is not None and (not isinstance(cover, str) or cover not in works)):
                     abort(422, "Choose a profile visibility and a cover from your videos.")
+                if visible and creator_private_mode.enabled(con, uid):
+                    abort(409, "Disable Private Mode before publishing your creator profile.")
                 if not isinstance(links, list) or len(links) > 5:
                     abort(422, "Use up to five profile links.")
                 links = list(dict.fromkeys(link for value in links if (link := web_link(value))))

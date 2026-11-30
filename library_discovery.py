@@ -8,6 +8,7 @@ from flask import abort, make_response, render_template, request, send_file, url
 import library_details
 import library_showcases
 import content_rating
+import creator_private_mode
 import viewer_locale
 import team_branding
 from library_privacy import playback
@@ -26,6 +27,7 @@ def listing(con, read_works, title_for, permits, item=None):
         """SELECT item FROM library_deleted_item WHERE kind='work'
            UNION SELECT work FROM case_hold WHERE active=1"""
     )}
+    private.update(creator_private_mode.restricted_works(con))
     handoffs = dict(con.execute("SELECT work,state FROM library_peer_handoff"))
     access = {row[0]: json.loads(row[1]) for row in con.execute("SELECT work,settings FROM library_privacy")}
     routes = con.execute("SELECT kind,slug,description,public_record FROM route").fetchall()

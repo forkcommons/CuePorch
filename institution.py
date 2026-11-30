@@ -61,6 +61,7 @@ import event_webhooks
 from browser_account_security import private, same_origin, secure_site
 import community_analytics
 import creator_profiles
+import creator_private_mode
 import library_actions
 import library_appearance
 import library_caption_jobs
@@ -402,6 +403,8 @@ def create_app(root, database, operator, institution, simulation=None):
             if library_trash.hidden(con, "work", row["slug"]) or library_protected_media.managed(con, row["slug"]):
                 continue
             data = json.loads(row["payload"])
+            if not data.get("public_record") and creator_private_mode.restricted(con, row["slug"]):
+                continue
             con.execute(
                 """INSERT INTO route VALUES(?,?,?,?,?,?)
                 ON CONFLICT(kind,slug) DO UPDATE SET destination=excluded.destination,
@@ -1596,7 +1599,9 @@ def create_app(root, database, operator, institution, simulation=None):
         step = "replay" if kind == "meeting" else "publication"
         with tx() as con:
             enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
-            if (library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug)
+            if ((data.get("public_record") is not True and creator_private_mode.restricted(con, slug))
+                    or library_peer_handoff.get(con, slug)
+                    or library_privacy.region_managed(con, slug)
                     or library_protected_media.managed(con, slug)):
                 abort(409, "This library video uses CuePorch-managed viewer links.")
             if (
@@ -1633,7 +1638,8 @@ def create_app(root, database, operator, institution, simulation=None):
             if local is not None:
                 return local
         with tx() as con:
-            if (library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug)
+            if (creator_private_mode.restricted(con, slug) or library_peer_handoff.get(con, slug)
+                    or library_privacy.region_managed(con, slug)
                     or library_protected_media.managed(con, slug)):
                 abort(404)
             row = con.execute(
@@ -2063,6 +2069,7 @@ def create_app(root, database, operator, institution, simulation=None):
         staff()
         data = json.loads((root / "manifest.json").read_text(encoding="utf8"))
         with tx() as con:
+            creator_private = creator_private_mode.restricted_works(con)
             routes = {
                 r["slug"]: r["kind"]
                 for r in con.execute(
@@ -2097,7 +2104,9 @@ def create_app(root, database, operator, institution, simulation=None):
             prefix = kind + "/" + w["id"] if kind else ""
             local = local_routes.get(w["id"])
             if local and vimeo_privacy.permits(w, json.loads(local["settings"])):
-                paths = library_privacy.share_paths(w["id"], local)
+                paths = library_privacy.share_paths(w["id"], local, w["id"] in creator_private)
+            elif w["id"] in creator_private:
+                paths = dict(watch=None, embed_url=None)
             else:
                 paths = dict(watch="/watch/" + prefix if kind else None,
                              embed_url="/embed/" + prefix if kind else None)

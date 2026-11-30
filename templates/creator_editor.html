@@ -40,6 +40,17 @@
       <button type="submit">Save creator profile</button>
     </form>
     <a id="publicCreatorLink" hidden>Open public profile</a>
+    <section aria-labelledby="creatorPrivateModeHeading">
+      <h2 id="creatorPrivateModeHeading">Private Mode</h2>
+      <p id="creatorPrivateModeStatus" role="status"></p>
+      <button type="button" id="creatorPrivateModePreview" hidden>Review Private Mode changes</button>
+      <form id="creatorPrivateModeForm" hidden>
+        <p id="creatorPrivateModeImpact"></p>
+        <label>Team password <input type="password" autocomplete="current-password" maxlength="256" required></label>
+        <button type="submit"></button>
+        <button type="button" id="creatorPrivateModeCancel">Cancel</button>
+      </form>
+    </section>
     <section id="creatorBlocks" aria-labelledby="creatorBlocksHeading">
       <h2 id="creatorBlocksHeading">Viewer blocks</h2>
       <p>Blocking a viewer removes their follow and their likes and comments on your videos. They can still watch public videos.</p>

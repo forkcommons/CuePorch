@@ -23,6 +23,7 @@ import team_sessions
 import account_recovery
 import account_totp
 import creator_profiles
+import creator_private_mode
 import event_series_team_access
 import library_analytics
 import mail_relay
@@ -32,6 +33,7 @@ import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
                                       secure_site, token_hash, workspace_session, workspace_session_cookie)
 from library_privacy import blocked, can_view_region, current_settings, editable, playback, protected_route
+from library_privacy import withdraw_creator_publication
 import library_protected_media
 
 
@@ -68,7 +70,7 @@ CREATE INDEX IF NOT EXISTS team_owned_work_member ON team_owned_work(member);
 CREATE TABLE IF NOT EXISTS team_membership_event(
  sequence INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL,
  subject TEXT NOT NULL, detail TEXT, at REAL NOT NULL);
-""" + team_analytics.SCHEMA + creator_profiles.SCHEMA + reminders.SCHEMA
+""" + team_analytics.SCHEMA + creator_profiles.SCHEMA + creator_private_mode.SCHEMA + reminders.SCHEMA
 MANAGERS = ("owner", "admin")
 CONTRIBUTORS = ("contributor", "contributor_plus")
 ROLES = ("admin", *CONTRIBUTORS, "viewer")
@@ -991,6 +993,52 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 abort(404)
         response = private(send_file(path, mimetype="video/mp4", conditional=True))
         return media_bandwidth.measure(response, tx, str(work))
+
+    @app.route("/api/team/profile/private-mode", methods=("GET", "PUT"))
+    def private_mode():
+        secure = secure_site(origin)
+        same_origin(secure)
+        body = mutation(secure) if request.method == "PUT" else None
+        with tx() as con:
+            actor = member(con, secure)
+            if actor["role"] not in (*CONTRIBUTORS, *MANAGERS):
+                abort(403)
+            uid = actor["id"]
+            account = dict(actor) | dict(con.execute(
+                "SELECT password_hash FROM team_member WHERE id=?", (uid,)).fetchone())
+            available = team_saml.allows_password(con, account)
+            if body is None:
+                return private(creator_private_mode.preview(con, uid) | {"available": available})
+            if not available:
+                abort(403, "Private Mode changes require a team account with password sign-in.")
+            enabled, revision = body.get("enabled"), body.get("revision")
+            if type(enabled) is not bool or not isinstance(revision, str):
+                abort(400, "Review the Private Mode preview before confirming.")
+            entered = password(body)
+            limit(con, "creator-private-mode", uid)
+        if not check_password_hash(account["password_hash"], entered):
+            abort(401, "The team password did not match.")
+        with tx() as con:
+            active = member(con, secure)
+            current = dict(active) | dict(con.execute(
+                "SELECT password_hash FROM team_member WHERE id=?", (active["id"],)).fetchone())
+            if (active["id"] != uid or active["role"] not in (*CONTRIBUTORS, *MANAGERS)
+                    or not team_saml.allows_password(con, current)
+                    or current["password_hash"] != account["password_hash"]):
+                abort(403)
+            impact = creator_private_mode.preview(con, uid)
+            if impact["revision"] != revision:
+                abort(409, "The Private Mode preview changed. Review it again before confirming.")
+            if impact["enabled"] != enabled:
+                con.execute("""INSERT INTO creator_private_mode VALUES(?,?,?) ON CONFLICT(member)
+                    DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision""",
+                    (uid, enabled, uuid.uuid4().hex))
+                if enabled:
+                    con.execute("UPDATE creator_profile SET visible=0,revision=? WHERE member=? AND visible=1",
+                                (uuid.uuid4().hex, uid))
+                    withdraw_creator_publication(con, uid)
+                note(con, actor_id(active), "creator_private_mode_enabled" if enabled else "creator_private_mode_disabled", uid)
+            return private(creator_private_mode.preview(con, uid) | {"available": True})
 
     team_workspaces.register(app, tx, origin, manager, note)
     creator_profiles.register(app, tx, origin, member, mutation, public_listing, entry_payload, read_works,

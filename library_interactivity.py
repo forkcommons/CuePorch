@@ -9,6 +9,7 @@ from flask import abort, make_response, request
 
 from catalog import cut_chapters, video_version_key
 from cueporch import dump
+from creator_private_mode import restricted_works
 
 
 SCHEMA = """
@@ -144,6 +145,7 @@ def public_videos(con, read_works, title_for, eligible, except_id):
                UNION SELECT work FROM library_peer_handoff WHERE state='pending'"""
         )
     }
+    private.update(restricted_works(con))
     settings = dict(con.execute("SELECT work,settings FROM library_privacy"))
     entries = []
     for item in read_works():

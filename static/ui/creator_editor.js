@@ -25,6 +25,14 @@ const save = form.querySelector("button[type=submit]");
 const blockList = document.querySelector("#creatorBlockList");
 const previousBlocks = document.querySelector("#creatorBlocksPrevious");
 const nextBlocks = document.querySelector("#creatorBlocksNext");
+const privateModeStatus = document.querySelector("#creatorPrivateModeStatus");
+const privateModePreview = document.querySelector("#creatorPrivateModePreview");
+const privateModeForm = document.querySelector("#creatorPrivateModeForm");
+const privateModeImpact = document.querySelector("#creatorPrivateModeImpact");
+const privateModePassword = privateModeForm.querySelector("input");
+const privateModeConfirm = privateModeForm.querySelector("button[type=submit]");
+const privateModeCancel = document.querySelector("#creatorPrivateModeCancel");
+let mode;
 let draft;
 function control(label, title, disabled, action) {
     const button = document.createElement("button");
@@ -102,6 +110,58 @@ async function task(run) {
         status.textContent = error instanceof Error ? error.message : String(error);
     }
 }
+function showPrivateMode(state) {
+    mode = state;
+    visible.disabled = state.enabled;
+    if (state.enabled) {
+        visible.checked = false;
+        link.hidden = true;
+    }
+    privateModePreview.hidden = !state.available;
+    privateModeStatus.textContent = state.available
+        ? (state.enabled ? "Private Mode is on." : "Private Mode is off.")
+        : "Private Mode changes require a team account with password sign-in.";
+}
+async function loadPrivateMode() {
+    const response = await checked(await teamRequest("profile/private-mode"));
+    showPrivateMode(await response.json());
+}
+privateModePreview.onclick = () => {
+    privateModePreview.disabled = true;
+    void loadPrivateMode().then(() => {
+        if (!mode.available)
+            return;
+        privateModeImpact.textContent = mode.enabled
+            ? "Your profile and previously public videos stay unpublished. Republish them individually when you’re ready."
+            : `Owned videos covered: ${mode.owned}. Set to Public: ${mode.public}. `
+                + (mode.profile_published ? "Your published creator profile will be hidden. " : "")
+                + "Watch pages will be unavailable while Private Mode is on. Existing embed rules and scoped team and review links still apply.";
+        privateModeConfirm.textContent = mode.enabled ? "Disable Private Mode" : "Enable Private Mode";
+        privateModeForm.hidden = false;
+        privateModePassword.focus();
+    }).catch(error => { privateModeStatus.textContent = String(error.message || error); })
+        .finally(() => { privateModePreview.disabled = false; });
+};
+privateModeCancel.onclick = () => {
+    privateModePassword.value = "";
+    privateModeForm.hidden = true;
+};
+privateModeForm.onsubmit = event => {
+    event.preventDefault();
+    privateModeConfirm.disabled = privateModePreview.disabled = true;
+    const { enabled, revision, profile_revision } = mode;
+    const confirmation = { enabled: !enabled, revision, password: privateModePassword.value };
+    privateModePassword.value = "";
+    void teamRequest("profile/private-mode", "PUT", confirmation)
+        .then(checked).then(async (response) => {
+        const updated = await response.json();
+        if (draft.revision === profile_revision)
+            draft.revision = updated.profile_revision;
+        showPrivateMode(updated);
+        privateModeForm.hidden = true;
+    }).catch(error => { privateModeStatus.textContent = String(error.message || error); })
+        .finally(() => { privateModeConfirm.disabled = privateModePreview.disabled = false; });
+};
 async function loadBlocks(page = 1) {
     const response = await checked(await teamRequest(`profile/blocks?page=${page}`));
     const { items, more } = await response.json();
@@ -194,7 +254,7 @@ void task(async () => {
         }
     }
     show(settings);
-    await loadBlocks();
+    await Promise.all([loadBlocks(), loadPrivateMode()]);
     if (notice)
         status.textContent = notice;
 });

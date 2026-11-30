@@ -5,6 +5,7 @@ import json
 from flask import abort, request
 
 import library_privacy as sharing
+from creator_private_mode import restricted
 import library_peer_handoff as handoff
 from library_trash import hidden
 
@@ -139,5 +140,6 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
                 hosted=bool(managed_video),
                 handoff=recent_handoff["state"] if recent_handoff else None,
                 handoff_error=recent_handoff["error"] if recent_handoff else None,
-                paths=sharing.share_paths(uid, current) if current and permits(work, json.loads(current["settings"])) else None,
+                paths=sharing.share_paths(uid, current, restricted(con, uid))
+                if current and permits(work, json.loads(current["settings"])) else None,
             )
