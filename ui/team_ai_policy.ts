@@ -1,9 +1,10 @@
-import {checked, sessionMarker, teamRequest} from "./team_api.js";
+import {checked, roleLabels, sessionMarker, teamRequest, type Member} from "./team_api.js";
 
 interface Rule { enabled: boolean; administrators: boolean }
 interface Term { language: string; source: string; preferred: string }
 interface Settings {
   features: Record<string, Rule>;
+  member_restrictions: Record<string, string[]>;
   dictionary: Term[];
   viewer_questions: boolean;
   result_limit: number | null;
@@ -13,7 +14,7 @@ interface Usage {
   completed: number;
   backends: {backend: string; model: string; completed: number}[];
 }
-interface Policy { revision: string; settings: Settings; usage: Usage }
+interface Policy { revision: string; settings: Settings; usage: Usage; members: Member[] }
 
 const access = document.querySelector<HTMLFormElement>("#aiAccess")!;
 const key = access.querySelector<HTMLInputElement>("input")!;
@@ -26,6 +27,9 @@ const usageTotal = document.querySelector<HTMLElement>("#aiUsageTotal")!;
 const usageBackends = document.querySelector<HTMLUListElement>("#aiUsageBackends")!;
 const dictionary = document.querySelector<HTMLTextAreaElement>("#aiDictionary")!;
 const questions = document.querySelector<HTMLInputElement>("#enableViewerQuestions")!;
+const memberPicker = document.querySelector<HTMLSelectElement>("#aiMember")!;
+const memberWorkflows = document.querySelector<HTMLFieldSetElement>("#aiMemberWorkflows")!;
+const memberChecks = Array.from(memberWorkflows.querySelectorAll<HTMLInputElement>("input"));
 const workflows = Array.from(form.querySelectorAll<HTMLFieldSetElement>("[data-feature]"), row => ({
   feature: row.dataset.feature!,
   enabled: row.querySelector<HTMLInputElement>("[name=enabled]")!,
@@ -33,9 +37,28 @@ const workflows = Array.from(form.querySelectorAll<HTMLFieldSetElement>("[data-f
 }));
 let revision = "";
 let credential = sessionStorage.getItem("cueporchOperator") || sessionMarker;
+let memberRestrictions: Record<string, string[]> = {};
+
+function showMember() {
+  const member = memberPicker.value;
+  memberWorkflows.hidden = !member;
+  const blocked = memberRestrictions[member] || [];
+  for (const box of memberChecks) box.checked = blocked.includes(box.value);
+}
+
+memberPicker.onchange = showMember;
+memberWorkflows.onchange = () => {
+  memberRestrictions[memberPicker.value] = memberChecks.filter(box => box.checked).map(box => box.value);
+};
 
 function show(policy: Policy) {
   revision = policy.revision;
+  const selected = memberPicker.value;
+  memberRestrictions = policy.settings.member_restrictions;
+  memberPicker.replaceChildren(new Option("Choose a member", ""), ...policy.members.map(member =>
+    new Option(`${member.name} (${member.email}) · ${roleLabels[member.role]}`, member.id)));
+  if (policy.members.some(member => member.id === selected)) memberPicker.value = selected;
+  showMember();
   for (const row of workflows) {
     const rule = policy.settings.features[row.feature];
     row.enabled.checked = rule.enabled;
@@ -98,6 +121,7 @@ form.onsubmit = async event => {
     ]));
     const response = await checked(await teamRequest("ai", "PUT", {
       revision, settings: {features, dictionary: entries, viewer_questions: questions.checked,
+        member_restrictions: memberRestrictions,
         result_limit: resultLimit.value === "" ? null : resultLimit.valueAsNumber},
     }, credential));
     show(await response.json());

@@ -22,6 +22,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_caption_setting(
  event TEXT NOT NULL, opens INTEGER NOT NULL, enabled INTEGER NOT NULL, language TEXT NOT NULL,
  PRIMARY KEY(event,opens));
+CREATE TABLE IF NOT EXISTS live_caption_requester(
+ event TEXT NOT NULL, occurrence TEXT NOT NULL, member TEXT,
+ PRIMARY KEY(event,occurrence));
 CREATE TABLE IF NOT EXISTS live_caption_job(
  event TEXT NOT NULL, opens INTEGER NOT NULL, language TEXT NOT NULL, state TEXT NOT NULL,
  processed REAL NOT NULL DEFAULT 0, PRIMARY KEY(event,opens));
@@ -40,6 +43,19 @@ def require_generation(con, actor):
     message = team_ai_policy.restriction(con, FEATURE, member)
     if message:
         abort(403, message)
+    return member
+
+
+def set_requester(con, event, opens, member):
+    scope = "" if opens is None else str(opens)
+    con.execute("INSERT OR REPLACE INTO live_caption_requester VALUES(?,?,?)", (event, scope, member))
+
+
+def generation_restriction(con, event, opens, policy=None, *, job=None):
+    occurrence = con.execute("SELECT 1 FROM live_caption_setting WHERE event=? AND opens=?", (event, opens)).fetchone()
+    scope = str(opens) if occurrence else ""
+    row = con.execute("SELECT member FROM live_caption_requester WHERE event=? AND occurrence=?", (event, scope)).fetchone()
+    return team_ai_policy.restriction(con, FEATURE, row["member"] if row else None, policy, job=job)
 
 
 def live_runtime(language):
@@ -112,8 +128,7 @@ class LiveCaptionJobs:
     def allowed(self, scope):
         with self.tx() as con:
             row = settings(con, *scope)
-            return bool(row and row["enabled"] and not team_ai_policy.restriction(
-                            con, FEATURE, None, job=approval_key(*scope))
+            return bool(row and row["enabled"] and not generation_restriction(con, *scope, job=approval_key(*scope))
                         and self.access(con, *scope))
 
     def update(self, scope, language, state):
@@ -141,7 +156,7 @@ class LiveCaptionJobs:
                     policy = team_ai_policy.load(con)[1]
                     configured = settings(con, *scope)
                     if (configured["enabled"] and self.access(con, *scope)
-                            and not team_ai_policy.restriction(con, FEATURE, None, policy, job=approval_key(*scope))):
+                            and not generation_restriction(con, *scope, policy, job=approval_key(*scope))):
                         revised, = team_ai_policy.apply_dictionary([{"text": text}], language, policy["dictionary"])
                         self.action(con, approval_key(*scope), "caption", dict(event=scope[0], occurrence=scope[1]))
                         con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
@@ -249,14 +264,14 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor):
                 body = request.get_json()
                 if not isinstance(body, dict) or type(body.get("enabled")) is not bool or body.get("language") not in LANGUAGES:
                     abort(422, "Choose whether to caption the event and select a language.")
-                if body["enabled"]:
-                    require_generation(con, ai_actor)
+                member = require_generation(con, ai_actor) if body["enabled"] else None
                 if state and state["language"] != body["language"]:
                     abort(409, "Choose the language before the first live caption is generated.")
                 con.execute("INSERT OR REPLACE INTO live_caption_setting VALUES(?,?,?,?)", (event, opens, body["enabled"], body["language"]))
+                set_requester(con, event, opens, member)
                 prior = settings(con, event, opens)
             available = con.execute("SELECT count(*) FROM live_caption_cue WHERE event=? AND opens=?", (event, opens)).fetchone()[0]
-            blocked = team_ai_policy.restriction(con, FEATURE, None, job=approval_key(event, opens)) is not None
+            blocked = generation_restriction(con, event, opens, job=approval_key(event, opens)) is not None
             return dict(enabled=bool(prior and prior["enabled"]), language=prior["language"] if prior else "en",
                         status="blocked" if blocked else state["state"] if state else "waiting_for_stream",
                         cue_count=available)

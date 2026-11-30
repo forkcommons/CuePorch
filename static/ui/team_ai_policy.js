@@ -1,4 +1,4 @@
-import { checked, sessionMarker, teamRequest } from "./team_api.js";
+import { checked, roleLabels, sessionMarker, teamRequest } from "./team_api.js";
 const access = document.querySelector("#aiAccess");
 const key = access.querySelector("input");
 const form = document.querySelector("#aiSettings");
@@ -10,6 +10,9 @@ const usageTotal = document.querySelector("#aiUsageTotal");
 const usageBackends = document.querySelector("#aiUsageBackends");
 const dictionary = document.querySelector("#aiDictionary");
 const questions = document.querySelector("#enableViewerQuestions");
+const memberPicker = document.querySelector("#aiMember");
+const memberWorkflows = document.querySelector("#aiMemberWorkflows");
+const memberChecks = Array.from(memberWorkflows.querySelectorAll("input"));
 const workflows = Array.from(form.querySelectorAll("[data-feature]"), row => ({
     feature: row.dataset.feature,
     enabled: row.querySelector("[name=enabled]"),
@@ -17,8 +20,26 @@ const workflows = Array.from(form.querySelectorAll("[data-feature]"), row => ({
 }));
 let revision = "";
 let credential = sessionStorage.getItem("cueporchOperator") || sessionMarker;
+let memberRestrictions = {};
+function showMember() {
+    const member = memberPicker.value;
+    memberWorkflows.hidden = !member;
+    const blocked = memberRestrictions[member] || [];
+    for (const box of memberChecks)
+        box.checked = blocked.includes(box.value);
+}
+memberPicker.onchange = showMember;
+memberWorkflows.onchange = () => {
+    memberRestrictions[memberPicker.value] = memberChecks.filter(box => box.checked).map(box => box.value);
+};
 function show(policy) {
     revision = policy.revision;
+    const selected = memberPicker.value;
+    memberRestrictions = policy.settings.member_restrictions;
+    memberPicker.replaceChildren(new Option("Choose a member", ""), ...policy.members.map(member => new Option(`${member.name} (${member.email}) · ${roleLabels[member.role]}`, member.id)));
+    if (policy.members.some(member => member.id === selected))
+        memberPicker.value = selected;
+    showMember();
     for (const row of workflows) {
         const rule = policy.settings.features[row.feature];
         row.enabled.checked = rule.enabled;
@@ -79,6 +100,7 @@ form.onsubmit = async (event) => {
         ]));
         const response = await checked(await teamRequest("ai", "PUT", {
             revision, settings: { features, dictionary: entries, viewer_questions: questions.checked,
+                member_restrictions: memberRestrictions,
                 result_limit: resultLimit.value === "" ? null : resultLimit.valueAsNumber },
         }, credential));
         show(await response.json());

@@ -95,7 +95,7 @@ class ReplayCaptionJobs:
                 WHERE j.state IN ('queued','running') AND o.delivery IN ('ready','replay') ORDER BY j.opens LIMIT 1""").fetchone()
             if not job:
                 return
-            if team_ai_policy.restriction(con, event_captions.FEATURE, None):
+            if event_captions.generation_restriction(con, job["event"], job["opens"]):
                 con.execute("UPDATE live_replay_captions SET state='blocked' WHERE revision=?", (job["revision"],))
                 return
             verified_path = (self.native_source(con, job["event"], job["opens"], job["remote"])
@@ -124,7 +124,7 @@ class ReplayCaptionJobs:
         if not self.stopping.is_set():
             with self.tx() as con:
                 policy = team_ai_policy.load(con)[1]
-                if team_ai_policy.restriction(con, event_captions.FEATURE, None, policy):
+                if event_captions.generation_restriction(con, job["event"], job["opens"], policy):
                     state, cues = "blocked", None
                 elif cues:
                     cues = team_ai_policy.apply_dictionary(cues, job["language"], policy["dictionary"])
