@@ -14,12 +14,12 @@ REVIEW_FRAME_OUTPUT_LIMIT = 1024 * 1024
 HDR_TRANSFERS = {"smpte2084": "HDR (PQ)", "arib-std-b67": "HDR (HLG)"}
 
 
-def run_media(args, timeout=None, stopping=None):
+def run_media(args, timeout=None, stopping=None, *, cwd=None):
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     if stopping is None:
-        return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=flags)
+        return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=flags, cwd=cwd)
     deadline = time.monotonic() + timeout if timeout is not None else None
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags) as process:
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags, cwd=cwd) as process:
         try:
             while not stopping.is_set():
                 remaining = 0.4 if deadline is None else deadline - time.monotonic()
