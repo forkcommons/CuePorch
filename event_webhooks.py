@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS live_webhook_registrant(
 """
 TOPICS = (
     "live-event-updated", "live-event-clip-created", "live-event-started", "live-event-ended",
-    "live-event-archive-available", "registration-created", "registration-updated",
+    "live-event-archive-available", "live-event-deleted", "registration-created", "registration-updated",
 )
 RETRY_SECONDS = (10, 30, 120, 300, 900)
 

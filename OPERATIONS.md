@@ -208,6 +208,7 @@ As workspace Owner, `POST /api/operator/live-api/webhooks` with `endpoint` and a
 | Topic | CuePorch sends it when |
 | --- | --- |
 | `live-event-updated` | An operator or API client saves a new event or revision. |
+| `live-event-deleted` | A client with the `schedule` scope deletes the calendar event at `DELETE /api/v1/live-events/{event}`. Withdraw prepared occurrences and scheduled programs first. The event leaves the calendar and its old link stays reserved. Separately saved library recordings and audit history are retained. Repeating the deletion returns 204 without a second callback. |
 | `live-event-clip-created` | CuePorch provisions a live clip on the delivery host. |
 | `live-event-started`, `live-event-ended` | CuePorch observes the start and end of the occurrence on the delivery host, or an operator withdraws a live occurrence. |
 | `live-event-archive-available` | The retained replay is ready and the event's publication rules allow access. |

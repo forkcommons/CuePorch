@@ -172,6 +172,33 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(approval.call_args.args[2], "replay")
         host.set_public.assert_not_called()
 
+    def test_delete_calendar_event_emits_one_scoped_callback(self):
+        created = self.create_event("deleted-calendar", "private")
+        uid = created["id"]
+        opens = created["occurrences"][0]["id"]
+        url = "/api/v1/live-events/" + uid
+        scheduler = self.issue_event_token("Calendar owner", "schedule")
+        reader = self.issue_event_token("Calendar reader", "read")
+        with self.tx() as con:
+            con.execute("INSERT INTO live_webhook VALUES(?,?,?,?,0)",
+                        ("receiver", "https://receiver.example/event", "unused", '["live-event-deleted"]'))
+            con.execute("INSERT INTO live_occurrence VALUES(?,?,?,?,'ready')", (uid, opens, PEER, REMOTE))
+        self.assertEqual(403, self.client.delete(url, headers=reader).status_code)
+        self.assertEqual(409, self.client.delete(url, headers=scheduler).status_code)
+        with self.tx() as con:
+            self.assertEqual(0, con.execute("SELECT count(*) FROM live_webhook_delivery").fetchone()[0])
+            con.execute("UPDATE live_occurrence SET delivery='withdrawn' WHERE event=?", (uid,))
+        for _ in range(2):
+            self.assertEqual(204, self.client.delete(url, headers=scheduler).status_code)
+        self.assertEqual(404, self.client.get(url, headers=reader).status_code)
+        self.assertEqual([], self.client.get("/api/v1/live-events", headers=reader).json["events"])
+        with self.tx() as con:
+            deliveries = con.execute("SELECT payload FROM live_webhook_delivery").fetchall()
+            self.assertEqual(1, len(deliveries))
+            payload = json.loads(deliveries[0][0])
+            self.assertEqual(("live-event-deleted", uid, None), (payload["type"], payload["event"], payload["occurrence"]))
+            self.assertEqual("deleted-calendar", con.execute("SELECT slug FROM live_deleted_event WHERE id=?", (uid,)).fetchone()[0])
+
     def test_event_hosted_analytics(self):
         created = self.create_event("hosted-analytics", "private")
         uid = created["id"]

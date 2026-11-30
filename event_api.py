@@ -29,6 +29,7 @@ ROUTES = (
     ("", "list_events", {"GET": "read", "POST": "schedule"}),
     ("/<uid>", "event_details", {"GET": "read"}),
     ("/<uid>", "revise_event", {"PUT": "schedule"}),
+    ("/<uid>", "delete_event", {"DELETE": "schedule"}),
     ("/<uid>/registration", "event_registration", {"GET": "registrations", "PUT": "registrations"}),
     ("/<uid>/registration/export", "export_event_registration", {"GET": "registrations"}),
     ("/<uid>/registrants/<registrant>", "event_registrant_details", {"GET": "registrations"}),

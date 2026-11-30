@@ -89,6 +89,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_event(
  id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, revision TEXT NOT NULL,
  settings TEXT NOT NULL, publication TEXT, created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS live_deleted_event(id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS vimeo_live_event_cutover(
  account TEXT NOT NULL, source_id TEXT NOT NULL, event TEXT NOT NULL UNIQUE,
  PRIMARY KEY(account, source_id));
@@ -779,7 +780,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             slug = body.get("slug") or uid
             if not isinstance(slug, str) or not SLUG.fullmatch(slug):
                 abort(422, "Choose a link name with letters, numbers and hyphens.")
-            if con.execute("SELECT 1 FROM live_event WHERE slug=?", (slug,)).fetchone():
+            if con.execute("SELECT 1 FROM live_event WHERE slug=? UNION ALL SELECT 1 FROM live_deleted_event WHERE slug=?",
+                           (slug, slug)).fetchone():
                 abort(409, "This event link name is already used.")
             approval = publishing_action(con, action, uid, event)
             revision = uuid.uuid4().hex
@@ -796,6 +798,29 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 apply_setup(con, uid, event, setup, reference)
             row, _ = read(con, uid)
             return summary(con, row, event, first, last), 201
+
+    @app.delete("/api/live-events/<uid>")
+    def delete_event(uid):
+        actor = staff()
+        try:
+            with locked(uid), tx() as con:
+                if con.execute("SELECT 1 FROM live_deleted_event WHERE id=?", (uid,)).fetchone():
+                    return "", 204
+                row, _ = read(con, uid)
+                if not editable(con, uid) or con.execute(
+                    "SELECT 1 FROM live_program WHERE event=? AND state IN ('queued','preparing','scheduled','starting','broadcasting')",
+                    (uid,),
+                ).fetchone():
+                    abort(409, "Withdraw prepared occurrences and scheduled broadcasts before deleting the event.")
+                supersede_publication(con, row["publication"])
+                con.execute("INSERT INTO live_deleted_event VALUES(?,?)", (uid, row["slug"]))
+                con.execute("DELETE FROM live_event WHERE id=?", (uid,))
+                con.execute("UPDATE live_attendance_link SET revoked=1 WHERE event=?", (uid,))
+                event_webhooks.enqueue(con, "live-event-deleted", uid, marker=row["revision"])
+                note(con, actor, "live_event_deleted", uid)
+        except Timeout:
+            abort(409, "Another operation is preparing this event.")
+        return "", 204
 
     @app.get("/api/live-events/<uid>/setup")
     def event_setup(uid):
