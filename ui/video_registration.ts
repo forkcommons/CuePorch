@@ -49,6 +49,7 @@ interface FormDataState {
   presets: Record<string, Definition>;
   registrants: Registrant[];
   vimeo_history?: boolean;
+  vimeo_source?: string | null;
 }
 type VideoRequest = <T>(suffix: string, method?: string, body?: object) => Promise<T>;
 
@@ -82,6 +83,11 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
           (endpoint) => endpoint === registrationEndpoint() + "/" + provider + "/outbound", provider)] as const]
       : [];
   });
+  const vimeoDefinition = form.querySelector<HTMLDetailsElement>("#vimeoFormDefinition")!;
+  const vimeoTemplate = form.querySelector<HTMLAnchorElement>("#vimeoFormTemplate")!;
+  const vimeoFile = form.querySelector<HTMLInputElement>("#vimeoFormFile")!;
+  const vimeoLoad = form.querySelector<HTMLButtonElement>("#vimeoFormLoad")!;
+  const vimeoStatus = form.querySelector<HTMLElement>("#vimeoFormStatus")!;
   const listing = form.querySelector<HTMLTableSectionElement>("#registrantRows")!;
   const protectedNotice = form.querySelector<HTMLElement>("#registrationProtected")!;
   const fields = form.querySelector<HTMLOListElement>("#registrationFields")!;
@@ -111,6 +117,14 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
   let images: Record<ImageField, string | null> = {logo: null, background_image: null};
   let translations: Record<string, Translation> = {};
   let busy = false;
+  let draftChanges = 0;
+  form.addEventListener("input", event => {
+    if (event.target instanceof Node && !vimeoDefinition.contains(event.target)) draftChanges++;
+  });
+  form.addEventListener("click", event => {
+    if (event.target instanceof Element && event.target.closest("#addRegistrationField, [data-remove-field], [data-clear-image]"))
+      draftChanges++;
+  });
   const clearImage = (name: ImageField) => form.querySelector<HTMLButtonElement>(`[data-clear-image="${name}"]`)!;
 
   async function request<T>(path: string, body: object): Promise<T> {
@@ -124,7 +138,7 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
     const row = template.content.firstElementChild!.cloneNode(true) as HTMLLIElement;
     row.dataset.fieldId = value.id;
     const kind = field<HTMLSelectElement>(row, "kind");
-    const label = field(row, "label");
+    const label = field<HTMLInputElement | HTMLTextAreaElement>(row, "label");
     const options = field<HTMLTextAreaElement>(row, "options");
     const required = field(row, "required");
     const parameter = field(row, "parameter");
@@ -145,6 +159,7 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
       parameter.required = kind.value === "hidden";
       row.querySelector<HTMLElement>("[data-field-link]")!.hidden = kind.value !== "checkbox";
       terms.disabled = kind.value !== "checkbox";
+      if (attendeeAnalytics) label.maxLength = ["text", "checkbox", "description"].includes(kind.value) ? 1000 : 240;
     }
     kind.onchange = controls;
     controls();
@@ -257,6 +272,17 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
 
   function render(state: FormDataState, endpoint?: string) {
     current = state;
+    draftChanges = 0;
+    vimeoDefinition.hidden = !state.vimeo_source;
+    vimeoDefinition.open = false;
+    vimeoFile.value = "";
+    vimeoStatus.textContent = "";
+    if (state.vimeo_source) {
+      const template = {version: 1, source: state.vimeo_source, form: {email: "required", fields: []}};
+      vimeoTemplate.href = "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(template, null, 2));
+    } else {
+      vimeoTemplate.removeAttribute("href");
+    }
     renderFields(state.settings);
     field(form, "preset_name").value = "";
     presets.replaceChildren(new Option("Choose a preset", ""));
@@ -379,6 +405,34 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
     });
   };
   form.querySelector<HTMLButtonElement>("#registrationExport")!.onclick = () => void action(download);
+  vimeoLoad.onclick = () => void action(async () => {
+    const file = vimeoFile.files?.[0];
+    if (!file) throw new Error("Choose a Vimeo form definition.");
+    if (file.size > 128 * 1024) throw new Error("A form definition can be up to 128 KB.");
+    const context = current;
+    const changes = draftChanges;
+    if (busy || !context?.vimeo_source) return;
+    if (changes && !window.confirm("Replace the unsaved changes in this registration editor?")) return;
+    busy = showPreview.disabled = save.disabled = vimeoLoad.disabled = true;
+    try {
+      const definition: unknown = JSON.parse(await file.text());
+      if (!definition || typeof definition !== "object") throw new Error("Choose a Vimeo form definition.");
+      if (context !== current || form.hidden) return;
+      const result = await call<{settings: Definition; source_enabled: boolean | null}>("/registration", "POST", definition);
+      if (context !== current || form.hidden || changes !== draftChanges) return;
+      renderFields({...result.settings, enabled: context.settings.enabled});
+      draftChanges++;
+      presets.value = "";
+      vimeoFile.value = "";
+      const sourceSetting = result.source_enabled === null
+        ? "The definition leaves Vimeo's registration setting unspecified."
+        : "The definition marks Vimeo registration " + (result.source_enabled ? "enabled." : "disabled.");
+      vimeoStatus.textContent = "Draft loaded. " + sourceSetting +
+        " Review the fields and choose whether to enable registration before saving.";
+    } finally {
+      busy = showPreview.disabled = save.disabled = vimeoLoad.disabled = false;
+    }
+  });
   const vimeoHistoryPanel = form.querySelector<HTMLElement>("#registrationVimeoHistory");
   const vimeoHistoryFile = form.querySelector<HTMLInputElement>("#vimeoHistoryFile");
   const vimeoHistoryUpload = form.querySelector<HTMLButtonElement>("#vimeoHistoryUpload");

@@ -571,10 +571,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     event_rtmp.register(app, rtmp_config, studio, interpreters)
     programs = event_program.Programs(app, tx, root, database, read_works, studio)
     def replay_source(con, event, work, digest=None):
-        if (event["save_replay"] and work and work["provider"] == "vimeo"
-                and event_program.permitted(con, work, event["visibility"])):
-            return event_imported_replay.source(root, work, digest)
-        return None
+        return event_imported_replay.permitted_source(con, root, event, work, digest)
 
     def imported_source(con, event, target, uid, opens):
         if target is None or target["origin"]:
@@ -896,7 +893,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         except Timeout:
             abort(409, "Another operation is preparing this event.")
 
-    @app.route("/api/live-events/<uid>/registration", methods=["GET", "PUT"])
+    @app.route("/api/live-events/<uid>/registration", methods=["GET", "PUT", "POST"])
     def event_registration(uid):
         staff()
         try:
@@ -904,11 +901,15 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 read(con, uid)
                 if request.method == "PUT":
                     body = request.get_json()
-                    proposed = library_registration.validation(body.get("settings") if isinstance(body, dict) else None)
+                    proposed = library_registration.validation(
+                        body.get("settings") if isinstance(body, dict) else None, "event"
+                    )
                     active = library_registration.active(con, "event", uid) is not None
                     if proposed["enabled"] != active and not editable(con, uid):
                         abort(409, "Set whether viewers register before preparing the encoder.")
-                return library_registration.operator_form(con, "event", uid)
+                source = con.execute("SELECT source_id FROM vimeo_live_event_cutover WHERE event=?", (uid,)).fetchone()
+                return library_registration.operator_form(con, "event", uid,
+                                                          vimeo_source=f"/live_events/{source['source_id']}" if source else None)
         except Timeout:
             abort(409, "Another operation is preparing this event.")
 

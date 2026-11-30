@@ -1532,7 +1532,7 @@ def live_event_archive_inventory(institution, source, account, video_ids):
                         issues.append("Vimeo automatic captions use an unsupported or missing language. Set the caption language in Live Events.")
         if event.get("has_forced_lead_capture_form") is True:
             draft["registration_required"] = True
-            issues.append("Vimeo reports required registration. Recreate the form and its consent fields in Live Events.")
+            issues.append("Vimeo reports required registration. Open Registration in Live Events to review the owner-supplied form and consent text.")
         inventory.append(dict(source_id=identifier, title=(title.strip()[:128] if isinstance(title, str) else "")
                               or "Untitled live event", source_visibility=visibility,
                               recordings=recordings, issues=issues, **draft))
