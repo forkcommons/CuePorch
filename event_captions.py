@@ -22,6 +22,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_caption_setting(
  event TEXT NOT NULL, opens INTEGER NOT NULL, enabled INTEGER NOT NULL, language TEXT NOT NULL,
  PRIMARY KEY(event,opens));
+CREATE TABLE IF NOT EXISTS live_caption_vocabulary(
+ event TEXT NOT NULL, opens INTEGER NOT NULL, entries TEXT NOT NULL,
+ PRIMARY KEY(event,opens));
 CREATE TABLE IF NOT EXISTS live_caption_requester(
  event TEXT NOT NULL, occurrence TEXT NOT NULL, member TEXT,
  PRIMARY KEY(event,occurrence));
@@ -33,6 +36,7 @@ CREATE TABLE IF NOT EXISTS live_caption_cue(
  PRIMARY KEY(event,opens,starts));
 """
 LANGUAGES = ("en", "de", "fr", "es", "it", "nl", "pl")
+MAX_VOCABULARY = 50
 BAD_TIMES = (ValueError, TypeError, KeyError, OverflowError)
 DEFAULTS = dict(enabled=False, language="en")
 FEATURE = "live_caption"
@@ -77,11 +81,33 @@ def live_runtime(language):
 
 
 def settings(con, event, opens):
-    row = con.execute("SELECT enabled,language FROM live_caption_setting WHERE event=? AND opens=?", (event, opens)).fetchone()
-    if row:
-        return dict(enabled=bool(row["enabled"]), language=row["language"])
-    saved = con.execute("SELECT json_extract(settings,'$.setup.captions') FROM live_event WHERE id=?", (event,)).fetchone()
-    return json.loads(saved[0]) if saved and saved[0] else DEFAULTS.copy()
+    row = con.execute("""SELECT json_extract(e.settings,'$.setup.captions') AS defaults,s.enabled,s.language,v.entries
+                         FROM live_event e
+                         LEFT JOIN live_caption_setting s ON s.event=e.id AND s.opens=?
+                         LEFT JOIN live_caption_vocabulary v ON v.event=e.id AND v.opens=?
+                         WHERE e.id=?""", (opens, opens, event)).fetchone()
+    value = json.loads(row["defaults"]) if row and row["defaults"] else DEFAULTS.copy()
+    if row and row["enabled"] is not None:
+        value.update(enabled=bool(row["enabled"]), language=row["language"])
+    if row and row["entries"] is not None:
+        value["vocabulary"] = json.loads(row["entries"])
+    return value
+
+
+def validate_vocabulary(entries, language):
+    if not isinstance(entries, list) or len(entries) > MAX_VOCABULARY:
+        abort(422, f"Use up to {MAX_VOCABULARY} caption vocabulary entries.")
+    if any(not isinstance(entry, dict) or entry.keys() != {"source", "preferred"}
+           or any(not isinstance(phrase, str) or "=>" in phrase for phrase in entry.values()) for entry in entries):
+        abort(422, "Each vocabulary entry needs an original phrase and a preferred phrase.")
+    terms = team_ai_policy.validate_dictionary([dict(entry, language=language) for entry in entries],
+                                               limit=MAX_VOCABULARY, status=422)
+    return [dict(source=entry["source"], preferred=entry["preferred"]) for entry in terms]
+
+
+def correct(cues, language, policy, configured):
+    vocabulary = [dict(entry, language=language) for entry in configured.get("vocabulary", ())]
+    return team_ai_policy.apply_dictionary(cues, language, policy["dictionary"] + vocabulary)
 
 
 def active_track(con, event, opens):
@@ -157,7 +183,7 @@ class LiveCaptionJobs:
                     configured = settings(con, *scope)
                     if (configured["enabled"] and self.access(con, *scope)
                             and not generation_restriction(con, *scope, policy, job=approval_key(*scope))):
-                        revised, = team_ai_policy.apply_dictionary([{"text": text}], language, policy["dictionary"])
+                        revised, = correct([{"text": text}], language, policy, configured)
                         self.action(con, approval_key(*scope), "caption", dict(event=scope[0], occurrence=scope[1]))
                         con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
                                     (*scope, start, end, revised["text"][:400]))
@@ -267,6 +293,10 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor):
                 member = require_generation(con, ai_actor) if body["enabled"] else None
                 if state and state["language"] != body["language"]:
                     abort(409, "Choose the language before the first live caption is generated.")
+                if "vocabulary" in body:
+                    vocabulary = validate_vocabulary(body["vocabulary"], body["language"])
+                    con.execute("INSERT OR REPLACE INTO live_caption_vocabulary VALUES(?,?,?)",
+                                (event, opens, json.dumps(vocabulary)))
                 con.execute("INSERT OR REPLACE INTO live_caption_setting VALUES(?,?,?,?)", (event, opens, body["enabled"], body["language"]))
                 set_requester(con, event, opens, member)
                 prior = settings(con, event, opens)
@@ -274,7 +304,7 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor):
             blocked = generation_restriction(con, event, opens, job=approval_key(event, opens)) is not None
             return dict(enabled=bool(prior and prior["enabled"]), language=prior["language"] if prior else "en",
                         status="blocked" if blocked else state["state"] if state else "waiting_for_stream",
-                        cue_count=available)
+                        cue_count=available, vocabulary=prior.get("vocabulary", []))
 
     @app.get("/events/<slug>/<int:opens>/captions")
     def viewer_event_captions(slug, opens):

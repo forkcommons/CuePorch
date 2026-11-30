@@ -69,25 +69,29 @@ def validate(settings, previous, member_ids):
                    or any(not isinstance(feature, str) or feature not in FEATURES for feature in blocked)
                    or len(blocked) != len(set(blocked)) for blocked in restrictions.values())):
         abort(400, "Choose an active workspace member and listed AI workflows.")
-    dictionary = settings["dictionary"]
-    if not isinstance(dictionary, list) or len(dictionary) > MAX_TERMS:
-        abort(400, f"Use up to {MAX_TERMS} dictionary entries.")
+    terms = validate_dictionary(settings["dictionary"])
+    return dict(features=features, dictionary=terms, viewer_questions=settings["viewer_questions"], result_limit=limit,
+                member_restrictions={member: sorted(blocked) for member, blocked in restrictions.items() if blocked})
+
+
+def validate_dictionary(dictionary, *, limit=MAX_TERMS, status=400):
+    if not isinstance(dictionary, list) or len(dictionary) > limit:
+        abort(status, f"Use up to {limit} dictionary entries.")
     terms = []
     seen = set()
     for entry in dictionary:
         if (not isinstance(entry, dict) or entry.keys() != {"language", "source", "preferred"}
                 or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 100
                        or re.search(r"[\x00-\x1f<>]", value) for value in entry.values())):
-            abort(400, "Each dictionary line needs a language, original phrase and preferred phrase.")
+            abort(status, "Each dictionary line needs a language, original phrase and preferred phrase.")
         language = "*" if entry["language"].strip() == "*" else language_tag(entry["language"])
         source, preferred = entry["source"].strip(), entry["preferred"].strip()
         key = (language, source.lower())
         if key in seen:
-            abort(400, "Each original phrase can appear once per language.")
+            abort(status, "Each original phrase can appear once per language.")
         seen.add(key)
         terms.append(dict(language=language, source=source, preferred=preferred))
-    return dict(features=features, dictionary=terms, viewer_questions=settings["viewer_questions"], result_limit=limit,
-                member_restrictions={member: sorted(blocked) for member, blocked in restrictions.items() if blocked})
+    return terms
 
 
 def restriction(con, feature, member, settings=None, *, job=None, check_capacity=True):

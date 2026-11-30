@@ -435,9 +435,13 @@ def validate_setup(raw):
         abort(422, "Choose a valid chat delay and caption language.")
     if any(type(qa.get(key)) is not bool for key in ("anonymous", "review")):
         abort(422, "Choose the Q&A options.")
+    vocabulary = event_captions.validate_vocabulary(captions.get("vocabulary", []), language)
+    caption_settings = dict(enabled=captions["enabled"], language=language)
+    if vocabulary:
+        caption_settings["vocabulary"] = vocabulary
     return dict(method=raw["method"], registration=raw["registration"], preview_encoder=raw["preview_encoder"],
                 chat=dict(enabled=chat["enabled"], interval=interval),
-                captions=dict(enabled=captions["enabled"], language=language),
+                captions=caption_settings,
                 qa={key: qa[key] for key in ("enabled", "anonymous", "review")})
 
 

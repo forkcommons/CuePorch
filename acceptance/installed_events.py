@@ -188,6 +188,7 @@ def check_event_setup(page, base, auth):
             editor.get_by_label("Description").fill("Live demonstrations and audience questions")
             combo("Visibility").select_option("public")
             combo("Caption language").select_option("fr")
+            editor.get_by_label("Caption vocabulary", exact=True).fill("Conseil de la Ville")
             editor.get_by_label("Live DVR window in seconds").fill("180")
             editor.get_by_text("Content and disclosures", exact=True).click()
             combo("Content rating").select_option("mature")
@@ -206,6 +207,9 @@ def check_event_setup(page, base, auth):
     webinar = f"{portal}/{source['id']}"
     opens = source["occurrences"][0]["id"]
     production = f"{webinar}/{opens}"
+    assert read(production + "/captions")["vocabulary"] == [
+        {"source": "Conseil de la Ville", "preferred": "Conseil de la Ville"},
+    ]
     form = page.context.browser.new_page()
     try:
         form.goto(base + source["watch"] + f"?occurrence={opens}")
@@ -220,7 +224,16 @@ def check_event_setup(page, base, auth):
     requests.put(webinar + "/player", json={"show_schedule": True, "customize": True, "accent": "#18a2ad"},
                  headers=auth, timeout=10).raise_for_status()
     requests.put(production + "/chat", json={"enabled": True, "interval": 12}, headers=auth, timeout=10).raise_for_status()
-    requests.put(production + "/captions", json={"enabled": True, "language": "es"}, headers=auth, timeout=10).raise_for_status()
+    page.get_by_role("button", name="Open production for Setup webinar", exact=False).click()
+    page.get_by_text("Live captions", exact=True).click()
+    vocabulary = page.get_by_label("Caption vocabulary for this date")
+    expect(vocabulary).to_have_value("Conseil de la Ville")
+    page.get_by_label("Spoken language").select_option("es")
+    vocabulary.fill("consejo infantil => Concejo Municipal")
+    page.get_by_role("button", name="Save live caption settings").click()
+    expect(vocabulary).to_have_value("consejo infantil => Concejo Municipal")
+    source_vocabulary = [{"source": "consejo infantil", "preferred": "Concejo Municipal"}]
+    assert read(production + "/captions")["vocabulary"] == source_vocabulary
     requests.put(production + "/engagement", json={"feature": "qa", "enabled": True, "anonymous": True, "review": False},
                  headers=auth, timeout=10).raise_for_status()
     assert requests.get(webinar + "/setup", timeout=10).status_code == 403
@@ -237,6 +250,8 @@ def check_event_setup(page, base, auth):
     expect(editor.get_by_label("Live DVR window in seconds")).to_have_value("180")
     expect(editor.get_by_label("Allow anonymous questions")).to_be_checked()
     expect(combo("Caption language")).to_have_value("es")
+    expect(editor.get_by_label("Caption vocabulary", exact=True)).to_have_value("consejo infantil => Concejo Municipal")
+    editor.get_by_label("Caption vocabulary", exact=True).fill("consejo infantil => Concejo Regional")
     expect(editor.get_by_label("Chat delay in seconds")).to_have_value("12")
     schedule(None, "setup-reused", "10")
     combo("Repeat").select_option("days")
@@ -255,11 +270,17 @@ def check_event_setup(page, base, auth):
         occurrence = f"{copy}/{item['id']}"
         assert read(occurrence + "/chat")["interval"] == 12
         assert read(occurrence + "/captions")["language"] == "es"
+        assert read(occurrence + "/captions")["vocabulary"] == [
+            {"source": "consejo infantil", "preferred": "Concejo Regional"},
+        ]
         assert read(occurrence + "/engagement")["qa"]["policy"]["anonymous"]
     first = f"{copy}/{copied['occurrences'][0]['id']}"
     second = f"{copy}/{copied['occurrences'][1]['id']}"
-    requests.put(first + "/captions", json={"enabled": False, "language": "en"}, headers=auth, timeout=10).raise_for_status()
+    requests.put(first + "/captions", json={"enabled": False, "language": "en", "vocabulary": []}, headers=auth, timeout=10).raise_for_status()
     assert not read(first + "/captions")["enabled"] and read(second + "/captions")["enabled"]
+    assert read(first + "/captions")["vocabulary"] == []
+    assert read(second + "/captions")["vocabulary"][0]["preferred"] == "Concejo Regional"
+    assert read(production + "/captions")["vocabulary"] == source_vocabulary
     exports = requests.get(copy + "/registration/export", headers=auth, timeout=10)
     exports.raise_for_status()
     assert "prior-attendee@example.invalid" not in exports.text
@@ -275,7 +296,7 @@ def check_event_setup(page, base, auth):
                 preferred_method=True, viewer_registration_enforced=True, private_copy_new_schedule=True,
                 reused_player_and_audience_settings=True, occurrence_override_isolated=True,
                 new_event_has_no_transferred_attendees=True, setup_staff_only=True,
-                viewer_content_disclosures_and_reuse=True)
+                viewer_content_disclosures_and_reuse=True, caption_vocabulary_reused_and_isolated=True)
 
 
 def check_event_embed_policy(page, browser, base, auth, exhibition, venue):
