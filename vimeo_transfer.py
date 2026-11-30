@@ -2,11 +2,13 @@
 
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
 from http.client import HTTPException
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -39,7 +41,31 @@ class MediaFailure(ValueError):
         super().__init__(reason)
 
 
+class InsufficientSpace(Exception):
+    def __init__(self):
+        super().__init__("Destination disk is full. Free space and retry the transfer.")
+
+
 INTERRUPTED = (URLError, HTTPException, ConnectionError, TimeoutError)
+
+
+def _known_bytes(value):
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def _require_capacity(root, needed):
+    if needed is None:
+        return
+    if needed > shutil.disk_usage(root).free:
+        raise InsufficientSpace()
+
+
+def _is_enospc(exc):
+    return getattr(exc, "errno", None) == errno.ENOSPC
 
 
 class Source:
@@ -473,30 +499,34 @@ def store(root, source, link, expected, source_md5, *, max_bytes=None, check_ima
     if source_md5 and (not isinstance(source_md5, str) or not re.fullmatch("[a-fA-F0-9]{32}", source_md5)):
         raise MediaFailure("invalid_source_checksum")
     source_digest = hashlib.md5(usedforsecurity=False) if source_md5 else None
-    with tempfile.NamedTemporaryFile(dir=root, delete=False) as target:
-        temporary = Path(target.name)
+    temporary = None
     try:
         try:
             response = source.open(link, vimeo_image=True) if vimeo_image else source.open(link)
         except INTERRUPTED:
             raise MediaFailure("media_connection_interrupted") from None
-        with response, temporary.open("wb") as target:
+        with response:
             announced = response.headers.get("Content-Length")
             if max_bytes is not None and announced is not None and str(announced).isdigit() and int(announced) > max_bytes:
                 raise MediaFailure("image_too_large")
-            while True:
-                try:
-                    block = response.read(1024 * 1024)
-                except INTERRUPTED:
-                    raise MediaFailure("media_connection_interrupted") from None
-                if not block:
-                    break
-                if max_bytes is not None and target.tell() + len(block) > max_bytes:
-                    raise MediaFailure("image_too_large")
-                target.write(block)
-                digest.update(block)
-                if source_digest:
-                    source_digest.update(block)
+            needed = int(announced) if announced is not None and str(announced).isdigit() else _known_bytes(expected)
+            _require_capacity(root, needed)
+            with tempfile.NamedTemporaryFile(dir=root, delete=False) as target:
+                temporary = Path(target.name)
+            with temporary.open("wb") as target:
+                while True:
+                    try:
+                        block = response.read(1024 * 1024)
+                    except INTERRUPTED:
+                        raise MediaFailure("media_connection_interrupted") from None
+                    if not block:
+                        break
+                    if max_bytes is not None and target.tell() + len(block) > max_bytes:
+                        raise MediaFailure("image_too_large")
+                    target.write(block)
+                    digest.update(block)
+                    if source_digest:
+                        source_digest.update(block)
         size = temporary.stat().st_size
         # The API size is approximate. Prefer the HTTP size and the supplied file digest.
         length = announced if announced is not None else (None if source_digest else expected)
@@ -511,8 +541,13 @@ def store(root, source, link, expected, source_md5, *, max_bytes=None, check_ima
         key = digest.hexdigest()
         temporary.replace(root / "objects" / key)
         return dict(sha256=key, bytes=size)
+    except OSError as exc:
+        if _is_enospc(exc):
+            raise InsufficientSpace() from exc
+        raise
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class RefreshLinks(Exception):
@@ -1525,12 +1560,17 @@ def resolve_archive_recordings(institution, source, account, events, videos, vid
 def migrate(institution, root, source, dry_run=False, *, progress=None, captioner=None):
     from filelock import FileLock
 
-    root.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(root.parent / ("." + root.name + ".transfer.lock")), timeout=0):
-        try:
-            return _migrate(institution, root, source, dry_run, refresh=True, progress=progress, captioner=captioner)
-        except RefreshLinks:
-            return _migrate(institution, root, source, dry_run, refresh=False, progress=progress, captioner=captioner)
+    try:
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(root.parent / ("." + root.name + ".transfer.lock")), timeout=0):
+            try:
+                return _migrate(institution, root, source, dry_run, refresh=True, progress=progress, captioner=captioner)
+            except RefreshLinks:
+                return _migrate(institution, root, source, dry_run, refresh=False, progress=progress, captioner=captioner)
+    except OSError as exc:
+        if _is_enospc(exc):
+            raise InsufficientSpace() from exc
+        raise
 
 
 def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
