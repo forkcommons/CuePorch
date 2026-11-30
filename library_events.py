@@ -747,9 +747,10 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             access = requested_access(event, body)
             event.setdefault("archive_replay", True)
             event["cueporch_delivery"] = True
+            caption_member = None
             if setup:
                 if setup["captions"]["enabled"]:
-                    event_captions.require_generation(con, ai_actor)
+                    caption_member = event_captions.require_generation(con, ai_actor)
                 event["setup"] = {key: setup[key] for key in ("method", "captions", "chat", "qa")}
             uid = uuid.uuid4().hex
             slug = body.get("slug") or uid
@@ -764,6 +765,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             event_webhooks.enqueue(con, "live-event-updated", uid, marker=revision, data=dict(change="created", revision=revision))
             store_access(con, uid, access)
             if setup:
+                if caption_member:
+                    event_captions.set_requester(con, uid, None, caption_member)
                 apply_setup(con, uid, event, setup, reference)
             row, _ = read(con, uid)
             return summary(con, row, event, first, last), 201

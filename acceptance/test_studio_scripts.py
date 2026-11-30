@@ -9,7 +9,8 @@ from pathlib import Path
 import secrets
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +23,7 @@ from installed_recording import DISPLAY_FIXTURE, PROMPTER_SCRIPT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from institution import create_app
+import local_model
 
 
 def serve(cleanup, app):
@@ -34,6 +36,149 @@ def serve(cleanup, app):
 
 
 class StudioScripts(unittest.TestCase):
+    def test_individual_ai_restrictions_apply_to_jobs_and_caption_settings(self):
+        with TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            root = Path(temporary)
+            (root / "manifest.json").write_text(json.dumps(dict(institution="station", schema=1, works=[])))
+            calls = []
+            started, release = Event(), Event()
+
+            def generate(prompt, _output):
+                brief = json.loads(prompt.split("\nScript instructions and source text:\n", 1)[1])["brief"]
+                calls.append(brief)
+                if brief == "In flight":
+                    started.set()
+                    assert release.wait(20), "The test must release the running generation."
+                return {"script": "Welcome to the festival."}
+
+            cleanup.enter_context(patch.dict(os.environ, {
+                "CUEPORCH_PUBLIC_URL": "", "CUEPORCH_PEERTUBE_ORIGIN": "",
+                "CUEPORCH_OLLAMA_HOST": "http://127.0.0.1:1", "CUEPORCH_OLLAMA_MODEL": "member-script-fixture",
+            }))
+            cleanup.enter_context(patch.object(local_model, "generate", generate))
+            operator = secrets.token_urlsafe(32)
+            with patch("institution.library_worker.start"), patch("institution.review_push.start"):
+                app = create_app(root, root / "workspace.sqlite", operator, "station")
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            cleanup.callback(release.set)
+            origin = serve(cleanup, app)
+            auth = {"Authorization": "Bearer " + operator}
+            team = {"X-CuePorch-Team": "1"}
+            member = {"Authorization": "Bearer team-session"}
+            scripts = origin + "/api/studio/scripts"
+            ai = origin + "/api/team/ai"
+            gate = origin + "/api/policy/ai_script"
+
+            with sync_playwright() as playwright, chromium(playwright) as browser:
+                owner, restricted, peer = (browser.new_page() for _ in range(3))
+                joined = []
+                for name, page in (("Owner", owner), ("First admin", restricted), ("Second admin", peer)):
+                    invite = owner.request.post(origin + "/api/team/invitations", headers=auth | team, data={
+                        "email": name.replace(" ", "-").lower() + "@example.test", "role": "admin",
+                    })
+                    self.assertTrue(invite.ok, invite.text())
+                    account = page.request.post(origin + "/api/team/join", headers=team, data={
+                        "invitation": invite.json()["path"].split("#", 1)[1], "name": name,
+                        "password": "Long synthetic member credential",
+                    })
+                    self.assertEqual(account.status, 201, account.text())
+                    joined.append(account.json()["id"])
+                promote = owner.request.put(origin + "/api/team/owner/" + joined[0], headers=auth | team, data={"previous": None})
+                self.assertEqual(promote.status, 204, promote.text())
+                self.assertEqual(restricted.request.get(ai, headers=member).status, 403)
+                self.assertEqual(peer.request.get(ai + "/usage", headers=member).status, 403)
+
+                now = datetime.now(timezone.utc)
+                schedule = {name: (now + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M")
+                            for name, minutes in (("start", 30), ("end", 60))}
+                options = dict(method="browser", registration=False, preview_encoder=False,
+                               captions=dict(enabled=True, language="en"), chat=dict(enabled=False, interval=0),
+                               qa=dict(enabled=False, anonymous=False, review=False))
+
+                def schedule_captions(page, headers, title):
+                    return page.request.post(origin + "/api/live-events", headers=headers, data=dict(
+                        title=title, visibility="private", type="live", latency="standard", starting_options=options,
+                        schedule=schedule | {"timezone": "UTC", "repeat": "none"}, save_replay=True,
+                    ))
+
+                caption_paths = []
+                for page, headers, title in ((restricted, member, "First rehearsal"), (peer, member, "Second rehearsal"),
+                                             (owner, auth, "Installation rehearsal")):
+                    event = schedule_captions(page, headers, title)
+                    self.assertEqual(event.status, 201, event.text())
+                    saved = event.json()
+                    caption_paths.append(f"{origin}/api/live-events/{saved['id']}/{saved['occurrences'][0]['id']}/captions")
+
+                owner.goto(origin + "/team/ai")
+                owner.get_by_label("Workspace member").select_option(joined[1])
+                toggles = owner.get_by_role("group", name="Workflows blocked for this member")
+                script_toggle = toggles.get_by_label("Generate scripts")
+                caption_toggle = toggles.get_by_label("Generate live and replay captions")
+
+                def save():
+                    with owner.expect_response(lambda reply: reply.url == ai and reply.request.method == "PUT") as result:
+                        owner.get_by_role("button", name="Save AI settings").click()
+                    self.assertTrue(result.value.ok, result.value.text())
+
+                def submit(page, brief):
+                    return page.request.post(scripts, headers=member, data=dict(
+                        brief=brief, template="", tone="Direct", length="Short", mode="fresh"))
+
+                def assert_state(page, state):
+                    deadline = monotonic() + 10
+                    latest = {}
+                    while monotonic() < deadline:
+                        latest = page.request.get(scripts, headers=member).json()["job"]
+                        if latest["state"] == state:
+                            return latest
+                        sleep(.1)
+                    self.fail(f"Expected {state}. Last job was {latest}.")
+
+                self.assertTrue(owner.request.put(gate, headers=auth, data={"required": True}).ok)
+                queued = submit(restricted, "Waiting for approval")
+                self.assertEqual(queued.json()["job"]["state"], "waiting")
+                script_toggle.check()
+                caption_toggle.check()
+                save()
+                self.assertTrue(owner.request.put(gate, headers=auth, data={"required": False}).ok)
+                blocked_queued = assert_state(restricted, "blocked")
+                self.assertEqual(calls, [])
+                self.assertEqual(submit(restricted, "Denied on submit").status, 403)
+                self.assertEqual(schedule_captions(restricted, member, "Denied rehearsal").status, 403)
+                self.assertEqual([owner.request.get(path, headers=member).json()["status"] for path in caption_paths],
+                                 ["blocked", "waiting_for_stream", "waiting_for_stream"])
+                self.assertEqual(restricted.request.put(caption_paths[0], headers=member, data=options["captions"]).status, 403)
+                self.assertEqual(peer.request.put(caption_paths[0], headers=member, data=options["captions"]).json()["status"],
+                                 "waiting_for_stream")
+
+                allowed = submit(peer, "Other administrator")
+                self.assertEqual(allowed.status, 200, allowed.text())
+                complete = assert_state(peer, "ready")
+                self.assertEqual(complete["result"], "Welcome to the festival.")
+                script_toggle.uncheck()
+                save()
+                running = submit(restricted, "In flight")
+                self.assertEqual(running.status, 200, running.text())
+                try:
+                    self.assertTrue(started.wait(10))
+                    script_toggle.check()
+                    save()
+                finally:
+                    release.set()
+                blocked_running = assert_state(restricted, "blocked")
+                self.assertIsNone(blocked_running["result"])
+                self.assertEqual(calls, ["Other administrator", "In flight"])
+                self.assertEqual(owner.request.get(ai, headers=member).json()["usage"]["completed"], 1)
+                report = owner.request.get(ai + "/usage", headers=member)
+                rows = {row["job_id"]: row for row in csv.DictReader(report.text().splitlines())}
+                for blocked in (blocked_queued, blocked_running):
+                    self.assertEqual(rows[blocked["id"]]["requested_by"], "team:" + joined[1])
+                    self.assertEqual(rows[blocked["id"]]["completed_at_utc"], "")
+                self.assertEqual(rows[complete["id"]]["requested_by"], "team:" + joined[2])
+                self.assertTrue(rows[complete["id"]]["completed_at_utc"])
+
     def test_recording_navigation_protection(self):
         with TemporaryDirectory() as temporary, ExitStack() as cleanup:
             root = Path(temporary)
