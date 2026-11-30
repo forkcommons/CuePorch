@@ -1522,18 +1522,18 @@ def resolve_archive_recordings(institution, source, account, events, videos, vid
                 recording["work"] = work_id(institution, "vimeo", vid)
 
 
-def migrate(institution, root, source, dry_run=False, *, progress=None):
+def migrate(institution, root, source, dry_run=False, *, progress=None, captioner=None):
     from filelock import FileLock
 
     root.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(root.parent / ("." + root.name + ".transfer.lock")), timeout=0):
         try:
-            return _migrate(institution, root, source, dry_run, refresh=True, progress=progress)
+            return _migrate(institution, root, source, dry_run, refresh=True, progress=progress, captioner=captioner)
         except RefreshLinks:
-            return _migrate(institution, root, source, dry_run, refresh=False, progress=progress)
+            return _migrate(institution, root, source, dry_run, refresh=False, progress=progress, captioner=captioner)
 
 
-def _migrate(institution, root, source, dry_run, refresh, progress):
+def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
     # The inventory is fully reconciled before creating local records or fetching files.
     videos = list(source.pages("/me/videos"))
     resource_ids = [v["uri"] for v in videos]
@@ -1754,9 +1754,12 @@ def _migrate(institution, root, source, dry_run, refresh, progress):
                 "playback copy only": "playback available",
             }.get(record["disposition"], record["disposition"])
         if not dry_run:
-            from caption_adapter import caption_work
+            if captioner is None:
+                from caption_adapter import caption_work
 
-            caption_work(record, root)
+                caption_work(record, root)
+            else:
+                captioner(record, root)
             if record.get("transfer_issues") or record.get("chapter_picture_issues"):
                 checkpoint.unlink(missing_ok=True)
             else:

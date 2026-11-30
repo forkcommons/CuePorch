@@ -162,7 +162,7 @@ def transcribe_caption(collection, media, language=None, stopping=None):
         return transcribe_path(src, folder / "tracks", language, stopping)
 
 
-def caption_work(work, collection):
+def caption_work(work, collection, restriction=None):
     if any(f["role"] == "caption" for f in work["files"]):
         return
     media = next(
@@ -170,6 +170,11 @@ def caption_work(work, collection):
     )
     if not media:
         return
+    if restriction is not None:
+        reason = restriction()
+        if reason:
+            work["caption_status"] = reason
+            return
     try:
         vtt, transcript = transcribe_caption(collection, media)
     except CaptionError as error:

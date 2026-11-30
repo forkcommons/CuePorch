@@ -640,6 +640,22 @@ def create_app(root, database, operator, institution, simulation=None):
             if isinstance(version, dict)
             for track in (version.get("text_tracks") or [])
         ]
+        retained = local or {}
+        tracks = [f for f in retained.get("files", []) if f.get("role") == "caption"]
+        provenances = [f.get("provenance") for f in tracks]
+        # Unknown provenance is not inferred: generated_caption_tracks is empty when any caption lacks explicit provenance.
+        generated_caption_tracks = "" if any(p is None for p in provenances) else str(sum(p == "TextFlowKit machine-generated" for p in provenances))
+        caption_tracks = str(len(tracks))
+        if tracks:
+            caption_status = "captions retained"
+        else:
+            stored_caption_status = retained.get("caption_status") or entry.get("caption_status")
+            if stored_caption_status:
+                caption_status = stored_caption_status
+            elif local:
+                caption_status = "no captions retained"
+            else:
+                caption_status = "not transferred"
         values = (
             entry.get("source_id"), uid, entry.get("title"), entry.get("source_privacy"),
             entry.get("source_folder_path"), entry.get("disposition"), media,
@@ -647,6 +663,9 @@ def create_app(root, database, operator, institution, simulation=None):
             recovery_summary(versions),
             recovery_summary(text_tracks),
             recovery_summary(entry.get("audio_recovery")),
+            caption_tracks,
+            generated_caption_tracks,
+            caption_status,
         )
         return tuple(team_accounts.spreadsheet_cell(str(value or "")) for value in values)
 
@@ -671,6 +690,7 @@ def create_app(root, database, operator, institution, simulation=None):
                 "transfer_result", "destination_media", "public_catalog", "media_issues",
                 "unavailable_source_metadata",
                 "version_recovery", "text_track_recovery", "audio_recovery",
+                "caption_tracks", "generated_caption_tracks", "caption_status",
             ])
             with tx() as con:
                 current = {work["id"]: work for work in read_library_works()}
@@ -719,6 +739,15 @@ def create_app(root, database, operator, institution, simulation=None):
             return private(dict(items=items))
         finally:
             transfer_lock.release()
+
+    def caption_work_with_policy(work, collection):
+        from caption_adapter import caption_work
+
+        def restriction():
+            with tx() as con:
+                return team_ai_policy.restriction(con, "caption", None)
+
+        caption_work(work, collection, restriction=restriction)
 
     @app.post("/api/migration")
     def begin_transfer():
@@ -770,7 +799,14 @@ def create_app(root, database, operator, institution, simulation=None):
                             time.sleep(0.5)
                     if transfer_status["state"] != "running":
                         update_transfer("running", uid)
-                    migrate(institution, transfer_directory, source, dry, progress=track)
+                    migrate(
+                        institution,
+                        transfer_directory,
+                        source,
+                        dry,
+                        progress=track,
+                        captioner=caption_work_with_policy,
+                    )
                     filename = "inventory.json" if dry else "manifest.json"
                     data = json.loads(
                         (transfer_directory / filename).read_text(encoding="utf8")
@@ -955,9 +991,7 @@ def create_app(root, database, operator, institution, simulation=None):
             incoming = json.loads(
                 (staged / "manifest.json").read_text(encoding="utf8")
             )["works"][0]
-            from caption_adapter import caption_work
-
-            caption_work(incoming, staged)
+            caption_work_with_policy(incoming, staged)
             from cueporch import dump
 
             submitted = [incoming]
