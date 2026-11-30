@@ -720,6 +720,15 @@ def create_app(root, database, operator, institution, simulation=None):
         finally:
             transfer_lock.release()
 
+    def caption_work_with_policy(work, collection):
+        from caption_adapter import caption_work
+
+        def restriction():
+            with tx() as con:
+                return team_ai_policy.restriction(con, "caption", None)
+
+        caption_work(work, collection, restriction=restriction)
+
     @app.post("/api/migration")
     def begin_transfer():
         from vimeo_transfer import Source, SourceFailure, migrate
@@ -770,7 +779,14 @@ def create_app(root, database, operator, institution, simulation=None):
                             time.sleep(0.5)
                     if transfer_status["state"] != "running":
                         update_transfer("running", uid)
-                    migrate(institution, transfer_directory, source, dry, progress=track)
+                    migrate(
+                        institution,
+                        transfer_directory,
+                        source,
+                        dry,
+                        progress=track,
+                        captioner=caption_work_with_policy,
+                    )
                     filename = "inventory.json" if dry else "manifest.json"
                     data = json.loads(
                         (transfer_directory / filename).read_text(encoding="utf8")
@@ -955,9 +971,7 @@ def create_app(root, database, operator, institution, simulation=None):
             incoming = json.loads(
                 (staged / "manifest.json").read_text(encoding="utf8")
             )["works"][0]
-            from caption_adapter import caption_work
-
-            caption_work(incoming, staged)
+            caption_work_with_policy(incoming, staged)
             from cueporch import dump
 
             submitted = [incoming]
