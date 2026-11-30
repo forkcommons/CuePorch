@@ -11,6 +11,7 @@ from filelock import FileLock
 from flask import abort, request
 from werkzeug.exceptions import HTTPException
 
+import ai_usage
 from browser_account_security import private
 from catalog import video_version_key
 from cueporch import dump
@@ -170,9 +171,12 @@ def report(con, work, member):
             job["result"] = json.loads(job["result"]) if job["result"] else None
             suggestions[step] = job
     tracks = [library_languages.track_language(track) for track in library_languages.viewer_tracks(work)]
+    settings = team_ai_policy.load(con)[1]
     return dict(version=video_version_key(work), tracks=tracks, original_language=library_languages.original_language(work),
                 jobs=suggestions, configured=bool(local_model.runtime()),
-                restrictions={step: team_ai_policy.restriction(con, step, member) for step in FEATURES})
+                capacity=ai_usage.limit_reason(con, settings["result_limit"]),
+                restrictions={step: team_ai_policy.restriction(con, step, member, settings, check_capacity=False)
+                              for step in FEATURES})
 
 
 def register(app, tx, root, get_work, title_for, save_title, remember_work, action, request_actor):
@@ -190,7 +194,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 step = body.get("step")
                 if step not in FEATURES:
                     abort(400, "Choose video details or chapters.")
-                denied = team_ai_policy.restriction(con, step, member)
+                denied = team_ai_policy.restriction(con, step, member, check_capacity=request.method == "POST")
                 if denied:
                     abort(403, denied)
                 if request.method == "POST":
@@ -273,6 +277,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 reel_title = title_for(con, work)[:114] + " · Highlights" if job["step"] == library_ai_highlights.STEP else None
                 status(con, job, "running")
             try:
+                backend = ai_usage.generation_backend()
                 result = draft_from_track(root, work, job)
                 if stopping.is_set():
                     return
@@ -290,6 +295,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                                 abort(409, "The subtitles or chapters changed while the highlight reel was rendering.")
                             library_ai_highlights.save(con, root, current, uid, staged, remember_work)
                             status(con, job, "saved", result=dict(work=uid, title=reel_title, duration=duration))
+                            ai_usage.record(con, job["id"], job["step"], backend, work=job["work"])
                     return
                 with tx() as con:
                     work = available(con, job)
@@ -298,6 +304,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                     if job["apply_now"]:
                         save_result(con, root, work, job, result, title_for, save_title, remember_work)
                     status(con, job, "saved" if job["apply_now"] else "draft", result=result)
+                    ai_usage.record(con, job["id"], job["step"], backend, work=job["work"])
             except InterruptedError:
                 return
             except (HTTPException, ValueError, OSError) as exc:

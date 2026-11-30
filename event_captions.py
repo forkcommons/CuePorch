@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 from flask import abort, make_response, request
 import requests
 
+import ai_usage
 import event_peer
 from event_audio import LiveAudio
 import team_ai_policy
@@ -111,7 +112,8 @@ class LiveCaptionJobs:
     def allowed(self, scope):
         with self.tx() as con:
             row = settings(con, *scope)
-            return bool(row and row["enabled"] and not team_ai_policy.restriction(con, FEATURE, None)
+            return bool(row and row["enabled"] and not team_ai_policy.restriction(
+                            con, FEATURE, None, job=approval_key(*scope))
                         and self.access(con, *scope))
 
     def update(self, scope, language, state):
@@ -139,11 +141,13 @@ class LiveCaptionJobs:
                     policy = team_ai_policy.load(con)[1]
                     configured = settings(con, *scope)
                     if (configured["enabled"] and self.access(con, *scope)
-                            and not team_ai_policy.restriction(con, FEATURE, None, policy)):
+                            and not team_ai_policy.restriction(con, FEATURE, None, policy, job=approval_key(*scope))):
                         revised, = team_ai_policy.apply_dictionary([{"text": text}], language, policy["dictionary"])
                         self.action(con, approval_key(*scope), "caption", dict(event=scope[0], occurrence=scope[1]))
                         con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
                                     (*scope, start, end, revised["text"][:400]))
+                        ai_usage.record(con, approval_key(*scope), FEATURE, ai_usage.LIVE_BACKEND,
+                                        event=scope[0], language=language)
 
     def process(self, row):
         scope = (row["event"], row["opens"])
@@ -252,7 +256,7 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor):
                 con.execute("INSERT OR REPLACE INTO live_caption_setting VALUES(?,?,?,?)", (event, opens, body["enabled"], body["language"]))
                 prior = settings(con, event, opens)
             available = con.execute("SELECT count(*) FROM live_caption_cue WHERE event=? AND opens=?", (event, opens)).fetchone()[0]
-            blocked = team_ai_policy.restriction(con, FEATURE, None) is not None
+            blocked = team_ai_policy.restriction(con, FEATURE, None, job=approval_key(event, opens)) is not None
             return dict(enabled=bool(prior and prior["enabled"]), language=prior["language"] if prior else "en",
                         status="blocked" if blocked else state["state"] if state else "waiting_for_stream",
                         cue_count=available)

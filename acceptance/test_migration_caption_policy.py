@@ -41,7 +41,7 @@ def test_caption_migration_and_submission_behavior(tmp_path, monkeypatch):
         synthetic_vtt = b"WEBVTT\n\n00:00.000 --> 00:01.000\nGenerated\n"
         def fake_transcribe(collection, media):
             calls.append((collection, media))
-            return synthetic_vtt, b'{"language":"en"}'
+            return synthetic_vtt, b'{"language":"en","engine":"fixture-asr"}'
         monkeypatch.setattr(caption_adapter, "transcribe_caption", fake_transcribe)
 
         app = create_app(root, db, token, "station", loopback)
@@ -152,3 +152,6 @@ def test_caption_migration_and_submission_behavior(tmp_path, monkeypatch):
         assert f is not None
         assert (root / "objects" / f["sha256"]).read_bytes() == synthetic_vtt
         assert len(calls) == 1
+        usage = app.test_client().get("/api/team/ai", headers={"Authorization": "Bearer " + token})
+        assert usage.status_code == 200
+        assert usage.json["usage"]["backends"] == [dict(backend="TextFlowKit", model="fixture-asr", completed=1)]
