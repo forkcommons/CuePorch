@@ -398,16 +398,24 @@ def csv_download(name, headings, rows):
     })
 
 
+def catalog(con, works):
+    renamed = dict(con.execute("SELECT work,title FROM library_title"))
+    hidden = {row[0] for row in con.execute("SELECT item FROM library_deleted_item WHERE kind='work'")}
+    return {work["id"]: renamed.get(work["id"], work["title"]) for work in works
+            if work.get("asset_type", "video") == "video" and work["id"] not in hidden}
+
+
+def event_titles(con):
+    return dict(con.execute("SELECT id,coalesce(json_extract(settings,'$.title'),id) FROM live_event"))
+
+
+def workspace_summary(con, works, options, *, include_top=False):
+    titles = catalog(con, works)
+    return summarize(con, options, titles | event_titles(con), durations(works), library_ids=titles,
+                     include_top=include_top)
+
+
 def register(app, tx, staff, read_works):
-    def catalog(con, works):
-        renamed = dict(con.execute("SELECT work,title FROM library_title"))
-        hidden = {row[0] for row in con.execute("SELECT item FROM library_deleted_item WHERE kind='work'")}
-        return {work["id"]: renamed.get(work["id"], work["title"]) for work in works
-                if work.get("asset_type", "video") == "video" and work["id"] not in hidden}
-
-    def event_titles(con):
-        return dict(con.execute("SELECT id,coalesce(json_extract(settings,'$.title'),id) FROM live_event"))
-
     @app.get("/api/analytics/videos")
     def analytics_videos():
         staff()
@@ -443,22 +451,21 @@ def register(app, tx, staff, read_works):
             abort(422, "Enter valid report filters.")
         with tx() as con:
             works = read_works()
-            titles = catalog(con, works)
             if kind in GROUP_REPORTS or kind == "video":
                 selected = options | {"group": kind} if kind in GROUP_REPORTS else options
-                result = summarize(con, selected, titles | event_titles(con), durations(works), library_ids=titles,
-                                   include_top=kind == "video" and request.args.get("format") != "csv")
+                result = workspace_summary(con, works, selected,
+                                           include_top=kind == "video" and request.args.get("format") != "csv")
             elif kind == "engagement":
-                result = engagement(con, options, titles, durations(works))
+                result = engagement(con, options, catalog(con, works), durations(works))
             elif kind == "bandwidth":
                 first, last, _, _ = bounds(options)
                 group = options.get("bandwidth_group", "month")
                 if group not in ("month", "video"):
                     abort(422, "Group bandwidth by month or content.")
                 result = media_bandwidth.report(con, first, last, content_selection(options, include_events=True),
-                                                group, titles, event_titles(con))
+                                                group, catalog(con, works), event_titles(con))
             else:
-                result = rating_summary(con, options, titles)
+                result = rating_summary(con, options, catalog(con, works))
         if request.args.get("format") != "csv":
             return result
         if kind == "engagement":
