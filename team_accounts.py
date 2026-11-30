@@ -18,6 +18,7 @@ import vimeo_team_roster
 import team_saml
 import team_scim
 import team_group_roles
+import team_invitation_reminders as reminders
 import team_sessions
 import account_recovery
 import account_totp
@@ -66,7 +67,7 @@ CREATE INDEX IF NOT EXISTS team_owned_work_member ON team_owned_work(member);
 CREATE TABLE IF NOT EXISTS team_membership_event(
  sequence INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL,
  subject TEXT NOT NULL, detail TEXT, at REAL NOT NULL);
-""" + team_analytics.SCHEMA + creator_profiles.SCHEMA
+""" + team_analytics.SCHEMA + creator_profiles.SCHEMA + reminders.SCHEMA
 MANAGERS = ("owner", "admin")
 CONTRIBUTORS = ("contributor", "contributor_plus")
 ROLES = ("admin", *CONTRIBUTORS, "viewer")
@@ -84,6 +85,7 @@ def email_invitation(config, address, url, note):
 
 
 def initialize_permissions(con):
+    reminders.initialize(con)
     for table in ("team_work_grant", "team_folder_grant", "team_group_folder"):
         if "permission" not in {row[1] for row in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"""ALTER TABLE {table} ADD COLUMN permission TEXT NOT NULL
@@ -234,6 +236,10 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     rate_key = hmac.digest(key.encode(), b"CuePorch team attempts", "sha256")
     dummy = generate_password_hash(secrets.token_urlsafe(24))
     invitation_mail = mail_relay.configured(origin)
+    reminder_key = hmac.digest(key.encode(), b"CuePorch email invitation token", "sha256")
+    app.extensions["stop_team_invitation_reminders"] = reminders.start(
+        app, tx, invitation_mail, origin, reminder_key, INVITE_SECONDS
+    )
 
     def limit(con, operation, subject=""):
         now = time.time()
@@ -413,9 +419,14 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
 
     @app.get("/team/members")
     def team_members_page():
-        secure_site(origin)
+        secure = secure_site(origin)
+        manager_session = False
+        if digest := workspace_session("team", secure):
+            with tx() as con:
+                member = current_digest(con, digest)
+                manager_session = bool(member and member["role"] in MANAGERS)
         return private(render_template("team_members.html", brand=workspace_brand(),
-                                       invitation_mail=bool(invitation_mail)))
+                                       manager_session=manager_session, invitation_mail=bool(invitation_mail)))
 
     @app.get("/api/team/account")
     def team_account():
@@ -566,7 +577,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             abort(400, "Choose whether to email the invitation.")
         if not isinstance(message, str) or len(message) > 1000:
             abort(400, "Use at most 1000 characters for the invitation message.")
-        uid, token = str(uuid.uuid4()), secrets.token_urlsafe(32)
+        uid = str(uuid.uuid4())
+        token = reminders.invitation_token(reminder_key, uid) if send_email else secrets.token_urlsafe(32)
         with tx() as con:
             actor = manager(con)
             if body.get("only_if_unlisted") is True:
@@ -578,14 +590,62 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 abort(409, "Invitation email needs a configured relay and a public HTTPS address.")
             if con.execute("SELECT 1 FROM team_member WHERE email=? AND removed IS NULL", (email,)).fetchone():
                 abort(409, "This email already has an active team membership.")
-            con.execute("""INSERT INTO team_invitation VALUES(?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET
-                id=excluded.id,role=excluded.role,token_hash=excluded.token_hash,expires=excluded.expires""",
-                (uid, email, role, token_hash(token), time.time() + INVITE_SECONDS))
+            con.execute("""INSERT INTO team_invitation(id,email,role,token_hash,expires,email_reminders)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET id=excluded.id,role=excluded.role,
+                token_hash=excluded.token_hash,expires=excluded.expires,email_reminders=excluded.email_reminders,
+                auto_reminder_attempted=0,reminder_attempted_at=NULL""",
+                (uid, email, role, token_hash(token), time.time() + INVITE_SECONDS, send_email))
             note(con, actor, "invited", uid, role)
         path = url_for("team_join_page") + "#" + token
         url = origin + path if origin.startswith("https://") else None
         delivery = email_invitation(invitation_mail, email, url, message.strip()) if send_email else None
         return private(dict(id=uid, path=path, url=url, delivery=delivery), 201)
+
+    @app.get("/api/team/invitation-reminders")
+    def team_invitation_reminder_settings():
+        with tx() as con:
+            manager(con)
+            enabled = reminders.enabled(con)
+            eligible = [row["id"] for row in con.execute("""SELECT id FROM team_invitation
+                WHERE email_reminders=1 AND expires>?""", (reminders.time(),))]
+        return private(dict(enabled=enabled, eligible=eligible))
+
+    @app.put("/api/team/invitation-reminders")
+    def team_invitation_reminder_policy():
+        body = mutation(secure_site(origin))
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            abort(400, "Choose whether to send automatic invitation reminders.")
+        with tx() as con:
+            actor = manager(con)
+            if not ownership(con, actor)["can_transfer"]:
+                abort(403, "Only the workspace Owner or installation operator can manage automatic reminders.")
+            if enabled and not invitation_mail:
+                abort(409, "Invitation reminders need a configured relay and a public HTTPS address.")
+            reminders.set_enabled(con, enabled)
+        return private(dict(auto_reminders=enabled))
+
+    @app.post("/api/team/invitations/<uuid:invitation>/reminder")
+    def team_invitation_reminder(invitation):
+        mutation(secure_site(origin))
+        with tx() as con:
+            actor = manager(con)
+            if not invitation_mail:
+                abort(409, "Invitation reminders need a configured relay and a public HTTPS address.")
+            now = reminders.time()
+            row = con.execute("""SELECT id,email,token_hash,email_reminders,reminder_attempted_at
+                FROM team_invitation WHERE id=? AND expires>?""", (str(invitation), now)).fetchone()
+            if not row:
+                abort(404, "This invitation is no longer pending.")
+            token = reminders.original_token(reminder_key, row) if row["email_reminders"] else None
+            if token is None:
+                abort(409, "The original link is unavailable for email reminders. Use an email replacement link to start a new invitation.")
+            if row["reminder_attempted_at"] is not None and row["reminder_attempted_at"] > now - reminders.COOLDOWN:
+                abort(429, "Wait a minute between invitation reminders.")
+            con.execute("UPDATE team_invitation SET reminder_attempted_at=? WHERE id=?", (now, row["id"]))
+            note(con, actor, "invitation_reminder_requested", row["id"])
+        delivered = reminders.send(invitation_mail, origin, row["email"], token)
+        return private(dict(delivery="accepted" if delivered else "failed"))
 
     @app.delete("/api/team/invitations/<uuid:invitation>")
     def team_cancel_invitation(invitation):
