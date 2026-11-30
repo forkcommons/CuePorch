@@ -313,7 +313,7 @@ class FacebookPublication(unittest.TestCase):
                 self.assertEqual({0}, chunks.keys())
                 self.assertEqual([], posts)
                 stop()
-                start_app()
+                stop = start_app()
                 page.reload()
                 deadline = monotonic() + 15
                 while checkpoints["rate"] == 0 and monotonic() < deadline:
@@ -615,7 +615,8 @@ class FacebookPublication(unittest.TestCase):
                 due = facebook_live_job.due
 
                 def observe_capacity_poll(con, now):
-                    if now == scheduled:
+                    # The clock and hook are process-wide. Only this workspace can advance the fixture.
+                    if now == scheduled and Path(con.execute("PRAGMA database_list").fetchone()[2]) == database:
                         if first_poll.is_set():
                             second_poll.set()
                             if not release.is_set():
