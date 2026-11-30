@@ -932,7 +932,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         item = access(con, row, uid).get(uid) if row else None
         if not item or not can_view_region(con, uid, trusted_proxies):
             abort(404)
-        return playback(item)["sha256"]
+        return playback(item)["sha256"], None
 
     protection.register_delivery(app, "team", team_grant)
 
