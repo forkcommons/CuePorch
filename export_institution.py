@@ -40,6 +40,12 @@ def export(collection, database, target):
             }
             if has_table(db, "team_member"):
                 tables["team_member"] = "SELECT id,email,name,role,joined,removed FROM team_member"
+            if has_table(db, "video_showcase"):
+                tables["video_showcase"] = "SELECT id,slug,revision,settings,created FROM video_showcase"
+            if has_table(db, "video_showcase_migration"):
+                tables["video_showcase_migration"] = "SELECT source,showcase FROM video_showcase_migration"
+            if has_table(db, "channel_playback_grant"):
+                tables["channel_playback_grant"] = "SELECT channel_id,work,privacy_revision,revision,approval,access FROM channel_playback_grant"
             manifest = json.loads(
                 (root / "collection" / "manifest.json").read_text(encoding="utf8")
             )
@@ -93,6 +99,8 @@ def export(collection, database, target):
                 row["featured"] = json.loads(row["featured"])
             for row in record.get("video_file_link", []):
                 row["renditions"] = json.loads(row["renditions"]) if row["renditions"] else None
+            for row in record.get("video_showcase", []):
+                row["settings"] = json.loads(row["settings"])
             brands = list(record.get("team_branding", []))
             for row in record.get("team_brand_kit_revision", []):
                 row["settings"] = json.loads(row["settings"])
@@ -110,6 +118,29 @@ def export(collection, database, target):
                 if checksum(file) != digest:
                     raise ValueError("Workspace logo verification failed.")
                 brand["artwork"] = dict(path=file.relative_to(root).as_posix(), mime=image["mime"])
+            showcase_artwork = {}
+            for row in record.get("video_showcase", []):
+                settings = row["settings"]
+                for key in ("logo", "feature_image", "channel_cover"):
+                    digest = settings.get(key)
+                    if not digest:
+                        continue
+                    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                        raise ValueError("Malformed showcase artwork digest.")
+                    if digest in showcase_artwork:
+                        continue
+                    image = db.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
+                    if image is None:
+                        raise ValueError("Missing showcase artwork.")
+                    folder = root / "showcase-artwork"
+                    folder.mkdir(exist_ok=True)
+                    file = folder / digest
+                    file.write_bytes(image["content"])
+                    if checksum(file) != digest:
+                        raise ValueError("Showcase artwork verification failed.")
+                    showcase_artwork[digest] = {"path": file.relative_to(root).as_posix(), "mime": image["mime"]}
+            if showcase_artwork:
+                record["showcase_artwork"] = showcase_artwork
             if "video_rating_widget" in record:
                 record["video_rating_summary"] = [dict(row) for row in db.execute(
                     """SELECT work,version,mode,score,count(*) AS responses FROM video_rating
