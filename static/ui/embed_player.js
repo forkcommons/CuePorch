@@ -109,6 +109,9 @@ export class Player {
     getSeeking() { return this.invoke("getSeeking"); }
     getPlaybackRate() { return this.invoke("getPlaybackRate"); }
     setPlaybackRate(rate) { return this.invoke("setPlaybackRate", rate); }
+    addCuePoint(time, data = {}) { return this.invoke("addCuePoint", { time, data }); }
+    removeCuePoint(id) { return this.invoke("removeCuePoint", id); }
+    getCuePoints() { return this.invoke("getCuePoints"); }
     getChapters() { return this.invoke("getChapters"); }
     getCurrentChapter() { return this.invoke("getCurrentChapter"); }
     getVideoTitle() { return this.invoke("getVideoTitle"); }

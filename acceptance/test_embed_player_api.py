@@ -94,7 +94,7 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
             window.events = {};
             for (const name of ['play', 'playing', 'pause', 'ended', 'timeupdate', 'seeking', 'seeked',
                                 'volumechange', 'progress', 'durationchange', 'playbackratechange',
-                                'texttrackchange', 'cuechange', 'chapterchange', 'error', 'fullscreenchange',
+                                'texttrackchange', 'cuechange', 'chapterchange', 'cuepoint', 'error', 'fullscreenchange',
                                 'enterpictureinpicture', 'leavepictureinpicture']) {
                 sdk.on(name, value => (events[name] ||= []).push(value));
             }
@@ -120,6 +120,18 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         assert sdk("getCurrentTime") == 0 and sdk("getPlayed") == []
         opening = {"index": 1, "startTime": 0, "title": "Opening"}
         discussion = {"index": 2, "startTime": 2, "title": "Discussion"}
+        assert sdk("getCuePoints") == []
+        assert error("addCuePoint", duration + 1, {}) == "RangeError"
+        cue_id = sdk("addCuePoint", .4, {"label": "station"})
+        cue = {"id": cue_id, "time": .4, "data": {"label": "station"}}
+        assert sdk("getCuePoints") == [cue]
+        sdk("play")
+        page.wait_for_function("events.cuepoint?.length")
+        assert event("cuepoint") == cue
+        sdk("pause")
+        assert sdk("removeCuePoint", cue_id) == cue_id and sdk("getCuePoints") == []
+        assert error("removeCuePoint", cue_id) == "InvalidCuePoint"
+        sdk("setCurrentTime", 0)
         assert sdk("getChapters") == [opening, discussion]
         assert sdk("getCurrentChapter") == opening
         sdk("setCurrentTime", 2.1)
@@ -190,7 +202,7 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         sdk("setCurrentTime", duration - .18)
         sdk("play")
         page.wait_for_function("events.ended?.length")
-        assert sdk("getEnded")
+        assert sdk("getEnded") and sdk("getCurrentChapter") is None
         assert page.evaluate("removed") == 0
 
         # The publisher's own fullscreen button has a real user gesture.

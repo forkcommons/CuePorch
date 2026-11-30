@@ -10,6 +10,12 @@ export interface PlaybackEvent {
   muted: boolean;
 }
 
+export interface CuePoint {
+  id: string;
+  time: number;
+  data: object;
+}
+
 export interface Chapter {
   startTime: number;
   title: string;
@@ -45,6 +51,7 @@ interface PlayerEvents {
   playbackratechange: {playbackRate: number};
   texttrackchange: TextTrackInfo | {language: null; kind: null; label: null; mode: "disabled"};
   chapterchange: Chapter;
+  cuepoint: CuePoint;
   cuechange: {cues: Array<{text: string; startTime: number; endTime: number}>};
   fullscreenchange: {fullscreen: boolean};
   enterpictureinpicture: undefined;
@@ -161,6 +168,9 @@ export class Player {
   getSeeking() { return this.invoke<boolean>("getSeeking"); }
   getPlaybackRate() { return this.invoke<number>("getPlaybackRate"); }
   setPlaybackRate(rate: number) { return this.invoke<number>("setPlaybackRate", rate); }
+  addCuePoint(time: number, data: object = {}) { return this.invoke<string>("addCuePoint", {time, data}); }
+  removeCuePoint(id: string) { return this.invoke<string>("removeCuePoint", id); }
+  getCuePoints() { return this.invoke<CuePoint[]>("getCuePoints"); }
   getChapters() { return this.invoke<Chapter[]>("getChapters"); }
   getCurrentChapter() { return this.invoke<Chapter | null>("getCurrentChapter"); }
   getVideoTitle() { return this.invoke<string>("getVideoTitle"); }
