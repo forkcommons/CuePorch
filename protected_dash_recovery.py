@@ -13,11 +13,13 @@ GENERATION = re.compile(r"[0-9a-f]{32}")
 
 
 def copy_generations(database, source, destination, verified=None):
-    if not has_table(database, "library_protected_media"):
+    tables = [table for table in ("library_protected_media", "library_protected_cut") if has_table(database, table)]
+    if not tables:
         return
     from protected_dash_media import CHUNK, INIT, protected_manifest
 
-    rows = database.execute("SELECT DISTINCT generation FROM library_protected_media WHERE generation IS NOT NULL")
+    queries = [f"SELECT DISTINCT generation FROM {table} WHERE generation IS NOT NULL" for table in tables]
+    rows = database.execute(" UNION ".join(queries))
     for (generation,) in rows:
         if not isinstance(generation, str) or not GENERATION.fullmatch(generation):
             raise ValueError("Invalid protected generation in the institutional database.")

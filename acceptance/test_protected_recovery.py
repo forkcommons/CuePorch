@@ -76,34 +76,47 @@ def residue(root):
     return scratch
 
 
-def test_host_snapshot_copies_only_active_complete_generations(tmp_path, peer_boundary):
+@pytest.mark.parametrize("with_older_cut", [False, True], ids=["legacy", "retained-review-cut"])
+def test_host_snapshot_copies_only_active_complete_generations(tmp_path, peer_boundary, with_older_cut):
     host, collection = host_at(tmp_path), collection_at(tmp_path)
     original = tmp_path / "original.mp4"
     build_fixture(original)
-    generation = "a" * 32
-    packaged = collection / "protected-dash" / generation
-    package(original, packaged)
+    current, older = "a" * 32, "c" * 32
+    generations = {current, older} if with_older_cut else {current}
+    protected = collection / "protected-dash"
+    for generation in generations:
+        package(original, protected / generation)
     scratch = residue(collection)
     database = tmp_path / "institution.sqlite"
     with closing(sqlite3.connect(database)) as con, con:
         con.execute("CREATE TABLE library_protected_media (generation TEXT)")
-        con.execute("INSERT INTO library_protected_media VALUES (?)", (generation,))
+        con.execute("INSERT INTO library_protected_media VALUES (?)", (current,))
+        if with_older_cut:
+            con.execute("""CREATE TABLE library_protected_cut (
+                work TEXT NOT NULL, cut TEXT NOT NULL, source TEXT NOT NULL, parent_generation TEXT NOT NULL,
+                state TEXT NOT NULL, generation TEXT, kid BLOB, sealed BLOB, PRIMARY KEY(work,cut))""")
+            con.executemany("INSERT INTO library_protected_cut VALUES (?,?,?,?,?,?,NULL,NULL)", [
+                ("fixture", "retained", "source", current, "ready", older),
+                ("fixture", "queued", "other-source", current, "queued", None),
+            ])
     target = tmp_path / "snapshot"
     recovery.backup(host, collection, database, target)
     hashes = json.loads((target / "snapshot.json").read_text(encoding="utf-8"))
-    archived = target / "collection" / "protected-dash"
-    assert {path.name for path in archived.iterdir()} == {generation}
-    files = {path.name: checksum(path) for path in packaged.iterdir()}
-    assert files == {path.name: checksum(path) for path in (archived / generation).iterdir()}
-    assert all(hashes[f"collection/protected-dash/{generation}/{name}"] == digest for name, digest in files.items())
     first = tmp_path / "restored"
     recovery.restore(target, first, 29000, 21935)
-    assert {path.name: checksum(path) for path in (first / "collection" / "protected-dash" / generation).iterdir()} == files
+    for copy in (target, first):
+        archived = copy / "collection" / "protected-dash"
+        assert {path.name for path in archived.iterdir()} == generations
+        for generation in generations:
+            files = {path.name: checksum(path) for path in (protected / generation).iterdir()}
+            assert files == {path.name: checksum(path) for path in (archived / generation).iterdir()}
+            assert all(hashes[f"collection/protected-dash/{generation}/{name}"] == digest
+                       for name, digest in files.items())
     assert scratch.is_dir()
     assert (host, ("start", "peertube")) in peer_boundary
 
-    chunk = next(packaged.glob("chunk-*.m4s"))
-    chunk.unlink()
+    damaged = protected / (older if with_older_cut else current)
+    next(damaged.glob("chunk-*.m4s")).unlink()
     bad = tmp_path / "incomplete"
     with pytest.raises(ValueError, match="Incomplete protected generation"):
         recovery.backup(host, collection, database, bad)
