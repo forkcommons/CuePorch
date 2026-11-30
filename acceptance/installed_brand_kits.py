@@ -84,6 +84,19 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
     view_settings = get(work + "/appearance/watch")["settings"]
     assert view_settings["background"] == "#221143" and view_settings["logo"] == logo_hash
     assert not view_settings["progress"]
+    assert view_settings["custom_font"] == kit["style"]["custom_font"]
+    preset_name = "Community preset"
+    for surface in ("watch", "embed"):
+        if surface == "embed":
+            with page.expect_response(work + "/appearance/embed"):
+                page.get_by_label("Player surface").select_option(surface)
+        page.get_by_label("Reusable brand kit").select_option(kit["id"])
+        page.get_by_role("button", name="Use brand kit").click()
+        page.get_by_label("Show video title").check()
+        page.get_by_label("Save as a named preset").fill(preset_name)
+        page.get_by_role("button", name="Save appearance").click()
+        expect(page.locator("#appearanceMessage")).to_have_text("Appearance saved.")
+        expect(page.locator("#selectedPreset").locator("option", has_text=preset_name)).to_have_count(1)
 
     page.goto(f"{base}/operator/videos/{main}/timeline")
     page.get_by_label("Reusable brand kit").select_option(kit["id"])
@@ -127,14 +140,63 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
     page.locator("#timelineClips").get_by_role("button", name="Community screening main").click()
     expect(page.locator("#timelineTextPreview")).to_be_visible()
 
+    appearance = browser.new_page()
+    appearance.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(auth['Authorization'][7:])})")
+    appearance.goto(f"{base}/operator/videos/{main}/appearance")
+    for surface in ("watch", "embed"):
+        if surface == "embed":
+            with appearance.expect_response(work + "/appearance/embed"):
+                appearance.get_by_label("Player surface").select_option(surface)
+        appearance.get_by_role("button", name="Use CuePorch defaults").click()
+        expect(appearance.locator("#appearanceMessage")).to_have_text("Default appearance restored.")
+        appearance.get_by_label("Saved preset").select_option(preset_name)
+        expect(appearance.get_by_role("button", name="Remove custom title font")).to_be_visible()
+        expect(appearance.get_by_label("Background", exact=True)).to_have_value("#221143")
+        appearance.get_by_role("button", name="Save appearance").click()
+        expect(appearance.locator("#appearanceMessage")).to_have_text("Appearance saved.")
+        reapplied = get(work + "/appearance/" + surface)["settings"]
+        assert reapplied["custom_font"] == kit["style"]["custom_font"] and reapplied["logo"] == logo_hash
+    appearance.close()
+
     page.get_by_role("button", name="Render as a new version").click()
     expect(page.locator("#timelineStatus")).to_have_text("New version saved.", timeout=90000)
     with browser.new_context() as guest:
         viewer = guest.new_page()
-        viewer.goto(base + "/watch/work/" + main)
-        expect(viewer.locator("body")).to_have_attribute("data-font", "mono")
-        expect(viewer.get_by_alt_text("Publisher logo")).to_be_visible()
-        assert viewer.get_by_alt_text("Publisher logo").evaluate("image => image.naturalWidth") == 32
+        for surface, title_selector in (("embed", ".player-brand span"), ("watch", "h1")):
+            if surface == "embed":
+                viewer.goto(base + "/watch")
+                embed_url = f"{base}/embed/work/{main}"
+                with viewer.expect_response(embed_url) as loaded:
+                    viewer.evaluate("""url => {
+                      const frame = document.createElement('iframe');
+                      frame.src = url;
+                      frame.width = '800';
+                      frame.height = '600';
+                      document.body.append(frame);
+                    }""", embed_url)
+                assert loaded.value.status == 200, (loaded.value.status, loaded.value.request.header_value("sec-fetch-dest"))
+                player = viewer.frame_locator("iframe")
+            else:
+                viewer.goto(f"{base}/watch/work/{main}")
+                player = viewer
+            expect(player.locator("body")).to_have_attribute("data-font", "mono")
+            expect(player.locator("body")).to_have_css("background-color", "rgb(34, 17, 67)")
+            logo = player.get_by_alt_text("Publisher logo")
+            expect(logo).to_be_visible()
+            assert logo.evaluate("async image => { await image.decode(); return image.naturalWidth; }") == 32
+            title = player.locator(title_selector)
+            expect(title).to_be_visible()
+            glyph = title.evaluate("""async (node, probe) => {
+              const family = getComputedStyle(node).fontFamily;
+              if (!family.startsWith('CuePorchTitle,') || !(await document.fonts.load('48px ' + family, probe)).length) return 0;
+              const canvas = document.createElement('canvas');
+              const ctx = canvas.getContext('2d');
+              ctx.font = '48px ' + family;
+              ctx.fillText(probe, 10, 60);
+              return ctx.getImageData(0, 0, canvas.width, canvas.height).data.filter((value, index) =>
+                index % 4 === 3 && value === 255).length;
+            }""", PROBE)
+            assert glyph >= 400, (surface, glyph)
         samples = viewer.locator("video").evaluate("""async video => {
           video.muted = true; await video.play(); video.pause();
           const canvas = document.createElement("canvas");
@@ -170,6 +232,7 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
     assert (export / portable["style"]["artwork"]["path"]).read_bytes() == logo_bytes
     assert (export / portable["style"]["font_asset"]["path"]).read_bytes() == FIXTURE_FONT.read_bytes()
     return dict(custom_timeline_glyph_verified=True, portable_brand_font_verified=True,
+                watch_and_embed_presets_retained_custom_glyph_palette_and_logo=True,
                 reused_player_palette_font_and_logo=True, original_private_asset_stayed_private=True,
                 render_pixels_intro_program_outro=samples["result"], versioned_kit_survived_update_and_removal=True,
                 portable_brand_kit_artwork_verified=True)
@@ -191,23 +254,23 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
     kit = created.json()
     page.add_init_script("(" + DISPLAY_FIXTURE + ")()")
 
-    def expect_logo_on_canvas():
-        page.wait_for_function("""expected => {
+    def expect_logo_on_canvas(studio):
+        studio.wait_for_function("""expected => {
           const c = document.querySelector('#recordCanvas');
           const actual = c.getContext('2d').getImageData(c.width * .91, c.height * .89, 1, 1).data;
           return expected.every((value, index) => Math.abs(actual[index] - value) < 10);
         }""", arg=badge)
 
-    def record_pixel(prompt_running=False):
-        page.get_by_role("button", name="Start recording", exact=True).click()
-        expect(page.locator("#recordStatus")).to_have_text("Recording.")
+    def record_pixel(studio, prompt_running=False, palette=None):
+        studio.get_by_role("button", name="Start recording", exact=True).click()
+        expect(studio.locator("#recordStatus")).to_have_text("Recording.")
         if prompt_running:
-            expect(page.get_by_role("region", name="Teleprompter script")).to_be_visible()
-            page.wait_for_function("() => document.querySelector('#recordPrompter').scrollTop > 12")
-        expect(page.locator("#recordTime")).to_have_text("0:02", timeout=6500)
-        page.get_by_role("button", name="Stop", exact=True).click()
-        expect(page.locator("#recordStatus")).to_contain_text("Recording ready.")
-        result = page.get_by_label("Finished recording").evaluate("""async (video, expected) => {
+            expect(studio.get_by_role("region", name="Teleprompter script")).to_be_visible()
+            studio.wait_for_function("() => document.querySelector('#recordPrompter').scrollTop > 12")
+        expect(studio.locator("#recordTime")).to_have_text("0:02", timeout=6500)
+        studio.get_by_role("button", name="Stop", exact=True).click()
+        expect(studio.locator("#recordStatus")).to_contain_text("Recording ready.")
+        result = studio.get_by_label("Finished recording").evaluate("""async (video, expected) => {
           const canvas = document.createElement('canvas');
           canvas.width = canvas.height = 1;
           const paint = canvas.getContext('2d');
@@ -218,7 +281,9 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
               clearTimeout(timeout);
               paint.drawImage(video, video.videoWidth * .5, video.videoHeight * .44, 1, 1, 0, 0, 1, 1);
               const glyph = Array.from(paint.getImageData(0, 0, 1, 1).data).slice(0, 3);
-              resolve({rgb, glyph, width: video.videoWidth, time: video.currentTime});
+              paint.drawImage(video, video.videoWidth * .2, video.videoHeight * .1, 1, 1, 0, 0, 1, 1);
+              const palette = Array.from(paint.getImageData(0, 0, 1, 1).data).slice(0, 3);
+              resolve({rgb, glyph, palette, width: video.videoWidth, time: video.currentTime});
             };
             const sample = () => {
               paint.drawImage(video, Math.floor(video.videoWidth * .91), Math.floor(video.videoHeight * .89), 1, 1, 0, 0, 1, 1);
@@ -234,20 +299,25 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
           video.pause();
           return decoded;
         }""", badge)
-        assert result["rgb"] and result["width"] == 1280, result
+        assert result["rgb"] and result["width"] == (720 if palette else 1280), result
         assert all(abs(actual - expected) < 24 for actual, expected in zip(result["rgb"], badge, strict=True)), result
+        if palette:
+            assert all(abs(actual - expected) < 16 for actual, expected in zip(result["palette"], palette, strict=True)), result
         if prompt_running:
             assert result["glyph"][0] > 220 and result["glyph"][1] > 220, result
         return result["rgb"]
 
-    page.goto(base + "/operator/record")
-    picker = page.get_by_label("Recording brand kit")
+    standalone = page.context.browser.new_page()
+    standalone.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(auth['Authorization'][7:])})")
+    standalone.add_init_script("(" + DISPLAY_FIXTURE + ")()")
+    standalone.goto(base + "/operator/record")
+    picker = standalone.get_by_label("Recording brand kit")
     picker.select_option(kit["id"])
-    expect(page.get_by_label("Canvas color")).to_have_value("#21114f")
-    expect_logo_on_canvas()
-    page.get_by_role("button", name="Share screen", exact=True).click()
-    expect(page.locator("#recordStatus")).to_have_text("Screen sharing is ready.")
-    recording = record_pixel()
+    standalone.get_by_label("Aspect ratio").select_option("1:1")
+    expect(standalone.get_by_label("Canvas color")).to_have_value("#21114f")
+    expect_logo_on_canvas(standalone)
+    standalone.get_by_role("button", name="Share screen", exact=True).click()
+    expect(standalone.locator("#recordStatus")).to_have_text("Screen sharing is ready.")
 
     now = datetime.now(timezone.utc)
     schedule = {name: (now + timedelta(minutes=offset)).strftime("%Y-%m-%dT%H:%M")
@@ -279,10 +349,11 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
     expect(scenes.get_by_role("button", name="Opening title", exact=True)).to_be_visible()
     scenes.get_by_role("button", name="Take scene").click()
     expect(status).to_have_text("On stage: Opening title")
-    expect_logo_on_canvas()
+    expect_logo_on_canvas(page)
 
     update = requests.put(endpoint + "/" + kit["id"], headers=auth, timeout=10,
-                          data={"settings": json.dumps(settings | {"revision": kit["revision"]})},
+                          data={"settings": json.dumps(settings | {"revision": kit["revision"],
+                               "style": settings["style"] | {"background": "#113322"}})},
                           files={"font": (FIXTURE_FONT.name, FIXTURE_FONT.read_bytes(), "font/ttf")})
     update.raise_for_status()
     kit = update.json()
@@ -305,6 +376,9 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
 
     removal = requests.delete(endpoint + "/" + kit["id"], headers=auth, timeout=10, json={"revision": kit["revision"]})
     assert removal.status_code == 204
+    standalone.bring_to_front()
+    recording = record_pixel(standalone, palette=(33, 17, 79))
+    standalone.close()
     page.reload()
     if not scenes.evaluate("panel => panel.open"):
         page.get_by_text("Scenes and graphics", exact=True).click()
@@ -312,7 +386,7 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
     expect(scenes.get_by_label("Graphic font")).to_have_value(brand["font"])
     expect(scenes.get_by_label("Event logo")).to_have_value(brand["logo"])
     scenes.get_by_role("button", name="Take scene").click()
-    expect_logo_on_canvas()
+    expect_logo_on_canvas(page)
     page.wait_for_function("""() => {
       const canvas = document.querySelector('#recordCanvas');
       const ctx = canvas.getContext('2d');
@@ -323,9 +397,10 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
     page.get_by_text("Teleprompter", exact=True).click()
     page.get_by_label("Script", exact=True).fill(PROMPTER_SCRIPT)
     page.get_by_text("Teleprompter", exact=True).click()
-    event_recording = record_pixel(prompt_running=True)
+    event_recording = record_pixel(page, prompt_running=True)
     result = dict(live_scene_custom_glyph_verified=True, record_studio_logo_rgb=recording, live_scene_recording_logo_rgb=event_recording,
                   live_scene_font_and_colors_persisted=True, retained_event_logo_after_kit_removal=True,
+                  standalone_recording_retained_logo_and_palette_after_kit_removal=True,
                   event_artwork_requires_staff=True, teleprompter_reopens_and_scrolls_for_live_studio_recording=True)
     if speech:
         result["voice_prompter"] = check_voice_prompter(playwright, base, auth, speech, studio_path)

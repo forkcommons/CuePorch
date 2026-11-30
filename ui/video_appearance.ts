@@ -26,6 +26,7 @@ const catalog = document.querySelector<HTMLElement>("#previewCatalog")!;
 const image = document.querySelector<HTMLImageElement>("#previewLogo")!;
 const video = document.querySelector<HTMLVideoElement>("#appearanceVideo")!;
 const clear = document.querySelector<HTMLButtonElement>("#clearLogo")!;
+const clearFont = document.querySelector<HTMLButtonElement>("#clearAppearanceFont")!;
 const kitPicker = document.querySelector<HTMLSelectElement>("#appearanceBrandKit")!;
 const useKit = document.querySelector<HTMLButtonElement>("#applyAppearanceKit")!;
 const input = (key: string) => form.elements.namedItem(key) as HTMLInputElement;
@@ -33,6 +34,8 @@ const work = "/api/library/work/" + encodeURIComponent(document.body.dataset.wor
 let stored: Appearance;
 let logo: string | null = null;
 let temporaryLogo: string | null = null;
+let customFont: string | null = null;
+const loadedFonts = new Set<string>();
 let loading = 0;
 let kitShelf: BrandKits;
 
@@ -67,6 +70,9 @@ function live() {
   }
   sample.dataset.theme = input("theme").value;
   sample.dataset.font = input("font").value;
+  clearFont.hidden = !customFont;
+  if (customFont) sample.style.setProperty("--viewer-title-font", "CuePorchTitle-" + customFont);
+  else sample.style.removeProperty("--viewer-title-font");
   sample.dataset.crop = input("crop").checked ? "yes" : "no";
   sample.dataset.ambient = input("ambient").checked ? "yes" : "no";
   label.hidden = !input("show_title").checked;
@@ -77,9 +83,24 @@ function live() {
   else image.removeAttribute("src");
 }
 
+function setCustomFont(value: Value | undefined) {
+  customFont = typeof value === "string" ? value : null;
+  if (!customFont || loadedFonts.has(customFont)) return;
+  const digest = customFont;
+  void fetch("/api/library/brand-kits/font/" + encodeURIComponent(digest), {
+    headers: {Authorization: "Bearer " + credential.value},
+  }).then(async response => {
+    if (!response.ok) throw new Error("The custom title font could not be loaded.");
+    const face = await new FontFace("CuePorchTitle-" + digest, await response.arrayBuffer()).load();
+    if (!loadedFonts.has(digest)) document.fonts.add(face);
+    loadedFonts.add(digest);
+  }).catch(error);
+}
+
 function fill(settings: Settings) {
   discardLocalLogo();
   logo = typeof settings.logo === "string" ? settings.logo : null;
+  setCustomFont(settings.custom_font);
   for (const [key, value] of Object.entries(settings)) {
     const field = input(key);
     if (field) {
@@ -177,12 +198,15 @@ useKit.onclick = () => {
   discardLocalLogo();
   Object.assign(stored.logos, kitShelf.logos);
   logo = kit.style.logo;
+  setCustomFont(kit.style.custom_font);
   for (const [name, value] of Object.entries(kit.style)) {
     if (name !== "logo" && name !== "custom_font" && value) input(name).value = value;
   }
   live();
 };
 clear.onclick = () => { discardLocalLogo(); logo = null; live(); };
+clearFont.onclick = () => { setCustomFont(null); live(); };
+input("font").onchange = () => { setCustomFont(null); live(); };
 input("theme").addEventListener("change", () => {
   const dark = input("theme").value === "dark";
   if (["#112024", "#f5f5ee"].includes(input("background").value)) input("background").value = dark ? "#112024" : "#f5f5ee";
@@ -206,6 +230,7 @@ form.onsubmit = (event) => {
       logo = (await request<{logo: string}>("/api/review-logos", "POST", upload)).logo;
     }
     settings.logo = logo;
+    settings.custom_font = customFont;
     if (input("preset_name").value.trim()) settings.preset_name = input("preset_name").value.trim();
     settings.apply_page_to_library = input("apply_page_to_library").checked;
     render(await request<Appearance>(endpoint(), "PUT", settings));

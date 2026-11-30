@@ -926,6 +926,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             title = "Protected video" if locked else title_for(con, work)
             creator = creator_for_work(con, uid) if can_watch and mode == "public" and not embed else None
             logo = library_appearance.brand_image(con, appearance["logo"], root=root, work=work, surface=surface) if appearance else None
+            title_font = library_appearance.brand_font(con, appearance.get("custom_font")) if appearance else None
             chapters = library_interactivity.readable_chapters(work) if can_watch and (
                 appearance is None or (appearance["chapters"] and appearance["allow_seek"])
             ) else []
@@ -981,7 +982,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             content_labels=content_rating.viewer_labels(details) if details else [],
                             descriptor_labels=content_rating.DESCRIPTORS,
                             panorama=panorama if panorama != "flat" else None,
-                            options=options, appearance=appearance, logo=logo, chapters=chapters,
+                            options=options, appearance=appearance, logo=logo, title_font=title_font, chapters=chapters,
                             presentation=presentation, poster=poster, rating=rating, analytics=analytics, hubspot_origin=hubspot_origin, questions=questions,
                             share=share_paths(uid, row)["watch"], registration=registration_view,
                             salesforce_report=bool(salesforce_report),
@@ -995,7 +996,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         response.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors}"
         if mode != "public" or embed:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        if analytics or form or questions or not embed:
+        if analytics or form or questions or not embed or (title_font and mode != "public"):
             response.cache_control.private = True
             response.cache_control.no_store = True
         if embed and appearance:
