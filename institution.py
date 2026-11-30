@@ -569,6 +569,33 @@ def create_app(root, database, operator, institution, simulation=None):
                 return dict(state="failed", detail="The saved inventory is unavailable. Preview the transfer again.")
         return status
 
+    @app.get("/api/library/storage")
+    def library_storage():
+        staff()
+        archive_objects = 0
+        archive_object_bytes = 0
+        objects_dir = root / "objects"
+        if objects_dir.is_dir():
+            with os.scandir(objects_dir) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        name = entry.name
+                        if not re.fullmatch(r"[0-9a-f]{64}", name):
+                            continue
+                        entry_stat = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    archive_objects += 1
+                    archive_object_bytes += entry_stat.st_size
+        host_volume_free_bytes = shutil.disk_usage(objects_dir if objects_dir.is_dir() else root).free
+        return private(dict(
+            archive_objects=archive_objects,
+            archive_object_bytes=archive_object_bytes,
+            host_volume_free_bytes=host_volume_free_bytes,
+        ))
+
     @app.get("/api/migration/profile")
     def migration_profile():
         staff()
