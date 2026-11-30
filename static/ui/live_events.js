@@ -611,6 +611,7 @@ function readCalendar(value) {
 const entry = new URL(location.href).searchParams;
 let startNew = entry.get("create") === "1";
 let activityEvent = entry.get("event");
+let vimeoEvent;
 async function load() {
     const query = new URLSearchParams();
     if (starting.value)
@@ -624,15 +625,21 @@ async function load() {
     workspace.hidden = false;
     if (startNew) {
         startNew = false;
-        openEditor();
         const vimeoId = entry.get("vimeoEvent");
         if (vimeoId !== null) {
             if (!/^[0-9]+$/.test(vimeoId))
                 throw new Error("Choose an event from Move from Vimeo.");
             const source = await request("/api/migration");
             const draft = source.live_event_archives?.find(event => event.source_id === vimeoId);
+            if (draft?.target) {
+                openEditor(await request(root + "/" + encodeURIComponent(draft.target) + "?" + query));
+                return;
+            }
             if (!draft?.schedule)
                 throw new Error("Preview the Vimeo transfer again to load that schedule.");
+            openEditor();
+            vimeoEvent = vimeoId;
+            element("eventSetupMode").hidden = true;
             const schedule = draft.schedule;
             field("title").value = draft.title;
             field("description").value = draft.description || "";
@@ -659,6 +666,8 @@ async function load() {
             showEmbedPolicy({ mode: "disabled", domains: [] });
             recurrence();
         }
+        else
+            openEditor();
     }
     else if (activityEvent) {
         const match = calendar.events.find(event => event.id === activityEvent);
@@ -674,6 +683,7 @@ if (credential.value)
     void action(load);
 button("calendarRefresh").onclick = () => void action(load);
 function openEditor(current) {
+    vimeoEvent = undefined;
     editing = current;
     form.reset();
     element("eventEditorHeading").textContent = current ? "Edit event" : "New event";
@@ -890,6 +900,7 @@ form.onsubmit = (event) => {
             revision: editing?.revision,
             preferred_method: editing && field("method").value !== (editing.event.setup?.method ?? "browser") ? field("method").value : undefined,
             starting_options: setup, reuse_event: !editing && mode.value === "reuse" ? preset.value : undefined,
+            vimeo_event: !editing ? vimeoEvent : undefined,
             slug: field("slug").value, title: field("title").value, description: field("description").value,
             type: field("type").value, visibility: field("visibility").value, latency: field("latency").value,
             view_password: field("view_password").value || undefined,
