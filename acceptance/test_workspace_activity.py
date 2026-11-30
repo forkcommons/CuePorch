@@ -201,7 +201,7 @@ class WorkspaceActivity(unittest.TestCase):
                 manager.locator(".workspace-activity summary").click()
                 manager_panel = manager.get_by_role("region", name="Workspace activity")
                 manager_panel.get_by_role("link", name="Private station production").click()
-                expect(manager.get_by_label("Title", exact=True)).to_have_value("Private station production")
+                expect(manager.locator('input[name="title"]')).to_have_value("Private station production")
                 page.goto(base + "/team")
                 bell.click()
                 panel.get_by_role("link", name="Caption support").first.click()

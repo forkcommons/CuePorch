@@ -252,13 +252,11 @@ class EventSeriesDomains(TestCase):
         self.assertNotIn(b'Festival program', relocked.data)
 
     def test_festival_alias_team_join_origin(self):
-        from urllib.parse import urlsplit
         from browser import chromium
         from playwright.sync_api import expect, sync_playwright
 
         canonical = "https://watch.example.test"
         alias = "https://festival.example.invalid"
-        allowed_origins = {canonical, alias}
 
         self.create_series("festival", "Festival program", visibility="team", host="festival.example.invalid")
         inv = self.client.post(
@@ -270,63 +268,69 @@ class EventSeriesDomains(TestCase):
         self.assertEqual(inv.status_code, 201)
         token = inv.get_json()["path"].split("#", 1)[1]
 
-        with sync_playwright() as p, chromium(p) as browser:
-            context = browser.new_context()
-            page = context.new_page()
-            page.set_default_timeout(8000)
-            document_post_origins = []
+        from werkzeug.serving import make_server
+        import threading
 
-            def intercept(route):
-                req = route.request
-                split = urlsplit(req.url)
-                origin = f"{split.scheme}://{split.netloc}"
-                if origin not in allowed_origins:
-                    route.abort()
-                    return
-                req_headers = req.all_headers()
-                path = (split.path or "/") + (("?" + split.query) if split.query else "")
-                headers = {
-                    k: v
-                    for k, v in req_headers.items()
-                    if k.lower() not in ("host", "content-length")
-                }
-                if req.method == "POST" and req.resource_type == "document":
-                    document_post_origins.append(req_headers.get("origin"))
-                res = self.app.test_client(use_cookies=False).open(
-                    path,
-                    base_url=f"{split.scheme}://{split.netloc}",
-                    method=req.method,
-                    headers=headers,
-                    data=req.post_data_buffer,
-                    buffered=True,
-                )
-                out = {
-                    k: v
-                    for k, v in res.headers.items()
-                    if k.lower() not in ("content-length", "set-cookie")
-                }
-                cookies = [v for k, v in res.headers.items() if k.lower() == "set-cookie"]
-                if cookies:
-                    out["Set-Cookie"] = cookies[0]
-                route.fulfill(status=res.status_code, headers=out, body=res.get_data())
+        document_post_origins = []
+        flask_app = self.app
 
-            context.route("**/*", intercept)
-            page.goto(alias + "/")
-            page.get_by_role("link", name="Sign in").click()
-            page.wait_for_url(lambda url: url.startswith(canonical + "/team"))
-            page.evaluate(
-                "async token => { const r = await fetch('/api/team/join', "
-                "{method:'POST', headers:{'Content-Type':'application/json','X-CuePorch-Team':'1'}, "
-                "body: JSON.stringify({invitation: token, name:'Festival host', password:'long-password'})}); "
-                "if (!r.ok) throw new Error(String(r.status)); }",
-                token,
-            )
-            page.reload()
-            page.get_by_role("link", name="Return to Event Series").click()
-            page.get_by_role("button", name="Continue").click()
-            page.wait_for_url(alias + "/")
-            expect(page.locator("h1")).to_have_text("Festival program")
-            self.assertIn(canonical, document_post_origins)
+        def recording_app(environ, start_response):
+            if environ.get("REQUEST_METHOD") == "POST":
+                dest = environ.get("HTTP_SEC_FETCH_DEST")
+                if dest == "document" or (
+                    dest is None and "text/html" in environ.get("HTTP_ACCEPT", "")
+                ):
+                    document_post_origins.append(environ.get("HTTP_ORIGIN"))
+            return flask_app(environ, start_response)
+
+        server = make_server(
+            "127.0.0.1",
+            0,
+            recording_app,
+            ssl_context="adhoc",
+            threaded=True,
+        )
+        port = server.server_port
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server_thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        p = sync_playwright().start()
+        self.addCleanup(p.stop)
+
+        resolver = (
+            f"MAP watch.example.test 127.0.0.1:{port},"
+            f"MAP festival.example.invalid 127.0.0.1:{port}"
+        )
+        browser = chromium(p,
+            args=[
+                f"--host-resolver-rules={resolver}",
+                "--no-proxy-server",
+            ],
+        )
+        self.addCleanup(browser.close)
+        context = browser.new_context(ignore_https_errors=True)
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        page.goto(alias + "/")
+        page.get_by_role("link", name="Sign in").click()
+        page.wait_for_url(lambda url: url.startswith(canonical + "/team"))
+        page.evaluate(
+            "async token => { const r = await fetch('/api/team/join', "
+            "{method:'POST', headers:{'Content-Type':'application/json','X-CuePorch-Team':'1'}, "
+            "body: JSON.stringify({invitation: token, name:'Festival host', password:'long-password'})}); "
+            "if (!r.ok) throw new Error(String(r.status)); }",
+            token,
+        )
+        page.reload()
+        page.get_by_role("link", name="Return to Event Series").click()
+        page.get_by_role("button", name="Continue").click()
+        page.wait_for_url(alias + "/")
+        expect(page.locator("h1")).to_have_text("Festival program")
+        self.assertIn(canonical, document_post_origins)
 
     def test_event_series_custom_host_rules(self):
         self.create_series('existing', 'Existing program', host='festival.example.test')

@@ -557,7 +557,7 @@ class SubtitleTranslation(unittest.TestCase):
         expect(panel.get_by_role("list", name="Answer sources")).to_contain_text("The public session starts now.")
         panel.get_by_role("button", name="Play from 0:01").click()
         viewer.wait_for_function("() => document.querySelector('video').currentTime >= 0.99")
-        self.assertEqual(viewer.locator("video").evaluate("video => video.videoWidth"), 256)
+        expect(viewer.locator("video")).to_have_js_property("videoWidth", 256)
         key = panel.get_attribute("data-session")
         query = dict(session=key, question="What equipment was used?")
         panel.get_by_label("Your question").fill(query["question"])
@@ -634,7 +634,7 @@ class SubtitleTranslation(unittest.TestCase):
         expect(questions.get_by_role("list", name="Answer sources")).to_contain_text("The public session starts now.")
         questions.get_by_role("button", name="Play from 0:01").click()
         viewer.wait_for_function("() => document.querySelector('video').currentTime >= 0.99")
-        self.assertEqual(256, viewer.locator(".showcase-playlist video").evaluate("video => video.videoWidth"))
+        expect(viewer.locator(".showcase-playlist video")).to_have_js_property("videoWidth", 256)
         key = questions.get_attribute("data-session")
         self.assertEqual(404, viewer.request.post(questions_path, headers=marker,
                          data=dict(query, session=key)).status)

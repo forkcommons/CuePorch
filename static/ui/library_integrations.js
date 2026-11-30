@@ -300,7 +300,7 @@ async function openPicker(item) {
         ? "Copy generated recordings from meetings that end after you enable archiving."
         : "Copy new videos from this Dropbox folder into the selected Library destination.";
     currentWatch = { enabled: false, jobs: [] };
-    picker.hidden = false;
+    picker.hidden = editor;
     receipt.hidden = true;
     query = "";
     videoName.value = "";
@@ -314,6 +314,7 @@ async function openPicker(item) {
         const state = await api(pathFor(active, "watch"));
         destination.value = state.destination || "";
         renderWatch(state);
+        picker.hidden = false;
         destination.focus();
         return;
     }

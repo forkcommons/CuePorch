@@ -33,6 +33,9 @@ class FixtureMedia:
     def __init__(self, ffmpeg, root, widths):
         self.root = root
         self.remotes = {f"event-{index}": width for index, width in enumerate(widths)}
+        from threading import Lock
+        self._segment_clocks = {}
+        self._segment_lock = Lock()
         for remote, width in self.remotes.items():
             directory = root / remote
             directory.mkdir()
@@ -66,6 +69,18 @@ class FixtureMedia:
         assert origin == self.origin and path.startswith(prefix)
         remote, _, name = path.removeprefix(prefix).partition("/")
         assert remote in self.remotes and name and "/" not in name
+        if name.endswith(".ts"):
+            stem = name[:-3]
+            _, _, maybe_segment = stem.rpartition("-")
+            if maybe_segment.isdigit():
+                segment = int(maybe_segment)
+                with self._segment_lock:
+                    if remote not in self._segment_clocks:
+                        self._segment_clocks[remote] = monotonic()
+                    start = self._segment_clocks[remote]
+                remaining = start + segment - monotonic()
+                if remaining > 0:
+                    sleep(remaining)
         yield SimpleNamespace(raw=io.BytesIO((self.root / remote / name).read_bytes()))
 
 

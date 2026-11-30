@@ -249,6 +249,19 @@ class LiveInterpreterInputTest(unittest.TestCase):
                     hear_frequency(page, 440)
                     track.select_option(label="Spanish")
                     hear_frequency(page, 880)
+                    if not redundant and not srt:
+                        spool = receiver.mixer.recording
+                        seen = set()
+                        deadline = monotonic() + 12
+                        while monotonic() < deadline:
+                            with spool.lock:
+                                fresh = sorted(set(spool.directory.glob("1-*.ts")) - seen)
+                            seen.update(fresh)
+                            if any(abs(decoded_tone(fragment) - 880) < 28 for fragment in fresh):
+                                break
+                            sleep(.2)
+                        else:
+                            self.fail("no 880 Hz component observed in recording fragments before deadline")
                     if redundant:
                         self.assert_failover(feeds, page, track, primary_feed, encoder, certificate, path, auth, team)
                     if srt:

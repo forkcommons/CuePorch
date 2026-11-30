@@ -1,0 +1,80 @@
+name: Acceptance CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    name: Acceptance tests
+    runs-on: ubuntu-24.04
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+    timeout-minutes: 150
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            libxml2-dev \
+            libxmlsec1-dev \
+            libxmlsec1-openssl \
+            pkg-config
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+          python -m pip install -r requirements-acceptance.txt
+          python -m pip install git+https://github.com/scottconverse/textflowkit.git@b2da8e6d3b3a7dba544f84f9f41725807f173f21
+
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Install UI dependencies
+        run: npm ci --prefix ui
+
+      - name: Build UI
+        run: npm run build --prefix ui
+
+      - name: Download MediaMTX test fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/mediamtx_v1.21.4_linux_amd64.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/bluenviron/mediamtx/releases/download/v1.21.4/mediamtx_v1.21.4_linux_amd64.tar.gz"
+          echo "be0c05d9c8af8338116977e7f1c3fcb409fbf882075e5ab075cf8baad76a59d2  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" mediamtx
+          mediamtx_path="$(realpath "$RUNNER_TEMP/mediamtx")"
+          echo "CUEPORCH_TEST_MEDIAMTX=$mediamtx_path" >> "$GITHUB_ENV"
+
+      - name: Run acceptance tests
+        run: python -m pytest acceptance -q --junitxml=acceptance-results.xml
+
+      - name: Upload acceptance results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-results-${{ github.sha }}
+          path: acceptance-results.xml
+          if-no-files-found: warn
