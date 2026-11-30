@@ -852,10 +852,20 @@ field("region_mode").onchange = syncRegionalPolicy;
 field("rating").onchange = syncContentDescriptors;
 const regionsFile = input("importEventRegions");
 regionsFile.onchange = () => void action(async () => {
-  const file = regionsFile.files?.[0];
-  if (!file) return;
-  if (file.size > 262144) throw new Error("Choose a UTF-8 territory CSV under 256 KiB.");
-  const imported = await request<RegionalPolicy>(root + "/regions/import", "POST", {csv: await file.text()});
+  const files = Array.from(regionsFile.files ?? []);
+  if (!files.length) return;
+  if (files.length > 2) throw new Error("Choose one or two UTF-8 territory CSVs.");
+  const texts: string[] = [];
+  for (const file of files) {
+    if (file.size > 262144) throw new Error("Choose a UTF-8 territory CSV under 256 KiB each.");
+    try {
+      texts.push(new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer()));
+    } catch {
+      throw new Error("Choose a UTF-8 territory CSV.");
+    }
+  }
+  const body = texts.length === 1 ? {csv: texts[0]} : {files: texts};
+  const imported = await request<RegionalPolicy>(root + "/regions/import", "POST", body);
   showRegionalPolicy(imported);
   regionsFile.value = "";
 }, "Locations loaded into event settings.");

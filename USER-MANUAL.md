@@ -504,6 +504,8 @@ Choose **Unlisted** to give viewers a secret link, **Password** to ask for a sin
 
 Use **Regional availability** to allow or block listed countries, subdivisions, U.S. cities or ZIP codes. Enter one location per line, such as `CA`, `US-CO`, `US-CO | Longmont` or `80501`. Import a Vimeo-format CSV to fill in the fields or download the saved CSV from the event editor. Events default to **Anywhere**. With a rule active, CuePorch rechecks the location on the watch page, embeds, media, captions and audience requests. The event remains private on PeerTube and cannot be sent to a third-party simulcast destination while regional rules apply.
 
+Operators can import one or two UTF-8 territory CSV files per preview. Every row across the selection must use the same allowed or blocked mode, and unique territories across both files must not exceed 1000. Invalid, mixed-mode, or over-limit imports return 422; saved regions stay unchanged.
+
 Regional rules use the trusted proxy configured for region reporting. Configure it to remove any viewer-supplied `X-CuePorch-Region`, `X-CuePorch-City` and `X-CuePorch-Postal-Code` headers and set the appropriate values from its lookup. City and postal code are required only when the event rule needs them to decide access. A request with no trusted information or an indeterminate block is denied.
 
 Open **Content and disclosures** to rate the event for all audiences or mature audiences. Choose the descriptors that apply and mark advertising or realistic AI-generated material where appropriate. Viewers see the disclosures on the event page and embed. Reusing the event carries those settings into its private draft.
