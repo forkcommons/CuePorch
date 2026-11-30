@@ -354,6 +354,15 @@ def csv_cell(value):
     return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) or text[:1] in ("\t", "\r") else text
 
 
+def save_preset(con, name, settings, *, replace=True):
+    if not replace:
+        row = con.execute("SELECT settings FROM viewer_form_preset WHERE name=?", (name,)).fetchone()
+        if row and configured(json.loads(row["settings"])) != settings:
+            abort(409, "A registration preset already uses this name.")
+    con.execute("""INSERT INTO viewer_form_preset VALUES(?,?) ON CONFLICT(name) DO UPDATE SET
+                   settings=excluded.settings""", (name, json.dumps(settings)))
+
+
 def operator_form(con, kind, uid, protected_public=False, *, duration=None):
     revision, config = read_form(con, kind, uid)
     if request.method == "PUT":
@@ -372,8 +381,7 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None):
             abort(409, "Registration cannot gate a designated public record.")
         name = text_field(body.get("preset_name", ""), "a registration preset name", 80)
         if name:
-            con.execute("""INSERT INTO viewer_form_preset VALUES(?,?) ON CONFLICT(name) DO UPDATE SET
-                           settings=excluded.settings""", (name, json.dumps(updated)))
+            save_preset(con, name, updated)
         if config != updated:
             if kind in ("video","showcase") and current_app.extensions.get("mailchimp_form_consent"):
                 import library_mailchimp_forms

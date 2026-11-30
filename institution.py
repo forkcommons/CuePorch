@@ -129,6 +129,7 @@ import team_workspaces
 import timeline_jobs
 import vimeo_analytics_history
 import vimeo_privacy
+import workspace_preset_import
 import workspace_activity
 import workspace_help
 import workspace_updates
@@ -363,6 +364,7 @@ def create_app(root, database, operator, institution, simulation=None):
     ai_actor = team_ai_policy.register(app, tx, team_origin, operator_name, team_member)
     workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member)
     sharing_access, enforce_sharing = team_sharing_policy.register(app, tx, team_origin, team_member, operator_name)
+    workspace_preset_import.register(app, tx, staff, credential_owner, team_origin, enforce_sharing)
     workspace_help.register(app, tx, team_origin, team_member, operator_name,
                             os.environ.get("CUEPORCH_SUPPORT_CONTACT", "Institutional support inbox"),
                             os.environ.get("CUEPORCH_SUPPORT_HOURS", ""))
