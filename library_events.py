@@ -1665,13 +1665,25 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             abort(404)
         return slot
 
-    def caption_access(con, uid, opens):
+    def caption_slot(con, uid, opens):
         delivery = occurrence(con, uid, opens)
         if not delivery or delivery["delivery"] != "ready":
-            return False
+            return None
         row = con.execute("SELECT settings FROM live_event WHERE id=?", (uid,)).fetchone()
         slot = find_open(json.loads(row["settings"]), opens) if row else None
-        return bool(slot and datetime.fromisoformat(slot["end"]) > datetime.now(timezone.utc))
+        return datetime.fromisoformat(slot["end"]).timestamp() if slot else None
+
+    def caption_access(con, uid, opens):
+        close = caption_slot(con, uid, opens)
+        return close is not None and close > datetime.now(timezone.utc).timestamp()
+
+    def caption_operator_close(con, uid, opens):
+        _, event = read(con, uid)
+        slot = selected_open(event, opens)
+        delivery = occurrence(con, uid, opens)
+        if delivery and delivery["delivery"] in ("withdrawing", "withdrawn", "replay", "archive_pending"):
+            return 0
+        return datetime.fromisoformat(slot["end"]).timestamp()
 
     def require_event_audience(con, row, event):
         visible = publication(con, row, event)
@@ -1783,7 +1795,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     event_scenes.register(app, tx, staff, root, read_works, operator_chat)
     event_slide_decks.register(app, tx, staff, database, operator_chat)
     event_speakers.register(app, tx, staff, speaker_access, database, start_voice, voice_audio)
-    event_captions.register(app, tx, staff, operator_chat, audience_chat, ai_actor)
+    event_captions.register(app, tx, staff, operator_chat, audience_chat, ai_actor, action, caption_slot,
+                            caption_operator_close, mail_origin)
     captions = event_captions.LiveCaptionJobs(tx, action, media, caption_access, database)
     event_replay_captions.register(app, tx, staff, action, operator_chat, audience_chat)
     def imported_caption_source(con, uid, opens, remote):
@@ -2343,7 +2356,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             target = occurrence(con, uid, opens)
             managed = private_delivery(con, event, uid, opens) or library_registration.active(con, "event", uid)
             asset = imported_source(con, event, target, uid, opens)
-            captioned = bool(event_captions.active_track(con, uid, opens))
+            captioned = event_captions.automatic_track(con, uid, opens)
         local = studio.health(uid, opens)
         if request.args.get("source") == "relay":
             return dict(encoder=local)
@@ -2743,6 +2756,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             playlist_enabled = options["enabled"] and event["schedule"]["repeat"] != "none"
             captioned = bool(shown and not withdrawn and (not delivery or delivery["delivery"] != "replay") and
                              event_captions.active_track(con, row["id"], shown["id"]))
+            automatic_captions = bool(captioned and event_captions.automatic_track(con, row["id"], shown["id"]))
             replay_captioned = bool(delivery and delivery["delivery"] == "replay" and
                                     event_replay_captions.read(con, row["id"], shown["id"]))
             scope = [row["id"], row["revision"], shown["id"], form["revision"] if form else None, embed] if shown else None
@@ -2995,7 +3009,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         elif delivery and delivery["delivery"] == "archive_pending":
             status = "The replay is awaiting release"
         elif delivery and delivery["delivery"] in DELIVERED and shown["id"] <= now.timestamp():
-            source, dash, finished = local_live_source(row["id"], shown["id"], event, delivery, captioned, now)
+            source, dash, finished = local_live_source(row["id"], shown["id"], event, delivery, automatic_captions, now)
             if source:
                 transport = f"local:{source.identity}"
                 mixer = None if dash else interpreters.audience(row["id"], shown["id"], source)
@@ -3264,7 +3278,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 library_asset = imported_source(con, event, delivery, uid, opens)
                 if library_asset is None:
                     abort(404)
-            if local and (replay or (not studio.dash_contribution(uid, opens) and event_captions.active_track(con, uid, opens))):
+            if local and (replay or (not studio.dash_contribution(uid, opens) and event_captions.automatic_track(con, uid, opens))):
                 abort(404)
         try:
             if library_asset is not None:

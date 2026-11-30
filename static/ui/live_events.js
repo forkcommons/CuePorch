@@ -44,6 +44,13 @@ const captionEnabled = captionForm.elements.namedItem("enabled");
 const captionLanguage = captionForm.elements.namedItem("language");
 const captionVocabulary = captionForm.elements.namedItem("vocabulary");
 const captionStatus = element("productionCaptionStatus");
+const captionContributor = element("eventCaptionContributor");
+const contributorLanguage = captionContributor.elements.namedItem("language");
+const contributorUrl = element("captionContributionUrl");
+const contributorKey = element("captionContributionKey");
+const contributorKeyField = element("captionKeyField");
+const contributorStatus = element("captionContributorStatus");
+const revokeCaptionContributor = button("revokeCaptionContributor");
 const replayCaptions = element("eventReplayCaptions");
 const replayCaptionForm = element("replaceReplayCaptions");
 const replayCaptionStatus = element("replayCaptionStatus");
@@ -369,6 +376,9 @@ function choose(event, instance) {
     captionSettings.open = false;
     captionForm.reset();
     captionStatus.textContent = "";
+    captionContributor.reset();
+    contributorUrl.value = contributorKey.value = contributorStatus.textContent = "";
+    contributorKeyField.hidden = revokeCaptionContributor.disabled = true;
     replayCaptions.open = false;
     replayCaptionForm.reset();
     replayCaptionStatus.textContent = replayCaptionRevision = "";
@@ -1907,10 +1917,35 @@ async function updateCaptionSettings(update = false) {
     captionStatus.textContent = result.enabled ? `${detail[result.status] || result.status} · ${result.cue_count} lines generated`
         : "Automatic captions are off.";
 }
-captionSettings.ontoggle = () => { if (captionSettings.open)
-    void action(() => updateCaptionSettings()); };
+async function updateCaptionContributor(method = "GET") {
+    const path = mediaPath("caption-contributor");
+    if (method === "DELETE")
+        await request(path, method);
+    const result = await request(path, method === "POST" ? method : "GET", method === "POST" ? { language: contributorLanguage.value } : undefined);
+    contributorLanguage.value = result.language;
+    contributorUrl.value = new URL(result.endpoint, location.href).href;
+    if (method !== "GET" || !result.active)
+        contributorKey.value = result.token || "";
+    contributorKeyField.hidden = !contributorKey.value;
+    revokeCaptionContributor.disabled = !result.active;
+    const approval = result.approval === "waiting" ? " Caption publication awaits approval."
+        : result.approval === "rejected" ? " Caption publication was rejected." : "";
+    contributorStatus.textContent = (result.active ? "A key is active for this occurrence." : "No active caption key.") + approval;
+}
+captionSettings.ontoggle = () => {
+    if (captionSettings.open)
+        void action(async () => {
+            await updateCaptionSettings();
+            await updateCaptionContributor();
+        });
+};
 captionForm.onsubmit = event => { event.preventDefault(); void action(() => updateCaptionSettings(true)); };
-button("refreshLiveCaptions").onclick = () => void action(() => updateCaptionSettings());
+button("refreshLiveCaptions").onclick = () => void action(async () => {
+    await updateCaptionSettings();
+    await updateCaptionContributor();
+});
+captionContributor.onsubmit = event => { event.preventDefault(); void action(() => updateCaptionContributor("POST")); };
+revokeCaptionContributor.onclick = () => void action(() => updateCaptionContributor("DELETE"));
 async function updateReplayCaptions(data) {
     if (data)
         data.set("revision", replayCaptionRevision);

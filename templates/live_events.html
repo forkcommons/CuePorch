@@ -510,6 +510,16 @@
           <button type="button" id="refreshLiveCaptions">Refresh caption status</button>
         </form>
         <p id="productionCaptionStatus" role="status"></p>
+        <form id="eventCaptionContributor">
+          <h3>External caption contributor</h3>
+          <p>Use a separate key for a captioner sending timed WebVTT. Turn off automatic live captions before issuing a key.</p>
+          <label>External caption language code <input name="language" value="en" maxlength="53" required></label>
+          <button type="submit">Issue or rotate caption key</button>
+          <button type="button" id="revokeCaptionContributor" disabled>Revoke caption key</button>
+          <label>Caption input URL <input id="captionContributionUrl" readonly></label>
+          <label id="captionKeyField" hidden>Caption contribution key <input id="captionContributionKey" readonly autocomplete="off"></label>
+          <p id="captionContributorStatus" role="status"></p>
+        </form>
       </details>
       <details id="eventLibraryRecording">
         <summary>Library recording</summary>
