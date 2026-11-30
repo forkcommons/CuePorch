@@ -318,6 +318,8 @@ To enroll an existing attendee list for a video or showcase, open **Registration
 
 On a video's details page, **Share → Embed in email** provides HTML for a public video with an available public thumbnail. Use the viewer link or enter a custom HTTPS destination. Select **Include public thumbnail** to add a linked image. The text link works when an email reader blocks images. CuePorch stops serving the thumbnail when the video becomes restricted. An email service may keep an image it already downloaded.
 
+For an animated email preview, open **Edit video**, choose the start and end of an excerpt up to six seconds long, and select **Save GIF for email**. In **Share → Embed in email**, select that excerpt and copy the HTML. Each video can retain four GIFs across its versions. In the editor, delete a saved GIF to withdraw its link and free a slot. Only previews belonging to the current, publicly eligible video version are served.
+
 To keep registration history for an imported Vimeo video, export its registrant CSV from Vimeo. In CuePorch, open the same video’s **Registration** settings and choose **Upload Vimeo registrants**. Use **Download Vimeo registration history** to reopen the archive. Imported history stays in the operator archive and does not give former registrants playback access, change the form, or subscribe anyone to a mailing list.
 
 Under **Registration appearance**, choose the form alignment, organizer logo, background image or color, and overlay color and opacity. Select **Preview registration** to view the draft at desktop or mobile width, then choose **Save registration** to apply it. The same controls and presets are available for a video, showcase or live event.

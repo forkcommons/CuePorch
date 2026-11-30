@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS library_privacy_attempt(
  PRIMARY KEY(work,visitor));
 CREATE TABLE IF NOT EXISTS library_upload_defaults(
  actor TEXT PRIMARY KEY, settings TEXT NOT NULL, password_hash TEXT);
+CREATE TABLE IF NOT EXISTS library_email_gif(
+ id TEXT PRIMARY KEY, work TEXT NOT NULL, version TEXT NOT NULL,
+ start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, bytes BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS library_email_gif_work_version
+ ON library_email_gif(work, version);
 """
 MODES = {"private", "password", "unlisted", "public", "embed_only"}
 DEFAULTS = dict(visibility="private", embed="disabled", domains=[], download=False)
@@ -489,6 +494,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 group_protected.update_grant(con, uid, row, body, action)
             return private(group_protected.group_grants_state(con, uid, row, can_grant))
 
+    def email_preview_eligible(con, work):
+        return (public_oembed_eligible(con, work, permits)
+                and not content_rating.filtered({"mode": "hide_mature"}, details_for(con, work)))
+
     @app.route("/email-preview/<uid>/poster", methods=["GET"])
     def email_preview_poster(uid):
         def deny(status=404):
@@ -497,9 +506,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             return response
         with tx() as con:
             work = find_work(uid)
-            if not public_oembed_eligible(con, work, permits):
-                return deny()
-            if content_rating.filtered({"mode": "hide_mature"}, details_for(con, work)):
+            if not email_preview_eligible(con, work):
                 return deny()
             thumbnail = selected_thumbnail(con, work)
         if not thumbnail:
@@ -511,6 +518,28 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         if not kind:
             return deny()
         response = send_file(path, mimetype=kind)
+        response.cache_control.no_store = True
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.route("/email-preview/<uid>/gif/<gid>", methods=["GET", "HEAD"])
+    def email_preview_gif(uid, gid):
+        def deny(status=404):
+            response = make_response("", status)
+            response.cache_control.no_store = True
+            return response
+        with tx() as con:
+            work = find_work(uid)
+            if not email_preview_eligible(con, work):
+                return deny()
+            row = con.execute(
+                "SELECT version,start_ms,end_ms,bytes FROM library_email_gif WHERE id=? AND work=?",
+                (gid, uid),
+            ).fetchone()
+            if row is None or row[0] != video_version_key(work) or not row[3]:
+                return deny()
+            data = row[3]
+        response = send_file(BytesIO(data), mimetype="image/gif", max_age=0)
         response.cache_control.no_store = True
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response

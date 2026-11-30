@@ -13,6 +13,8 @@ const transcript = document.querySelector("#trimTranscript");
 const language = document.querySelector("#editLanguage");
 const search = document.querySelector("#editSearch");
 const cueList = document.querySelector("#editCues");
+const emailGifs = document.querySelector("#emailGifs");
+const emailGifList = document.querySelector("#emailGifList");
 const endpoint = "/api/library/work/" + encodeURIComponent(document.body.dataset.work || "");
 let source;
 let selectionEnd;
@@ -58,6 +60,60 @@ function renderCues() {
     }
     cueList.replaceChildren(rows);
 }
+function renderEmailGifs(gifs) {
+    const rows = document.createDocumentFragment();
+    for (const gif of gifs) {
+        const row = document.createElement("li");
+        const when = `${(gif.start / 1000).toFixed(3)}–${(gif.end / 1000).toFixed(3)} s`;
+        if (gif.current === false || !gif.path) {
+            const label = document.createElement("span");
+            label.textContent = when;
+            row.append(label);
+        }
+        else {
+            const link = document.createElement("a");
+            link.href = gif.path;
+            link.textContent = when;
+            row.append(link);
+        }
+        if (gif.current === false) {
+            const stale = document.createElement("span");
+            stale.textContent = "Earlier cut";
+            stale.className = "badge";
+            row.append(stale);
+        }
+        row.append(action("Delete", () => void deleteEmailGif(gif.id)));
+        rows.append(row);
+    }
+    emailGifList.replaceChildren(rows);
+    emailGifs.hidden = gifs.length === 0;
+}
+async function loadEmailGifs() {
+    try {
+        const payload = await (await call("/email-gifs?all_versions=1")).json();
+        renderEmailGifs(payload.gifs);
+    }
+    catch (error) {
+        message.textContent = error instanceof Error ? error.message : String(error);
+    }
+}
+async function deleteEmailGif(id) {
+    message.textContent = "Deleting GIF…";
+    try {
+        const response = await fetch(endpoint + "/email-gifs/" + encodeURIComponent(id), {
+            method: "DELETE", headers: { Authorization: "Bearer " + key.value },
+        });
+        if (!response.ok) {
+            const detail = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
+            throw new Error(detail?.textContent || `Request failed (${response.status})`);
+        }
+        await loadEmailGifs();
+        message.textContent = "GIF deleted.";
+    }
+    catch (error) {
+        message.textContent = error instanceof Error ? error.message : String(error);
+    }
+}
 async function loadTranscript() {
     const request = ++requestNumber;
     cues = [];
@@ -92,6 +148,7 @@ async function load() {
     language.replaceChildren(...source.tracks.map(track => new Option(track.language, track.language)));
     transcript.hidden = source.tracks.length === 0;
     await loadTranscript();
+    await loadEmailGifs();
     sessionStorage.setItem("cueporchOperator", key.value);
     identity.hidden = true;
     editor.hidden = false;
@@ -135,21 +192,29 @@ form.onsubmit = async (event) => {
     const body = { version: source.version, start: Math.round(start.valueAsNumber * 1000),
         end: Math.round(end.valueAsNumber * 1000) };
     actions.disabled = true;
-    message.textContent = mode === "gif" ? "Making GIF…" : "Rendering new version…";
+    message.textContent = mode === "gif" ? "Making GIF…" :
+        mode === "email-gif" ? "Saving GIF for email…" : "Rendering new version…";
     try {
-        const response = await call("/editing/" + mode, body);
-        if (mode === "gif") {
-            const object = URL.createObjectURL(await response.blob());
-            const link = document.createElement("a");
-            link.href = object;
-            link.download = "cueporch-excerpt.gif";
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(object), 1000);
-            message.textContent = "GIF downloaded.";
+        if (mode === "email-gif") {
+            await call("/editing/email-gif", body);
+            await loadEmailGifs();
+            message.textContent = "GIF saved for email.";
         }
         else {
-            await load();
-            message.textContent = "New version saved.";
+            const response = await call("/editing/" + mode, body);
+            if (mode === "gif") {
+                const object = URL.createObjectURL(await response.blob());
+                const link = document.createElement("a");
+                link.href = object;
+                link.download = "cueporch-excerpt.gif";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(object), 1000);
+                message.textContent = "GIF downloaded.";
+            }
+            else {
+                await load();
+                message.textContent = "New version saved.";
+            }
         }
     }
     catch (error) {
