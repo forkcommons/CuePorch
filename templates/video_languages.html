@@ -58,6 +58,15 @@
     <section aria-labelledby="alternateAudio">
       <h2 id="alternateAudio">Alternate audio</h2>
       <p id="audioUploadStatus" aria-live="polite"></p>
+      <form id="dubAudio" hidden>
+        <label>Subtitle track for dubbing <select name="source" required></select></label>
+        <label>Local synthetic voice <select name="voice" required></select></label>
+        <label><input name="apply" type="checkbox" checked> Save the dub automatically</label>
+        <button type="submit" disabled>Generate dubbed audio</button>
+        <p id="dubStatus" role="status"></p>
+        <div id="dubActions"></div>
+        <audio id="dubPreview" controls preload="none" aria-label="Dub preview" hidden></audio>
+      </form>
       <form id="uploadAudio" hidden>
         <label>Audio language <input name="language" required placeholder="es" maxlength="40"></label>
         <label>Audio type <select name="kind"><option value="dubbed">Dubbed audio</option><option value="description">Audio description</option><option value="commentary">Commentary</option></select></label>
