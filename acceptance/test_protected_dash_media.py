@@ -20,10 +20,10 @@ from media_tools import LOCAL_FFMPEG, run_media
 import protected_dash_media as protected
 
 
-def build_fixture(path, include_audio=True):
+def build_fixture(path, include_audio=True, color="0xdd2040"):
     audio = ["-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000"] if include_audio else []
     result = run_media([
-        *LOCAL_FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=0xdd2040:s=160x96:r=24",
+        *LOCAL_FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=160x96:r=24",
         *audio, "-t", "5",
         "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
     ], timeout=20)

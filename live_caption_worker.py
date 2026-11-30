@@ -6,8 +6,7 @@ import sys
 from textflowkit.core.streaming import StreamingError, StreamingSession
 
 
-PCM_FRAME_BYTES = 16000  # One half second of 16 kHz, 16-bit mono.
-PCM_QUEUE_BYTES = 5 * 32000
+PCM_FRAME_BYTES = 32000  # One second of 16 kHz, 16-bit mono.
 
 
 def send(kind, **values):
@@ -27,14 +26,18 @@ def transcribe(language):
     try:
         live.start()
         send("ready", sample_rate=16000)
-        while block := sys.stdin.buffer.read(PCM_FRAME_BYTES):
-            while live.queued_audio_bytes + len(block) > PCM_QUEUE_BYTES:
-                emit(live.read_event(timeout=0.2))
+        while True:
+            block = sys.stdin.buffer.read(PCM_FRAME_BYTES)
+            if not block:
+                break
             live.feed(block)
-            event = live.read_event(timeout=0.04)
-            while event is not None:
+            if len(block) < PCM_FRAME_BYTES:
+                break
+            while True:
+                event = live.read_event(timeout=0.2)
                 emit(event)
-                event = live.read_event(timeout=0)
+                if event is None and live.queued_audio_bytes == 0:
+                    break
         terminal = live.finish(timeout=15)
         for event in live.events_since(last + 1):
             emit(event)

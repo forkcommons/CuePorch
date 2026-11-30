@@ -435,13 +435,17 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     def find_work(uid):
         return next((work for work in read_works() if work["id"] == uid), None)
 
-    def protected_source(con, uid):
+    def protected_source(con, uid, cut=None):
         work = find_work(uid)
         if (not work or blocked(con, uid) or protected_route(con, uid)
                 or not (editable(work) or work.get("provider") == "vimeo")
                 or work.get("asset_type", "video") != "video"):
             return None
-        file = playback(work)
+        if cut is not None:
+            if video_version_key(work) == cut:
+                return None
+            work = next((item for item in work.get("versions_history", []) if video_version_key(item) == cut), None)
+        file = playback(work) if work else None
         return file["sha256"] if file and protected_media.DIGEST.fullmatch(file["sha256"]) else None
 
     protection.register_control(app, protected_source, protected_owner)
@@ -1025,7 +1029,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         work, video, _, _ = authorized_playback(con, token)
         if work["id"] != uid:
             abort(404)
-        return video["sha256"]
+        return video["sha256"], None
 
     protection.register_delivery(app, "watch", watch_grant)
     app.extensions["stop_protected_playback"] = protection.start(app)

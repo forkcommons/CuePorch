@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS library_protected_publication(
 CREATE TABLE IF NOT EXISTS library_protected_widevine(
  generation TEXT PRIMARY KEY, kid BLOB NOT NULL UNIQUE, fingerprint BLOB NOT NULL UNIQUE,
  pssh BLOB, content_key BLOB, credential BLOB);
+CREATE TABLE IF NOT EXISTS library_protected_cut(
+ work TEXT NOT NULL, cut TEXT NOT NULL, source TEXT NOT NULL,
+ parent_generation TEXT NOT NULL, state TEXT NOT NULL,
+ generation TEXT, kid BLOB, sealed BLOB, PRIMARY KEY(work,cut));
 """
 GENERATION = re.compile(r"[0-9a-f]{32}")
 SCRATCH = re.compile(r"\.protected-(?:clear|cipher)-[a-z0-9_]{8}")
@@ -59,8 +63,26 @@ def b64(data):
     return urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def scope(work, generation, source, kid):
-    return f"{work}:{generation}:{source}:".encode("ascii") + kid
+def scope(work, generation, source, kid, cut=None):
+    prefix = f"{work}:{generation}:{source}:"
+    if cut is not None:
+        prefix += f"{cut}:"
+    return prefix.encode("ascii") + kid
+
+
+def delivery_available(con, row):
+    if not row or not row["generation"] or row["state"] in ("blocked", "handoff"):
+        return False
+    work = row["work"]
+    handoff = library_peer_handoff.get(con, work)
+    return (library_peer_handoff.managed_route(con, work) is None
+            and (handoff is None or handoff["state"] == "private"))
+
+
+def retained_cut(con, row, cut):
+    return con.execute("""SELECT *,source AS active_source FROM library_protected_cut
+        WHERE work=? AND cut=? AND parent_generation=?""",
+        (row["work"], cut, row["generation"])).fetchone()
 
 
 def status(row):
@@ -201,11 +223,25 @@ class ProtectedMedia:
                         active_source=NULL,kid=NULL,sealed=NULL,issue=NULL WHERE work=?""", (uid,))
                     con.execute("""UPDATE library_protected_widevine SET content_key=NULL,credential=NULL,pssh=NULL
                         WHERE generation IN (?,?)""", (row["pending"], row["generation"]))
+                    con.execute("DELETE FROM library_protected_cut WHERE work=?", (uid,))
                 else:
                     abort(400, "Choose Enable, Rotate, or Withdraw.")
                 row = current(con, uid)
             self.wake.set()
             return private(status(row))
+
+    def prepare_cut(self, con, row, cut, digest):
+        if (not delivery_available(con, row) or row["sealed"] is None
+                or self.source_for(con, row["work"], cut) != digest
+                or not (self.objects / digest).is_file()):
+            return None
+        ready = retained_cut(con, row, cut)
+        if ready is None:
+            con.execute("""INSERT INTO library_protected_cut(work,cut,source,parent_generation,state)
+                VALUES(?,?,?,?,'queued')""", (row["work"], cut, digest, row["generation"]))
+            self.wake.set()
+            ready = retained_cut(con, row, cut)
+        return ready
 
     def config(self, row, digest, token, cookie, *, surface="watch", review=None):
         if (not row or not row["generation"] or row["state"] in ("blocked", "handoff")
@@ -245,17 +281,17 @@ class ProtectedMedia:
                 abort(404)
             if (source, link, work, version, binding) != (surface, review, uid, generation, token_hash(cookie)):
                 abort(404)
-            digest = validate_grant(con, uid, token, review, secure)
+            digest, cut = validate_grant(con, uid, token, review, secure)
             row = current(con, uid)
-            if (row is None or row["generation"] != generation
-                    or row["state"] in ("blocked", "handoff")
-                    or row["active_source"] != digest
-                    or library_peer_handoff.managed_route(con, uid) is not None):
+            if not delivery_available(con, row):
                 abort(404)
-            handoff = library_peer_handoff.get(con, uid)
-            if handoff and handoff["state"] != "private":
+            if cut is not None:
+                if row["sealed"] is None:
+                    abort(404)
+                row = retained_cut(con, row, cut)
+            if row is None or row["generation"] != generation or row["active_source"] != digest:
                 abort(404)
-            return row
+            return row, cut
 
         @app.get(DELIVERY[surface] + "/<name>", endpoint=f"protected_dash_{surface}_artifact")
         def protected_dash_artifact(work, generation, name, review=None):
@@ -273,7 +309,7 @@ class ProtectedMedia:
         def protected_dash_license(work, generation, review=None):
             uid = str(work)
             with self.tx() as con:
-                row = authorize(con, uid, generation, review)
+                row, cut = authorize(con, uid, generation, review)
                 kid = row["kid"]
                 wrapped = row["sealed"]
                 if wrapped is not None:
@@ -283,7 +319,7 @@ class ProtectedMedia:
                         abort(404)
                     try:
                         clear = self.key.decrypt(wrapped[:12], wrapped[12:],
-                                                 scope(uid, generation, row["active_source"], kid))
+                                                 scope(uid, generation, row["active_source"], kid, cut))
                     except (InvalidTag, TypeError, ValueError):
                         abort(404)
                     return private(jsonify(keys=[{"kty": "oct", "kid": b64(kid), "k": b64(clear)}], type="temporary"))
@@ -306,6 +342,13 @@ class ProtectedMedia:
                 return private(Response(status=502))
             return private(Response(license_data, mimetype=widevine_proxy.OCTETS))
 
+    def package(self, work, source, cut=None):
+        generation = token_hex(16)
+        generated = protected_dash_media.package(self.objects / source, self.root / generation, self.stopping)
+        nonce = token_bytes(12)
+        sealed = nonce + self.key.encrypt(nonce, generated.key, scope(work, generation, source, generated.kid, cut))
+        return generation, generated.kid, sealed
+
     def process(self):
         with self.tx() as con:
             row = con.execute("""SELECT p.* FROM library_protected_media p
@@ -324,25 +367,23 @@ class ProtectedMedia:
                 return True
             con.execute("UPDATE library_protected_media SET state='rendering' WHERE work=?", (work,))
             provider = con.execute("SELECT * FROM library_protected_widevine WHERE generation=?", (pending,)).fetchone()
-        generation = pending if provider else token_hex(16)
-        path = self.root / generation
         try:
             if provider:
                 if not self.widevine_url:
                     raise ValueError("The Widevine proxy is unavailable.")
+                generation = pending
+                path = self.root / generation
                 kid = provider["kid"]
                 key = self.open_widevine(provider["content_key"], work, generation, source, kid, b"widevine-content:")
                 # An interrupted publication can leave ciphertext at the pending path. It was never active.
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
-                generated = protected_dash_media.package(self.objects / source, path, self.stopping,
+                protected_dash_media.package(self.objects / source, path, self.stopping,
                     generation=protected_dash_media.GenerationKey(kid, key),
                     signal=(widevine_proxy.SYSTEM, provider["pssh"]))
                 sealed = None
             else:
-                generated = protected_dash_media.package(self.objects / source, path, self.stopping)
-                nonce = token_bytes(12)
-                sealed = nonce + self.key.encrypt(nonce, generated.key, scope(work, generation, source, generated.kid))
+                generation, kid, sealed = self.package(work, source)
             with self.tx() as con:
                 row = current(con, work)
                 if row and row["pending"] == pending:
@@ -355,10 +396,11 @@ class ProtectedMedia:
                     else:
                         con.execute("""UPDATE library_protected_media SET state='ready',pending=NULL,generation=?,
                             active_source=?,kid=?,sealed=?,issue=NULL WHERE work=?""",
-                                    (generation, source, generated.kid, sealed, work))
+                                    (generation, source, kid, sealed, work))
                         if provider:
                             con.execute("UPDATE library_protected_widevine SET content_key=NULL WHERE generation=?",
                                         (generation,))
+                        con.execute("DELETE FROM library_protected_cut WHERE work=?", (work,))
         except InterruptedError:
             return False
         except (InvalidTag, OSError, TypeError, ValueError, TimeoutExpired, ParseError):
@@ -368,12 +410,40 @@ class ProtectedMedia:
                     WHERE work=? AND pending=?""", (work, pending))
         return True
 
+    def process_cut(self):
+        with self.tx() as con:
+            row = con.execute("""SELECT c.* FROM library_protected_cut c
+                JOIN library_protected_media p ON p.work=c.work AND p.generation=c.parent_generation
+                WHERE c.state='queued' AND p.state NOT IN ('blocked','handoff') AND p.sealed IS NOT NULL
+                ORDER BY c.rowid LIMIT 1""").fetchone()
+            if row is None:
+                return False
+            work, cut, source, parent = (row[name] for name in ("work", "cut", "source", "parent_generation"))
+            eligible = delivery_available(con, current(con, work)) and self.source_for(con, work, cut) == source
+        generation = kid = sealed = None
+        try:
+            if eligible:
+                generation, kid, sealed = self.package(work, source, cut)
+        except InterruptedError:
+            return False
+        except (OSError, ValueError, TimeoutExpired, ParseError):
+            generation = None
+        with self.tx() as con:
+            ready = generation and delivery_available(con, current(con, work)) and self.source_for(con, work, cut) == source
+            con.execute("""UPDATE library_protected_cut SET state=?,generation=?,kid=?,sealed=?
+                WHERE work=? AND cut=? AND parent_generation=? AND state='queued'""",
+                ("ready", generation, kid, sealed, work, cut, parent) if ready else
+                ("failed", None, None, None, work, cut, parent))
+        return True
+
     def reap(self):
         with self.tx() as con:
             con.execute("""UPDATE library_protected_widevine SET content_key=NULL,credential=NULL,pssh=NULL
                 WHERE credential IS NOT NULL AND NOT EXISTS (SELECT 1 FROM library_protected_media p
                     WHERE p.generation=library_protected_widevine.generation OR p.pending=library_protected_widevine.generation)""")
-            active = {row[0] for row in con.execute("SELECT generation FROM library_protected_media WHERE generation IS NOT NULL")}
+            active = {row[0] for row in con.execute("""
+                SELECT generation FROM library_protected_media WHERE generation IS NOT NULL
+                UNION SELECT generation FROM library_protected_cut WHERE generation IS NOT NULL""")}
         if self.root.is_dir():
             for path in self.root.iterdir():
                 unused = GENERATION.fullmatch(path.name) and path.name not in active
@@ -389,7 +459,7 @@ class ProtectedMedia:
                 try:
                     with self.lock:
                         self.reap()
-                        if self.process():
+                        if self.process() or self.process_cut():
                             continue
                 except Timeout:
                     pass

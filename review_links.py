@@ -650,12 +650,20 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 abort(404)
             protected_row = library_protected_media.current(con, row["work"])
             if protected_row:
-                if selected != video_version_key(work) or selected not in versions:
+                if selected not in versions:
                     return confidential(render_template("video_protected_unavailable.html", title=title,
                                       message="Protected playback is unavailable for this review version.")), 404
+                digest = versions[selected][1]["sha256"]
+                if selected != video_version_key(work):
+                    protected_row = protection.prepare_cut(con, protected_row, selected, digest)
+                    if protected_row and protected_row["state"] == "queued":
+                        response = confidential(render_template("video_protected_unavailable.html", title=title,
+                            message="Preparing protected playback for this review version.", refresh=True))
+                        response.headers["Retry-After"] = "4"
+                        return response, 503
                 protected_cookie = protection.viewer_cookie()
-                protected_config = protection.config(protected_row, versions[selected][1]["sha256"],
-                                                      selected, protected_cookie, surface="review", review=uid)
+                protected_config = protection.config(protected_row, digest, selected, protected_cookie,
+                                                     surface="review", review=uid)
                 if not protected_config:
                     return confidential(render_template("video_protected_unavailable.html", title=title)), 503
             is_preview = preview_session(con, uid)
@@ -719,13 +727,13 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
 
     def review_grant(con, uid, version, review, _secure):
         row, work = active(con, review)
-        if (row["work"] != uid or version != video_version_key(work) or not authorized(con, row)
+        if (row["work"] != uid or not authorized(con, row)
                 or not library_privacy.can_view_region(con, uid, proxies)):
             abort(404)
         selected = playable_versions(work, row).get(version)
         if selected is None:
             abort(404)
-        return selected[1]["sha256"]
+        return selected[1]["sha256"], version if version != video_version_key(work) else None
 
     protection.register_delivery(app, "review", review_grant)
 

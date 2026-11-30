@@ -3,6 +3,7 @@
 from base64 import b64encode
 from contextlib import ExitStack, closing
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from ipaddress import ip_address
 import json
 import re
@@ -21,6 +22,7 @@ from cryptography.x509.oid import NameOID
 from flask import Flask, Response, request
 from werkzeug.serving import make_server
 
+from catalog import version_snapshot, video_version_key
 from institution import create_app
 from protected_dash_media import CENC, MPD, atom
 import widevine_proxy as proxy
@@ -95,6 +97,19 @@ def test_widevine_proxy_contract(tmp_path, monkeypatch):
             }, content_type="multipart/form-data")
         assert uploaded.status_code in (200, 201, 202)
         work = uploaded.get_json()["id"]
+        prior = tmp_path / "historical.mp4"
+        build_fixture(prior, color="0x2040dd")
+        prior_bytes = prior.read_bytes()
+        prior_digest = sha256(prior_bytes).hexdigest()
+        (root / "objects" / prior_digest).write_bytes(prior_bytes)
+        manifest = root / "manifest.json"
+        collection = json.loads(manifest.read_text(encoding="utf-8"))
+        current = collection["works"][0]
+        previous = version_snapshot(current)
+        previous["files"] = [dict(item, sha256=prior_digest, bytes=len(prior_bytes))
+                             if item["role"] in ("original", "playback") else item for item in previous["files"]]
+        current["versions_history"] = [previous]
+        manifest.write_text(json.dumps(collection), encoding="utf-8")
         prefix = "/api/library/work/" + work
         control = prefix + "/protected-playback"
         assert client.put(prefix + "/privacy", headers=auth, json=privacy).status_code == 200
@@ -119,6 +134,15 @@ def test_widevine_proxy_contract(tmp_path, monkeypatch):
         page = client.get("/watch/work/" + work, headers=US).get_data(as_text=True)
         player = json.loads(re.search(r'<script type="application/json" id="protectedPlayback">(.*?)</script>', page, re.S)[1])
         assert player["keySystem"] == proxy.KEY_SYSTEM
+        review_link = client.post(prefix + "/review-links", headers=auth,
+                                  json={"name": "Widevine review", "allow_versions": True})
+        assert review_link.status_code == 201
+        review = review_link.get_json()["path"]
+        current_review = client.get(review, headers=US)
+        assert current_review.status_code == 200 and proxy.KEY_SYSTEM in current_review.get_data(as_text=True)
+        historical_review = client.get(review, query_string={"version": video_version_key(previous)}, headers=US)
+        assert historical_review.status_code == 503 and "Retry-After" not in historical_review.headers
+        assert b"protectedPlayback" not in historical_review.data and b"/shared-video/" not in historical_review.data
         assert token not in page and content_key not in page and str(partner.server_port) not in player["license"]
         headers = US | {"X-CuePorch-Protected-Grant": player["grant"], "Content-Type": proxy.OCTETS}
         mpd = ET.fromstring(client.get(player["manifest"], headers=headers).data)
@@ -129,6 +153,7 @@ def test_widevine_proxy_contract(tmp_path, monkeypatch):
         with closing(sqlite3.connect(database)) as con:
             stored = con.execute("SELECT content_key,credential FROM library_protected_widevine").fetchone()
             assert stored[0] is None and token.encode() not in stored[1]
+            assert con.execute("SELECT COUNT(*) FROM library_protected_cut").fetchone() == (0,)
         license_url = player["license"]
         binary = b"\x00opaque-challenge\xff"
         assert client.post(license_url, headers=headers | CA, data=binary).status_code == 404
