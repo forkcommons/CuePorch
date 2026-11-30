@@ -1,4 +1,5 @@
 import { saveEmbedMap } from "./embed_map.js";
+import { checked } from "./team_api.js";
 
 const key = document.querySelector<HTMLInputElement>("input#key")!;
 key.value = sessionStorage.getItem("cueporchOperator") || "";
@@ -17,6 +18,13 @@ const showcaseRows = document.querySelector<HTMLTableSectionElement>("#showcaseI
 const liveEvents = document.querySelector<HTMLElement>("#liveEventInventory")!;
 const liveEventIssue = document.querySelector<HTMLElement>("#liveEventInventoryIssue")!;
 const liveEventList = document.querySelector<HTMLElement>("#liveEventInventoryList")!;
+const seriesPanel = document.querySelector<HTMLDetailsElement>("#migrationEventSeries")!;
+const seriesTemplate = document.querySelector<HTMLAnchorElement>("#migrationEventSeriesTemplate")!;
+const seriesForm = document.querySelector<HTMLFormElement>("#migrationEventSeriesForm")!;
+const seriesFile = seriesForm.querySelector<HTMLInputElement>('input[name="definition"]')!;
+const seriesSubmit = seriesForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+const seriesList = document.querySelector<HTMLUListElement>("#migrationEventSeriesList")!;
+const seriesStatus = document.querySelector<HTMLElement>("#migrationEventSeriesStatus")!;
 const creatorProfile = document.querySelector<HTMLElement>("#migrationCreatorProfile")!;
 const cutover = document.querySelector<HTMLElement>("#migrationCutover")!;
 const exportMap = document.querySelector<HTMLButtonElement>("#migrationExportMap")!;
@@ -92,6 +100,53 @@ function failed(error: unknown) {
   inventory.disabled = transfer.disabled = false;
   statusBox.textContent = error instanceof Error ? error.message : String(error);
 }
+interface SeriesMapping {
+  source_id: string;
+  title: string;
+  target: string | null;
+  state: string;
+  event_count: number;
+  missing: string[];
+}
+
+function renderSeries(items: SeriesMapping[]) {
+  seriesList.replaceChildren(...items.map(item => {
+    const row = document.createElement("li");
+    row.textContent = `${item.title} · ${item.source_id} · ${item.state} · ${item.event_count} listed events`;
+    if (item.missing.length) row.append(` · Unmapped Vimeo event IDs ${item.missing.join(", ")}`);
+    if (item.target) {
+      const link = document.createElement("a");
+      link.href = "/operator/event-series?series=" + encodeURIComponent(item.target);
+      link.textContent = "Open destination series";
+      row.append(" · ", link);
+    }
+    return row;
+  }));
+}
+
+seriesForm.onsubmit = async event => {
+  event.preventDefault();
+  const file = seriesFile.files?.[0];
+  if (seriesSubmit.disabled || !file) return;
+  seriesSubmit.disabled = true;
+  seriesStatus.textContent = "";
+  try {
+    if (file.size > 128 * 1024) throw new Error("An Event Series inventory can be up to 128 KB.");
+    const definition = JSON.parse(await file.text());
+    const response = await checked(await fetch("/api/migration/event-series", {
+      method: "POST", headers: headers(), body: JSON.stringify(definition),
+    }));
+    const result: {series: SeriesMapping[]} = await response.json();
+    renderSeries(result.series);
+    seriesFile.value = "";
+    seriesStatus.textContent = "Event Series inventory saved.";
+  } catch (error) {
+    seriesStatus.textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    seriesSubmit.disabled = false;
+  }
+};
+
 async function poll(page = currentPage) {
   const r = await fetch("/api/migration?page=" + page, { headers: headers() });
   if (!r.ok) throw new Error(`Could not read migration progress (${r.status})`);
@@ -101,6 +156,14 @@ async function poll(page = currentPage) {
   cutover.hidden = data.state !== "transferred";
   catalogColumn.hidden = cutover.hidden;
   creatorProfile.hidden = !data.profile_available;
+  seriesPanel.hidden = active || !data.source_account;
+  if (!seriesPanel.hidden) {
+    const template = {version: 1, account: data.source_account, series: [
+      {source_id: "", title: "", membership_complete: false, event_ids: []},
+    ]};
+    seriesTemplate.href = "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(template, null, 2));
+    renderSeries(data.event_series ?? []);
+  }
   statusBox.textContent = data.state + (data.detail ? " · " + data.detail : "");
   if (data.counts) {
     const dispositions = Object.entries(data.counts).map(([name, count]) => `${count} ${name}`);

@@ -127,6 +127,7 @@ async function api<T>(path: string, method = "GET", body?: object): Promise<T> {
   return (await checkedResponse.json()) as T;
 }
 
+let requestedSeries = new URLSearchParams(location.search).get("series");
 let current: Series | null = null;
 let choices: EventChoice[] = [];
 let entries: Series[] = [];
@@ -413,7 +414,9 @@ async function load(): Promise<void> {
   entries = series;
   choices = events;
   recordings = rec;
-  if (current) current = entries.find(s => s.id === current!.id) ?? null;
+  const selection = requestedSeries ?? current?.id;
+  requestedSeries = null;
+  current = entries.find(s => s.id === selection) ?? null;
   renderList();
   renderEditor(current);
 }

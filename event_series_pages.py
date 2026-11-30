@@ -142,6 +142,13 @@ def hidden_recording_refs(con, submitted, selected, previous):
     return [dict(event=e, opens=o) for e, o in sorted(result)]
 
 
+def create_private_draft(con, **settings):
+    uid = uuid.uuid4().hex
+    con.execute("INSERT INTO live_series_page VALUES(?,?,?,?,NULL,?)",
+                (uid, uid, uuid.uuid4().hex, json.dumps(DEFAULTS | settings), datetime.now(timezone.utc).isoformat()))
+    return series_row(con, uid)
+
+
 def write_series(con, row, slug, values, action):
     """Persist a new live_series_page revision: supersede the prior publication,
     mint a fresh publication action for non-private visibility, write the new
@@ -408,13 +415,10 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
                     recordings=replay_choices(con),
                     collections=visible_folders(con),
                 )
-            uid = uuid.uuid4().hex
-            con.execute("INSERT INTO live_series_page VALUES(?,?,?,?,NULL,?)",
-                        (uid, uid, uuid.uuid4().hex, json.dumps(DEFAULTS), datetime.now(timezone.utc).isoformat()))
+            row = create_private_draft(con)
             body = request.get_json(silent=True)
             folder = body.get("folder") if isinstance(body, dict) else None
-            event_series_collections.set_folder(con, uid, folder)
-            row = series_row(con, uid)
+            event_series_collections.set_folder(con, row["id"], folder)
             return summary(con, row, allowed_hosts), 201
 
     @app.put("/api/event-series/<uid>/collection")

@@ -559,7 +559,7 @@ def overlapping(entries):
 def register(app, tx, staff, action, database, public_url, signing_key, root, read_works, institution, remember_work,
              sharing_access, enforce_sharing, ai_actor, hubspot, *, mailchimp, salesforce, youtube_live_connection,
              facebook_live_connection, facebook_profile_live_connection, linkedin_live_connection,
-             linkedin_member_live_connection, vimeo_event_source, marketo=None):
+             linkedin_member_live_connection, vimeo_event_source, vimeo_series_ready, marketo=None):
     marketo_revision = marketo.revision(signing_key) if marketo is not None else None
     media = Gateway()
     segment_parent = SegmentParent.configured(signing_key)
@@ -783,6 +783,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                         json.dumps(event), approval, datetime.now(timezone.utc).isoformat()))
             if vimeo_id is not None:
                 con.execute("INSERT INTO vimeo_live_event_cutover VALUES(?,?,?)", (vimeo_account, vimeo_id, uid))
+                vimeo_series_ready(con, vimeo_account)
             event_webhooks.enqueue(con, "live-event-updated", uid, marker=revision, data=dict(change="created", revision=revision))
             store_access(con, uid, access)
             if setup:

@@ -25,6 +25,17 @@
           <p id="liveEventInventoryIssue" role="status"></p>
           <div id="liveEventInventoryList"></div>
         </section>
+        <details id="migrationEventSeries" hidden>
+          <summary>Vimeo Event Series</summary>
+          <p>List the source series and its event IDs in the template. CuePorch creates a private series once all listed events have been matched.</p>
+          <a id="migrationEventSeriesTemplate" download="vimeo-event-series.json">Download series inventory template</a>
+          <form id="migrationEventSeriesForm">
+            <label>Event Series inventory <input name="definition" type="file" required accept=".json,application/json"></label>
+            <button type="submit">Import Event Series inventory</button>
+          </form>
+          <ul id="migrationEventSeriesList"></ul>
+          <p id="migrationEventSeriesStatus" role="status"></p>
+        </details>
         <section id="migrationCreatorProfile" hidden>
           <h2>Creator profile</h2>
           <p>Sign in to CuePorch as a workspace Owner or Administrator to load the draft.</p>
