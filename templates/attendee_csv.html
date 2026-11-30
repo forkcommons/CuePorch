@@ -1,12 +1,19 @@
-<details id="eventCsvSettings">
-  <summary>Import attendee CSV</summary>
-  <form id="eventCsvForm">
+{% set csv_prefix = "vimeoEventCsv" if attendee_csv_history else "eventCsv" %}
+<details id="{{ csv_prefix }}Settings"{% if attendee_csv_history %} hidden{% endif %}>
+  <summary>{{ "Vimeo registration history" if attendee_csv_history else "Import attendee CSV" }}</summary>
+  {% if attendee_csv_history %}
+  <p>Archive the registrations for the selected occurrence. Archiving creates no CuePorch registrations, join links, or messages.</p>
+  {% endif %}
+  <form id="{{ csv_prefix }}Form">
     <label>Attendee CSV <input type="file" accept=".csv,text/csv" name="attendees" required></label>
-    <fieldset id="eventCsvColumns" hidden disabled>
-      <legend>Match columns to the registration form</legend>
-      <div id="eventCsvMapping"></div>
-      <button type="submit">Import attendees</button>
+    <fieldset id="{{ csv_prefix }}Columns" hidden disabled>
+      <legend>{{ "Match columns to historical fields" if attendee_csv_history else "Match columns to the registration form" }}</legend>
+      <div id="{{ csv_prefix }}Mapping"></div>
+      <button type="submit">{{ "Archive Vimeo registrants" if attendee_csv_history else "Import attendees" }}</button>
     </fieldset>
   </form>
-  <p id="eventCsvStatus" role="status"></p>
+  <p id="{{ csv_prefix }}Status" role="status"></p>
+  {% if attendee_csv_history %}
+  <button type="button" id="downloadVimeoEventRegistrationHistory">Download occurrence history</button>
+  {% endif %}
 </details>

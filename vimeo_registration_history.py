@@ -29,6 +29,26 @@ def _norm(name):
     return re.sub(r"\s+", " ", name.strip().casefold())
 
 
+def identity(email, registered_at, line, *, date_required=True):
+    email = email.strip()
+    if len(email) > 254:
+        abort(422, "Email exceeds 254 characters on line %s" % line)
+    if not _EMAIL_RE.fullmatch(email):
+        abort(422, "Invalid email on line %s" % line)
+    ts_str = registered_at.strip().removesuffix(" UTC")
+    if not ts_str and not date_required:
+        return email, ""
+    if "T" not in ts_str and " " not in ts_str:
+        abort(422, f"Enter a registration date and time on line {line}.")
+    try:
+        parsed = datetime.fromisoformat(ts_str)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return email, parsed.astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError):
+        abort(422, f"Invalid registration date on line {line}.")
+
+
 def read(upload):
     headers, source_rows = registration_csv.read_file(upload)
 
@@ -66,26 +86,7 @@ def read(upload):
                     "Null byte in cell on line %s column %s" % (line, col),
                 )
 
-        email = row["Email"].strip()
-        if len(email) > 254:
-            abort(422, "Email exceeds 254 characters on line %s" % line)
-        if not _EMAIL_RE.fullmatch(email):
-            abort(422, "Invalid email on line %s" % line)
-
-        raw_ts = row["Registration Date (UTC)"].strip()
-        ts_str = raw_ts.removesuffix(" UTC")
-        if "T" not in ts_str and " " not in ts_str:
-            abort(422, f"Enter a registration date and time on line {line}.")
-        try:
-            parsed = datetime.fromisoformat(ts_str)
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            parsed = parsed.astimezone(timezone.utc)
-        except (ValueError, OverflowError):
-            abort(422, f"Invalid registration date on line {line}.")
-
-        row["Email"] = email
-        row["Registration Date (UTC)"] = parsed.isoformat()
+        row["Email"], row["Registration Date (UTC)"] = identity(row["Email"], row["Registration Date (UTC)"], line)
         rows.append(row)
 
     return rows

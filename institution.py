@@ -733,6 +733,9 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             return video and (root / "objects" / video["sha256"]).is_file() and not library_privacy.blocked(con, uid)
 
         event_targets = vimeo_event_targets(con)
+        event_archives = dict(con.execute(
+            "SELECT event, COUNT(*) FROM vimeo_event_registrant_history GROUP BY event"
+        ))
         for event in data.get("live_event_archives", []):
             source_id = event["source_id"]
             target = event_targets.get(source_id, "")
@@ -741,6 +744,12 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             if event.get("registration_required"):
                 yield row("event registration", source_id, event["title"], "", "requires manual setup",
                           "Recreate the registration form and consent settings in Live Events.")
+            if event.get("registration_required") or target in event_archives:
+                count = event_archives.get(target, 0)
+                yield row("event registrants", source_id, event["title"], target,
+                          "archived" if count else "owner export needed",
+                          f"{count} historical rows across selected occurrences." if count
+                          else "Import an owner CSV in the matching occurrence's Vimeo registration history.")
             for recording in event["recordings"]:
                 target = recording["work"] if playable(recording["work"]) else ""
                 yield row("event recording", recording["source_id"], recording["title"], target,
