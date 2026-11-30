@@ -9,6 +9,7 @@ from secrets import token_hex, token_urlsafe
 import sqlite3
 from threading import Event
 from time import monotonic, sleep
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 import wave
 
@@ -19,6 +20,7 @@ from werkzeug.serving import make_server
 from browser import chromium
 from installed_audio_tracks import make_media
 from institution import create_app
+import library_ai_drafts
 import library_ai_dubbing
 from media_tools import LOCAL_FFMPEG, run_media, video_properties
 from test_drive_import import QuietHandler, service_worker
@@ -139,7 +141,16 @@ def test_local_dub_generation(tmp_path, monkeypatch):
         page.get_by_label("Subtitle track for dubbing").select_option("en")
         page.get_by_label("Local synthetic voice").select_option(voice["id"])
         page.get_by_label("Save the dub automatically").uncheck()
-        page.get_by_role("button", name="Generate dubbed audio").click()
+        # A new job must replace the cancelled job in status even after a wall-clock correction.
+        with monkeypatch.context() as clock:
+            clock.setattr(library_ai_drafts, "time", SimpleNamespace(time=lambda: 0))
+            with page.expect_response(
+                lambda response: response.url == base + drafts and response.request.method == "POST"
+            ) as result:
+                page.get_by_role("button", name="Generate dubbed audio").click()
+        assert result.value.ok, result.value.text()
+        submitted = result.value.json()["jobs"]["ai_dubbing"]
+        assert submitted["id"] != cancelled["id"] and submitted["state"] == "waiting", submitted
         expect(page.locator("#dubStatus")).to_have_text("Waiting for workspace approval.")
         job = current()
         assert job["state"] == "waiting"
@@ -209,9 +220,11 @@ def test_local_dub_generation(tmp_path, monkeypatch):
         with monkeypatch.context() as guard:
             guard.setattr(library_ai_dubbing, "synthesize", hold_synthesis)
             pending = client.post(drafts, headers=auth, json=data | {"revision": revision}).json["jobs"]["ai_dubbing"]
-            assert started.wait(10) and current()["state"] == "running"
+            assert pending["state"] == "queued", pending
+            assert started.wait(10), current()
+            assert current()["state"] == "running", current()
             assert client.delete(drafts, headers=auth, json=data | {"id": pending["id"]}).status_code == 200
-            assert stopped.wait(5) and current()["state"] == "cancelled"
+            assert stopped.wait(5) and current()["state"] == "cancelled", current()
             assert client.get(team_url, headers=auth).json["usage"]["completed"] == 2
             assert client.get(audio, headers=auth).json["tracks"][0]["revision"] == revision
 
