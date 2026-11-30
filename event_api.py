@@ -38,6 +38,7 @@ ROUTES = (
     ("/<uid>/<int:opens>/registrants", "add_event_registrant", {"POST": "registrations"}),
     ("/<uid>/<int:opens>/registrants/<registrant>/join", "revoke_event_join", {"DELETE": "registrations"}),
     ("/<uid>/<int:opens>/health", "event_health", {"GET": "read"}),
+    ("/<uid>/<int:opens>/analytics", "event_audience_analytics", {"GET": "read"}),
     ("/<uid>/<int:opens>/encoder", "prepare_external_encoder", {"POST": "produce"}),
     ("/<uid>/<int:opens>/rtmp", "event_rtmp_relay", {"POST": "produce", "DELETE": "produce"}),
     ("/<uid>/<int:opens>/dash", "event_dash_relay", {"POST": "produce", "DELETE": "produce"}),
