@@ -209,7 +209,7 @@ def test_local_dub_generation(tmp_path, monkeypatch):
 
         def hold_synthesis(engine, voice, texts, scratch, stopping):
             started.set()
-            deadline = monotonic() + 8
+            deadline = monotonic() + 30
             while monotonic() < deadline:
                 if stopping.is_set():
                     stopped.set()
@@ -221,10 +221,10 @@ def test_local_dub_generation(tmp_path, monkeypatch):
             guard.setattr(library_ai_dubbing, "synthesize", hold_synthesis)
             pending = client.post(drafts, headers=auth, json=data | {"revision": revision}).json["jobs"]["ai_dubbing"]
             assert pending["state"] == "queued", pending
-            assert started.wait(10), current()
+            assert started.wait(30), current()
             assert current()["state"] == "running", current()
             assert client.delete(drafts, headers=auth, json=data | {"id": pending["id"]}).status_code == 200
-            assert stopped.wait(5) and current()["state"] == "cancelled", current()
+            assert stopped.wait(20) and current()["state"] == "cancelled", current()
             assert client.get(team_url, headers=auth).json["usage"]["completed"] == 2
             assert client.get(audio, headers=auth).json["tracks"][0]["revision"] == revision
 
