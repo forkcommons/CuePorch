@@ -63,6 +63,10 @@ def available_slug(db, table, row):
     if (not isinstance(slug, str) or not SLUG.fullmatch(slug)
             or db.execute(f"SELECT 1 FROM {table} WHERE id=? OR slug=?", (row["id"], slug)).fetchone()):
         raise ValueError("Portable event or series conflicts with a destination record")
+    if table == "live_event" and has_table(db, "live_deleted_event") and db.execute(
+        "SELECT 1 FROM live_deleted_event WHERE id=? OR slug=?", (row["id"], slug)
+    ).fetchone():
+        raise ValueError("Portable event conflicts with a retired event identity or link")
     return slug
 
 

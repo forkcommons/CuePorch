@@ -67,6 +67,13 @@ def test_migrated_live_series_portable_roundtrip(tmp_path, monkeypatch):
             restore(archive, conflict)
         assert not collided.get("/api/live-events", headers=auth).json["events"]
 
+        with closing(sqlite3.connect(conflict)) as db, db:
+            db.execute("DELETE FROM live_series_page")
+            db.execute("INSERT INTO live_deleted_event VALUES(?,?)", ("d" * 32, "local-event"))
+        with pytest.raises(ValueError, match="retired"):
+            restore(archive, conflict)
+        assert not collided.get("/api/live-events", headers=auth).json["events"]
+
         assert restore(archive, destination) == dict(events=1, series=1, pending_or_removed=1, omitted_local_events=0)
         saved = client.get(f"/api/live-events/{event}", headers=auth).json["event"]
         assert saved["title"] == "Edited event"
