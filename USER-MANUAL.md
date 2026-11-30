@@ -529,6 +529,8 @@ Under **TV apps**, enable the Roku catalog and enter the channel provider, langu
 
 **Move from Vimeo** lists showcases and their source visibility during inventory. The transfer creates private galleries with ordered members found in the account inventory and reports the source video IDs that were unavailable. Repeated transfers keep the gallery and operator edits. Set the appropriate visibility, password and embed domains in CuePorch when the transferred gallery is ready. The transfer preserves names, descriptions, available video order, supported layout and theme, compatible accent, playback and sharing switches, and search preview text. A new private showcase also receives a validated logo when Vimeo uses the same logo on its page and embedded playlist. Review the imported settings and add any remaining artwork before publishing. Choose embed permissions, set any new password, and recreate registration in CuePorch. [Vimeo showcase fields](https://developer.vimeo.com/api/reference/response/album)
 
+If Vimeo temporarily denies a showcase or channel’s video list, the migration screen and resource CSV mark the inventory as incomplete. A later successful transfer fills the recovered source order into an untouched private draft. For an edited collection, use the CSV to compare source and destination positions, find missing members, and identify retained videos that still need playable media. Collection membership counts describe the saved list. Audience playback follows the collection’s and each video’s sharing settings.
+
 ### Event series
 
 From **Live events**, select **Event series** and create a private draft. Enter the title, description, and link name, then select the events to include.

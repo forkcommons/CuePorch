@@ -564,9 +564,12 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 channels = data.get("channels", [])
                 if state == "transferred" and (showcases or channels):
                     with tx() as con:
-                        targets = library_showcases.imported_targets(con)
+                        targets = library_showcases.imported_collections(con)
                     for collection in showcases + channels:
-                        collection["target"] = targets.get(collection["uri"])
+                        uid, members = targets.get(collection["uri"], (None, []))
+                        collection["target"] = uid
+                        if uid and library_showcases.membership_complete(collection):
+                            collection["destination_member_count"] = len(set(members).intersection(collection["members"]))
                 live_events = data.get("live_event_archives", [])
                 if live_events:
                     with tx() as con:
@@ -704,8 +707,14 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         return tuple(team_accounts.spreadsheet_cell(str(value or "")) for value in values)
 
     def resource_reconciliation_rows(con, data, current):
-        def row(kind, source_id, title, target, state, detail=""):
-            return kind, source_id, title, target, state, detail
+        def row(kind, source_id, title, target, state, detail="", *, source_collection="", destination_collection="",
+                source_position="", destination_position=""):
+            return (kind, source_id, title, target, state, detail, source_collection, destination_collection,
+                    source_position, destination_position)
+
+        def playable(uid):
+            video = library_privacy.playback(current[uid]) if uid in current else None
+            return video and (root / "objects" / video["sha256"]).is_file() and not library_privacy.blocked(con, uid)
 
         for collection_type, issue in (("folder", "folder_issue"), ("showcase", "showcase_issue"),
                                        ("channel", "channel_issue"), ("live event", "live_event_archives_issue")):
@@ -718,19 +727,39 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             yield row("folder", folder.get("source_uri", ""), folder["path"], target,
                       "mapped" if target else "unmapped")
 
-        targets = library_showcases.imported_targets(con)
+        targets = library_showcases.imported_collections(con)
+        work_ids = {entry["source_id"]: entry["id"] for entry in data["works"]}
+        source_ids = {uid: source_id for source_id, uid in work_ids.items()}
         for key, kind in (("showcases", "showcase"), ("channels", "channel")):
             for collection in data.get(key, []):
-                target = targets.get(collection["uri"], "")
+                target, members = targets.get(collection["uri"], ("", []))
+                complete = library_showcases.membership_complete(collection)
                 yield row(kind, collection["source_id"], collection["title"], target,
-                          "mapped" if target else "unmapped", " ".join(collection["issues"]))
-                for source_id in collection["missing"]:
-                    yield row(kind + " video", source_id, collection["title"], "", "unmapped",
-                              f"Outside the account inventory for {kind} {collection['source_id']}.")
-
-        def playable(uid):
-            video = library_privacy.playback(current[uid]) if uid in current else None
-            return video and (root / "objects" / video["sha256"]).is_file() and not library_privacy.blocked(con, uid)
+                          ("mapped" if target else "unmapped") if complete else "inventory incomplete",
+                          " ".join(collection["issues"]))
+                source_members = collection.get("source_members")
+                exact_order = source_members is not None or not collection["missing"]
+                if source_members is None:
+                    source_members = [source_ids[uid] for uid in collection["members"] if uid in source_ids] + collection["missing"]
+                positions = {uid: index for index, uid in enumerate(members, 1)}
+                for index, source_id in enumerate(source_members, 1):
+                    uid = work_ids.get(source_id)
+                    detail = f"Vimeo {kind} {collection['source_id']}."
+                    if exact_order:
+                        detail += f" Source position {index}."
+                    if uid is None:
+                        state = "unmapped"
+                        detail += " Outside the account inventory."
+                    elif uid not in positions:
+                        state = "missing from destination collection"
+                    else:
+                        state = "mapped" if playable(uid) else "destination media unavailable"
+                        detail += f" Destination position {positions[uid]}."
+                    title = current[uid]["title"] if uid in current else collection["title"]
+                    yield row(kind + " video", source_id, title, uid if uid in positions else "", state, detail,
+                              source_collection=collection["source_id"], destination_collection=target,
+                              source_position=index if exact_order else "",
+                              destination_position=positions.get(uid, ""))
 
         event_targets = vimeo_event_targets(con)
         event_archives = dict(con.execute(
@@ -797,7 +826,9 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             writer = csv.writer(buf)
             resources = request.path.endswith("/resources.csv")
             if resources:
-                writer.writerow(["resource", "source_id", "title", "destination_id", "state", "detail"])
+                writer.writerow(["resource", "source_id", "title", "destination_id", "state", "detail",
+                                 "source_collection_id", "destination_collection_id",
+                                 "source_position", "destination_position"])
             else:
                 writer.writerow([
                     "source_id", "work_id", "title", "source_visibility", "source_folder",
