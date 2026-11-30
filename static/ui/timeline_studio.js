@@ -521,7 +521,18 @@ button("recordTimeline").onclick = () => {
     recorder.src = "/operator/record?" + query;
     recorderDialog.showModal();
 };
-button("closeTimelineRecorder").onclick = () => recorderDialog.close();
+function confirmRecorderClose() {
+    const protectedTake = recorder.contentWindow?.dispatchEvent(new Event("cueporch-check-recording-navigation", { cancelable: true })) === false;
+    return !protectedTake || window.confirm("Closing the recorder stops any active recording. Stop, save or download the take to keep the complete recording. Close anyway?");
+}
+button("closeTimelineRecorder").onclick = () => {
+    if (confirmRecorderClose())
+        recorderDialog.close();
+};
+recorderDialog.addEventListener("cancel", event => {
+    if (!confirmRecorderClose())
+        event.preventDefault();
+});
 recorderDialog.onclose = () => {
     if (!recorderDialog.open)
         recorder.removeAttribute("src");
