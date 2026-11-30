@@ -217,6 +217,7 @@ body:not(.watch-catalog) .viewer-watch-nav { margin-block-end: 1.2rem; }
 .trim-cues li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .4rem 0; }
 .trim-cues span { flex: 1 1 16rem; overflow-wrap: anywhere; }
 #recordCanvas, #takePreview { width: 100%; max-height: 34rem; object-fit: contain; background: #182629; }
+#takePreview[hidden] { display: none; }
 #recordStudio fieldset { display: grid; gap: .5rem; margin-block-end: .8rem; }
 #recordStudio label, #recordStudio aside details { margin-block: .35rem; }
 #recordPrompter { white-space: pre-wrap; overflow-wrap: anywhere; height: 8rem; min-height: 4rem; max-height: 70vh;
