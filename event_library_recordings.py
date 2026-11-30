@@ -21,6 +21,7 @@ from event_media import root_path
 import event_peer
 import event_replay_spool
 from media_tools import LOCAL_FFMPEG, run_media
+from team_accounts import visible_folders
 
 
 SCHEMA = """
@@ -28,12 +29,30 @@ CREATE TABLE IF NOT EXISTS live_library_recording(
  event TEXT NOT NULL, opens INTEGER NOT NULL, state TEXT NOT NULL,
  work TEXT, error TEXT, next_attempt REAL NOT NULL,
  PRIMARY KEY(event,opens));
+CREATE TABLE IF NOT EXISTS live_library_archive_folder(
+ event TEXT PRIMARY KEY, folder TEXT NOT NULL);
 """
 PROVIDER = "cueporch-live-recording"
 
 
 def job(con, uid, opens):
     return con.execute("SELECT * FROM live_library_recording WHERE event=? AND opens=?", (uid, opens)).fetchone()
+
+
+def archive_folder(con, uid):
+    row = con.execute("SELECT folder FROM live_library_archive_folder WHERE event=?", (uid,)).fetchone()
+    return row[0] if row else None
+
+
+def folder_available(con, folder):
+    return folder is not None and any(row["id"] == folder for row in visible_folders(con))
+
+
+def save_archive_folder(con, uid, folder):
+    if folder is None:
+        con.execute("DELETE FROM live_library_archive_folder WHERE event=?", (uid,))
+    else:
+        con.execute("INSERT OR REPLACE INTO live_library_archive_folder VALUES(?,?)", (uid, folder))
 
 
 def media_files(origin, remote, raw):
@@ -123,6 +142,18 @@ class Recordings:
             con.execute("UPDATE live_library_recording SET state=?,work=?,error=?,next_attempt=? WHERE event=? AND opens=?",
                         (state, work, error, time() + retry, selected["event"], selected["opens"]))
 
+    def finish(self, selected, work):
+        uid = work["id"]
+        with self.tx() as con:
+            destination = archive_folder(con, selected["event"])
+            if folder_available(con, destination):
+                # Archive placement follows the selected folder's team grants. The
+                # recording remains private, regardless of automatic upload rules.
+                con.execute("INSERT OR IGNORE INTO library_placement VALUES(?,?)", (uid, destination))
+            con.execute("""UPDATE live_library_recording SET state='ready',work=?,error=NULL,next_attempt=0
+                           WHERE event=? AND opens=?""", (uid, selected["event"], selected["opens"]))
+            self.remember_work(work)
+
     def process(self, selected):
         origin, remote = selected["origin"], selected["remote"]
         identity = f"{selected['event']}:{selected['opens']}"
@@ -130,8 +161,7 @@ class Recordings:
         prior = next((work for work in json.loads((self.root / "manifest.json").read_text(encoding="utf8"))["works"]
                       if work["id"] == uid), None)
         if prior:
-            self.remember_work(prior)
-            self.update(selected, "ready", work=uid)
+            self.finish(selected, prior)
             return
         try:
             scope = selected["event"], selected["opens"], remote
@@ -172,8 +202,7 @@ class Recordings:
                     dict(asset_type="video", description=event["description"], duration_seconds=duration,
                          source_privacy="private", source_embed_policy="private"), provider=PROVIDER)
                 work = merge_collection(collection, self.root)[uid]
-                self.remember_work(work)
-            self.update(selected, "ready", work=uid)
+            self.finish(selected, work)
         except requests.RequestException:
             self.update(selected, "waiting", retry=30)
         except ValueError as error:

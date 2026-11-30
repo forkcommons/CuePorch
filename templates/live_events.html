@@ -122,6 +122,8 @@
         <small id="eventDvrHelp">Leave blank for the host default. Enter 0 to turn DVR off. The host sets the maximum.</small>
         <label><input name="save_replay" type="checkbox" checked> Record replay on the video host</label>
         <label><input name="archive_replay" type="checkbox" checked> Keep a private copy in the Library</label>
+        <label>Library recording folder <select name="archive_folder" id="eventArchiveFolder" aria-describedby="eventArchiveFolderNote"><option value="">Library root</option></select></label>
+        <small id="eventArchiveFolderNote" hidden>The saved folder is unavailable. Recordings will go to the Library root.</small>
       </fieldset>
       <details id="eventContentSettings">
         <summary>Content and disclosures</summary>
