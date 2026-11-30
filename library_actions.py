@@ -89,7 +89,7 @@ def save_title(con, work, name):
 
 
 def register(app, tx, staff, read_works, root, remember_work, permits, action, signing_key, authorize_editor,
-             operator_name, enforce_sharing, team_origin, ai_actor):
+             operator_name, enforce_sharing, team_origin, ai_actor, protection):
     def get_work(con, uid):
         work = next((item for item in read_works() if item["id"] == uid), None)
         if not work or hidden(con, "work", uid):
@@ -123,7 +123,7 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
         lambda con, work: library_privacy.operator_sharing(con, work, permits),
     )
     replace_video = library_versions.register(app, tx, staff, get_work, root, remember_work)
-    review_links.register(app, tx, staff, get_work, title_for, root, replace_video, read_works)
+    review_links.register(app, tx, staff, get_work, title_for, root, replace_video, read_works, protection)
 
     @app.get("/api/library/work/<uid>")
     def work_info(uid):

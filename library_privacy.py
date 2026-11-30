@@ -422,7 +422,7 @@ def apply_settings(con, action, work, settings, password_hash):
 
 def register(app, tx, staff, action, read_works, root, title_for, operator, permits, details_for, creator_for_work,
              operator_name, authorize_editor, sharing_access, enforce_sharing, viewing_preferences, team_origin,
-             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, database):
+             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
     embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
     rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
@@ -444,8 +444,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         file = playback(work)
         return file["sha256"] if file and protected_media.DIGEST.fullmatch(file["sha256"]) else None
 
-    protection = protected_media.ProtectedMedia(app, tx, root, database, operator, team_origin,
-                                                protected_source, protected_owner)
+    protection.register_control(app, protected_source, protected_owner)
 
     @app.route("/api/library/upload-defaults", methods=["GET", "PUT"])
     def upload_defaults():
@@ -899,8 +898,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             protected_config = protected_cookie = None
             if protection_row is not None and token is not None:
                 protected_cookie = protection.viewer_cookie()
-                if protection_row["active_source"] == video["sha256"]:
-                    protected_config = protection.config(protection_row, token, protected_cookie)
+                protected_config = protection.config(protection_row, video["sha256"], token, protected_cookie)
                 if protected_config is None:
                     return private(render_template("video_protected_unavailable.html", title=title_for(con, work)), 503)
                 panorama = "flat"
@@ -1023,7 +1021,13 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             abort(404)
         return work, video, settings, extra
 
-    protection.register_delivery(app, authorized_playback)
+    def watch_grant(con, uid, token, _review, _secure):
+        work, video, _, _ = authorized_playback(con, token)
+        if work["id"] != uid:
+            abort(404)
+        return video["sha256"]
+
+    protection.register_delivery(app, "watch", watch_grant)
     app.extensions["stop_protected_playback"] = protection.start(app)
 
     question_session = library_video_questions.register(

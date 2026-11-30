@@ -35,6 +35,11 @@ ARTIFACT = re.compile(r"dash\.mpd|init-stream[01]\.m4s|chunk-stream[01]-[0-9]{5,
 COOKIE = "cueporch-protected-viewer"
 HEADER = "X-CuePorch-Protected-Grant"
 AGE = 4 * 3600
+DELIVERY = {
+    "watch": "/protected-video/<uuid:work>/<generation>",
+    "team": "/team/protected-video/<uuid:work>/<generation>",
+    "review": "/review/<review>/protected/<uuid:work>/<generation>",
+}
 
 
 def current(con, work):
@@ -98,31 +103,33 @@ def external_state(con, work, receipts):
 
 
 class ProtectedMedia:
-    def __init__(self, app, tx, root, database, operator, origin, source_for, owner):
+    def __init__(self, tx, root, database, operator, origin):
         self.tx = tx
         self.origin = origin
         self.root = root / "protected-dash"
         self.receipts = database.parent / (database.stem + "-receipts")
         self.key = AESGCM(hmac.digest(operator.encode(), b"CuePorch protected media custody", "sha256"))
         self.signer = URLSafeTimedSerializer(operator, salt="cueporch-protected-playback")
-        self.source_for = source_for
         self.objects = root / "objects"
         self.stopping, self.wake = Event(), Event()
         self.lock = FileLock(str(root / ".protected-dash.lock"), timeout=0)
 
+    def register_control(self, app, source_for, owner):
+        self.source_for = source_for
+
         @app.get("/operator/videos/<uuid:work>/protected-playback")
         def control_page(work):
-            secure_site(origin)
+            secure_site(self.origin)
             return private(render_template("video_protected_playback.html", work=str(work),
                                            team=request.args.get("team") == "1"))
 
         @app.route("/api/library/work/<uuid:work>/protected-playback", methods=("GET", "PUT"))
         def control(work):
-            secure = secure_site(origin)
+            secure = secure_site(self.origin)
             same_origin(secure)
             event = json_mutation(secure, "X-CuePorch-Team") if request.method == "PUT" else None
             uid = str(work)
-            with tx() as con:
+            with self.tx() as con:
                 owner(con)
                 row = current(con, uid)
                 source = self.source_for(con, uid)
@@ -154,14 +161,18 @@ class ProtectedMedia:
             self.wake.set()
             return private(status(row))
 
-    def config(self, row, token, cookie):
-        if not row or not row["generation"] or row["state"] in ("blocked", "handoff"):
+    def config(self, row, digest, token, cookie, *, surface="watch", review=None):
+        if (not row or not row["generation"] or row["state"] in ("blocked", "handoff")
+                or row["active_source"] != digest):
             return None
         generation = row["generation"]
         work = row["work"]
-        return dict(grant=self.signer.dumps([token, work, generation, token_hash(cookie)]),
-                    manifest=url_for("protected_dash_artifact", work=work, generation=generation, name="dash.mpd"),
-                    license=url_for("protected_dash_license", work=work, generation=generation))
+        route = {"work": work, "generation": generation}
+        if review is not None:
+            route["review"] = review
+        return dict(grant=self.signer.dumps([surface, review, token, work, generation, token_hash(cookie)]),
+                    manifest=url_for(f"protected_dash_{surface}_artifact", name="dash.mpd", **route),
+                    license=url_for(f"protected_dash_{surface}_license", **route))
 
     def viewer_cookie(self):
         value = request.cookies.get(COOKIE, "")
@@ -173,23 +184,24 @@ class ProtectedMedia:
         response.cache_control.private = True
         response.cache_control.no_store = True
 
-    def register_delivery(self, app, playback):
-        def authorize(con, uid, generation):
-            same_origin(secure_site(self.origin))
+    def register_delivery(self, app, surface, validate_grant):
+        def authorize(con, uid, generation, review):
+            secure = secure_site(self.origin)
+            same_origin(secure)
             cookie = request.cookies.get(COOKIE, "")
             if not GENERATION.fullmatch(generation) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie):
                 abort(404)
             try:
-                token, work, version, binding = self.signer.loads(request.headers.get(HEADER, ""), max_age=AGE)
+                source, link, token, work, version, binding = self.signer.loads(request.headers.get(HEADER, ""), max_age=AGE)
             except (BadSignature, ValueError, TypeError):
                 abort(404)
-            if (work, version, binding) != (uid, generation, token_hash(cookie)):
+            if (source, link, work, version, binding) != (surface, review, uid, generation, token_hash(cookie)):
                 abort(404)
-            selected, video, _, _ = playback(con, token)
+            digest = validate_grant(con, uid, token, review, secure)
             row = current(con, uid)
-            if (selected["id"] != uid or row is None or row["generation"] != generation
+            if (row is None or row["generation"] != generation
                     or row["state"] in ("blocked", "handoff")
-                    or row["active_source"] != video["sha256"]
+                    or row["active_source"] != digest
                     or library_peer_handoff.managed_route(con, uid) is not None):
                 abort(404)
             handoff = library_peer_handoff.get(con, uid)
@@ -197,24 +209,24 @@ class ProtectedMedia:
                 abort(404)
             return row
 
-        @app.get("/protected-video/<uuid:work>/<generation>/<name>")
-        def protected_dash_artifact(work, generation, name):
+        @app.get(DELIVERY[surface] + "/<name>", endpoint=f"protected_dash_{surface}_artifact")
+        def protected_dash_artifact(work, generation, name, review=None):
             if not ARTIFACT.fullmatch(name):
                 abort(404)
             with self.tx() as con:
-                authorize(con, str(work), generation)
+                authorize(con, str(work), generation, review)
             path = self.root / generation / name
             if not path.is_file():
                 abort(404)
             return private(send_file(path, mimetype="application/dash+xml" if name == "dash.mpd" else
                                      "video/iso.segment", conditional=False, etag=False))
 
-        @app.post("/protected-video/<uuid:work>/<generation>/license")
-        def protected_dash_license(work, generation):
+        @app.post(DELIVERY[surface] + "/license", endpoint=f"protected_dash_{surface}_license")
+        def protected_dash_license(work, generation, review=None):
             request.max_content_length = 4096
             message = request.get_json(silent=True)
             with self.tx() as con:
-                row = authorize(con, str(work), generation)
+                row = authorize(con, str(work), generation, review)
                 kid = row["kid"]
                 if not isinstance(message, dict) or message.get("kids") != [b64(kid)] or message.get("type") != "temporary":
                     abort(404)

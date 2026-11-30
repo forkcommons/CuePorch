@@ -1682,9 +1682,11 @@ def create_app(root, database, operator, institution, simulation=None):
         team_accounts.current,
     )
     library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences)
+    protection = library_protected_media.ProtectedMedia(tx, root, database, operator, team_origin)
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,
-        library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access, social_publication.remove_member,
+        library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access,
+        social_publication.remove_member, protection,
     )
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)
@@ -1696,7 +1698,7 @@ def create_app(root, database, operator, institution, simulation=None):
 
     start_editor, start_file_links, start_ai_drafts = library_actions.register(
         app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
-        authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor,
+        authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
     )
     analytics_reports.register(app, tx, staff, read_library_works)
     vimeo_analytics_history.register(app, tx, staff, read_library_works, simulation)
@@ -1845,7 +1847,7 @@ def create_app(root, database, operator, institution, simulation=None):
         questions_enabled,
         hubspot=hubspot,
         hubspot_origins=hubspot_origins,
-        current_viewer=current_viewer, protected_owner=protected_playback_owner, database=database,
+        current_viewer=current_viewer, protected_owner=protected_playback_owner, protection=protection,
     )
 
     @app.get("/api/library/header")

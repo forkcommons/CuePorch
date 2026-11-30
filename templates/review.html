@@ -48,11 +48,14 @@
       <button>View version</button>
     </form>
     {% endif %}
-    <video id="reviewTourPlayer" controls preload="metadata" data-frame-rate="{{ renditions[0].fps or '' }}" data-frames="{{ url_for('review_frames', uid=uid, version=selected) }}" {% if not allow_download %}controlslist="nodownload"{% endif %} src="{{ url_for('review_media', uid=uid, version=selected) }}">
+    <video id="reviewTourPlayer" controls preload="metadata" data-frame-rate="{{ renditions[0].fps or '' }}"
+      {% if not allow_download %}controlslist="nodownload"{% endif %}
+      {% if protected_config %}data-protected-start="0"{% else %}data-frames="{{ url_for('review_frames', uid=uid, version=selected) }}" src="{{ url_for('review_media', uid=uid, version=selected) }}"{% endif %}>
       {% for item in tracks %}
       <track kind="{{ item.text_kind if item.text_kind in ['captions', 'subtitles'] else 'captions' }}" srclang="{{ item.language }}" label="{{ item.language }}" src="{{ url_for('review_media', uid=uid, version=selected, track=loop.index0) }}">
       {% endfor %}
     </video>
+    {% if protected_config %}{% include "protected_player_config.html" %}{% endif %}
     <div id="reviewPlayerControls">
       <button type="button" id="previousFrame" {% if not renditions[0].fps %}hidden{% endif %}>Previous frame</button>
       <button type="button" id="nextFrame" {% if not renditions[0].fps %}hidden{% endif %}>Next frame</button>

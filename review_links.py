@@ -13,7 +13,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import folder_reviews
 import library_analytics
 import library_privacy
-from library_protected_media import managed as protected_media_managed
+import library_protected_media
 import review_feedback
 from library_trash import hidden
 from library_languages import tracks_for
@@ -54,7 +54,7 @@ def session_digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def register(app, tx, staff, get_work, title_for, root, replace_video, read_works):
+def register(app, tx, staff, get_work, title_for, root, replace_video, read_works, protection):
     proxies = library_analytics.configured_proxies()
 
     def locate(con, work, uid):
@@ -623,6 +623,7 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
 
     @app.get("/review/<uid>")
     def review_page(uid):
+        protected_config = protected_cookie = None
         with tx() as con:
             if folder_reviews.folder_for(con, uid):
                 folder_review, folder = active_folder_review(con, uid)
@@ -642,10 +643,21 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                         unlock_version=request.args.get("version", ""),
                     )
                 )
-            if protected_media_managed(con, row["work"]):
-                return confidential(render_template("video_protected_unavailable.html", title=title_for(con, work))), 503
             versions = playable_versions(work, row)
             title = title_for(con, work)
+            selected = request.args.get("version") or next(iter(versions), None)
+            if selected is not None and selected not in versions:
+                abort(404)
+            protected_row = library_protected_media.current(con, row["work"])
+            if protected_row:
+                if selected != video_version_key(work) or selected not in versions:
+                    return confidential(render_template("video_protected_unavailable.html", title=title,
+                                      message="Protected playback is unavailable for this review version.")), 404
+                protected_cookie = protection.viewer_cookie()
+                protected_config = protection.config(protected_row, versions[selected][1]["sha256"],
+                                                      selected, protected_cookie, surface="review", review=uid)
+                if not protected_config:
+                    return confidential(render_template("video_protected_unavailable.html", title=title)), 503
             is_preview = preview_session(con, uid)
             appearance = review_settings.appearance(con, uid)
             recommendations = (
@@ -658,15 +670,14 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 if appearance["show_other_videos"]
                 else []
             )
-        selected = request.args.get("version") or next(iter(versions), None)
-        if selected is not None and selected not in versions:
-            abort(404)
         tracks = []
         renditions = []
         if selected:
             version, _ = versions[selected]
             tracks = tracks_for(work, version, selected)
             for role, file in video_choices(version).items():
+                if protected_config and file != versions[selected][1]:
+                    continue
                 properties = video_properties(root / "objects" / file["sha256"])
                 renditions.append(
                     {
@@ -683,7 +694,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 folder_parent=parent,
                 selected=selected,
                 versions=versions,
-                allow_download=row["allow_download"],
+                allow_download=row["allow_download"] and not protected_config,
+                protected_config=protected_config,
                 tracks=tracks,
                 appearance=appearance,
                 recommendations=recommendations,
@@ -693,6 +705,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 renditions=renditions,
             )
         )
+        if protected_config:
+            protection.set_cookie(page, protected_cookie)
         if selected and not review_feedback.reviewer_token():
             set_review_cookie(
                 page,
@@ -702,6 +716,18 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 min(REVIEW_LIFETIME, row["expires"] - time.time()),
             )
         return page
+
+    def review_grant(con, uid, version, review, _secure):
+        row, work = active(con, review)
+        if (row["work"] != uid or version != video_version_key(work) or not authorized(con, row)
+                or not library_privacy.can_view_region(con, uid, proxies)):
+            abort(404)
+        selected = playable_versions(work, row).get(version)
+        if selected is None:
+            abort(404)
+        return selected[1]["sha256"]
+
+    protection.register_delivery(app, "review", review_grant)
 
     @app.get("/review/<uid>/logo")
     def review_logo(uid):
@@ -726,7 +752,7 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 return "", 403, {"Cache-Control": "no-store"}
             if not authorized(con, row):
                 abort(403)
-            if track is None and protected_media_managed(con, row["work"]):
+            if track is None and library_protected_media.managed(con, row["work"]):
                 return confidential(Response(status=404))
             selected = playable_versions(work, row).get(version)
             if selected is None:
@@ -771,7 +797,7 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 return "", 403, {"Cache-Control": "no-store"}
             if not authorized(con, row):
                 abort(403)
-            if protected_media_managed(con, row["work"]):
+            if library_protected_media.managed(con, row["work"]):
                 return confidential(Response(status=404))
             selected = playable_versions(work, row).get(version)
             if selected is None:

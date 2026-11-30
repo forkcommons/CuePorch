@@ -1,6 +1,7 @@
 """Exercise protected watch delivery over real HTTP with temporary EME licenses."""
 
 from contextlib import ExitStack, closing
+from hashlib import sha256
 from io import BytesIO
 import json
 import re
@@ -16,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from browser import chromium
+from catalog import version_snapshot, video_version_key
 from institution import create_app
 from test_drive_import import QuietHandler, service_worker
 from test_protected_dash_media import build_fixture
@@ -65,11 +67,9 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
         stack.enter_context(service_worker(server))
         return app.test_client(), f"http://127.0.0.1:{server.server_port}"
 
-    def view(browser, base, watch):
-        context = browser.new_context(extra_http_headers=US)
-        page = context.new_page()
+    def render(page, address):
         with page.expect_response(lambda response: response.url.endswith("/license") and response.status == 200) as license_reply:
-            page.goto(base + watch)
+            page.goto(address)
             page.locator("video").evaluate("""video => {
                 window.rendered = 0;
                 function frame() { window.rendered++; video.requestVideoFrameCallback(frame); }
@@ -81,9 +81,14 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             red, green, blue = pixels.convert("RGB").getpixel((pixels.width // 2, pixels.height // 2))
         assert red > 170 and green < 65 and 30 <= blue <= 95
         config = json.loads(page.locator("#protectedPlayback").text_content())
-        assert not page.locator("video").get_attribute("src").startswith("/shared-video")
+        assert page.locator("video").evaluate("video => video.currentSrc.startsWith('blob:')")
         assert "no-store" in license_reply.value.headers["cache-control"]
-        return context, config, license_reply.value.request.post_data_json
+        return config, license_reply.value.request.post_data_json
+
+    def view(browser, base, watch):
+        context = browser.new_context(extra_http_headers=US)
+        config, license_message = render(context.new_page(), base + watch)
+        return context, config, license_message
 
     with sync_playwright() as playwright, chromium(
         playwright, args=["--autoplay-policy=no-user-gesture-required"]
@@ -98,6 +103,18 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
                 }, content_type="multipart/form-data")
             assert upload.status_code in (200, 201, 202), upload.get_data(as_text=True)
             uid = upload.get_json()["id"]
+            manifest = root / "manifest.json"
+            catalog = json.loads(manifest.read_text(encoding="utf-8"))
+            uploaded = catalog["works"][0]
+            prior_cut = version_snapshot(uploaded)
+            prior_bytes = source.read_bytes() + bytes.fromhex("0000000866726565")
+            prior_digest = sha256(prior_bytes).hexdigest()
+            (root / "objects" / prior_digest).write_bytes(prior_bytes)
+            prior_cut["files"] = [dict(item, sha256=prior_digest, bytes=len(prior_bytes))
+                                  if item["role"] in ("original", "playback") else item for item in prior_cut["files"]]
+            uploaded["versions_history"] = [prior_cut]
+            manifest.write_text(json.dumps(catalog), encoding="utf-8")
+            historical = video_version_key(prior_cut)
             watch = "/watch/work/" + uid
             prefix = "/api/library/work/" + uid
             control = prefix + "/protected-playback"
@@ -141,7 +158,9 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             team_media = f"/team/video/{uid}/media"
             assert viewer.get(team_media, headers=US, buffered=True).status_code == 200
 
-            review_options = {"name": "Review fixture", "allow_download": True}
+            review_password = "Festival review password"
+            review_options = {"name": "Review fixture", "allow_download": True,
+                              "allow_versions": True, "password": review_password}
             review = client.post(prefix + "/review-links", headers=auth, json=review_options)
             assert review.status_code == 201
             standalone = review.get_json()["path"]
@@ -152,7 +171,8 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             review = client.post(f"/api/library/folders/{folder}/review-links", headers=auth, json=review_options)
             assert review.status_code == 201
             folder_path = review.get_json()["path"]
-            assert client.get(folder_path, headers=US).status_code == 200
+            for path in (standalone, folder_path):
+                assert client.post(path + "/unlock", headers=US, data={"password": review_password}).status_code == 303
             child = client.get(f"{folder_path}/item/{uid}", headers=US)
             assert child.status_code == 303
             review_media = []
@@ -161,6 +181,7 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
                 media = re.search(r'src="(/review/[^"]+/media/[^"]+)"', page)[1]
                 frames = re.search(r'data-frames="(/review/[^"]+/frames/[^"]+)"', page)[1]
                 review_media.extend((media, f"{media}?download=1", f"{frames}?at=0"))
+            assert client.get(standalone + "?version=" + historical, headers=US).status_code == 200
             assert all(client.get(path, headers=US, buffered=True).status_code == 200 for path in review_media)
 
             job, video_id = secrets.token_hex(16), "hosted-fixture"
@@ -223,6 +244,50 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             library_peer_handoff.process(lambda: _tx(db), receipts, origin, lambda _: _Peer(True, observed), lambda _: None)
             assert ("set_public", video_id, False) in observed
             wait_state(lambda: client.get(control, headers=auth).get_json(), "ready")
+            team_context = stack.enter_context(browser.new_context(extra_http_headers=US))
+            assert team_context.request.post(base + "/api/team/session", headers=TEAM, data={
+                "email": "viewer@example.test", "password": "Source test viewer password",
+            }).ok
+            team_grant, team_license = render(team_context.new_page(), base + team_media.removesuffix("/media"))
+            review_context = stack.enter_context(browser.new_context(extra_http_headers=US))
+            for path in (standalone, folder_path):
+                page = review_context.new_page()
+                page.goto(base + path)
+                expect(page.get_by_label("Review password")).to_be_visible()
+                assert page.locator("#protectedPlayback").count() == 0
+                page.get_by_label("Review password").fill(review_password)
+                page.get_by_role("button", name="Open review").click()
+                page.wait_for_url(base + path)
+            standalone_grant, standalone_license = render(review_context.new_page(), base + standalone)
+            child_grant, child_license = render(review_context.new_page(), base + child.headers["Location"])
+            denied_cut = review_context.request.get(base + standalone + "?version=" + historical)
+            assert denied_cut.status == 404 and "this review version" in denied_cut.text()
+            assert all(review_context.request.get(base + path).status == 404 for path in review_media)
+            assert team_context.request.get(base + team_media).status == 404
+            review_header = {protected.HEADER: standalone_grant["grant"]}
+            assert review_context.request.post(base + standalone_grant["license"], headers=review_header | CA,
+                                               data=standalone_license).status == 404
+            assert review_context.request.get(base + child_grant["manifest"], headers=review_header).status == 404
+            assert client.get(standalone_grant["manifest"], headers=review_header | US).status_code == 404
+            standalone_id = standalone.rsplit("/", 1)[1]
+            with closing(sqlite3.connect(db)) as con, con:
+                expiry = con.execute("SELECT expires FROM review_link WHERE id=?", (standalone_id,)).fetchone()[0]
+                con.execute("UPDATE review_link SET expires=0 WHERE id=?", (standalone_id,))
+            assert review_context.request.get(base + standalone_grant["manifest"], headers=review_header).status == 404
+            with closing(sqlite3.connect(db)) as con, con:
+                con.execute("UPDATE review_link SET expires=? WHERE id=?", (expiry, standalone_id))
+            assert client.delete(f"/api/team/members/{viewer_id}/works/{uid}", headers=auth, json={}).status_code == 204
+            assert client.put(prefix + "/review-links/" + standalone_id, headers=auth,
+                              json={"enabled": False}).status_code == 200
+            assert client.put(f"/api/library/folders/{folder}/review-links/" + folder_path.rsplit("/", 1)[1],
+                              headers=auth, json={"enabled": False}).status_code == 200
+            for session, config, license_body in ((team_context, team_grant, team_license),
+                                                  (review_context, standalone_grant, standalone_license),
+                                                  (review_context, child_grant, child_license)):
+                stale = {protected.HEADER: config["grant"]}
+                for path in (config["manifest"], urljoin(config["manifest"], "chunk-stream0-00001.m4s")):
+                    assert session.request.get(base + path, headers=stale).status == 404
+                assert session.request.post(base + config["license"], headers=stale, data=license_body).status == 404
             context, config, license_message = view(browser, base, watch)
             stack.callback(context.close)
             headers = {protected.HEADER: config["grant"]}

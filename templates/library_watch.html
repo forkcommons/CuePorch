@@ -51,9 +51,7 @@
       {% endfor %}
     </video>
     {% if protected_config %}
-    <script type="application/json" id="protectedPlayback">{{ protected_config | tojson }}</script>
-    <p id="protectedPlaybackStatus" role="status"></p>
-    <script type="module" src="/static/ui/protected_playback.js"></script>
+    {% include "protected_player_config.html" %}
     {% endif %}
     {% if panorama %}
       <canvas tabindex="0" aria-label="Panoramic view" aria-describedby="panoramaHint" hidden></canvas>
