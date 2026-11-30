@@ -10,6 +10,24 @@ from playwright.sync_api import expect
 from installed_versions import wait_delivery
 
 
+HOSTED_CORRECTION_LANGUAGE = "en"
+HOSTED_CORRECTION_KIND = "subtitles"
+HOSTED_CORRECTION_TEXT = "CuePorch hosted correction"
+HOSTED_CORRECTION_VTT = (
+    f"WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n{HOSTED_CORRECTION_TEXT}\n".encode()
+)
+
+
+def hosted_caption(origin, remote, language):
+    endpoint = origin.rstrip("/") + f"/api/v1/videos/{remote}/captions"
+    response = requests.get(endpoint, timeout=10)
+    response.raise_for_status()
+    [entry] = [track for track in response.json()["data"] if track["language"]["id"] == language]
+    response = requests.get(urljoin(origin.rstrip("/") + "/", entry.get("fileUrl") or entry["captionPath"]), timeout=10)
+    response.raise_for_status()
+    return response.content
+
+
 def check_languages(page, browser, base, auth, collection):
     title = "Institutional video details"
     items = requests.get(base + "/api/library", headers=auth, timeout=10).json()
@@ -91,18 +109,17 @@ def check_hosted_languages(base, origin, keys):
     hosted = origin.rstrip("/") + "/api/v1/videos/" + remote
 
     def english():
-        response = requests.get(hosted + "/captions", timeout=10)
-        response.raise_for_status()
-        entry = next(caption for caption in response.json()["data"] if caption["language"]["id"] == "en")
-        return requests.get(urljoin(origin + "/", entry.get("fileUrl") or entry["captionPath"]), timeout=10).text
+        return hosted_caption(origin, remote, HOSTED_CORRECTION_LANGUAGE)
 
     original = english()
     requests.put(policy, headers=auth, json={"required": True}, timeout=10).raise_for_status()
-    caption = b"WEBVTT\n\n00:00:00.000 --> 00:00:03.000\nCuePorch hosted correction\n"
     try:
-        response = requests.post(language_api, headers=auth, data={"language": "en", "version": cut},
-                                 files={"track": ("correction.vtt", caption, "text/vtt")}, timeout=12)
+        response = requests.post(language_api, headers=auth,
+                                 data={"language": HOSTED_CORRECTION_LANGUAGE, "version": cut},
+                                 files={"track": ("correction.vtt", HOSTED_CORRECTION_VTT, "text/vtt")}, timeout=12)
         response.raise_for_status()
+        [track] = [item for item in response.json()["tracks"] if item["language"] == HOSTED_CORRECTION_LANGUAGE]
+        assert track["kind"] == HOSTED_CORRECTION_KIND
         deadline = time.monotonic() + 35
         while time.monotonic() < deadline:
             latest = next(job for job in requests.get(delivery, headers=auth, timeout=10).json() if job["work"] == uid)
@@ -118,7 +135,7 @@ def check_hosted_languages(base, origin, keys):
         requests.put(policy, headers=auth, json={"required": False}, timeout=10).raise_for_status()
 
     wait_delivery(base, auth, uid, active["id"], remote)
-    assert "CuePorch hosted correction" in english()
+    assert HOSTED_CORRECTION_TEXT.encode() in english()
     identity = requests.get(hosted, timeout=10).json()
     assert identity["uuid"] == remote and identity["duration"] == 4
     assert requests.get(language_api, headers=auth, timeout=10).json()["version"] == cut

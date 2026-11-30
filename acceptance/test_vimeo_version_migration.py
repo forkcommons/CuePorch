@@ -21,8 +21,13 @@ from browser import chromium
 from cueporch import work_id
 from demo_source import build_server
 from installed_audio_tracks import SAMPLE_AUDIO
+from installed_languages import HOSTED_CORRECTION_KIND, HOSTED_CORRECTION_LANGUAGE, HOSTED_CORRECTION_VTT
+from installed_migrated_privacy import check_corrected_track
 from institution import create_app
 from test_drive_import import QuietHandler, service_worker
+from test_vod_region_handoff import _Peer, _tx
+import library_peer_handoff
+import library_privacy
 
 
 class VimeoVersionMigration(unittest.TestCase):
@@ -62,6 +67,76 @@ class VimeoVersionMigration(unittest.TestCase):
         self.enterContext(service_worker(server))
         self.client = app.test_client()
         self.base = f"http://127.0.0.1:{server.server_port}"
+
+    def test_corrected_subtitle_remains_authorized_after_hosted_privacy_handoff(self):
+        self.source.public_viewer_fixture = True
+        uid = work_id("station", "vimeo", "71")
+        work = f"/api/library/work/{uid}"
+        watch = f"/watch/work/{uid}"
+        embed = f"/embed/work/{uid}"
+        source_privacy = work + "/source-privacy"
+        language = HOSTED_CORRECTION_LANGUAGE
+        remote, job = "managed-video-71", secrets.token_hex(16)
+        origin = "https://peertube.example"
+        destination = f"{origin}/videos/embed/{remote}"
+        database = self.temp / "workspace.sqlite"
+        receipts = self.temp / "receipts"
+        receipts.mkdir()
+        (receipts / (uid + ".json")).write_text(json.dumps(
+            {"work": uid, "video": remote, "provider": origin, "account": "acc1"},
+        ), encoding="utf8")
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            operator = browser.new_page()
+            operator.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            operator.goto(self.base + "/operator/migration")
+            operator.get_by_role("button", name="Preview transfer").click()
+            expect(operator.locator("#status")).to_have_text("inventoried", timeout=20000)
+            operator.get_by_role("button", name="Transfer privately").click()
+            expect(operator.locator("#status")).to_have_text("transferred", timeout=20000)
+
+            languages = work + "/languages"
+            cut = self.client.get(languages, headers=self.auth).json["version"]
+            updated = self.client.post(languages, headers=self.auth, data={
+                "language": language, "version": cut,
+                "track": (io.BytesIO(HOSTED_CORRECTION_VTT), "correction.vtt"),
+            })
+            self.assertEqual(200, updated.status_code, updated.text)
+            [track] = [item for item in updated.json["tracks"] if item["language"] == language]
+            self.assertEqual(HOSTED_CORRECTION_KIND, track["kind"])
+            asset = f"{languages}/{language}?download=1"
+            self.assertEqual(403, self.client.get(asset).status_code)
+            authored = self.client.get(asset, headers=self.auth)
+            self.assertEqual(200, authored.status_code, authored.text)
+
+            # The real hosted acceptance verifies publication on PeerTube. Seed
+            # that publication receipt here and confirm only its remote privacy change locally.
+            def tx():
+                return _tx(database)
+
+            with tx() as con:
+                con.execute("""INSERT INTO publication_job(id,work,revision,want_public,scheduled,status,remote,kind)
+                               VALUES(?,?,?,1,0,'playable',?,'work')""", (job, uid, cut, remote))
+                con.execute("""INSERT INTO route(kind,slug,destination,description,public_record,current_action)
+                               VALUES('work',?,?,?,0,?)""", (uid, destination, "Hosted fixture", job))
+            before = self.client.get(embed)
+            self.assertEqual(302, before.status_code)
+            self.assertEqual(destination, before.headers["Location"])
+            pending = self.client.put(source_privacy, headers=self.auth, json={})
+            self.assertEqual("pending", pending.json["handoff"], pending.text)
+            actions = []
+            library_peer_handoff.process(tx, receipts, origin, lambda _: _Peer(True, actions),
+                                         library_privacy.apply_pending)
+            state = self.client.get(source_privacy, headers=self.auth).json
+            self.assertEqual(("private", False), (state["handoff"], state["pending"]))
+            self.assertEqual({"watch": watch, "embed_url": embed}, state["paths"])
+            self.assertEqual([("set_public", remote, False), ("call", "GET", f"/api/v1/videos/{remote}")], actions)
+
+            guest = browser.new_page()
+            self.assertTrue(guest.goto(self.base + watch).ok)
+            width = guest.locator("video").evaluate("async video => {video.muted=true; await video.play(); return video.videoWidth;}")
+            self.assertEqual(320, width)
+            check_corrected_track(guest, self.base, authored.data)
 
     def test_vimeo_logo_reusable_brand_kit(self):
         self.source.video_embed_fixture = dict(colors={"color_one": "123456"}, logos={"custom": {
