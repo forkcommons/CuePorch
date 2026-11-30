@@ -916,6 +916,7 @@ def create_app(root, database, operator, institution, simulation=None):
                                 con, data.get("showcases", []) + data.get("channels", []), transfer_directory,
                             )
                             library_folders.import_source_folders(con, data.get("folders", []), data["works"])
+                            team_brand_kits.import_vimeo_logos(con, root, data["works"])
                             review_feedback.import_vimeo_editorial_status(con, data["works"], works)
                             audience_comments.import_vimeo_viewer_comments(con, data["works"], action)
                         if os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"):

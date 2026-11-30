@@ -369,6 +369,11 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                             duration=4,
                             user=dict(name="Independent artist"),
                             modified_time=getattr(self.server, "second_video_revision", "2026-11-01"),
+                            **(
+                                {"embed": self.server.second_video_embed_fixture}
+                                if isinstance(getattr(self.server, "second_video_embed_fixture", None), dict)
+                                else {}
+                            ),
                             download=[
                                 dict(
                                     quality="hd",
