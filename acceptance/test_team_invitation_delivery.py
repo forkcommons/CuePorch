@@ -432,6 +432,52 @@ class InvitationDelivery(unittest.TestCase):
                 self.assertTrue(link.startswith(canonical + "/team/join#"))
                 self.assertIn(link, relay.deliveries[-1].get_content())
                 self.assertIn("Invitation from the team screen.", relay.deliveries[-1].get_content())
+
+                # A request failure after the first creation must be safe to retry.
+                def interrupt_second_invitation(route):
+                    if route.request.post_data_json["email"] == "group-two@example.test":
+                        route.abort()
+                    else:
+                        route.continue_()
+
+                page.route("**/api/team/invitations", interrupt_second_invitation)
+                before_batch = len(relay.deliveries)
+                addresses = page.get_by_label("Invite email")
+                addresses.fill("group-one@example.test, GROUP-ONE@example.test, "
+                               "group-two@example.test, browser@example.test")
+                page.get_by_label("Invite role").select_option("contributor")
+                submit = page.get_by_role("button", name="Create invitation")
+                submit.click()
+                expect(page.locator("#teamMembersStatus")).to_contain_text("Submit again to retry")
+                rows = page.locator("#teamInvitationResults li")
+                expect(rows).to_have_count(3)
+                expect(rows.filter(has_text="browser@example.test")).to_contain_text("Already pending as Viewer")
+                first_link = page.get_by_label("Private invitation link for group-one@example.test")
+                original = first_link.input_value()
+                self.assertEqual([mail["To"] for mail in relay.deliveries[before_batch:]], ["group-one@example.test"])
+
+                page.unroute("**/api/team/invitations", interrupt_second_invitation)
+                submit.click()
+                expect(addresses).to_have_value("")
+                expect(first_link).to_have_value(original)
+                other = page.get_by_label("Private invitation link for group-two@example.test").input_value()
+                self.assertNotEqual(original, other)
+                self.assertEqual([mail["To"] for mail in relay.deliveries[before_batch:]],
+                                 ["group-one@example.test", "group-two@example.test"])
+                page.evaluate("""() => Object.defineProperty(navigator, "clipboard", {
+                    value: {writeText: async text => { window.copiedInvitation = text; }}
+                })""")
+                for email, href in (("group-one@example.test", original), ("group-two@example.test", other)):
+                    page.get_by_role("button", name=f"Copy link for {email}").click()
+                    expect(page.locator("#teamMembersStatus")).to_have_text("Invitation link copied.")
+                    self.assertEqual(page.evaluate("window.copiedInvitation"), href)
+                    self.assertTrue(href.startswith(canonical + "/team/join#"))
+                    self.assertEqual(join({"path": href}).status_code, 201)
+                self.assertEqual(join({"path": link}).status_code, 201)
+                with closing(sqlite3.connect(db)) as con:
+                    self.assertEqual(con.execute(
+                        "SELECT email, role FROM team_member WHERE email LIKE 'group-%' ORDER BY email"
+                    ).fetchall(), [("group-one@example.test", "contributor"), ("group-two@example.test", "contributor")])
                 self.verify_account_email(browser, f"http://127.0.0.1:{service.server_port}", relay, db, operator)
 
 

@@ -2,6 +2,7 @@ import {setupVimeoRoster} from "./team_roster_migration.js";
 import {checked, type Member, type Role, roleLabels, teamRequest} from "./team_api.js";
 
 interface Invitation {id: string; email: string; role: Role; expires: number}
+interface CreatedInvitation {id: string; path: string; url: string | null; delivery: "accepted" | "failed" | null}
 type Permission = "view" | "edit";
 interface Share {id: string; title: string; shared: boolean; permission: Permission | null}
 interface Roster {
@@ -31,6 +32,8 @@ const invite = document.querySelector<HTMLFormElement>("#teamInvite")!;
 const emailInvite = invite.querySelector<HTMLInputElement>("[name=send_email]");
 const invitationBox = document.querySelector<HTMLElement>("#teamInvitationLink")!;
 const invitationLink = invitationBox.querySelector<HTMLInputElement>("input")!;
+const invitationResults = document.querySelector<HTMLUListElement>("#teamInvitationResults")!;
+const groupInvitationLinks = new Map<string, CreatedInvitation>();
 const invitations = document.querySelector<HTMLUListElement>("#teamInvitations")!;
 const members = document.querySelector<HTMLUListElement>("#teamMemberList")!;
 const sharing = document.querySelector<HTMLElement>("#teamShares")!;
@@ -85,6 +88,8 @@ function button(text: string, action: () => void) {
 function clearInvitation() {
   invitationLink.value = "";
   invitationBox.hidden = true;
+  invitationResults.replaceChildren();
+  invitationResults.hidden = true;
 }
 
 function permissionSelect(value: Permission | "", group = false) {
@@ -319,11 +324,13 @@ document.querySelector<HTMLButtonElement>("#downloadTeamRoster")!.onclick = () =
 }, "Roster downloaded.");
 
 async function createInvitation(body: object) {
-  const {path, url, delivery}: {path: string; url: string | null; delivery: "accepted" | "failed" | null} =
+  const {path, url, delivery}: CreatedInvitation =
     await (await call("invitations", "POST", body)).json();
   await loadMembers();
   invitationLink.value = new URL(url ?? path, location.origin).href;
   invitationBox.hidden = false;
+  invitationResults.replaceChildren();
+  invitationResults.hidden = true;
   if (delivery === "accepted") return "The mail relay accepted the invitation.";
   if (delivery === "failed") return "Email delivery failed. Copy the private link to share it.";
   return "Invitation link created.";
@@ -332,10 +339,68 @@ async function createInvitation(body: object) {
 invite.onsubmit = event => {
   event.preventDefault();
   void task(async () => {
-    const form = Object.fromEntries(new FormData(invite));
-    const outcome = await createInvitation({...form, send_email: emailInvite?.checked ?? false});
-    invite.reset();
-    return outcome;
+    const form = new FormData(invite);
+    const addresses = String(form.get("email") ?? "").split(",");
+    const fields = {...Object.fromEntries(form), role: form.get("role"), send_email: emailInvite?.checked ?? false};
+    if (addresses.length === 1) {
+      const outcome = await createInvitation({...fields, email: addresses[0].trim()});
+      invite.reset();
+      return outcome;
+    }
+
+    const roster: Roster = await (await call("members")).json();
+    const pending = new Map(roster.invitations.map(invitation => [invitation.email, invitation]));
+    const listed = new Set(roster.members.map(member => member.email));
+    for (const [email, link] of groupInvitationLinks) {
+      const current = pending.get(email);
+      if (current?.id !== link.id || current.expires * 1000 <= Date.now()) groupInvitationLinks.delete(email);
+    }
+    clearInvitation();
+    invitationResults.hidden = false;
+    let retry = false;
+    const emails = new Set(addresses.map(address => address.trim().toLowerCase()).filter(Boolean));
+    for (const email of emails) {
+      const item = document.createElement("li");
+      item.append(email + " · ");
+      invitationResults.append(item);
+      const existing = pending.get(email);
+      if (listed.has(email)) {
+        item.append("Already in the team roster.");
+        continue;
+      }
+      if (existing && existing.expires * 1000 <= Date.now()) {
+        item.append("Invitation expired. Replace its link under Pending invitations.");
+        continue;
+      }
+
+      try {
+        let result = groupInvitationLinks.get(email);
+        if (existing && (!result || existing.role !== fields.role)) {
+          item.append(`Already pending as ${roleLabels[existing.role]}.`);
+          continue;
+        }
+        if (!result) {
+          result = await (await call("invitations", "POST", {...fields, email, only_if_unlisted: true})).json() as CreatedInvitation;
+          groupInvitationLinks.set(email, result);
+        }
+        const link = document.createElement("input");
+        link.readOnly = true;
+        link.value = new URL(result.url ?? result.path, location.origin).href;
+        link.setAttribute("aria-label", `Private invitation link for ${email}`);
+        item.append(link, button(`Copy link for ${email}`, () => void task(async () => {
+          link.select();
+          await navigator.clipboard.writeText(link.value);
+        }, "Invitation link copied.")));
+        if (result.delivery === "accepted") item.append(" · Mail relay accepted.");
+        if (result.delivery === "failed") item.append(" · Email delivery failed. Copy the private link.");
+      } catch (error) {
+        retry = true;
+        item.append(error instanceof Error ? error.message : String(error));
+      }
+    }
+    await loadMembers();
+    if (!retry) invite.reset();
+    return retry ? "Some invitations could not be created. Submit again to retry." : "Invitations processed.";
   });
 };
 

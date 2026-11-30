@@ -16,7 +16,8 @@
       · <a href="/team/analytics">Team analytics</a> · <a href="/team/identity">Single sign-on</a></p>
     {% include "team_roster_migration.html" %}
     <form id="teamInvite">
-      <label>Invite email <input name="email" type="email" required maxlength="254"></label>
+      <label>Invite email <input name="email" type="email" required multiple aria-describedby="teamInviteEmailHint"></label>
+      <p id="teamInviteEmailHint">Separate addresses with commas.</p>
       <label>Invite role <select name="role">
         <option value="viewer">Viewer</option><option value="contributor">Contributor</option>
         <option value="contributor_plus">Contributor Plus</option><option value="admin">Administrator</option>
@@ -31,6 +32,7 @@
       <label>Private invitation link <input readonly></label><button type="button">Copy link</button>
       <p>Use this link to share the invitation privately. It can be used once within seven days.</p>
     </div>
+    <ul id="teamInvitationResults" hidden aria-live="polite"></ul>
     <h2>Pending invitations</h2>
     <ul id="teamInvitations"></ul>
     <h2>Members</h2>
