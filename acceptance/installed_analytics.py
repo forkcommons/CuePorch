@@ -69,7 +69,7 @@ def check_analytics(page, browser, base, auth, museum, venue, clip):
         assert previous_day.json()["totals"]["impressions"] == 0
 
         page.goto(f"{base}/operator/videos/{uid}")
-        page.get_by_role("link", name="Analytics", exact=True).click()
+        page.get_by_role("link", name="Video analytics", exact=True).click()
         expect(page.locator("#impressions")).to_have_text("2")
         expect(page.locator("#views")).to_have_text("1")
         expect(page.locator("#viewRate")).to_have_text("50%")

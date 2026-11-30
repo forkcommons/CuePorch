@@ -37,7 +37,7 @@ def check_video_details(page, browser, base, auth):
     form.get_by_label("Contains advertisement").check()
     form.get_by_label("Includes realistic AI-generated content").check()
     form.get_by_role("button", name="Save video details").click()
-    expect(page.get_by_role("status")).to_have_text("Video details saved.")
+    expect(page.locator("#detailsStatus")).to_have_text("Video details saved.")
     page.reload()
     expect(form.get_by_label("Description")).to_have_value(description)
     expect(form.get_by_label("Copyright license")).to_have_value("by-sa")
@@ -92,7 +92,7 @@ def check_workspace(page, browser, base, auth, database):
     preview.evaluate("v => {v.currentTime=0.45;}")
     expect(page.get_by_label("Editorial status")).to_have_value("In progress")
     page.get_by_label("Editorial status").select_option("Needs review")
-    expect(page.get_by_role("status")).to_have_text("Editorial status saved.")
+    expect(page.locator("#detailsStatus")).to_have_text("Editorial status saved.")
     original = requests.get(api + "/editorial-status", headers=auth, timeout=10).json()
     assert original["status"] == "Needs review"
 
