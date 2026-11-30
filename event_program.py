@@ -15,7 +15,7 @@ import requests
 from werkzeug.exceptions import HTTPException
 
 from catalog import video_version_key
-from event_capture import BusyError
+from event_capture import BusyError, CapacityError
 from library_privacy import blocked, get_privacy, protected_route
 from library_protected_media import managed as protected_media_managed
 from library_timeline import find_cut, video_source
@@ -166,7 +166,7 @@ class Programs:
                             continue
                         if time.time() >= opens + LATE_SECONDS:
                             con.execute("UPDATE live_program SET state='missed',error=? WHERE revision=?",
-                                        ("The program was not ready to broadcast at its scheduled time.", revision))
+                                        (row["error"] or "The program was not ready to broadcast at its scheduled time.", revision))
                             self.clean(row)
                             continue
                         if row["state"] != "scheduled" or not qualify(con, uid, opens):
@@ -176,16 +176,19 @@ class Programs:
                     if not self.path(row).is_file():
                         self.set_state(row, "queued")
                         continue
-                    encoder = prepare_host(uid, opens, browser=True, automatic=True)
-                    if self.stopping.is_set():
-                        return
-                    with self.tx() as con:
-                        self.load(con, json.loads(row["sources"]), json.loads(settings)["visibility"])
-                    if not self.set_state(row, "starting"):
-                        continue
-                    room = self.studio.program(uid, opens, encoder, self.path(row))
-                    running[revision] = (row, room)
-                    self.set_state(row, "broadcasting", previous="starting")
+                    with self.studio.reserve(uid, opens) as slot:
+                        encoder = prepare_host(uid, opens, browser=True, automatic=True)
+                        if self.stopping.is_set():
+                            return
+                        with self.tx() as con:
+                            self.load(con, json.loads(row["sources"]), json.loads(settings)["visibility"])
+                        if not self.set_state(row, "starting"):
+                            continue
+                        room = self.studio.program(uid, opens, slot, encoder, self.path(row))
+                        running[revision] = (row, room)
+                        self.set_state(row, "broadcasting", previous="starting")
+            except CapacityError as error:
+                self.set_state(row, "scheduled", str(error), previous="scheduled")
             except (Timeout, BusyError, requests.RequestException):
                 self.set_state(row, "scheduled", previous="starting")
             except (ValueError, HTTPException, OSError) as error:

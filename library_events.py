@@ -1,5 +1,6 @@
 """Institution event schedules and the operator's live production controls."""
 
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from csv import Error as CSVError
 from email.utils import parsedate_to_datetime
@@ -21,6 +22,7 @@ from analytics_reports import csv_download
 from browser_account_security import private, same_origin, secure_site
 from event_media import (Gateway, HLS_PREFIXES, LIVE_FILE, PARENT_ENDPOINT, PARENT_RESPONSE, SegmentParent,
                          dash_hls, delivery_scope, local_hls, relay_token, root_path)
+import event_capture
 from event_capture import BusyError, CHUNK_BYTES, Studio, ingest_address, srt_endpoint
 from event_interpreters import InterpreterInputs
 import event_peer
@@ -94,7 +96,7 @@ CREATE TABLE IF NOT EXISTS live_encoder_preview(
  PRIMARY KEY(event,opens));
 CREATE TABLE IF NOT EXISTS live_encoder_preference(event TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS live_event_access(event TEXT PRIMARY KEY, link_key TEXT, password_hash TEXT);
-""" + (event_program.SCHEMA + event_chat.SCHEMA + event_engagement.SCHEMA + event_scenes.SCHEMA
+""" + (event_capture.SCHEMA + event_program.SCHEMA + event_chat.SCHEMA + event_engagement.SCHEMA + event_scenes.SCHEMA
        + event_speakers.SCHEMA + event_captions.SCHEMA + event_analytics.SCHEMA
        + event_replay_captions.SCHEMA + event_simulcast.SCHEMA + event_library_recordings.SCHEMA
        + event_imported_replay.SCHEMA
@@ -535,7 +537,8 @@ def calendar_window():
 
 
 def overlapping(entries):
-    schedule = sorted((item["start"], item["end"], entry["id"]) for entry in entries for item in entry["occurrences"])
+    schedule = sorted((item["start"], item["end"], entry["id"])
+                      for entry in entries for item in entry["occurrences"] if item["delivery"] != "withdrawn")
     active = {}
     conflicts = set()
     for start, end, uid in schedule:
@@ -554,7 +557,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     media = Gateway()
     segment_parent = SegmentParent.configured(signing_key)
     segment_parent_token = relay_token("CUEPORCH_LIVE_SEGMENT_SERVE_TOKEN", signing_key)
-    studio = Studio(database)
+    studio = Studio(database, tx)
     rtmp_config = event_rtmp.configured()
     interpreters = InterpreterInputs(database)
     app.extensions["event_interpreter_inputs"] = interpreters
@@ -1924,13 +1927,24 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             return seconds
         return None
 
+    @contextmanager
+    def reserve_local_input(uid, opens):
+        with tx() as con:
+            _, event = read(con, uid)
+            selected_open(event, opens)
+            target = occurrence(con, uid, opens)
+            if target and target["delivery"] in ("withdrawing", "withdrawn"):
+                abort(409, "This occurrence is being withdrawn or has been withdrawn.")
+        with studio.reserve(uid, opens) as slot:
+            yield slot
+
     @app.post("/api/live-events/<uid>/<int:opens>/browser")
     def start_event_capture(uid, opens):
         staff()
         try:
-            with locked(uid):
+            with locked(uid), reserve_local_input(uid, opens) as slot:
                 connection = provision_event(uid, opens, browser=True, preview=False)
-                return dict(token=studio.start(uid, opens, connection, direct_window(uid, connection))), 201
+                return dict(token=studio.start(uid, opens, slot, connection, direct_window(uid, connection))), 201
         except Timeout:
             abort(409, "Another operation is preparing this event.")
         except BusyError as error:
@@ -2003,24 +2017,25 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     if direct_window(uid, {"preview": False}) is None:
                         abort(409, "Choose Low latency and a DVR window of four to 120 seconds.")
                     end_at = datetime.fromisoformat(shift["end"]).timestamp()
-                connection = provision_event(uid, opens, browser=True, preview=False if backup else body.get("preview"))
-                window = direct_window(uid, connection)
-                recording = None
-                if window is not None:
-                    with tx() as con:
-                        _, event = read(con, uid)
-                        target = occurrence(con, uid, opens) if event["save_replay"] else None
-                    if target is not None:
-                        recording = event_replay_spool.reserve(
-                            recordings.replay_root, uid, opens, target["remote"], allow_discontinuity=backup is not None,
-                        )
-                try:
-                    return dict(studio.srt(uid, opens, connection, endpoints, window, height, end_at, recording=recording),
-                                preview=connection["preview"])
-                except (OSError, ValueError):
-                    if recording is not None:
-                        recording.finish()
-                    raise
+                with reserve_local_input(uid, opens) as slot:
+                    connection = provision_event(uid, opens, browser=True, preview=False if backup else body.get("preview"))
+                    window = direct_window(uid, connection)
+                    recording = None
+                    if window is not None:
+                        with tx() as con:
+                            _, event = read(con, uid)
+                            target = occurrence(con, uid, opens) if event["save_replay"] else None
+                        if target is not None:
+                            recording = event_replay_spool.reserve(
+                                recordings.replay_root, uid, opens, target["remote"], allow_discontinuity=backup is not None,
+                            )
+                    try:
+                        return dict(studio.srt(uid, opens, slot, connection, endpoints, window, height, end_at, recording=recording),
+                                    preview=connection["preview"])
+                    except (OSError, ValueError):
+                        if recording is not None:
+                            recording.finish()
+                        raise
         except Timeout:
             abort(409, "Another operation is preparing this event.")
         except BusyError as error:
@@ -2059,21 +2074,22 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     if prior.get("output_height") != height:
                         abort(409, "Stop the current RTMP input before changing its encoder setup.")
                     return private(prior)
-                connection = provision_event(uid, opens, browser=True, preview=False)
-                end_at = datetime.fromisoformat(shift["end"]).timestamp()
-                recording = None
-                if event["save_replay"]:
-                    with tx() as con:
-                        target = occurrence(con, uid, opens)
-                    recording = event_replay_spool.reserve(
-                        recordings.replay_root, uid, opens, target["remote"], allow_discontinuity=height is not None,
-                    )
-                try:
-                    return private(studio.rtmp(uid, opens, connection, rtmp_config, window, height, end_at, recording))
-                except (OSError, ValueError):
-                    if recording is not None:
-                        recording.finish()
-                    raise
+                with reserve_local_input(uid, opens) as slot:
+                    connection = provision_event(uid, opens, browser=True, preview=False)
+                    end_at = datetime.fromisoformat(shift["end"]).timestamp()
+                    recording = None
+                    if event["save_replay"]:
+                        with tx() as con:
+                            target = occurrence(con, uid, opens)
+                        recording = event_replay_spool.reserve(
+                            recordings.replay_root, uid, opens, target["remote"], allow_discontinuity=height is not None,
+                        )
+                    try:
+                        return private(studio.rtmp(uid, opens, slot, connection, rtmp_config, window, height, end_at, recording))
+                    except (OSError, ValueError):
+                        if recording is not None:
+                            recording.finish()
+                        raise
         except Timeout:
             abort(409, "Another operation is preparing this event.")
         except BusyError as error:
@@ -2138,9 +2154,10 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 if room:
                     settings = room.credentials()
                 else:
-                    encoder = provision_event(uid, opens, browser=True, preview=False)
-                    end_at = datetime.fromisoformat(shift["end"]).timestamp() + event_dash_buffer.TARGET_DELAY + 300
-                    settings = studio.dash(uid, opens, encoder, window, end_at)
+                    with reserve_local_input(uid, opens) as slot:
+                        encoder = provision_event(uid, opens, browser=True, preview=False)
+                        end_at = datetime.fromisoformat(shift["end"]).timestamp() + event_dash_buffer.TARGET_DELAY + 300
+                        settings = studio.dash(uid, opens, slot, encoder, window, end_at)
                 origin = mail_origin if secure and mail_origin.startswith("https://") else (
                     f"https://{request.host}" if secure else request.host_url.rstrip("/"))
                 upload = url_for("dash_ingest", uid=uid, opens=opens, receiver=settings.pop("receiver"), filename="feed.mpd")
