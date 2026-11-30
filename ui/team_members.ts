@@ -1,5 +1,5 @@
 import {setupVimeoRoster} from "./team_roster_migration.js";
-import {checked, type Member, type Role, roleLabels, teamRequest} from "./team_api.js";
+import {checked, type Member, type Role, roleLabels, sessionMarker, teamRequest} from "./team_api.js";
 
 interface Invitation {id: string; email: string; role: Role; expires: number}
 interface CreatedInvitation {id: string; path: string; url: string | null; delivery: "accepted" | "failed" | null}
@@ -26,6 +26,8 @@ interface GroupOptions {
 
 const access = document.querySelector<HTMLFormElement>("#teamManagementAccess")!;
 const credential = access.querySelector<HTMLInputElement>("input")!;
+const managerSession = access.hasAttribute("data-manager-session");
+const authorization = () => credential.value || (managerSession ? sessionMarker : "");
 const management = document.querySelector<HTMLElement>("#teamManagement")!;
 const status = document.querySelector<HTMLElement>("#teamMembersStatus")!;
 const invite = document.querySelector<HTMLFormElement>("#teamInvite")!;
@@ -35,6 +37,8 @@ const invitationLink = invitationBox.querySelector<HTMLInputElement>("input")!;
 const invitationResults = document.querySelector<HTMLUListElement>("#teamInvitationResults")!;
 const groupInvitationLinks = new Map<string, CreatedInvitation>();
 const invitations = document.querySelector<HTMLUListElement>("#teamInvitations")!;
+const reminderPolicy = document.querySelector<HTMLFormElement>("#teamInvitationReminderPolicy");
+const automaticReminders = reminderPolicy?.querySelector<HTMLInputElement>("[name=enabled]");
 const members = document.querySelector<HTMLUListElement>("#teamMemberList")!;
 const sharing = document.querySelector<HTMLElement>("#teamShares")!;
 const shareWork = document.querySelector<HTMLSelectElement>("#teamShareWork")!;
@@ -61,7 +65,7 @@ let names: Map<string, string>;
 let groupOptions: GroupOptions;
 
 function call(path: string, method = "GET", body = {}) {
-  return teamRequest(path, method, body, credential.value).then(checked);
+  return teamRequest(path, method, body, authorization()).then(checked);
 }
 
 async function task(action: () => Promise<void | string>, success = "") {
@@ -249,6 +253,13 @@ async function loadActivity() {
 async function loadMembers() {
   const roster: Roster = await (await call("members")).json();
   document.querySelector<HTMLElement>("#teamOwnershipHelp")!.hidden = !roster.ownership.can_transfer;
+  const settings: {enabled: boolean; eligible: string[]} = emailInvite ?
+    await (await call("invitation-reminders")).json() : {enabled: false, eligible: []};
+  const reminderInvitations = new Set(settings.eligible);
+  if (reminderPolicy && automaticReminders) {
+    reminderPolicy.hidden = !roster.ownership.can_transfer;
+    automaticReminders.checked = settings.enabled;
+  }
   names = new Map([...roster.members.map(member => [member.id, member.name] as const),
     ...roster.invitations.map(pending => [pending.id, pending.email] as const)]);
   invitations.replaceChildren();
@@ -268,6 +279,14 @@ async function loadMembers() {
     if (emailInvite) item.append(button("Email replacement link", () => void task(() =>
       createInvitation({email: pending.email, role: pending.role, send_email: true}),
     )));
+    if (valid && reminderInvitations.has(pending.id)) {
+      const reminder = button("Send reminder", () => void task(async () => {
+        const {delivery} = await (await call(`invitations/${pending.id}/reminder`, "POST")).json();
+        return delivery === "accepted" ? "The mail relay accepted the reminder." : "Reminder delivery failed.";
+      }));
+      reminder.setAttribute("aria-label", `Send reminder to ${pending.email}`);
+      item.append(reminder);
+    }
     invitations.append(item);
   }
   for (const member of roster.members) {
@@ -311,6 +330,14 @@ async function loadMembers() {
   management.hidden = false;
   access.hidden = true;
 }
+
+if (reminderPolicy && automaticReminders) reminderPolicy.onsubmit = event => {
+  event.preventDefault();
+  void task(async () => {
+    const enabled = automaticReminders.checked;
+    await call("invitation-reminders", "PUT", {enabled});
+  }, "Reminder settings saved.");
+};
 
 document.querySelector<HTMLButtonElement>("#downloadTeamRoster")!.onclick = () => void task(async () => {
   const response = await call("roster.csv");
@@ -419,6 +446,6 @@ access.onsubmit = event => {
   });
 };
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
-if (credential.value) void task(loadMembers);
+if (authorization()) void task(loadMembers);
 
-setupVimeoRoster(call, () => credential.value, loadMembers);
+setupVimeoRoster(call, authorization, loadMembers);

@@ -6,7 +6,7 @@
 <main>
   <nav aria-label="Operator"><a href="/operator">Operator console</a> · <a href="/team">Team workspace</a></nav>
   {% set workspace_heading = brand.label ~ ' team members' %}{% include "workspace_mark.html" %}
-  <form id="teamManagementAccess">
+  <form id="teamManagementAccess"{% if manager_session %} data-manager-session{% endif %}>
     <label>Operator credential <input id="teamManagementKey" type="password" required autocomplete="current-password"></label>
     <button>Open team members</button>
   </form>
@@ -34,6 +34,13 @@
     </div>
     <ul id="teamInvitationResults" hidden aria-live="polite"></ul>
     <h2>Pending invitations</h2>
+    {% if invitation_mail %}
+    <form id="teamInvitationReminderPolicy" hidden>
+      <label><input name="enabled" type="checkbox"> Send one automatic reminder after 24 hours</label>
+      <button type="submit">Save reminder settings</button>
+      <p>Applies to pending invitations sent by email.</p>
+    </form>
+    {% endif %}
     <ul id="teamInvitations"></ul>
     <h2>Members</h2>
     <button id="downloadTeamRoster" type="button">Download team roster</button>

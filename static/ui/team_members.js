@@ -1,7 +1,9 @@
 import { setupVimeoRoster } from "./team_roster_migration.js";
-import { checked, roleLabels, teamRequest } from "./team_api.js";
+import { checked, roleLabels, sessionMarker, teamRequest } from "./team_api.js";
 const access = document.querySelector("#teamManagementAccess");
 const credential = access.querySelector("input");
+const managerSession = access.hasAttribute("data-manager-session");
+const authorization = () => credential.value || (managerSession ? sessionMarker : "");
 const management = document.querySelector("#teamManagement");
 const status = document.querySelector("#teamMembersStatus");
 const invite = document.querySelector("#teamInvite");
@@ -11,6 +13,8 @@ const invitationLink = invitationBox.querySelector("input");
 const invitationResults = document.querySelector("#teamInvitationResults");
 const groupInvitationLinks = new Map();
 const invitations = document.querySelector("#teamInvitations");
+const reminderPolicy = document.querySelector("#teamInvitationReminderPolicy");
+const automaticReminders = reminderPolicy?.querySelector("[name=enabled]");
 const members = document.querySelector("#teamMemberList");
 const sharing = document.querySelector("#teamShares");
 const shareWork = document.querySelector("#teamShareWork");
@@ -36,7 +40,7 @@ let working = false;
 let names;
 let groupOptions;
 function call(path, method = "GET", body = {}) {
-    return teamRequest(path, method, body, credential.value).then(checked);
+    return teamRequest(path, method, body, authorization()).then(checked);
 }
 async function task(action, success = "") {
     if (working)
@@ -220,6 +224,13 @@ async function loadActivity() {
 async function loadMembers() {
     const roster = await (await call("members")).json();
     document.querySelector("#teamOwnershipHelp").hidden = !roster.ownership.can_transfer;
+    const settings = emailInvite ?
+        await (await call("invitation-reminders")).json() : { enabled: false, eligible: [] };
+    const reminderInvitations = new Set(settings.eligible);
+    if (reminderPolicy && automaticReminders) {
+        reminderPolicy.hidden = !roster.ownership.can_transfer;
+        automaticReminders.checked = settings.enabled;
+    }
     names = new Map([...roster.members.map(member => [member.id, member.name]),
         ...roster.invitations.map(pending => [pending.id, pending.email])]);
     invitations.replaceChildren();
@@ -236,6 +247,14 @@ async function loadMembers() {
         }, "Invitation canceled.")));
         if (emailInvite)
             item.append(button("Email replacement link", () => void task(() => createInvitation({ email: pending.email, role: pending.role, send_email: true }))));
+        if (valid && reminderInvitations.has(pending.id)) {
+            const reminder = button("Send reminder", () => void task(async () => {
+                const { delivery } = await (await call(`invitations/${pending.id}/reminder`, "POST")).json();
+                return delivery === "accepted" ? "The mail relay accepted the reminder." : "Reminder delivery failed.";
+            }));
+            reminder.setAttribute("aria-label", `Send reminder to ${pending.email}`);
+            item.append(reminder);
+        }
         invitations.append(item);
     }
     for (const member of roster.members) {
@@ -284,6 +303,14 @@ async function loadMembers() {
     management.hidden = false;
     access.hidden = true;
 }
+if (reminderPolicy && automaticReminders)
+    reminderPolicy.onsubmit = event => {
+        event.preventDefault();
+        void task(async () => {
+            const enabled = automaticReminders.checked;
+            await call("invitation-reminders", "PUT", { enabled });
+        }, "Reminder settings saved.");
+    };
 document.querySelector("#downloadTeamRoster").onclick = () => void task(async () => {
     const response = await call("roster.csv");
     const url = URL.createObjectURL(await response.blob());
@@ -392,6 +419,6 @@ access.onsubmit = event => {
     });
 };
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
-if (credential.value)
+if (authorization())
     void task(loadMembers);
-setupVimeoRoster(call, () => credential.value, loadMembers);
+setupVimeoRoster(call, authorization, loadMembers);
