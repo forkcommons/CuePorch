@@ -23,6 +23,12 @@ const trimLink = node("trimGifLink");
 const libraryLink = node("libraryNavLink");
 const video = node("timelinePreview");
 const trackList = node("timelineClips");
+const teamTemplate = node("timelineTeamTemplate");
+const openingCard = teamTemplate.elements.namedItem("opening");
+const closingCard = teamTemplate.elements.namedItem("closing");
+const templateName = teamTemplate.elements.namedItem("title");
+const templateStatus = node("timelineTeamTemplateStatus");
+const templateDelete = button("timelineTemplateDelete");
 const recorderDialog = node("timelineRecordDialog");
 const recorder = node("timelineRecorder");
 const fileInput = input("timelineFile");
@@ -48,6 +54,8 @@ let uploading = false;
 let uploadId = "";
 let kits = [];
 let graphicControls;
+let templatesReady = false;
+let managingTemplate = false;
 const paintGraphic = createTimelineGraphicPreview();
 const paintSticker = createTimelineOverlayPreview("sticker");
 const stickerControls = mountTimelineStickers(setSticker);
@@ -101,6 +109,16 @@ function controls() {
     button("uploadTimeline").disabled = uploading || full;
     button("applyTimelineKit").disabled = !select("timelineBrandKit").value;
     fileInput.disabled = uploading;
+    button("timelineTeamTemplateSave").disabled = !templatesReady || managingTemplate || !openingCard.value || !closingCard.value;
+}
+function teamTemplateCards() {
+    const choices = state.clips.flatMap((clip, index) => isMedia(clip) || clip.graphic || clip.sticker || clip.text_layers?.length ? [] :
+        [{ index, title: `${index + 1}. ${clip.card.title}` }]);
+    for (const picker of [openingCard, closingCard]) {
+        const current = picker.value;
+        picker.replaceChildren(new Option("Choose a title card", ""), ...choices.map(({ index, title }) => new Option(title, String(index))));
+        picker.value = choices.some(({ index }) => String(index) === current) ? current : "";
+    }
 }
 function listSources() {
     const filter = input("timelineSearch").value.trim().toLocaleLowerCase();
@@ -166,6 +184,7 @@ function cardDuration(index, milliseconds) {
     updateCard(index, { end: milliseconds });
 }
 function paint() {
+    teamTemplateCards();
     select("timelineRatio").value = state.ratio;
     input("timelineColor").value = "#" + state.color;
     select("timelineMusic").value = state.music?.work || "";
@@ -592,9 +611,64 @@ button("applyTimelineKit").onclick = () => {
 button("clearTimelineKit").onclick = () => useBrandKit(null);
 async function loadTimelineTemplates() {
     const description = node("timelineTemplateDescription");
+    const path = "/api/library/timeline-templates";
     try {
-        const { templates: items } = await call("/api/library/timeline-templates");
-        mountTimelineTemplates(items, apply, insert);
+        const { templates } = await call(path);
+        let items = templates;
+        let selectedTemplate = null;
+        const update = mountTimelineTemplates(items, apply, insert, item => {
+            selectedTemplate = item;
+            templateDelete.hidden = !item?.team;
+        });
+        if (!update)
+            return;
+        templatesReady = true;
+        controls();
+        teamTemplate.onchange = controls;
+        const manage = async (operation) => {
+            if (managingTemplate)
+                return;
+            managingTemplate = templateDelete.disabled = true;
+            controls();
+            templateStatus.textContent = "";
+            try {
+                templateStatus.textContent = await operation();
+            }
+            catch (error) {
+                templateStatus.textContent = error instanceof Error ? error.message : String(error);
+            }
+            finally {
+                managingTemplate = templateDelete.disabled = false;
+                controls();
+            }
+        };
+        teamTemplate.onsubmit = event => {
+            event.preventDefault();
+            if (!openingCard.value || !closingCard.value)
+                return;
+            const opening = state.clips[Number(openingCard.value)];
+            const closing = state.clips[Number(closingCard.value)];
+            void manage(async () => {
+                const saved = await call(path, "POST", {
+                    title: templateName.value, ratio: state.ratio, opening, closing,
+                });
+                items = [...items, saved];
+                update(items, saved);
+                templateName.value = "";
+                return "Team template saved.";
+            });
+        };
+        templateDelete.onclick = () => {
+            const item = selectedTemplate;
+            if (!item?.team || !window.confirm(`Delete the team template “${item.title}”?`))
+                return;
+            void manage(async () => {
+                await call(path + "/" + encodeURIComponent(item.id), "DELETE");
+                items = items.filter(entry => entry.id !== item.id);
+                update(items);
+                return "Team template deleted.";
+            });
+        };
     }
     catch (error) {
         description.textContent = error instanceof Error ? error.message : String(error);

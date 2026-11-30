@@ -1,4 +1,4 @@
-const RATIO_CHOICES = ["All shapes", "16:9", "1:1", "9:16"];
+const RATIO_CHOICES = ["All shapes", "16:9", "1:1", "9:16", "4:3"];
 function resolveAspect(ratio) {
     const parts = ratio.split(":");
     const w = Number(parts[0]);
@@ -77,7 +77,7 @@ export function showTimelineCard(container, clip, ratio) {
     card.appendChild(sub);
     container.appendChild(card);
 }
-export function mountTimelineTemplates(items, apply, insert) {
+export function mountTimelineTemplates(items, apply, insert, selectionChanged) {
     const searchEl = document.getElementById("timelineTemplateSearch");
     const categoryEl = document.getElementById("timelineTemplateCategory");
     const ratioEl = document.getElementById("timelineTemplateRatio");
@@ -92,20 +92,6 @@ export function mountTimelineTemplates(items, apply, insert) {
         !openingEl || !closingEl || !applyEl || !insertOpenEl || !insertCloseEl) {
         return;
     }
-    // Category dropdown (user-facing labels).
-    const categories = Array.from(new Set(items.map((i) => i.category))).sort();
-    categoryEl.textContent = "";
-    const allCat = document.createElement("option");
-    allCat.value = "__all__";
-    allCat.textContent = "All categories";
-    categoryEl.appendChild(allCat);
-    for (const cat of categories) {
-        const opt = document.createElement("option");
-        opt.value = cat;
-        opt.textContent = cat;
-        categoryEl.appendChild(opt);
-    }
-    categoryEl.value = "__all__";
     // Ratio dropdown.
     ratioEl.textContent = "";
     for (const r of RATIO_CHOICES) {
@@ -134,6 +120,7 @@ export function mountTimelineTemplates(items, apply, insert) {
         selectEl.disabled = true;
         currentId = null;
         setControlsEnabled(false);
+        selectionChanged(null);
     };
     const renderSelected = (item) => {
         descriptionEl.textContent = item.description;
@@ -142,6 +129,7 @@ export function mountTimelineTemplates(items, apply, insert) {
         showTimelineCard(closingEl, item.closing, ratio);
         selectEl.disabled = false;
         setControlsEnabled(true);
+        selectionChanged(item);
     };
     const filtered = () => {
         const query = searchEl.value.trim().toLowerCase();
@@ -205,5 +193,20 @@ export function mountTimelineTemplates(items, apply, insert) {
         if (item)
             insert(item.closing);
     });
-    rebuild();
+    function update(next, focus) {
+        items = next;
+        const categories = [...new Set(items.map(item => item.category))].sort();
+        const category = categoryEl.value;
+        categoryEl.replaceChildren(new Option("All categories", "__all__"), ...categories.map(name => new Option(name, name)));
+        categoryEl.value = categories.includes(category) ? category : "__all__";
+        if (focus) {
+            searchEl.value = "";
+            categoryEl.value = focus.category;
+            ratioEl.value = "All shapes";
+            currentId = focus.id;
+        }
+        rebuild();
+    }
+    update(items);
+    return update;
 }

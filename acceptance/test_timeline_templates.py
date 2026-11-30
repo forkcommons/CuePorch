@@ -93,6 +93,9 @@ class TimelineTemplates(unittest.TestCase):
     def test_templates(self):
         self.run_fixture(check_timeline_templates)
 
+    def test_workspace_team_templates_and_empty_home(self):
+        self.run_fixture(check_team_templates, empty=True)
+
     def test_text_layers(self):
         self.run_fixture(check_timeline_text_layers)
 
@@ -135,7 +138,7 @@ class TimelineTemplates(unittest.TestCase):
                 self.assertEqual(image.info["duration"], 240)
                 self.assertEqual(image.getpixel((5, 5)), (0, 255, 0, 192))
 
-    def run_fixture(self, check, camera=False):
+    def run_fixture(self, check, camera=False, empty=False):
         with ExitStack() as cleanup:
             root = Path(cleanup.enter_context(TemporaryDirectory())) / "collection"
             (root / "objects").mkdir(parents=True)
@@ -167,36 +170,28 @@ class TimelineTemplates(unittest.TestCase):
             )
             cleanup.enter_context(service_worker(service))
 
-            clip = root.parent / "blue.mp4"
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=c=blue:size=320x180:rate=30:d=2",
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    str(clip),
-                ],
-                check=True,
-            )
             auth = {"Authorization": f"Bearer {operator}"}
-            with clip.open("rb") as file:
-                response = requests.post(
-                    base + "/api/library/uploads",
-                    headers=auth,
-                    data={"upload_id": str(uuid.uuid4())},
-                    files={"file": ("blue.mp4", file, "video/mp4")},
-                    timeout=30,
+            uid = None
+            if not empty:
+                clip = root.parent / "blue.mp4"
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=c=blue:size=320x180:rate=30:d=2", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", str(clip),
+                    ],
+                    check=True,
                 )
-            response.raise_for_status()
-            uid = response.json()["id"]
+                with clip.open("rb") as file:
+                    response = requests.post(
+                        base + "/api/library/uploads",
+                        headers=auth,
+                        data={"upload_id": str(uuid.uuid4())},
+                        files={"file": ("blue.mp4", file, "video/mp4")},
+                        timeout=30,
+                    )
+                response.raise_for_status()
+                uid = response.json()["id"]
 
             with sync_playwright() as playwright, chromium(
                 playwright,
@@ -214,6 +209,108 @@ class TimelineTemplates(unittest.TestCase):
                     f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})"
                 )
                 check(page, base, auth, uid, root)
+
+
+def check_team_templates(owner, base, auth, _, root):
+    team = {"X-CuePorch-Team": "1"}
+    member = team | {"Authorization": "Bearer team-session"}
+    templates = base + "/api/library/timeline-templates"
+    projects = base + "/api/library/timeline-projects"
+    browser = owner.context.browser
+
+    def join(context, role):
+        invited = owner.request.post(base + "/api/team/invitations", headers=auth | team, data={
+            "email": f"{role}@example.invalid", "role": role,
+        })
+        assert invited.status == 201, invited.text()
+        page = context.new_page()
+        page.goto(base + invited.json()["path"])
+        page.get_by_label("Display name").fill(role.title())
+        page.get_by_label("Choose a password").fill("Synthetic timeline fixture password!")
+        page.get_by_role("button", name="Join team").click()
+        expect(page.locator("#teamIdentity")).to_contain_text(role.title())
+        return page
+
+    def create(page, title):
+        page.goto(base + "/operator")
+        page.get_by_text("Create", exact=True).click()
+        page.get_by_role("link", name="Create a blank video project").click()
+        field = page.get_by_label("Project title", exact=True)
+        expect(field).to_be_focused()
+        field.fill(title)
+        page.get_by_role("button", name="Create video", exact=True).click()
+        expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+        expect(page.locator("#timelineClips > li")).to_have_count(0)
+        expect(page.locator("#timelineTemplate")).to_be_enabled()
+        return page.url, page.url.split("/")[-2]
+
+    assert owner.request.get(base + "/api/library", headers=auth).json() == []
+    private_url, private_id = create(owner, "Private station draft")
+    owner.locator("#timelineRatio").select_option("1:1")
+    owner.get_by_role("button", name="Insert opening scene", exact=True).click()
+    owner.get_by_role("button", name="Insert closing scene", exact=True).click()
+    source = owner.locator("#timelineClips > li")
+    source.nth(0).get_by_label("Scene title").fill("Station opening")
+    source.nth(0).get_by_label("Scene title").press("Tab")
+    source.nth(1).get_by_label("Scene title").fill("Station closing")
+    source.nth(1).get_by_label("Scene title").press("Tab")
+    owner.get_by_label("Template name").fill("Station identity")
+    owner.get_by_label("Opening card").select_option(label="1. Station opening")
+    owner.get_by_label("Closing card").select_option(label="2. Station closing")
+    with owner.expect_response(lambda response: response.url == templates and response.request.method == "POST") as created:
+        owner.get_by_role("button", name="Save team template").click()
+    assert created.value.status == 201, created.value.text()
+    saved = created.value.json()
+    expect(owner.locator("#timelineTeamTemplateStatus")).to_have_text("Team template saved.")
+    assert saved["ratios"] == ["1:1"]
+    assert "Private station draft" not in created.value.text()
+    payload = {"title": "Station identity", "ratio": "1:1", "opening": saved["opening"], "closing": saved["closing"]}
+    assert owner.request.post(templates, headers=auth, data=payload).status == 409
+    assert owner.request.post(templates, headers=auth, data=payload | {
+        "opening": saved["opening"] | {"sticker": {"work": private_id}},
+    }).status == 422
+    assert owner.request.delete(templates + "/quick-launch", headers=auth).status == 404
+    path = base + f"/api/library/work/{private_id}/timeline"
+
+    with browser.new_context() as staff, browser.new_context() as viewer:
+        admin = join(staff, "admin")
+        join(viewer, "viewer")
+        assert viewer.request.get(templates, headers=member).status == 403
+        assert viewer.request.post(templates, headers=member, data=payload).status == 403
+        assert viewer.request.delete(templates + "/" + saved["id"], headers=member).status == 403
+        assert viewer.request.post(projects, headers=member, data={"title": "Denied project"}).status == 403
+        assert staff.request.get(path, headers=member).status == 404
+        assert staff.request.get(projects, headers=member).json() == {"projects": []}
+        new_url, new_id = create(admin, "New station bulletin")
+        admin.get_by_label("Template category").select_option("Team")
+        admin.get_by_label("Template", exact=True).select_option(label="Station identity")
+        expect(admin.locator("#timelineTemplateOpening")).to_contain_text("Station opening")
+        admin.get_by_role("button", name="Use both scenes").click()
+        expect(admin.locator("#timelineStatus")).to_have_text("Draft saved.")
+        expect(admin.locator("#timelineRatio")).to_have_value("1:1")
+        admin.get_by_role("button", name="Render video", exact=True).click()
+        expect(admin.locator("#timelineStatus")).to_have_text("New version saved.", timeout=60000)
+        target = base + f"/api/library/work/{new_id}/timeline"
+        draft = staff.request.get(target, headers=member).json()
+        assert [clip["card"]["title"] for clip in draft["settings"]["clips"]] == ["Station opening", "Station closing"]
+        assert all(set(clip) == {"card", "start", "end"} for clip in draft["settings"]["clips"])
+        preview = staff.request.post(target + "/preview", headers=member, data={"cut": draft["current"]}).json()
+        media = staff.new_page()
+        media.goto(base + preview["preview"])
+        assert media.locator("video").evaluate("""async video => {
+            video.muted = true;
+            await video.play();
+            return [video.videoWidth, video.videoHeight];
+        }""") == [720, 720]
+        assert viewer.request.get(base + f"/watch/work/{new_id}").status == 404
+
+        owner.once("dialog", lambda dialog: dialog.accept())
+        owner.get_by_role("button", name="Delete team template").click()
+        expect(owner.locator("#timelineTeamTemplateStatus")).to_have_text("Team template deleted.")
+        admin.goto(new_url)
+        expect(admin.locator("#timelineClips > li")).to_have_count(2)
+        expect(admin.get_by_label("Template category").locator("option[value=Team]")).to_have_count(0)
+        assert owner.url == private_url
 
 
 def check_timeline_canvas_ratios(page, base, auth, uid, root):

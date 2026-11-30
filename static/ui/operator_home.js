@@ -120,7 +120,6 @@ function gallery(works) {
     const videos = works.filter(work => work.asset_type === "video");
     startVideo.replaceChildren(...videos.map(work => new Option(work.title, work.id)));
     project.hidden = !videos.length;
-    document.querySelector("#homeNoProjectVideo").hidden = Boolean(videos.length);
 }
 async function refresh() {
     const access = key.value;
