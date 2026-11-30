@@ -44,6 +44,7 @@ ROUTES = (
     ("/<uid>/<int:opens>/preview", "encoder_preview", {"GET": "produce", "POST": "produce"}),
     ("/<uid>/<int:opens>/delivery", "withdraw_event", {"DELETE": "produce"}),
     ("/<uid>/<int:opens>/program", "event_program_settings", {"GET": "produce", "PUT": "produce"}),
+    ("/<uid>/<int:opens>/library-recording", "event_library_recording", {"GET": "read", "POST": "produce"}),
 )
 
 
