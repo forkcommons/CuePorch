@@ -4,6 +4,7 @@ from contextlib import ExitStack, closing
 import csv
 from datetime import datetime
 from io import StringIO
+from pathlib import Path
 import json
 import secrets
 import sqlite3
@@ -109,3 +110,56 @@ def test_rating_report_by_content_and_utc_date(review_station, tmp_path, record_
     other_report.raise_for_status()
     assert other_report.json()["rows"] == []
     record_property("dated_ratings", json.dumps(days))
+
+def test_private_station_package_review(request, tmp_path, monkeypatch, record_property):
+    """Retain a cable handoff without requiring CivicCast in the running service."""
+    import hashlib
+    import os
+    import zipfile
+
+    monkeypatch.setattr("institution.library_worker.start", lambda *args: None)
+    base, auth, _, browser, _ = request.getfixturevalue("review_station")
+    monkeypatch.setenv("CUEPORCH_PEERTUBE_ORIGIN", "http://127.0.0.1:9")
+    station_key = secrets.token_urlsafe(32)
+    monkeypatch.setenv("CUEPORCH_STATION_KEY", station_key)
+    supplied = os.environ.get("CUEPORCH_TEST_STATION_PACKAGE")
+    package = Path(supplied) if supplied else tmp_path / "cable.zip"
+    if not supplied:
+        media = generate_replacement(tmp_path / "station.mp4", width=256, seconds=2).read_bytes()
+        captions = b"WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nStation review fixture\n"
+        manifest = {"profile": "civiccast-cable-file-package-v1", "asset_id": "station-review", "title": "Station review"}
+        with zipfile.ZipFile(package, "w") as archive:
+            for name, path, data in (("media", "media/episode.mp4", media), ("captions", "captions/episode.vtt", captions)):
+                archive.writestr(path, data)
+                manifest[name] = dict(path=path, sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+            archive.writestr("manifest.json", json.dumps(manifest))
+    password = secrets.token_urlsafe(20)
+    requests.put(base + "/api/review-defaults", headers=auth, json={
+        "auto_create": True, "dark": True, "password": password}, timeout=10).raise_for_status()
+    url = base + "/api/station-packages?kind=meeting&public=false"
+    content = package.read_bytes()
+    headers = {"Content-Type": "application/zip"}
+    assert requests.post(url, data=content, headers=headers, timeout=10).status_code == 403
+    headers["Authorization"] = "Bearer " + station_key
+    first = requests.post(url, data=content, headers=headers, timeout=25)
+    assert first.status_code == 202, first.text
+    uid = first.json()["work"]
+    repeat = requests.post(url, data=content, headers=headers, timeout=25)
+    assert repeat.status_code == 202 and repeat.json()["work"] == uid
+    links = requests.get(base + "/api/library/work/" + uid + "/review-links", headers=auth, timeout=10)
+    links.raise_for_status()
+    link, = links.json()
+    assert link["password"] and link["dark"]
+    visitor = browser.new_page()
+    visitor.goto(base + link["path"])
+    assert visitor.locator("video").count() == 0
+    visitor.get_by_label("Review password").fill(password)
+    visitor.get_by_role("button", name="Open review").click()
+    video = visitor.locator("video")
+    assert video.evaluate("async v => {v.muted=true;await v.play();return v.videoWidth;}") > 0
+    track = video.locator("track[kind=captions]").first
+    track_url = track.evaluate("t => t.src")
+    rendered = visitor.request.get(track_url)
+    assert rendered.ok and rendered.text().startswith("WEBVTT") and "-->" in rendered.text()
+    record_property("station_package_sha256", hashlib.sha256(content).hexdigest())
+    record_property("source_package", "supplied cable package" if supplied else "synthetic cable package")
