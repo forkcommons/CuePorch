@@ -10,6 +10,7 @@ from filelock import FileLock, Timeout
 from peertube_destination import PeerTube, SourceReplacementUnavailable
 import library_trash
 import library_peer_handoff
+from library_protected_media import managed as protected_media_managed
 import library_events
 from library_languages import tracks_for
 from library_actions import sync_edits, title_for
@@ -135,6 +136,8 @@ def start(app, root, db, tx, action, apply_routes):
             for work in works:
                 if not any(field in work for field in ("library_version_changed", "language_edits", "chapter_edits")):
                     continue
+                if protected_media_managed(con, work["id"]):
+                    continue
                 prior = con.execute(
                     """SELECT want_public,scheduled,kind,status FROM publication_job
                        WHERE work=? ORDER BY rowid DESC LIMIT 1""",
@@ -168,13 +171,6 @@ def start(app, root, db, tx, action, apply_routes):
                 rev = hashlib.sha256(
                     json.dumps(work, sort_keys=True).encode()
                 ).hexdigest()
-                if rev != job["revision"]:
-                    with tx() as con:
-                        con.execute(
-                            "UPDATE publication_job SET status='superseded' WHERE id=?",
-                            (uid,),
-                        )
-                    continue
                 steps = ["intake"]
                 if tracks_for(work, vtt_only=False):
                     steps.append("caption")
@@ -184,6 +180,14 @@ def start(app, root, db, tx, action, apply_routes):
                 if job["want_public"]:
                     steps.append("catalog")
                 with tx() as con:
+                    if protected_media_managed(con, work["id"]):
+                        con.execute("""UPDATE publication_job SET status=CASE WHEN status='processing'
+                            THEN 'failed' ELSE 'superseded' END WHERE id=?
+                            AND status IN ('queued','waiting','processing')""", (uid,))
+                        continue
+                    if rev != job["revision"]:
+                        con.execute("UPDATE publication_job SET status='superseded' WHERE id=?", (uid,))
+                        continue
                     if library_trash.hidden(con, "work", work["id"]):
                         continue
                     if (

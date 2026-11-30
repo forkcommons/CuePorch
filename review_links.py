@@ -13,6 +13,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import folder_reviews
 import library_analytics
 import library_privacy
+from library_protected_media import managed as protected_media_managed
 import review_feedback
 from library_trash import hidden
 from library_languages import tracks_for
@@ -641,6 +642,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                         unlock_version=request.args.get("version", ""),
                     )
                 )
+            if protected_media_managed(con, row["work"]):
+                return confidential(render_template("video_protected_unavailable.html", title=title_for(con, work))), 503
             versions = playable_versions(work, row)
             title = title_for(con, work)
             is_preview = preview_session(con, uid)
@@ -723,6 +726,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 return "", 403, {"Cache-Control": "no-store"}
             if not authorized(con, row):
                 abort(403)
+            if track is None and protected_media_managed(con, row["work"]):
+                return confidential(Response(status=404))
             selected = playable_versions(work, row).get(version)
             if selected is None:
                 abort(404)
@@ -766,6 +771,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 return "", 403, {"Cache-Control": "no-store"}
             if not authorized(con, row):
                 abort(403)
+            if protected_media_managed(con, row["work"]):
+                return confidential(Response(status=404))
             selected = playable_versions(work, row).get(version)
             if selected is None:
                 abort(404)

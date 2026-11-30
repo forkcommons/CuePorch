@@ -2,6 +2,7 @@
 
 from base64 import urlsafe_b64encode
 import hmac
+import json
 import re
 from secrets import token_bytes, token_hex, token_urlsafe
 import shutil
@@ -24,6 +25,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_protected_media(
  work TEXT PRIMARY KEY, state TEXT NOT NULL, pending TEXT, source TEXT,
  generation TEXT, active_source TEXT, kid BLOB, sealed BLOB, issue TEXT);
+CREATE TABLE IF NOT EXISTS library_protected_publication(
+ work TEXT PRIMARY KEY, job TEXT NOT NULL);
 """
 GENERATION = re.compile(r"[0-9a-f]{32}")
 SCRATCH = re.compile(r"\.protected-(?:clear|cipher)-[a-z0-9_]{8}")
@@ -56,24 +59,50 @@ def status(row):
     }
 
 
-def external_state(con, work):
+def external_state(con, work, receipts):
     route = library_peer_handoff.managed_route(con, work)
     if route is False or con.execute("""SELECT 1 FROM publication_job WHERE work=? AND want_public=1
-            AND status IN ('queued','waiting','processing')""", (work,)).fetchone():
+            AND status='processing'""", (work,)).fetchone():
         return "blocked", "Resolve the external publication before activation."
+    if con.execute("""SELECT 1 FROM social_publication WHERE work=?
+            AND (state='unconfirmed' OR (state='queued' AND final_sent=1))""", (work,)).fetchone():
+        return "blocked", "The social provider has not confirmed the previous publication."
+    failure = con.execute("""SELECT id FROM publication_job WHERE work=? AND want_public=1
+                             AND status='failed' ORDER BY rowid DESC LIMIT 1""", (work,)).fetchone()
+    if failure:
+        reconciled = con.execute(
+            "SELECT job FROM library_protected_publication WHERE work=?", (work,)).fetchone()
+        if not reconciled or reconciled["job"] != failure["id"]:
+            try:
+                receipt = json.loads((receipts / (work + ".json")).read_text(encoding="utf-8"))
+                video = receipt["video"]
+                if receipt["work"] != work or not isinstance(video, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", video):
+                    raise ValueError
+            except (OSError, TypeError, ValueError, KeyError):
+                return "blocked", "Restore the original publishing receipt to verify the failed PeerTube delivery."
+            if route not in (None, video) or con.execute("""SELECT 1 FROM publication_job
+                    WHERE work=? AND want_public=1 AND status IN ('failed','playable')
+                    AND remote IS NOT NULL AND remote<>?""", (work, video)).fetchone():
+                return "blocked", "The original PeerTube deliveries could not be matched to one managed copy."
+            con.execute("""INSERT INTO library_peer_handoff(work,video,state) VALUES(?,?,'pending')
+                ON CONFLICT(work) DO UPDATE SET video=excluded.video,state='pending',attempted=0,error=NULL""", (work, video))
+            con.execute("INSERT OR REPLACE INTO library_protected_publication VALUES(?,?)", (work, failure["id"]))
     if route:
         library_peer_handoff.request_handoff(con, work, route)
     handoff = library_peer_handoff.get(con, work)
     if handoff and handoff["state"] != "private":
         return "handoff", "Waiting for the publishing host to confirm the old copy is private."
+    if route:
+        return "blocked", "Resolve the remaining external route before activation."
     return "queued", None
 
 
 class ProtectedMedia:
-    def __init__(self, app, tx, root, operator, origin, source_for, owner):
+    def __init__(self, app, tx, root, database, operator, origin, source_for, owner):
         self.tx = tx
         self.origin = origin
         self.root = root / "protected-dash"
+        self.receipts = database.parent / (database.stem + "-receipts")
         self.key = AESGCM(hmac.digest(operator.encode(), b"CuePorch protected media custody", "sha256"))
         self.signer = URLSafeTimedSerializer(operator, salt="cueporch-protected-playback")
         self.source_for = source_for
@@ -109,7 +138,9 @@ class ProtectedMedia:
                         abort(409, "A protected generation is already pending.")
                     if row and action == "enable" and row["generation"]:
                         abort(409, "Use Rotate to replace the active generation.")
-                    state, issue = external_state(con, uid)
+                    con.execute("""UPDATE publication_job SET status='superseded' WHERE work=?
+                        AND status IN ('queued','waiting')""", (uid,))
+                    state, issue = external_state(con, uid, self.receipts)
                     pending = None if state == "blocked" else token_hex(16)
                     con.execute("""INSERT INTO library_protected_media(work,state,pending,source,issue)
                         VALUES(?,?,?,?,?) ON CONFLICT(work) DO UPDATE SET state=excluded.state,pending=excluded.pending,
@@ -124,7 +155,7 @@ class ProtectedMedia:
             return private(status(row))
 
     def config(self, row, token, cookie):
-        if not row or not row["generation"]:
+        if not row or not row["generation"] or row["state"] in ("blocked", "handoff"):
             return None
         generation = row["generation"]
         work = row["work"]
@@ -157,6 +188,7 @@ class ProtectedMedia:
             selected, video, _, _ = playback(con, token)
             row = current(con, uid)
             if (selected["id"] != uid or row is None or row["generation"] != generation
+                    or row["state"] in ("blocked", "handoff")
                     or row["active_source"] != video["sha256"]
                     or library_peer_handoff.managed_route(con, uid) is not None):
                 abort(404)
@@ -203,7 +235,7 @@ class ProtectedMedia:
             if row is None:
                 return False
             work, pending, source = row["work"], row["pending"], row["source"]
-            state, issue = external_state(con, work)
+            state, issue = external_state(con, work, self.receipts)
             if state != "queued" or self.source_for(con, work) != source:
                 state = "failed" if state == "queued" else state
                 con.execute("""UPDATE library_protected_media SET state=?,issue=?,
@@ -220,10 +252,12 @@ class ProtectedMedia:
             with self.tx() as con:
                 row = current(con, work)
                 if row and row["pending"] == pending:
-                    situation, issue = external_state(con, work)
+                    situation, issue = external_state(con, work, self.receipts)
                     if situation != "queued" or self.source_for(con, work) != source:
-                        con.execute("""UPDATE library_protected_media SET pending=NULL,state='failed',issue=? WHERE work=?""",
-                                    (issue or "The retained cut changed. Request a new generation.", work))
+                        state = "failed" if situation == "queued" else situation
+                        con.execute("""UPDATE library_protected_media SET state=?,issue=?,
+                            pending=CASE WHEN ?='handoff' THEN pending ELSE NULL END WHERE work=?""",
+                            (state, issue or "The retained cut changed. Request a new generation.", state, work))
                     else:
                         con.execute("""UPDATE library_protected_media SET state='ready',pending=NULL,generation=?,
                             active_source=?,kid=?,sealed=?,issue=NULL WHERE work=?""",

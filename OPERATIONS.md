@@ -76,6 +76,8 @@ Preserve the collection manifest and objects, CuePorch institution.sqlite, desti
 
 For protected playback, include the installation's private `protected-dash` directory in the stopped application snapshot and preserve the original installation operator secret separately. CuePorch uses that secret to unwrap the content keys in the database. If the secret changes or the encrypted artifacts are lost, the Owner can rotate the affected videos from the retained originals. Serve protected watch and license requests from the same HTTPS origin. Keep the application data directory outside the web root because packaging uses private, temporary clear media. The protected routes check authorization on each request and send no-store responses. Preserve those response headers through the proxy.
 
+If a previous public PeerTube job failed, restore its original publishing receipt before retrying protected activation. CuePorch uses the receipt and the original publishing account to make the known copy private and confirm its host status. A missing receipt, unmatched copy, or unconfirmed social publication can leave protected activation blocked. Resolve uncertain external copies at the original provider. Existing retained originals and private recovery snapshots remain available for operator archival work.
+
 ```sh
 python deploy/recovery.py backup /private/station/host /private/station/collection /backup/station-snapshot --database /private/station/institution.sqlite
 python deploy/recovery.py restore /backup/station-snapshot /private/restored --port 29000 --rtmp-port 21935

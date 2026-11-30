@@ -422,7 +422,7 @@ def apply_settings(con, action, work, settings, password_hash):
 
 def register(app, tx, staff, action, read_works, root, title_for, operator, permits, details_for, creator_for_work,
              operator_name, authorize_editor, sharing_access, enforce_sharing, viewing_preferences, team_origin,
-             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner):
+             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, database):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
     embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
     rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
@@ -444,7 +444,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         file = playback(work)
         return file["sha256"] if file and protected_media.DIGEST.fullmatch(file["sha256"]) else None
 
-    protection = protected_media.ProtectedMedia(app, tx, root, operator, team_origin, protected_source, protected_owner)
+    protection = protected_media.ProtectedMedia(app, tx, root, database, operator, team_origin,
+                                                protected_source, protected_owner)
 
     @app.route("/api/library/upload-defaults", methods=["GET", "PUT"])
     def upload_defaults():

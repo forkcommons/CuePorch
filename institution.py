@@ -1845,7 +1845,7 @@ def create_app(root, database, operator, institution, simulation=None):
         questions_enabled,
         hubspot=hubspot,
         hubspot_origins=hubspot_origins,
-        current_viewer=current_viewer, protected_owner=protected_playback_owner,
+        current_viewer=current_viewer, protected_owner=protected_playback_owner, database=database,
     )
 
     @app.get("/api/library/header")

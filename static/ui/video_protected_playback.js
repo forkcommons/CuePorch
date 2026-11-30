@@ -28,7 +28,8 @@ async function show(action) {
             body: action ? JSON.stringify({ action }) : undefined,
         }));
         const { state, ready, issue } = await response.json();
-        status.textContent = [messages[state], ready && state !== "ready" ? "The previous protected generation remains active." : "", issue]
+        const priorActive = ready && ["queued", "rendering", "failed"].includes(state);
+        status.textContent = [messages[state], priorActive ? "The previous protected generation remains active." : "", issue]
             .filter(Boolean).join(" ");
         const pending = ["queued", "rendering", "handoff"].includes(state);
         for (const button of buttons) {

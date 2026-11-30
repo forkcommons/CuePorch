@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 from threading import Event
 from time import monotonic, sleep, time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urljoin
 
 from PIL import Image
@@ -22,6 +22,7 @@ from test_protected_dash_media import build_fixture
 from test_vod_region_handoff import _Peer, _tx
 import library_peer_handoff
 import library_protected_media as protected
+import social_publication
 
 
 US = {"X-CuePorch-Region": "US"}
@@ -52,7 +53,7 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
     operator = secrets.token_urlsafe(32)
     auth = TEAM | {"Authorization": "Bearer " + operator}
     origin = "https://peer.example"
-    receipts = tmp_path / "receipts"
+    receipts = tmp_path / "workspace-receipts"
     receipts.mkdir()
 
     def serve(stack):
@@ -125,25 +126,100 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             assert admin.put(control, headers=TEAM | {"Authorization": "Bearer team-session"},
                              json={"action": "enable"}).status_code == 403
 
+            invitation = client.post("/api/team/invitations", headers=auth, json={
+                "email": "viewer@example.test", "role": "viewer",
+            })
+            viewer = client.application.test_client()
+            joined = viewer.post("/api/team/join", headers=TEAM, json={
+                "invitation": invitation.get_json()["path"].split("#", 1)[1], "name": "View-only teammate",
+                "password": "Source test viewer password",
+            })
+            assert joined.status_code == 201 and joined.get_json()["role"] == "viewer"
+            viewer_id = joined.get_json()["id"]
+            assert client.put(f"/api/team/members/{viewer_id}/works/{uid}", headers=auth,
+                              json={"permission": "view"}).status_code == 204
+            team_media = f"/team/video/{uid}/media"
+            assert viewer.get(team_media, headers=US, buffered=True).status_code == 200
+
+            review_options = {"name": "Review fixture", "allow_download": True}
+            review = client.post(prefix + "/review-links", headers=auth, json=review_options)
+            assert review.status_code == 201
+            standalone = review.get_json()["path"]
+            folder = client.post("/api/library/folders", headers=auth,
+                                 json={"name": "Review folder", "color": "#75198a"}).get_json()["id"]
+            assert client.put("/api/library/placement", headers=auth,
+                              json={"works": [uid], "folder": folder}).status_code == 204
+            review = client.post(f"/api/library/folders/{folder}/review-links", headers=auth, json=review_options)
+            assert review.status_code == 201
+            folder_path = review.get_json()["path"]
+            assert client.get(folder_path, headers=US).status_code == 200
+            child = client.get(f"{folder_path}/item/{uid}", headers=US)
+            assert child.status_code == 303
+            review_media = []
+            for path in (standalone, child.headers["Location"]):
+                page = client.get(path, headers=US).get_data(as_text=True)
+                media = re.search(r'src="(/review/[^"]+/media/[^"]+)"', page)[1]
+                frames = re.search(r'data-frames="(/review/[^"]+/frames/[^"]+)"', page)[1]
+                review_media.extend((media, f"{media}?download=1", f"{frames}?at=0"))
+            assert all(client.get(path, headers=US, buffered=True).status_code == 200 for path in review_media)
+
             job, video_id = secrets.token_hex(16), "hosted-fixture"
+            scheduled = secrets.token_hex(16)
+            social_job = "facebook-" + secrets.token_hex(16)
             with closing(sqlite3.connect(db)) as con, con:
                 con.execute("""INSERT INTO publication_job(id,work,revision,want_public,scheduled,status,remote,error,kind)
-                    VALUES(?,?,?,1,0,'playable',?,NULL,'work')""", (job, uid, secrets.token_hex(16), video_id))
-                con.execute("INSERT INTO route VALUES(?,?,?,?,?,?)",
-                            ("work", uid, origin + "/videos/embed/" + video_id, "Fixture", 0, job))
-            (receipts / (uid + ".json")).write_text(json.dumps({
-                "work": uid, "video": video_id, "provider": origin, "account": "acc1",
-            }), encoding="utf-8")
+                    VALUES(?,?,?,1,0,'failed',NULL,'RemoteError','work')""", (job, uid, secrets.token_hex(16)))
+                con.execute("""INSERT INTO publication_job(id,work,revision,want_public,scheduled,status,remote,error,kind)
+                    VALUES(?,?,?,1,?,'queued',NULL,NULL,'work')""", (scheduled, uid, secrets.token_hex(16), time() + 60))
+                con.execute("INSERT INTO action(id,step,status,payload,created) VALUES(?,'publication','eligible','{}',0)",
+                            (social_job,))
+                con.execute("""INSERT INTO social_publication(id,provider,connection,actor,work,cut,
+                    sha256,bytes,media_type,metadata,due) VALUES(?,'facebook','rev','operator',?,'old',
+                    ?,10,'video/mp4','{"visibility":"public"}',0)""", (social_job, uid, "1" * 64))
             operator_page = browser.new_page()
             operator_page.goto(base + "/operator/videos/" + uid + "/protected-playback")
             operator_page.get_by_label("Installation credential").fill(operator)
             operator_page.get_by_role("button", name="Open protected playback").click()
             operator_page.get_by_role("button", name="Enable protection").click()
-            expect(operator_page.get_by_role("status")).to_contain_text("Waiting for the old delivery to become private.")
+            expect(operator_page.get_by_role("status")).to_contain_text("Restore the original publishing receipt")
+            with closing(sqlite3.connect(db)) as con:
+                assert con.execute("SELECT status FROM publication_job WHERE id=?", (scheduled,)).fetchone() == ("superseded",)
             assert all(client.get(path, headers=US).status_code == 404 for path in prior)
-            assert client.get(watch, headers=US).status_code == 404
+            for path in review_media:
+                denied = client.get(path, headers=US | {"Range": "bytes=0-100"})
+                assert denied.status_code == 404 and not denied.data and denied.cache_control.no_store
+            denied = viewer.get(team_media, headers=US | {"Range": "bytes=0-100"})
+            assert denied.status_code == 404 and not denied.data and denied.cache_control.no_store
+            assert viewer.get(team_media.removesuffix("/media"), headers=US).status_code == 503
+            assert client.get(standalone, headers=US).status_code == 503
+            assert client.get(child.headers["Location"], headers=US).status_code == 503
+            assert client.get(watch, headers=US).status_code == 503
+            assert client.post(prefix + "/social/facebook", headers=auth | {social_publication.MARKER: "1"},
+                               json={}).status_code == 409
+            found = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["works"][0]
+            connection = Mock(configured=False, owner="")
+            connection.config.key = "facebook"
+            connection.for_member.return_value = connection
+            publisher = social_publication.FacebookPublisher(client.application, lambda: _tx(db), db, root,
+                                                              connection, lambda _: found, None, None)
+            with patch("facebook_upload.start") as external_upload:
+                assert publisher.tick()
+                external_upload.assert_not_called()
+            with closing(sqlite3.connect(db)) as con:
+                state, issue = con.execute("SELECT state,error FROM social_publication WHERE id=?", (social_job,)).fetchone()
+                assert state == "failed" and "Protected videos" in issue
 
+            (receipts / (uid + ".json")).write_text(json.dumps({
+                "work": uid, "video": video_id, "provider": origin, "account": "acc1",
+            }), encoding="utf-8")
+            operator_page.get_by_role("button", name="Enable protection").click()
+            expect(operator_page.get_by_role("status")).to_contain_text("Waiting for the old delivery to become private.")
+            assert client.get(watch, headers=US).status_code == 404
             observed = []
+            library_peer_handoff.process(lambda: _tx(db), receipts, origin, lambda _: _Peer(False, observed), lambda _: None)
+            assert client.get(control, headers=auth).get_json()["state"] == "handoff"
+            with closing(sqlite3.connect(db)) as con, con:
+                con.execute("UPDATE library_peer_handoff SET attempted=0 WHERE work=?", (uid,))
             library_peer_handoff.process(lambda: _tx(db), receipts, origin, lambda _: _Peer(True, observed), lambda _: None)
             assert ("set_public", video_id, False) in observed
             wait_state(lambda: client.get(control, headers=auth).get_json(), "ready")
@@ -177,6 +253,8 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
                                         data=license_message).status == 404
             assert context.request.get(base + config["manifest"], headers=headers | US).status == 404
             assert all(client.get(path, headers=US).status_code == 404 for path in prior)
+            assert all(client.get(path, headers=US).status_code == 404 for path in review_media)
+            assert viewer.get(team_media, headers=US).status_code == 404
 
         with ExitStack() as stack:
             restarted, base = serve(stack)

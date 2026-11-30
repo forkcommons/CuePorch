@@ -31,6 +31,7 @@ import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
                                       secure_site, token_hash, workspace_session, workspace_session_cookie)
 from library_privacy import blocked, can_view_region, current_settings, editable, playback, protected_route
+from library_protected_media import managed as protected_media_managed
 
 
 SCHEMA = """
@@ -839,6 +840,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             if not item:
                 abort(404)
             title = title_for(con, item)
+            if protected_media_managed(con, str(work)):
+                return private(render_template("video_protected_unavailable.html", title=title), 503)
             editable = can_edit(con, row, str(work))
             interactive = editable and row["role"] == "contributor_plus"
             analytics = can_read_analytics(con, row, str(work))
@@ -895,6 +898,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             item = access(con, row, str(work)).get(str(work))
             if not item:
                 abort(404)
+            if protected_media_managed(con, str(work)):
+                return private("", 404)
             if not can_view_region(con, str(work), trusted_proxies):
                 abort(404)
             path = root / "objects" / playback(item)["sha256"]
