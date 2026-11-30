@@ -1,6 +1,6 @@
 import type {SelfieSegmentation} from "./node_modules/@mediapipe/selfie_segmentation/index.d.ts";
 
-type Effect = "off" | "blur" | "image";
+type Effect = "off" | "blur" | "transparent" | "image";
 const assets = new URL("../vendor/selfie-segmentation/", import.meta.url);
 let loading: Promise<typeof SelfieSegmentation> | undefined;
 
@@ -45,6 +45,8 @@ export class CameraBackground {
   }
 
   private get effect() { return this.choice.value as Effect; }
+
+  get transparent() { return this.effect === "transparent"; }
 
   ready(source: HTMLVideoElement | null | undefined) {
     return !source || this.effect === "off" || this.painted;
@@ -152,7 +154,7 @@ export class CameraBackground {
       const scale = Math.max(width / image.width, height / image.height);
       const w = image.width * scale, h = image.height * scale;
       output.drawImage(image, (width - w) / 2, (height - h) / 2, w, h);
-    } else {
+    } else if (effect === "blur") {
       const smallWidth = Math.max(1, Math.round(width / 8));
       const smallHeight = Math.max(1, Math.round(height / 8));
       const radius = Math.max(2, Math.round(Math.min(smallWidth, smallHeight) * .045));

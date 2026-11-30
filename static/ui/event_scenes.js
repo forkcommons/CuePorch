@@ -9,13 +9,13 @@ function placeImage(context, image, x, y, w, h) {
     const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
     context.drawImage(image, x + (w - width) / 2, y + (h - height) / 2, width, height);
 }
-function paint(context, frame, camera, screen, lowerThird) {
+function paint(context, frame, camera, screen, lowerThird, transparentCamera) {
     const { scene, brand, image, logo, video, slide } = frame;
     const { width, height } = context.canvas;
     const font = frame.font?.family ?? (brand.font === "mono" ? "monospace" : brand.font === "serif" ? "serif" : "system-ui");
     const isTitle = scene.layout === "title";
     const layout = scene.layout === "title" ? "screen" : scene.layout;
-    drawRecording(context, { layout, color: scene.color, background: scene.background }, isTitle ? null : camera, video || slide?.image || (isTitle ? null : screen));
+    drawRecording(context, { layout, color: scene.color, background: scene.background, transparentCamera }, isTitle ? null : camera, video || slide?.image || (isTitle ? null : screen));
     context.save();
     context.fillStyle = brand.text;
     context.textBaseline = "middle";
@@ -451,15 +451,15 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         async load() { showDeck(await request()); },
         ready() { return Boolean(current?.video || current?.slide || current?.scene.layout === "title"); },
         stage() { return { id: current?.scene.id ?? "", brand: current?.brand ?? deck?.brand }; },
-        draw(context, camera, screen, engagement = false) {
+        draw(context, camera, screen, engagement, transparentCamera) {
             if (deck && panel.open && !form.hidden) {
                 const scene = readForm();
                 const slide = previewSlide?.presentation.id === scene.presentation ? previewSlide : undefined;
                 paint(preview, { scene, brand: deck.brand, image: previews.get(scene.image || "")?.image,
-                    logo: previews.get(deck.brand.logo || "")?.image, slide, font: fonts.get(deck.brand.font || "") }, camera, screen, true);
+                    logo: previews.get(deck.brand.logo || "")?.image, slide, font: fonts.get(deck.brand.font || "") }, camera, screen, true, transparentCamera);
             }
             if (current)
-                paint(context, current, camera, screen, lowerThird && !engagement);
+                paint(context, current, camera, screen, lowerThird && !engagement, transparentCamera);
             return Boolean(current);
         },
         close() {

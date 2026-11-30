@@ -45,6 +45,7 @@ export class CameraBackground {
         picker.onchange = () => void this.readImage();
     }
     get effect() { return this.choice.value; }
+    get transparent() { return this.effect === "transparent"; }
     ready(source) {
         return !source || this.effect === "off" || this.painted;
     }
@@ -154,7 +155,7 @@ export class CameraBackground {
             const w = image.width * scale, h = image.height * scale;
             output.drawImage(image, (width - w) / 2, (height - h) / 2, w, h);
         }
-        else {
+        else if (effect === "blur") {
             const smallWidth = Math.max(1, Math.round(width / 8));
             const smallHeight = Math.max(1, Math.round(height / 8));
             const radius = Math.max(2, Math.round(Math.min(smallWidth, smallHeight) * .045));

@@ -11,6 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser import chromium
 from institution import create_app
+from installed_recording import DISPLAY_FIXTURE
 from media_tools import LOCAL_FFMPEG, run_media
 from test_studio_scripts import serve
 
@@ -43,6 +44,7 @@ def test_camera_effects_on_record_and_live_studio_takes(tmp_path, monkeypatch):
         ]))
         context = browser.new_context(permissions=["camera"])
         context.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+        context.add_init_script("(" + DISPLAY_FIXTURE + ")()")
         page = context.new_page()
         requests = []
         page.on("request", lambda request: requests.append(request.url))
@@ -58,23 +60,29 @@ def test_camera_effects_on_record_and_live_studio_takes(tmp_path, monkeypatch):
             connect.click()
             expect(page.locator("#recordStatus")).to_have_text("Recording devices connected.")
 
-        def record_pixels():
+        def record_pixels(points=((256, 145), (52, 130), (59, 130))):
             start.click()
             expect(page.locator("#recordTime")).to_have_text("0:01")
             page.get_by_role("button", name="Stop", exact=True).click()
             take = page.get_by_label("Finished recording")
             expect(take).to_be_visible()
-            return take.evaluate("""async video => {
+            return take.evaluate("""async (video, points) => {
                 video.muted = true;
                 await video.play();
-                await new Promise(resolve => video.requestVideoFrameCallback(resolve));
+                await new Promise(resolve => {
+                    const sample = (_now, frame) => {
+                        if (frame.mediaTime >= .3) resolve();
+                        else video.requestVideoFrameCallback(sample);
+                    };
+                    video.requestVideoFrameCallback(sample);
+                });
                 const canvas = document.createElement("canvas");
                 canvas.width = 512; canvas.height = 384;
                 const context = canvas.getContext("2d");
                 context.drawImage(video, 0, 0, 512, 384);
-                return [[256, 145], [52, 130], [59, 130]].map(([x, y]) =>
+                return points.map(([x, y]) =>
                     [...context.getImageData(x, y, 1, 1).data].slice(0, 3));
-            }""")
+            }""", points)
 
         devices()
         baseline = record_pixels()
@@ -100,6 +108,23 @@ def test_camera_effects_on_record_and_live_studio_takes(tmp_path, monkeypatch):
         assert any(url.endswith(".wasm") for url in requests)
         assert any(url.endswith(".tflite") for url in requests)
         assert all(url.startswith(origin + "/") or url.startswith("blob:") for url in requests)
+
+        devices()
+        effect.select_option("transparent")
+        expect(status).to_have_text("Camera effect ready.", timeout=45000)
+        transparent = record_pixels()
+        assert sum(abs(a - b) for a, b in zip(baseline[0], transparent[0])) < 65
+        for pixel in transparent[1:]:
+            assert sum(abs(a - b) for a, b in zip(pixel, [36, 75, 77])) < 35
+
+        devices()
+        page.get_by_role("button", name="Share screen", exact=True).click()
+        expect(page.locator("#recordStatus")).to_have_text("Screen sharing is ready.")
+        expect(status).to_have_text("Camera effect ready.", timeout=45000)
+        foreground, beneath_camera, outside_camera = record_pixels(((427, 301), (370, 301), (200, 301)))
+        assert sum(abs(a - b) for a, b in zip(baseline[0], foreground)) < 80
+        assert outside_camera[2] > 220
+        assert sum(abs(a - b) for a, b in zip(beneath_camera, outside_camera)) < 35
 
         now = datetime.now(timezone.utc)
         schedule = {name: (now + timedelta(minutes=offset)).strftime("%Y-%m-%dT%H:%M")
