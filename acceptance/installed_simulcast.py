@@ -44,12 +44,12 @@ def free_port():
 
 
 @contextmanager
-def receive(ffmpeg, port, name, path, timeout=120):
+def receive(ffmpeg, port, name, path, timeout=120, *, stderr=subprocess.DEVNULL):
     with subprocess.Popen([
         str(ffmpeg), "-nostdin", "-v", "error", "-listen", "1", "-timeout", str(timeout),
         "-i", f"rtmp://127.0.0.1:{port}/live/{name}", "-map", "0", "-c", "copy", "-flush_packets", "1",
         "-y", str(path),
-    ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
         try:
             yield proc

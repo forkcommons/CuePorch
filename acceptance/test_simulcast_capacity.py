@@ -4,6 +4,7 @@ import io
 import json
 import secrets
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +20,31 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from flask import Flask
+
+
+@contextmanager
+def reserved_ports(count):
+    reservations = []
+    try:
+        for _ in range(count):
+            sock = socket.socket()
+            sock.bind(('127.0.0.1', 0))
+            reservations.append((sock, sock.getsockname()[1]))
+        yield reservations
+    finally:
+        for sock, _ in reservations:
+            sock.close()
+
+
+def bounded_tail(path, limit=4096):
+    try:
+        with path.open('rb') as log:
+            log.seek(0, 2)
+            log.seek(max(0, log.tell() - limit))
+            return log.read().decode(errors='replace')
+    except OSError:
+        return ''
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -93,16 +119,23 @@ class ConcurrentSimulcast(unittest.TestCase):
         media = FixtureMedia(ffmpeg, root, (320, 352, 384))
         programs = {}
         recordings = []
-        with ExitStack() as receivers:
+        with ExitStack() as receivers, reserved_ports(22) as reservations:
+            self.assertEqual(22, len(reservations))
+            reservations = iter(reservations)
             for (remote, width), count in zip(media.remotes.items(), (20, 1, 1), strict=True):
                 ports = []
                 for index in range(count):
-                    key = f"{remote}-{index}"
-                    path = root / f"{key}.flv"
-                    port = sim.free_port()
-                    receivers.enter_context(sim.receive(ffmpeg, port, key, path, timeout=60))
+                    key = f'{remote}-{index}'
+                    path = root / f'{key}.flv'
+                    log_path = root / f'{key}.ffmpeg.log'
+                    reservation, port = next(reservations)
+                    reservation.close()
+                    log = receivers.enter_context(log_path.open('wb'))
+                    proc = receivers.enter_context(
+                        sim.receive(ffmpeg, port, key, path, timeout=60, stderr=log)
+                    )
                     ports.append((port, key))
-                    recordings.append((path, width))
+                    recordings.append((path, width, proc, log_path))
                 programs[remote] = ports
 
             candidates = {}
@@ -117,13 +150,27 @@ class ConcurrentSimulcast(unittest.TestCase):
                     ], None)
                     for remote, ports in programs.items()
                 }
-                sim.wait_until(lambda: all(sim.size(path) > 12000 for path, _ in recordings), 40,
-                               lambda: str([path.name for path, _ in recordings if sim.size(path) <= 12000]))
+                def missing_receivers():
+                    missing = [
+                        (path, proc, log_path)
+                        for path, _, proc, log_path in recordings
+                        if sim.size(path) <= 12000
+                    ]
+                    if not missing:
+                        return 'all synthetic receivers produced data'
+                    return '\n'.join(
+                        f'synthetic receiver {path.name}: size={sim.size(path)} '
+                        f'returncode={proc.poll()} stderr={bounded_tail(log_path)!r}'
+                        for path, proc, log_path in missing
+                    )
+
+                sim.wait_until(lambda: all(sim.size(path) > 12000 for path, *_ in recordings), 40,
+                               missing_receivers)
                 with scheduler.lock:
                     self.assertEqual(set(candidates), set(scheduler.jobs))
             finally:
                 scheduler.close()
-        for path, width in recordings:
+        for path, width, _, _ in recordings:
             with self.subTest(receiver=path.name):
                 sim.decode(ffmpeg, path)
                 dimensions = subprocess.run([
