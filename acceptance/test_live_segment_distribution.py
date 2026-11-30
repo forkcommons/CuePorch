@@ -1,4 +1,4 @@
-"""Exercise the protected live gateway with two real viewer sessions and a local origin."""
+"""Exercise the protected live gateway with a bounded concurrent audience and a local origin."""
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -8,7 +8,8 @@ import secrets
 import sqlite3
 import subprocess
 from threading import Event, Lock
-from time import monotonic
+from time import monotonic, sleep
+from urllib.parse import urljoin
 from unittest.mock import Mock, patch
 
 from flask import Flask, Response, request
@@ -26,13 +27,17 @@ US = {"X-CuePorch-Region": "US", "Accept": "application/json"}
 PREFIX = "/static/streaming-playlists/hls/private/feed/"
 
 
-def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path):
+def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path, record_property):
     with ExitStack() as cleanup:
-        path = tmp_path / "fixture.ts"
+        first_filename, continuity_filename = "0-00000.ts", "0-00001.ts"
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
-                        "testsrc2=size=80x64:rate=12", "-t", "1", "-c:v", "mpeg2video",
-                        "-f", "mpegts", str(path)], check=True, timeout=20)
-        segment = path.read_bytes()
+                        "testsrc2=size=80x64:rate=12", "-t", "2", "-c:v", "mpeg2video", "-g", "12",
+                        "-sc_threshold", "0", "-f", "hls", "-hls_time", "1",
+                        "-hls_segment_filename", str(tmp_path / "0-%05d.ts"), str(tmp_path / "fixture.m3u8")],
+                       check=True, timeout=20)
+        segment = (tmp_path / first_filename).read_bytes()
+        continuation = (tmp_path / continuity_filename).read_bytes()
+        assert continuation != segment
         db = tmp_path / "workspace.sqlite"
         (tmp_path / "manifest.json").write_text('{"institution":"station","schema":1,"works":[]}', encoding="utf-8")
         credential = secrets.token_urlsafe(32)
@@ -51,20 +56,21 @@ def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path):
         origin = Flask("protected-local-origin")
         origin_reads = Counter()
         origin_lock = Lock()
-        viewer_requests = 0
-        started = Event()
-        overlapping = Event()
-        first_filename = "0-00001.ts"
+        viewer_count = 12
+        viewer_requests = Counter()
+        all_arrived = {filename: Event() for filename in (first_filename, continuity_filename)}
+        revocable_fill = Event()
+        resume_origin = Event()
         version, available = 1, True
 
         @station.before_request
         def mark_overlapping_viewers():
-            nonlocal viewer_requests
-            if request.endpoint == "event_media_file" and request.path.endswith("/" + first_filename):
+            filename = request.view_args.get("filename") if request.view_args else None
+            if request.endpoint == "event_media_file" and filename in all_arrived:
                 with origin_lock:
-                    viewer_requests += 1
-                    if viewer_requests == 2:
-                        overlapping.set()
+                    viewer_requests[filename] += 1
+                    if viewer_requests[filename] == viewer_count:
+                        all_arrived[filename].set()
 
         @origin.get("/api/v1/videos/feed")
         def metadata():
@@ -82,19 +88,22 @@ def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path):
                 origin_reads[identity] += 1
                 count = origin_reads[identity]
             if filename == "0.m3u8":
-                return "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n" + first_filename + "\n"
+                return ("#EXTM3U\n#EXT-X-TARGETDURATION:2\n"
+                        f"#EXTINF:1,\n{first_filename}\n#EXTINF:1,\n{continuity_filename}\n")
             if not available:
                 return Response(status=503)
             if filename == first_filename and version == 1 and count == 1:
-                started.set()
-                assert overlapping.wait(5), "Both viewer requests must overlap at CuePorch."
-            payload = segment if version == 1 else segment * 2
+                assert all_arrived[filename].wait(5), "The cold viewer cohort must overlap at CuePorch."
+            if filename == continuity_filename and count == 1:
+                revocable_fill.set()
+                assert resume_origin.wait(5), "The in-flight fill must overlap membership revocation."
+            payload = continuation if filename == continuity_filename else segment if version == 1 else segment * 2
             if request.headers.get("Range"):
                 return Response(payload[:8], status=206, headers={"Content-Range": f"bytes 0-7/{len(payload)}"})
             response = Response(payload)
             response.headers["Accept-Ranges"] = "bytes"
             response.headers["Cache-Control"] = "public, immutable, max-age=30"
-            response.headers["ETag"] = f'"v{version}"' if filename == first_filename else 'W/"ambiguous"'
+            response.headers["ETag"] = f'"v{version}"' if filename in all_arrived else 'W/"ambiguous"'
             return response
 
         def serve(app):
@@ -137,8 +146,9 @@ def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path):
             assert joined.status_code == 201, joined.text
             return session, joined.json()["id"]
 
-        first, first_id = viewer("viewer-one")
-        second, _ = viewer("viewer-two")
+        viewers = [viewer(f"viewer-{index}") for index in range(viewer_count)]
+        first, first_id = viewers[0]
+        second, _ = viewers[1]
 
         def watch(session, slug="protected-distribution"):
             result = session.get(base + "/events/" + slug, headers=US, timeout=8)
@@ -146,7 +156,8 @@ def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path):
             assert result.json()["status"] == "Live", result.json()
             return base + result.json()["address"].rsplit("/", 1)[0] + "/"
 
-        first_path, second_path = watch(first), watch(second)
+        paths = [(session, watch(session)) for session, _ in viewers]
+        first_path, second_path = paths[0][1], paths[1][1]
         url = first_path + first_filename
         other_url = second_path + first_filename
         key = host.split("://", 1)[1], first_filename
@@ -159,15 +170,24 @@ def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path):
             assert result.content == b""
             assert "no-store" in result.headers["Cache-Control"]
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            miss = pool.submit(fetch, first, url)
-            assert started.wait(5), "The first authorized request must reach the real origin."
-            also = pool.submit(fetch, second, other_url)
-            for served in (miss.result(), also.result()):
-                assert served.status_code == 200 and served.content == segment
-                assert served.headers["Cache-Control"] == "private, no-store"
-                assert served.headers["Accept-Ranges"] == "bytes"
-        assert origin_reads[key] == 1
+        started_at = monotonic()
+        manifests = [fetch(session, path + "0.m3u8") for session, path in paths]
+        for manifest in manifests:
+            assert manifest.status_code == 200
+            assert [line for line in manifest.text.splitlines() if line and not line.startswith("#")] == [
+                first_filename, continuity_filename,
+            ]
+
+        cold_at = monotonic()
+        with ThreadPoolExecutor(max_workers=viewer_count) as pool:
+            cold = list(pool.map(lambda route: fetch(route[0], urljoin(route[1], first_filename)), paths))
+        cold_elapsed = monotonic() - cold_at
+        for served in cold:
+            assert served.status_code == 200 and served.content == segment
+            assert served.headers["Cache-Control"] == "private, no-store"
+            assert served.headers["Accept-Ranges"] == "bytes"
+        cold_origin_fetches = origin_reads[key]
+        assert cold_origin_fetches == 1
 
         denied(requests.get(url, headers=US, timeout=8), 404)
         denied(fetch(second, other_url, US | {"X-CuePorch-Region": "CA"}), 403)
@@ -176,9 +196,63 @@ def test_live_segment_reuses_only_current_authorized_immutable_bytes(tmp_path):
         assert partial.status_code == 206 and partial.content == segment[:8]
         assert origin_reads[key] == 2
 
-        revoked = requests.delete(base + "/api/team/members/" + first_id, headers=TEAM | operator, json={}, timeout=8)
-        assert revoked.status_code == 204, revoked.text
+        continuity_at = monotonic()
+        with ThreadPoolExecutor(max_workers=viewer_count) as pool:
+            in_flight = pool.submit(fetch, first, first_path + continuity_filename)
+            try:
+                assert revocable_fill.wait(5)
+                continuing = [pool.submit(fetch, session, path + continuity_filename) for session, path in paths[1:]]
+                assert all_arrived[continuity_filename].wait(5)
+                revoked = requests.delete(base + "/api/team/members/" + first_id, headers=TEAM | operator, json={}, timeout=8)
+                assert revoked.status_code == 204, revoked.text
+            finally:
+                resume_origin.set()
+            interrupted = in_flight.result()
+            survivors = [task.result() for task in continuing]
+        continuity_elapsed = monotonic() - continuity_at
+        denied(interrupted, 404)
         denied(fetch(first, url), 404)
+        for served in survivors:
+            assert served.status_code == 200 and served.content == continuation
+        continuation_fetches = origin_reads[(key[0], continuity_filename)]
+        assert continuation_fetches == 2
+        assert origin_reads[key] == 2
+
+        media_bytes = sum(len(response.content) for response in cold + survivors)
+        manifest_bytes = sum(len(response.content) for response in manifests)
+        measured_bytes = media_bytes + manifest_bytes + len(partial.content)
+        deadline = monotonic() + 5
+        while True:
+            report = requests.post(base + "/api/analytics/bandwidth-report", headers=TEAM | operator, timeout=8,
+                                   json={"videos": [uid], "bandwidth_group": "video"})
+            assert report.status_code == 200, report.text
+            workspace_bytes = report.json()["totals"]["live_bytes"]
+            if workspace_bytes == measured_bytes or monotonic() >= deadline:
+                break
+            sleep(.025)
+        assert workspace_bytes == measured_bytes
+        for metric, value in {
+            "viewer_accounts": viewer_count,
+            "cold_segment_clients": len(cold),
+            "cold_segment_origin_fetches": cold_origin_fetches,
+            "cold_segment_seconds": round(cold_elapsed, 3),
+            "revocation_overlap_clients": viewer_count,
+            "retained_viewers": len(survivors),
+            "revoked_viewers": 1,
+            "revoked_requests_denied": 2,
+            "continuity_segment_origin_fetches": continuation_fetches,
+            "revocation_phase_seconds": round(continuity_elapsed, 3),
+            "media_bytes_to_viewers": media_bytes,
+            "origin_media_bytes_including_range": (len(segment) * cold_origin_fetches + len(partial.content)
+                                                   + len(continuation) * continuation_fetches),
+            "manifest_bytes_to_viewers": manifest_bytes,
+            "range_bytes_to_viewers": len(partial.content),
+            "reported_live_bytes": workspace_bytes,
+            "unexpected_errors": 0,
+            "workload_elapsed_seconds": round(monotonic() - started_at, 3),
+        }.items():
+            record_property(metric, value)
+
         assert fetch(second, other_url).content == segment
         assert origin_reads[key] == 2
 

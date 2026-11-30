@@ -29,6 +29,18 @@
         <label><input type="checkbox" name="administrators"> Allow Administrators to run this workflow</label>
       </fieldset>
     {% endfor %}
+    <fieldset>
+      <legend>Individual member AI access</legend>
+      <p id="aiMemberHelp">Block specific workflows for a member. Workspace and role restrictions still apply.</p>
+      <label for="aiMember">Workspace member</label>
+      <select id="aiMember" aria-describedby="aiMemberHelp"></select>
+      <fieldset id="aiMemberWorkflows" hidden>
+        <legend>Workflows blocked for this member</legend>
+        {% for key, title in features.items() %}
+          <label><input type="checkbox" value="{{ key }}"> {{ title }}</label>
+        {% endfor %}
+      </fieldset>
+    </fieldset>
     <label><input type="checkbox" id="enableViewerQuestions"> Allow authorized viewers to ask questions about videos</label>
     <label for="aiDictionary">Subtitle dictionary</label>
     <p id="dictionaryHelp">Enter up to {{ max_terms }} lines as language code, original phrase and preferred phrase,

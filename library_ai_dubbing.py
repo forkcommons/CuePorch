@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 from subprocess import TimeoutExpired
 import sys
 from time import monotonic
@@ -86,18 +87,30 @@ def configured_engine():
     ) else None
 
 
+@lru_cache(maxsize=1)
+def flite_backend():
+    # A frozen installation places its media binary first; that build may omit Flite.
+    paths = (shutil.which("ffmpeg"), shutil.which("ffmpeg", path=os.defpath))
+    for path in dict.fromkeys(p for p in paths if p):
+        command = [path, *LOCAL_FFMPEG[1:]]
+        result = run_media([*command, "-hide_banner", "-f", "lavfi", "-i",
+                            "flite=list_voices=1", "-f", "null", "-"], timeout=15)
+        # FFmpeg exits from filter initialization after listing voices.
+        names = FLITE_VOICE.findall(result.stderr.decode("utf8", errors="replace"))
+        voices = [dict(id="flite:" + name, label="Flite " + name, language=FLITE_STOCK[name])
+                  for name in names if name in FLITE_STOCK]
+        if voices:
+            return command, voices
+    raise ValueError("No installed FFmpeg provides stock Flite voices.")
+
+
 @lru_cache(maxsize=3)
 def installed_voices(engine):
     try:
         if engine == "sapi":
             return json.loads(sapi())
         if engine == "flite":
-            result = run_media([*LOCAL_FFMPEG, "-hide_banner", "-f", "lavfi", "-i",
-                                "flite=list_voices=1", "-f", "null", "-"], timeout=15)
-            # FFmpeg exits from filter initialization after listing voices.
-            names = FLITE_VOICE.findall(result.stderr.decode("utf8", errors="replace"))
-            return [dict(id="flite:" + name, label="Flite " + name, language=FLITE_STOCK[name])
-                    for name in names if name in FLITE_STOCK]
+            return flite_backend()[1]
         if engine == "say":
             result = run_media([SAY, "-v", "?"], timeout=15)
             if not result.returncode:
@@ -228,7 +241,8 @@ def synthesize(engine, voice, texts, scratch, stopping):
             if voice_result.returncode:
                 raise ValueError(f"The macOS voice could not render cue {index + 1}.")
             source = ["-i", "speech.aiff"]
-        result = run_media([*LOCAL_FFMPEG, "-v", "error", *source, "-c:a", "pcm_s16le", "-ac", "1",
+        command = flite_backend()[0] if engine == "flite" else LOCAL_FFMPEG
+        result = run_media([*command, "-v", "error", *source, "-c:a", "pcm_s16le", "-ac", "1",
                             "-ar", str(RATE), f"{index}.wav"], timeout=min(remaining, 30),
                            stopping=stopping, cwd=scratch)
         if result.returncode:

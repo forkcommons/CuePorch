@@ -30,6 +30,7 @@ DEFAULTS = {
     "dictionary": [],
     "viewer_questions": False,
     "result_limit": None,
+    "member_restrictions": {},
 }
 MAX_TERMS = 200
 
@@ -43,9 +44,9 @@ def load(con):
     return row["revision"], settings
 
 
-def validate(settings, previous):
-    if isinstance(settings, dict) and "result_limit" not in settings:
-        settings = settings | {"result_limit": previous["result_limit"]}
+def validate(settings, previous, member_ids):
+    if isinstance(settings, dict):
+        settings = {key: previous[key] for key in ("result_limit", "member_restrictions")} | settings
     if not isinstance(settings, dict) or settings.keys() != DEFAULTS.keys():
         abort(400, "Supply generation settings and the subtitle dictionary.")
     limit = settings["result_limit"]
@@ -62,6 +63,12 @@ def validate(settings, previous):
         if (not isinstance(rule, dict) or rule.keys() != {"enabled", "administrators"}
                 or any(type(value) is not bool for value in rule.values())):
             abort(400, "Use the listed workflow controls.")
+    restrictions = settings["member_restrictions"]
+    if (not isinstance(restrictions, dict) or restrictions.keys() - member_ids
+            or any(not isinstance(blocked, list) or len(blocked) > len(FEATURES)
+                   or any(not isinstance(feature, str) or feature not in FEATURES for feature in blocked)
+                   or len(blocked) != len(set(blocked)) for blocked in restrictions.values())):
+        abort(400, "Choose an active workspace member and listed AI workflows.")
     dictionary = settings["dictionary"]
     if not isinstance(dictionary, list) or len(dictionary) > MAX_TERMS:
         abort(400, f"Use up to {MAX_TERMS} dictionary entries.")
@@ -79,7 +86,8 @@ def validate(settings, previous):
             abort(400, "Each original phrase can appear once per language.")
         seen.add(key)
         terms.append(dict(language=language, source=source, preferred=preferred))
-    return dict(features=features, dictionary=terms, viewer_questions=settings["viewer_questions"], result_limit=limit)
+    return dict(features=features, dictionary=terms, viewer_questions=settings["viewer_questions"], result_limit=limit,
+                member_restrictions={member: sorted(blocked) for member, blocked in restrictions.items() if blocked})
 
 
 def restriction(con, feature, member, settings=None, *, job=None, check_capacity=True):
@@ -92,6 +100,8 @@ def restriction(con, feature, member, settings=None, *, job=None, check_capacity
             WHERE m.id=? AND m.removed IS NULL""", (member,)).fetchone()
         if not row or (row["role"] != "owner" and (row["role"] != "admin" or not rule["administrators"])):
             return "Your team role cannot run this workflow under workspace AI settings."
+        if feature in settings["member_restrictions"].get(member, ()):
+            return "This workflow is disabled for your account in workspace AI settings."
     return ai_usage.limit_reason(con, settings["result_limit"], job) if check_capacity else None
 
 
@@ -198,15 +208,22 @@ def register(app, tx, origin, operator_name, team_member):
         with tx() as con:
             name = owner(con)
             revision, settings = load(con)
+            members = [dict(row) for row in con.execute(f"""SELECT m.id,m.name,m.email,{EFFECTIVE_ROLE} AS role
+                FROM team_member m WHERE m.removed IS NULL ORDER BY m.name,m.email""")]
+            member_ids = {member["id"] for member in members}
+            settings = settings | {"member_restrictions": {
+                member: features for member, features in settings["member_restrictions"].items() if member in member_ids
+            }}
             if body is not None:
                 if body.get("revision") != revision:
                     abort(409, "AI settings changed. Reload before saving.")
-                settings, revision = validate(body.get("settings"), settings), secrets.token_hex(16)
+                settings, revision = validate(body.get("settings"), settings, member_ids), secrets.token_hex(16)
                 con.execute("""INSERT INTO team_ai_policy VALUES(1,?,?) ON CONFLICT(singleton)
                     DO UPDATE SET revision=excluded.revision,settings=excluded.settings""",
                     (revision, json.dumps(settings)))
                 note(con, name, "ai_policy_changed", "workspace")
-            return private(dict(revision=revision, settings=settings, usage=ai_usage.summary(con, settings["result_limit"])))
+            return private(dict(revision=revision, settings=settings, members=members,
+                                usage=ai_usage.summary(con, settings["result_limit"])))
 
     @app.get("/api/team/ai/usage")
     def team_ai_usage():
