@@ -16,7 +16,7 @@ from institution import create_app
 from test_drive_import import QuietHandler, service_worker
 
 
-def test_player_api_cross_origin(tmp_path, monkeypatch):
+def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
     monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
     monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
     media = make_media(tmp_path / "original.mp4", 440, video=True)
@@ -70,7 +70,8 @@ def test_player_api_cross_origin(tmp_path, monkeypatch):
         assert client.put(appearance, headers=auth, json=settings).status_code == 200
 
         embed = f"{base}/embed/work/{uid}?api=1&muted=1"
-        publisher.code = (f'<iframe id="player" src="{embed}" allow="autoplay" referrerpolicy="origin"></iframe>'
+        publisher.code = (f'<iframe id="player" src="{embed}" allow="autoplay; fullscreen; picture-in-picture" '
+                          'allowfullscreen referrerpolicy="origin"></iframe>'
                           f'<iframe id="sibling" src="{base}/fixture/sibling"></iframe>')
         denied_publisher.code = f'<iframe id="denied" src="{embed}" referrerpolicy="origin"></iframe>'
         playwright = stack.enter_context(sync_playwright())
@@ -89,7 +90,8 @@ def test_player_api_cross_origin(tmp_path, monkeypatch):
             window.events = {};
             for (const name of ['play', 'playing', 'pause', 'ended', 'timeupdate', 'seeking', 'seeked',
                                 'volumechange', 'progress', 'durationchange', 'playbackratechange',
-                                'texttrackchange', 'cuechange', 'error']) {
+                                'texttrackchange', 'cuechange', 'error', 'fullscreenchange',
+                                'enterpictureinpicture', 'leavepictureinpicture']) {
                 sdk.on(name, value => (events[name] ||= []).push(value));
             }
         }""", base)
@@ -178,6 +180,63 @@ def test_player_api_cross_origin(tmp_path, monkeypatch):
         assert sdk("getEnded")
         assert page.evaluate("removed") == 0
 
+        # The publisher's own fullscreen button has a real user gesture.
+        # For video PiP, the fixture can relay a trusted in-player click
+        # through the publisher's SDK while the player still has activation.
+        page.evaluate("""(base) => {
+            const request = method => {
+                modeResult = call(method).then(() => 'ok', error => error.name);
+            };
+            window.modeResult = null;
+            const button = document.createElement('button');
+            button.id = 'publisher-fullscreen';
+            button.textContent = 'Publisher fullscreen';
+            button.onclick = () => request('requestFullscreen');
+            document.body.prepend(button);
+            window.addEventListener('message', ({source, origin, data}) => {
+                if (source === document.querySelector('#player').contentWindow && origin === base &&
+                    data?.fixtureDisplay === 'requestPictureInPicture') request(data.fixtureDisplay);
+            });
+        }""", base)
+        assert not sdk("getFullscreen") and not sdk("getPictureInPicture")
+        fullscreen_available = video.evaluate("video => document.fullscreenEnabled && !!video.requestFullscreen")
+        page.locator("#publisher-fullscreen").click()
+        fullscreen_result = page.evaluate("modeResult")
+        if fullscreen_available:
+            assert fullscreen_result == "ok"
+            page.wait_for_function("events.fullscreenchange?.at(-1)?.fullscreen === true")
+            assert sdk("getFullscreen") and page.evaluate("document.fullscreenElement.id") == "player"
+            sdk("exitFullscreen")
+            page.wait_for_function("events.fullscreenchange?.at(-1)?.fullscreen === false")
+            assert error("requestPictureInPicture") in ("NotAllowedError", "NotSupportedError", "SecurityError")
+        else:
+            assert fullscreen_result in ("NotAllowedError", "NotSupportedError")
+        record_property("fullscreen", fullscreen_result)
+        assert not sdk("getFullscreen")
+
+        video.evaluate("""(video, site) => {
+            const button = document.createElement('button');
+            button.id = 'fixture-pip';
+            button.textContent = 'Request PiP through publisher';
+            button.onclick = () => parent.postMessage({fixtureDisplay: 'requestPictureInPicture'}, site);
+            document.body.prepend(button);
+        }""", site)
+        if video.evaluate("video => document.pictureInPictureEnabled && !!video.requestPictureInPicture"):
+            page.evaluate("modeResult = null")
+            player.locator("#fixture-pip").click()
+            page.wait_for_function("modeResult !== null")
+            pip_result = page.evaluate("modeResult")
+            assert pip_result == "ok"
+            page.wait_for_function("events.enterpictureinpicture?.length")
+            assert sdk("getPictureInPicture") and video.evaluate("video => document.pictureInPictureElement === video")
+            sdk("exitPictureInPicture")
+            page.wait_for_function("events.leavepictureinpicture?.length")
+        else:
+            pip_result = error("requestPictureInPicture")
+            assert pip_result in ("NotSupportedError", "SecurityError", "NotAllowedError")
+        record_property("picture_in_picture", pip_result)
+        assert not sdk("getPictureInPicture")
+
         # A sibling with the expected origin cannot control the iframe or emit SDK events.
         counts = page.evaluate("events.volumechange.length")
         page.evaluate("""() => {
@@ -199,7 +258,8 @@ def test_player_api_cross_origin(tmp_path, monkeypatch):
             denied.goto(denied_site)
         assert reply.value.status == 403
 
-        disabled = {"allow_seek": False, "speed": False, "captions": False, "audio_tracks": False}
+        disabled = {"allow_seek": False, "speed": False, "captions": False, "audio_tracks": False,
+                    "fullscreen": False, "pip": False}
         assert client.put(appearance, headers=auth, json=settings | disabled).status_code == 200
         with page.expect_response(lambda reply: reply.url == embed + "&limited=1"):
             page.locator("#player").evaluate("(frame) => frame.src += '&limited=1'")
@@ -208,9 +268,26 @@ def test_player_api_cross_origin(tmp_path, monkeypatch):
         assert error("setPlaybackRate", 1.25) == "NotAllowedError"
         assert sdk("getTextTracks") == [] and sdk("getAudioTracks") == []
         assert error("selectDefaultAudioTrack") == "NoAlternateAudioTracksError"
+        assert error("requestFullscreen") == "NotAllowedError"
+        assert error("requestPictureInPicture") in ("NotAllowedError", "NotSupportedError")
+        assert event("error")["method"] == "requestPictureInPicture"
         assert client.put(appearance, headers=auth, json=settings).status_code == 200
+        with page.expect_response(lambda reply: reply.url == embed + "&denied-display=1"):
+            page.locator("#player").evaluate("""(frame, src) => {
+                frame.allowFullscreen = false;
+                frame.allow = "autoplay; fullscreen 'none'; picture-in-picture 'none'";
+                frame.src = src;
+            }""", embed + "&denied-display=1")
+        expect(video).to_be_visible()
+        assert error("requestFullscreen") == "NotAllowedError"
+        assert error("requestPictureInPicture") in ("SecurityError", "NotSupportedError")
+        assert not sdk("getFullscreen") and not sdk("getPictureInPicture")
         with page.expect_response(lambda reply: reply.url == embed):
-            page.locator("#player").evaluate("(frame, src) => frame.src = src", embed)
+            page.locator("#player").evaluate("""(frame, src) => {
+                frame.allowFullscreen = true;
+                frame.allow = "autoplay; fullscreen; picture-in-picture";
+                frame.src = src;
+            }""", embed)
         expect(video).to_be_visible()
         sdk("ready")
 
@@ -229,7 +306,7 @@ def test_player_api_cross_origin(tmp_path, monkeypatch):
             video.src = source.href;
             video.load();
         }""")
-        page.wait_for_function("events.error?.length")
+        page.wait_for_function("events.error?.at(-1)?.code > 0")
         assert event("error")["code"] > 0 and error("getDuration") == "MediaError"
 
         # The iframe's WindowProxy persists across the navigation. Messages

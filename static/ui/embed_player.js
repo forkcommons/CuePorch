@@ -15,14 +15,27 @@ export class Player {
         this.origin = new URL(frame.src, document.baseURI).origin;
         window.addEventListener("message", this.receive);
         frame.addEventListener("load", this.resetReady);
+        document.addEventListener("fullscreenchange", this.fullscreenChanged);
     }
     resetReady = () => { this.readiness = undefined; };
+    fullscreen = false;
+    fullscreenChanged = () => {
+        const fullscreen = document.fullscreenElement === this.frame;
+        if (fullscreen === this.fullscreen)
+            return;
+        this.fullscreen = fullscreen;
+        this.emit("fullscreenchange", { fullscreen });
+    };
+    emit(event, value) {
+        for (const listener of this.events.get(event) || [])
+            listener(value);
+    }
     receive = ({ source, origin, data }) => {
         if (source !== this.frame.contentWindow || origin !== this.origin || data?.channel !== PLAYER_CHANNEL)
             return;
         if (data.event) {
-            for (const listener of this.events.get(data.event) || [])
-                listener(data.value);
+            if (data.event !== "fullscreenchange" || !("fullscreenElement" in document))
+                this.emit(data.event, data.value);
             return;
         }
         const operation = this.pending.get(data.id);
@@ -117,6 +130,48 @@ export class Player {
         return this.invoke("selectAudioTrack", { language, kind });
     }
     selectDefaultAudioTrack() { return this.invoke("selectDefaultAudioTrack"); }
+    async requestFullscreen() {
+        if (document.fullscreenEnabled && navigator.userActivation?.isActive && this.frame.requestFullscreen) {
+            // The publisher's gesture belongs to this document. Ask the embedded
+            // player to authorize fullscreen before using it on the iframe element.
+            const src = this.frame.src;
+            await this.invoke("checkFullscreen");
+            if (this.frame.src !== src || this.closed)
+                throw new Error("The embed changed before entering fullscreen.");
+            if (document.fullscreenElement !== this.frame) {
+                await this.fullscreenOperation("requestFullscreen", () => this.frame.requestFullscreen());
+            }
+        }
+        else {
+            await this.invoke("requestFullscreen");
+        }
+    }
+    async exitFullscreen() {
+        if (!this.closed && document.fullscreenElement === this.frame) {
+            await this.fullscreenOperation("exitFullscreen", () => document.exitFullscreen());
+        }
+        else {
+            await this.invoke("exitFullscreen");
+        }
+    }
+    async getFullscreen() {
+        await this.ready();
+        return document.fullscreenElement === this.frame || this.request("getFullscreen");
+    }
+    requestPictureInPicture() { return this.invoke("requestPictureInPicture"); }
+    exitPictureInPicture() { return this.invoke("exitPictureInPicture"); }
+    getPictureInPicture() { return this.invoke("getPictureInPicture"); }
+    async fullscreenOperation(method, operation) {
+        try {
+            await operation();
+        }
+        catch (error) {
+            if (error instanceof Error || error instanceof DOMException) {
+                this.emit("error", { method, name: error.name, message: error.message });
+            }
+            throw error;
+        }
+    }
     on(event, listener) {
         if (!this.events.has(event))
             this.events.set(event, new Set());
@@ -132,6 +187,7 @@ export class Player {
     disconnect() {
         window.removeEventListener("message", this.receive);
         this.frame.removeEventListener("load", this.resetReady);
+        document.removeEventListener("fullscreenchange", this.fullscreenChanged);
         this.closed = true;
         for (const operation of this.pending.values())
             operation.reject(new Error("Player has been disconnected."));

@@ -6,6 +6,10 @@ const player = video.closest<HTMLElement>(".archive-player");
 const canSeek = player?.dataset.seek !== "no";
 const captions = player?.querySelector("[data-control=captions]");
 const speed = player?.querySelector("[data-control=speed]");
+const fullscreenTarget = player ?? video;
+const displayMethods = new Set([
+  "checkFullscreen", "requestFullscreen", "exitFullscreen", "requestPictureInPicture", "exitPictureInPicture",
+]);
 let parentOrigin: string | null = null;
 
 function namedError(name: string, message: string) {
@@ -72,6 +76,17 @@ function availableAudio() {
   return archiveAudio;
 }
 
+function checkFullscreen() {
+  if (!fullscreenTarget.requestFullscreen) throw namedError("NotSupportedError", "Fullscreen is unavailable in this browser.");
+  if ((player && !player.querySelector("[data-control=fullscreen]")) || !document.fullscreenEnabled) {
+    throw namedError("NotAllowedError", "Fullscreen is disabled for this embed.");
+  }
+}
+
+function isFullscreen() {
+  return document.fullscreenElement === fullscreenTarget || document.fullscreenElement === video;
+}
+
 const commands: Record<string, (value: unknown) => unknown> = {
   ready: () => null,
   getVersion: () => 1,
@@ -126,9 +141,34 @@ const commands: Record<string, (value: unknown) => unknown> = {
     return availableAudio().selectTrack(language, kind);
   },
   selectDefaultAudioTrack: () => availableAudio().selectDefault(),
+  checkFullscreen,
+  requestFullscreen: () => {
+    checkFullscreen();
+    if (!isFullscreen()) return fullscreenTarget.requestFullscreen();
+  },
+  exitFullscreen: () => {
+    if (isFullscreen()) return document.exitFullscreen();
+  },
+  getFullscreen: isFullscreen,
+  requestPictureInPicture: async () => {
+    if (!video.requestPictureInPicture) {
+      throw namedError("NotSupportedError", "Picture-in-picture is unavailable in this browser.");
+    }
+    if ((player && !player.querySelector("[data-control=pip]")) || video.disablePictureInPicture) {
+      throw namedError("NotAllowedError", "Picture-in-picture is disabled for this embed.");
+    }
+    if (document.pictureInPictureElement !== video) await video.requestPictureInPicture();
+  },
+  exitPictureInPicture: () => {
+    if (document.pictureInPictureElement === video) return document.exitPictureInPicture();
+  },
+  getPictureInPicture: () => document.pictureInPictureElement === video,
 };
 
 if (window.parent !== window) {
+  const emit = (event: PlayerEvent, value?: unknown) => {
+    if (parentOrigin) window.parent.postMessage({channel: PLAYER_CHANNEL, event, value}, parentOrigin);
+  };
   window.addEventListener("message", async ({ source, origin, data }) => {
     if (source !== window.parent || !/^https?:\/\//.test(origin) || data?.channel !== PLAYER_CHANNEL
         || typeof data.id !== "string" || typeof data.method !== "string") return;
@@ -140,13 +180,14 @@ if (window.parent !== window) {
       const value = await commands[data.method](data.value);
       send({value});
     } catch (error) {
-      send({error: error instanceof Error ? error.message : "Playback operation failed.",
-        errorName: error instanceof Error || error instanceof DOMException ? error.name : "Error"});
+      const failure = error instanceof Error || error instanceof DOMException ? error : new Error("Playback operation failed.");
+      send({error: failure.message, errorName: failure.name});
+      if (displayMethods.has(data.method)) {
+        const method = data.method === "checkFullscreen" ? "requestFullscreen" : data.method;
+        emit("error", {method, message: failure.message, name: failure.name});
+      }
     }
   });
-  const emit = (event: PlayerEvent, value: unknown) => {
-    if (parentOrigin) window.parent.postMessage({channel: PLAYER_CHANNEL, event, value}, parentOrigin);
-  };
   const events: PlayerEvent[] = [
     "play", "playing", "pause", "ended", "timeupdate", "seeking", "seeked", "volumechange", "durationchange",
   ];
@@ -168,6 +209,9 @@ if (window.parent !== window) {
   video.addEventListener("error", () => emit("error", {
     name: "MediaError", message: "The embedded video could not play.", code: video.error?.code ?? 0,
   }));
+  document.addEventListener("fullscreenchange", () => emit("fullscreenchange", {fullscreen: isFullscreen()}));
+  video.addEventListener("enterpictureinpicture", () => emit("enterpictureinpicture"));
+  video.addEventListener("leavepictureinpicture", () => emit("leavepictureinpicture"));
   let active = allowedTextTracks().find(track => track.mode !== "disabled");
   let activeMode = active?.mode;
   video.textTracks.addEventListener("change", () => {
