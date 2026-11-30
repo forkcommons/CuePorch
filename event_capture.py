@@ -1,10 +1,12 @@
 """Local production sources for a connected event's RTMP relay."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
 from ipaddress import ip_address
 import math
+import os
 from pathlib import Path
 from queue import Empty, Full, Queue
 import re
@@ -26,10 +28,24 @@ from event_dash_buffer import Buffer as DashBuffer, TARGET_DELAY
 CHUNK_BYTES = 3 * 1024 * 1024
 MAX_ROOMS = 4
 IDLE_SECONDS = 20
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_local_input(
+ event TEXT NOT NULL, opens INTEGER NOT NULL, PRIMARY KEY(event, opens));
+"""
 
 
 class BusyError(ValueError):
     pass
+
+
+class CapacityError(BusyError):
+    pass
+
+
+@dataclass
+class InputSlot:
+    lease: FileLock
+    retained: bool = False
 
 
 def ingest_address(encoder):
@@ -647,53 +663,80 @@ class DashRelay:
 
 
 class Studio:
-    def __init__(self, database):
+    def __init__(self, database, tx):
         self.directory = database.parent / "event-browser"
+        self.tx = tx
+        setting = os.environ.get("CUEPORCH_MAX_LIVE_INPUTS", str(MAX_ROOMS))
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", setting):
+            raise ValueError("CUEPORCH_MAX_LIVE_INPUTS must be a positive whole number.")
+        self.capacity = int(setting)
         self.active = {}
         self.lock = Lock()
 
-    def prepare(self, uid, opens, construct, playback_window=None):
+    def lease(self, uid, opens):
+        return FileLock(str(self.directory / f"{uid}-{opens}.lock"), timeout=0, thread_local=False)
+
+    @contextmanager
+    def reserve(self, uid, opens):
+        self.directory.mkdir(exist_ok=True)
+        slot = InputSlot(self.lease(uid, opens))
+        try:
+            with self.tx() as con:
+                # The encoder holds its lease until it drains. A process exit releases the lease.
+                active = set()
+                for item in con.execute("SELECT event,opens FROM live_local_input").fetchall():
+                    identity = item["event"], item["opens"]
+                    try:
+                        with self.lease(*identity):
+                            con.execute("DELETE FROM live_local_input WHERE event=? AND opens=?", identity)
+                    except Timeout:
+                        active.add(identity)
+                if (uid, opens) in active:
+                    raise BusyError("This occurrence already has a station input. Stop it before starting a different input.")
+                if len(active) >= self.capacity:
+                    raise CapacityError(f"The station has reached its live input limit of {self.capacity}. "
+                                        "Stop a live input in another event or try again when it ends.")
+                try:
+                    slot.lease.acquire()
+                except Timeout:
+                    raise BusyError("This occurrence already has a station input.") from None
+                con.execute("INSERT INTO live_local_input VALUES(?,?)", (uid, opens))
+            yield slot
+        finally:
+            if not slot.retained:
+                slot.lease.release()
+
+    def prepare(self, uid, opens, slot, construct, playback_window=None):
+        playback = LocalPlayback(self.directory, playback_window) if playback_window is not None else None
+        try:
+            room = construct(slot.lease, playback)
+        except BaseException:
+            if playback:
+                playback.close()
+            raise
+        slot.retained = True
         with self.lock:
             self.active = {key: value for key, value in self.active.items() if not value.done.is_set()}
-            existing = self.active.get((uid, opens))
-            if existing or len(self.active) >= MAX_ROOMS:
-                raise BusyError("Close another event transmission before starting this one.")
-            self.directory.mkdir(exist_ok=True)
-            lease = FileLock(str(self.directory / f"{uid}-{opens}.lock"), timeout=0, thread_local=False)
-            try:
-                lease.acquire()
-            except Timeout:
-                raise BusyError("This event already has a browser transmission.") from None
-            playback = None
-            try:
-                if playback_window is not None:
-                    playback = LocalPlayback(self.directory, playback_window)
-                room = construct(lease, playback)
-            except BaseException:
-                if playback:
-                    playback.close()
-                lease.release()
-                raise
             self.active[uid, opens] = room
-            return room
+        return room
 
-    def start(self, uid, opens, encoder, playback_window=None):
-        return self.prepare(uid, opens, lambda lease, playback: Capture(encoder, lease, playback),
+    def start(self, uid, opens, slot, encoder, playback_window=None):
+        return self.prepare(uid, opens, slot, lambda lease, playback: Capture(encoder, lease, playback),
                             playback_window=playback_window).token
 
-    def srt(self, uid, opens, encoder, endpoints, playback_window=None, height=None, end_at=None, *, recording=None):
+    def srt(self, uid, opens, slot, encoder, endpoints, playback_window=None, height=None, end_at=None, *, recording=None):
         def receive(lease, playback):
             if endpoints[1]:
                 return RedundantSrtRelay(encoder, endpoints, lease, playback, height, end_at, recording=recording)
             return SrtRelay(encoder, endpoints[0], lease, playback, recording=recording)
-        return self.prepare(uid, opens, receive, playback_window=playback_window).credentials()
+        return self.prepare(uid, opens, slot, receive, playback_window=playback_window).credentials()
 
-    def rtmp(self, uid, opens, encoder, config, window, height=None, end_at=None, recording=None):
+    def rtmp(self, uid, opens, slot, encoder, config, window, height=None, end_at=None, recording=None):
         def receive(lease, playback):
             if height is not None:
                 return RedundantRtmpRelay(encoder, config, lease, playback, height, end_at, recording)
             return RtmpRelay(encoder, config, lease, playback, recording)
-        return self.prepare(uid, opens, receive, playback_window=window).credentials()
+        return self.prepare(uid, opens, slot, receive, playback_window=window).credentials()
 
     def rtmp_room(self, uid, opens):
         with self.lock:
@@ -725,8 +768,8 @@ class Studio:
             if isinstance(room, RTMP_ROOMS):
                 room.stop.set()
 
-    def dash(self, uid, opens, encoder, window, end_at):
-        return self.prepare(uid, opens, lambda lease, playback: DashRelay(encoder, lease, playback, end_at),
+    def dash(self, uid, opens, slot, encoder, window, end_at):
+        return self.prepare(uid, opens, slot, lambda lease, playback: DashRelay(encoder, lease, playback, end_at),
                             playback_window=window).credentials()
 
     def dash_contribution(self, uid, opens):
@@ -742,10 +785,10 @@ class Studio:
             if isinstance(room, DashRelay):
                 room.stop.set()
 
-    def program(self, uid, opens, encoder, source):
+    def program(self, uid, opens, slot, encoder, source):
         args = ["-re", "-protocol_whitelist", "file", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0",
                 "-c", "copy", "-rw_timeout", "10000000", "-f", "flv", ingest_address(encoder)]
-        return self.prepare(uid, opens, lambda lease, _: Relay(args, lease))
+        return self.prepare(uid, opens, slot, lambda lease, _: Relay(args, lease))
 
     def playback(self, uid, opens, identity=None):
         with self.lock:

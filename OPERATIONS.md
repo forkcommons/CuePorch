@@ -22,6 +22,8 @@ For same-link replacement on an existing PeerTube server, verify that `video_fil
 
 ## Live and replay
 
+CuePorch allows four concurrent station-produced live inputs by default. Set `CUEPORCH_MAX_LIVE_INPUTS` to a positive whole number before starting the station to match its encoder capacity. All CuePorch processes serving the same station should use the same setting and database directory. Browser broadcasts, station RTMP/SRT/DASH relays and scheduled prerecorded programs each occupy one slot per occurrence, including a primary and backup configured as one relay. Opening or editing a future event does not reserve a slot. If all slots are in use, stop an active studio input or wait for it to drain before retrying. A scheduled prerecorded program retries within its normal start window and reports when capacity prevents it from starting. Direct connections from an encoder to PeerTube and outgoing simulcast destinations use their separately configured capacity.
+
 For scheduled events, connect a live-enabled PeerTube instance and open the event's production controls. The provisioned Compose host listens on the same RTMP port inside and outside the container so the returned encoder address uses the configured port. The local default is 11935. Existing hosts must advertise a reachable ingest hostname and port. Remote encoders need operator-controlled ingest routing.
 
 To offer direct Low-latency RTMP, run [MediaMTX](https://mediamtx.org/docs/features/authentication) as a sidecar on the CuePorch host. Use a separate listener and a high-entropy secret dedicated to this sidecar. The configurations below use the default CuePorch application port and dedicated local relay ports.
