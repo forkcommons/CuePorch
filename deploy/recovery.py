@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cueporch import checksum, dump, verify
 from live_slide_recovery import copy_decks, has_table
+from protected_dash_recovery import FOLDER as PROTECTED_DASH, copy_generations
 
 
 def compose(host, *args, **kwargs):
@@ -74,7 +75,8 @@ def backup(host, collection, db, destination):
                         ".",
                         stdout=stream,
                     )
-            shutil.copytree(collection, output / "collection", ignore=shutil.ignore_patterns("*.lock", ".render-*"))
+            shutil.copytree(collection, output / "collection",
+                            ignore=shutil.ignore_patterns("*.lock", ".render-*", PROTECTED_DASH))
             shutil.copyfile(host / ".env", output / ".env")
             os.chmod(output / ".env", 0o600)
             shutil.copyfile(host / "compose.yml", output / "compose.yml")
@@ -87,6 +89,7 @@ def backup(host, collection, db, destination):
                 ):
                     source.backup(target)
                     copy_decks(target, db.parent, output)
+                    copy_generations(target, collection, output / "collection")
                     if has_table(target, "live_slide_program"):
                         with target:
                             target.execute("DELETE FROM live_slide_program")
@@ -150,12 +153,14 @@ def restore(snapshot, host, port, rtmp):
         COMPOSE_PROJECT_NAME=project, HTTP_PORT=str(port), RTMP_PORT=str(rtmp)
     )
     (host / ".env").write_text("".join(f"{k}={v}\n" for k, v in entries.items()))
-    shutil.copytree(snapshot / "collection", host / "collection")
+    shutil.copytree(snapshot / "collection", host / "collection", ignore=shutil.ignore_patterns(PROTECTED_DASH))
     verify(host / "collection")
     if (snapshot / "institution.sqlite").exists():
         shutil.copy2(snapshot / "institution.sqlite", host / "institution.sqlite")
         with closing(sqlite3.connect((host / "institution.sqlite").resolve().as_uri() + "?mode=ro", uri=True)) as database:
             copy_decks(database, snapshot, host, verified=hashes)
+            assets = {key.removeprefix("collection/") for key in hashes if key.startswith("collection/")}
+            copy_generations(database, snapshot / "collection", host / "collection", verified=assets)
     if (snapshot / "operator.json").exists():
         shutil.copy2(snapshot / "operator.json", host / "operator.json")
     if (snapshot / "institution-receipts").exists():
