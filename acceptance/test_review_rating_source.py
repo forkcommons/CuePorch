@@ -163,3 +163,22 @@ def test_private_station_package_review(request, tmp_path, monkeypatch, record_p
     assert rendered.ok and rendered.text().startswith("WEBVTT") and "-->" in rendered.text()
     record_property("station_package_sha256", hashlib.sha256(content).hexdigest())
     record_property("source_package", "supplied cable package" if supplied else "synthetic cable package")
+
+def test_inherited_review_branding(review_station, tmp_path, monkeypatch, record_property):
+    from installed_review_links import check_review_defaults
+
+    base, auth, page, _, _ = review_station
+    creator = secrets.token_urlsafe(32)
+    monkeypatch.setenv("CUEPORCH_CREATOR_KEY", creator)
+    clip = generate_replacement(tmp_path / "review-branding.mp4", width=256)
+    title = "Station review branding"
+    uid = upload(base, auth, clip, title)
+    page.goto(base + "/operator/library")
+    page.get_by_role("button", name="Load library").click()
+    outcome = check_review_defaults(page, base, auth, {"work": uid, "title": title}, creator, clip)
+    direct = upload(base, auth, clip, "Direct library upload")
+    links = requests.get(base + "/api/library/work/" + direct + "/review-links", headers=auth, timeout=10)
+    links.raise_for_status()
+    inherited, = links.json()
+    assert inherited["dark"] and inherited["logo"] and inherited["show_other_videos"]
+    record_property("inherited_review_defaults", json.dumps(outcome))
