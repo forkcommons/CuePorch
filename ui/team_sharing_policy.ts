@@ -1,7 +1,7 @@
 import {checked, teamRequest} from "./team_api.js";
 
 interface SharingRule {modes: string[]; domains: boolean; outbound: boolean; file_links: boolean}
-interface Policy {revision: string; rules: Record<string, SharingRule>; withdrawn: number}
+interface Policy {revision: string; rules: Record<string, SharingRule>; withdrawn: number; prohibit_public_search: boolean}
 
 const access = document.querySelector<HTMLFormElement>("#sharingPolicyAccess")!;
 const key = access.querySelector<HTMLInputElement>("input")!;
@@ -11,6 +11,7 @@ const status = document.querySelector<HTMLElement>("#sharingPolicyStatus")!;
 const roles = Array.from(settings.querySelectorAll<HTMLFieldSetElement>("[data-role]"));
 const modes = ["private", "password", "unlisted", "public", "embed_only"];
 const features = ["domains", "outbound", "file_links"] as const;
+const prohibitSearch = settings.querySelector<HTMLInputElement>("[name=prohibit_public_search]")!;
 let revision = "";
 
 function checkbox(row: HTMLFieldSetElement, name: string) {
@@ -28,6 +29,7 @@ function narrowContributorOptions() {
 
 function render(policy: Policy) {
   revision = policy.revision;
+  prohibitSearch.checked = policy.prohibit_public_search;
   for (const row of roles) {
     const rule = policy.rules[row.dataset.role!];
     for (const mode of modes) checkbox(row, mode).checked = rule.modes.includes(mode);
@@ -59,7 +61,7 @@ settings.onsubmit = async event => {
     ...Object.fromEntries(features.map(feature => [feature, checkbox(row, feature).checked])),
   }]));
   try {
-    const response = await checked(await teamRequest("sharing-policy", "PUT", {revision, rules}, key.value));
+    const response = await checked(await teamRequest("sharing-policy", "PUT", {revision, rules, prohibit_public_search: prohibitSearch.checked}, key.value));
     const updated: Policy = await response.json();
     render(updated);
     status.textContent = updated.withdrawn

@@ -173,6 +173,31 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(approval.call_args.args[2], "replay")
         host.set_public.assert_not_called()
 
+    def test_team_public_search_policy_excludes_anonymous_and_library_search(self):
+        member = self.app.test_client()
+        claim = member.post("/api/team/join", headers=TEAM, json={
+            "invitation": self.invite(), "name": "Team viewer", "password": "viewer-password"})
+        self.assertEqual(201, claim.status_code)
+        policy_url = "/api/team/sharing-policy"
+        headers = self.auth | TEAM
+        policy = self.client.get(policy_url, headers=headers).json
+        self.assertFalse(policy["prohibit_public_search"])
+        public_query = "/watch/channels?q=concert"
+        self.assertEqual(200, member.get(public_query).status_code)
+        policy["prohibit_public_search"] = True
+        updated = self.client.put(policy_url, headers=headers, json=policy)
+        self.assertEqual(200, updated.status_code, updated.get_data(as_text=True))
+        self.assertEqual(403, member.get(public_query).status_code)
+        self.assertEqual(403, member.get("/operator/search?scope=watch&q=concert").status_code)
+        self.assertNotIn(b'id="watchSearch"', member.get("/watch").data)
+        self.assertNotIn(b'value="watch"', member.get("/team").data)
+        self.assertEqual(200, self.client.get(public_query).status_code)
+        self.assertEqual(302, member.get("/operator/search?scope=library&q=concert").status_code)
+        self.assertEqual(409, self.client.put(policy_url, headers=headers, json=policy).status_code)
+        self.assertEqual(200, self.client.put(policy_url, headers=headers,
+                                             json=updated.json | {"prohibit_public_search": False}).status_code)
+        self.assertEqual(200, member.get(public_query).status_code)
+
     def test_reuse_destinations_is_explicit_private_and_independent(self):
         source = self.create_event("original-production", "public", recurring=True)
         uid, date = source["id"], source["occurrences"][0]["id"]

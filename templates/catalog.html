@@ -28,12 +28,14 @@
     {% include "watch_featured.html" %}
     <section class="watch-results" aria-labelledby="resultsHeading">
       <h2 id="resultsHeading">{% if section == 'picks' %}{{ viewer_labels.staff_picks }}{% elif section == 'channels' %}{{ viewer_labels.channels }}{% elif category %}{{ category }}{% elif section == 'categories' %}{{ viewer_labels.categories }}{% else %}{{ viewer_labels.public_videos }}{% endif %}</h2>
+      {% if public_search %}
       <form class="watch-search" method="get" action="{{ url_for('catalog', section=section if section != 'explore' else none) }}">
         <label for="watchSearch">{{ viewer_labels.search_channels if section == 'channels' else viewer_labels.search_public }}</label>
         <input id="watchSearch" type="search" name="q" maxlength="120" value="{{ q }}">
         {% if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
         <button type="submit">{{ viewer_labels.search }}</button>
       </form>
+      {% endif %}
       {% if section in ('categories', 'channels') and categories %}
         <nav class="watch-categories" aria-label="{{ viewer_labels.video_categories if section == 'categories' else viewer_labels.channel_categories }}">
           <a href="{{ url_for('catalog', section=section, q=q or none) }}"{% if not category %} aria-current="page"{% endif %}>{{ viewer_labels.all_categories }}</a>

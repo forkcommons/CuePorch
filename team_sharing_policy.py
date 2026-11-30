@@ -7,10 +7,12 @@ from flask import abort, render_template, request
 
 from browser_account_security import json_mutation, private, same_origin, secure_site
 import library_privacy as sharing
-from team_accounts import CONTRIBUTORS, note
+from team_accounts import CONTRIBUTORS, current, note
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS team_public_search_policy(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), prohibited INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS team_sharing_policy(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, rules TEXT NOT NULL);
 """
@@ -29,6 +31,17 @@ DEFAULTS = {
     "admin": UNRESTRICTED,
     "contributor": dict(modes=["private"], **dict.fromkeys(FEATURES, False)),
 }
+
+
+def search_prohibited(con):
+    return bool(con.execute("SELECT 1 FROM team_public_search_policy WHERE singleton=1 AND prohibited=1").fetchone())
+
+
+def public_search_allowed(con, origin):
+    if not search_prohibited(con):
+        return True
+    secure = secure_site(origin, required=False)
+    return secure is None or current(con, secure) is None
 
 
 def load(con):
@@ -111,6 +124,11 @@ def register(app, tx, origin, team_member, operator_name):
             if body is not None:
                 if body.get("revision") != revision:
                     abort(409, "Sharing restrictions changed. Reload before saving.")
+                if "prohibit_public_search" in body:
+                    prohibited = body["prohibit_public_search"]
+                    if type(prohibited) is not bool:
+                        abort(400, "Choose whether to prohibit team public search.")
+                    con.execute("INSERT OR REPLACE INTO team_public_search_policy VALUES(1,?)", (prohibited,))
                 candidate = validate(body.get("rules"))
                 removed = set(rules["admin"]["modes"]) - set(candidate["admin"]["modes"])
                 withdrawn = withdraw_removed_modes(con, removed)
@@ -118,6 +136,7 @@ def register(app, tx, origin, team_member, operator_name):
                 con.execute("""INSERT INTO team_sharing_policy VALUES(1,?,?) ON CONFLICT(singleton)
                     DO UPDATE SET revision=excluded.revision,rules=excluded.rules""", (revision, json.dumps(rules)))
                 note(con, actor, "sharing_policy_changed", "workspace", f"{withdrawn} videos moved to Private")
-            return private(dict(revision=revision, rules=rules, withdrawn=withdrawn))
+            return private(dict(revision=revision, rules=rules, withdrawn=withdrawn,
+                                prohibit_public_search=search_prohibited(con)))
 
     return access, enforce

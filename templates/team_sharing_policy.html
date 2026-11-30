@@ -13,6 +13,7 @@
   <p id="sharingPolicyStatus" role="status"></p>
   <form id="sharingPolicy" hidden>
     <p>Removing an Administrator visibility option makes affected Library videos private and cancels pending shares in that mode. Designated public records retain their settings.</p>
+    <label><input type="checkbox" name="prohibit_public_search"> Prohibit signed-in team members from searching Public Watch</label>
     {% for role, name in roles.items() %}
       <fieldset data-role="{{ role }}">
         <legend>{{ name }}</legend>
