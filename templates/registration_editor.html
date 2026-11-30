@@ -147,6 +147,7 @@
         <button type="button" id="vimeoHistoryDownload">Download Vimeo registration history</button>
       </section>
     </form>
+  {% if not event_registration_editor %}{% include "attendee_csv.html" %}{% endif %}
   <template id="registrationField">
     <li>
       <label>Field type <select name="kind">

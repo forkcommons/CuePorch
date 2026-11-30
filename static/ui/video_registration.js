@@ -1,9 +1,20 @@
+import { setupAttendeeCsv } from "./attendee_csv.js";
 import { setupLibraryMailchimp } from "./library_mailchimp_registration.js";
 import { setupLibraryListDelivery } from "./library_list_registration.js";
 import { checked } from "./team_api.js";
 const imageFields = ["logo", "background_image"];
 export function setupRegistration(call, download, credential, saved, registrationEndpoint, downloadVimeoHistory) {
     const form = document.querySelector("#registrationEditor");
+    const chooseCsv = registrationEndpoint && document.querySelector("#eventCsvForm")
+        ? setupAttendeeCsv((path, method, body) => {
+            if (method !== "POST" ||
+                !(body instanceof FormData) ||
+                path !== registrationEndpoint() + "/import") {
+                throw new Error("Reopen registration before importing attendees.");
+            }
+            return request(path, body);
+        })
+        : undefined;
     const mailchimpPanel = form.querySelector("#registrationMailchimp");
     const mailchimp = mailchimpPanel && registrationEndpoint
         ? setupLibraryMailchimp(mailchimpPanel, credential) : undefined;
@@ -351,5 +362,7 @@ export function setupRegistration(call, download, credential, saved, registratio
         if (vimeoHistoryPanel)
             vimeoHistoryPanel.hidden = state.vimeo_history !== true;
         form.hidden = false;
+        if (endpoint)
+            chooseCsv?.(endpoint + "/import");
     });
 }

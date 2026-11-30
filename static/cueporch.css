@@ -630,3 +630,6 @@ body:has(>video) { background: #111; color: white; max-width: none; padding: 0; 
 .event-next-time span { display: block; font-size: .9rem; }
 .event-repeat-time { position: absolute; inset: auto auto .4rem .4rem; max-width: calc(100% - .8rem); font-size: .9rem; }
 #eventPlayerSettings .event-waiting { max-width: 32rem; }
+#registrationEditor[hidden] + #eventCsvSettings {
+  display: none;
+}

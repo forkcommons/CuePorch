@@ -1,3 +1,4 @@
+import { setupAttendeeCsv } from "./attendee_csv.js";
 import { setupLibraryMailchimp } from "./library_mailchimp_registration.js";
 import { setupLibraryListDelivery } from "./library_list_registration.js";
 import {checked} from "./team_api.js";
@@ -54,6 +55,18 @@ type VideoRequest = <T>(suffix: string, method?: string, body?: object) => Promi
 export function setupRegistration(call: VideoRequest, download: () => Promise<void>, credential: () => string,
     saved?: () => void, registrationEndpoint?: () => string, downloadVimeoHistory?: () => Promise<void>) {
   const form = document.querySelector<HTMLFormElement>("#registrationEditor")!;
+  const chooseCsv = registrationEndpoint && document.querySelector("#eventCsvForm")
+    ? setupAttendeeCsv(<T>(path: string, method?: string, body?: object): Promise<T> => {
+        if (
+          method !== "POST" ||
+          !(body instanceof FormData) ||
+          path !== registrationEndpoint() + "/import"
+        ) {
+          throw new Error("Reopen registration before importing attendees.");
+        }
+        return request<T>(path, body);
+      })
+    : undefined;
   const mailchimpPanel = form.querySelector<HTMLElement>("#registrationMailchimp");
   const mailchimp = mailchimpPanel && registrationEndpoint
     ? setupLibraryMailchimp(mailchimpPanel, credential) : undefined;
@@ -392,5 +405,6 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
     render(state, endpoint);
     if (vimeoHistoryPanel) vimeoHistoryPanel.hidden = state.vimeo_history !== true;
     form.hidden = false;
+    if (endpoint) chooseCsv?.(endpoint + "/import");
   });
 }

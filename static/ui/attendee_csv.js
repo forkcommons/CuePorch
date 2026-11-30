@@ -80,8 +80,7 @@ export function setupAttendeeCsv(request) {
             }
         }
     };
-    return (event, occurrence) => {
-        const path = `/api/live-events/${event}/${occurrence}/registration/import`;
+    return (path) => {
         if (destination === path)
             return;
         destination = path;
