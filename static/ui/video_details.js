@@ -101,6 +101,8 @@ function show(details) {
         Resolution: media?.width && media.height ? `${media.width} × ${media.height}` : "",
         "File size": media ? `${media.bytes.toLocaleString()} bytes` : "",
         "Frame rate": media?.fps ? `${media.fps} fps` : "",
+        "Media color": media?.dynamic_range,
+        "Screening copy color": details.playback_dynamic_range,
         Audio: media?.audio,
         "Imported projection": details.projection,
         Duration: details.duration_seconds === null ? "" : `${details.duration_seconds} seconds`,
