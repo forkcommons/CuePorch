@@ -1,5 +1,7 @@
 """Creator-scoped blocks for viewer interactions."""
 
+import group_albums
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS creator_viewer_block (
     member TEXT NOT NULL,
@@ -77,6 +79,7 @@ def remove_group_entries_for_account(con, group_id, account):
             """,
             (group_id, account),
         )
+    group_albums.remove_works(con, group_id, group_blocked_works(con, account, account))
 
 
 def video_blocked_for_group(con, owner, actor, kind, slug):

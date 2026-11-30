@@ -1,6 +1,7 @@
 """Ordered albums within a community group's approved program."""
 
 import json
+from uuid import uuid4
 
 from flask import abort
 
@@ -53,3 +54,16 @@ def rendered(con, group_id, videos):
         result.append(dict(id=album, title=title, sort=sort, revision=revision,
                            edit_items=manual, videos=displayed))
     return result
+
+
+def remove_works(con, group_id, works):
+    if not works:
+        return
+    for album, items in con.execute(
+        "SELECT id,items FROM audience_group_album WHERE group_id=?", (group_id,)
+    ).fetchall():
+        previous = json.loads(items)
+        remaining = [item for item in previous if item[0] != "work" or item[1] not in works]
+        if len(remaining) != len(previous):
+            con.execute("UPDATE audience_group_album SET items=?,revision=? WHERE id=?",
+                        (json.dumps(remaining), uuid4().hex, album))
