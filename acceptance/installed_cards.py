@@ -84,6 +84,7 @@ def check_cards(page, base, auth, database, work):
     renamed = 'City council / November "archive"'
     endpoint = base + "/api/library/work/" + work["id"]
     page.goto(base + "/operator/library")
+    page.wait_for_function("typeof document.querySelector('#load')?.onclick === 'function'")
     page.get_by_role("button", name="Load library").click()
     tree = page.get_by_role("navigation", name="Folders")
     tree.get_by_role("button", name="November meetings", exact=True).click()
@@ -187,6 +188,21 @@ def check_cards(page, base, auth, database, work):
     }, base + live_ticket.json()["download"]
 
 
+def check_share_clipboard(page, title, watch, embed):
+    dialog = page.locator("#workDialog")
+    select_action(page, title, "Copy link")
+    expect(dialog.get_by_label("Watch link")).to_have_value(watch)
+    expect(dialog.get_by_role("status")).to_have_text("Copied to clipboard.")
+    assert page.evaluate("navigator.clipboard.readText()") == watch
+    dialog.get_by_role("button", name="Close").click()
+    select_action(page, title, "Copy embed code")
+    expect(dialog.get_by_role("status")).to_have_text("Copied to clipboard.")
+    embed_code = page.evaluate("navigator.clipboard.readText()")
+    assert embed_code == dialog.get_by_label("Embed code").input_value()
+    assert f'src="{embed}"' in embed_code
+    dialog.get_by_role("button", name="Close").click()
+
+
 def check_hosted_cards(base, origin, keys):
     auth = {"Authorization": "Bearer " + keys["operator"]}
     jobs_url = base + "/api/delivery"
@@ -205,18 +221,7 @@ def check_hosted_cards(base, origin, keys):
         page.goto(base + "/operator/library")
         page.get_by_label("Operator credential").fill(keys["operator"])
         page.get_by_role("button", name="Load library").click()
-        dialog = page.locator("#workDialog")
-        select_action(page, "Station meeting", "Copy link")
-        expect(dialog.get_by_label("Watch link")).to_have_value(watch)
-        expect(dialog.get_by_role("status")).to_have_text("Copied to clipboard.")
-        assert page.evaluate("navigator.clipboard.readText()") == watch
-        dialog.get_by_role("button", name="Close").click()
-        select_action(page, "Station meeting", "Copy embed code")
-        expect(dialog.get_by_role("status")).to_have_text("Copied to clipboard.")
-        embed_code = page.evaluate("navigator.clipboard.readText()")
-        assert embed_code == dialog.get_by_label("Embed code").input_value()
-        assert f'src="{embed}"' in embed_code
-        dialog.get_by_role("button", name="Close").click()
+        check_share_clipboard(page, "Station meeting", watch, embed)
 
         select_action(page, "Station meeting", "Rename")
         page.locator("#workTitle").fill(renamed)
