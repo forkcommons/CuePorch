@@ -1,6 +1,15 @@
 name: Source cutover
 on:
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: Acceptance scenario
+        required: true
+        default: cutover
+        type: choice
+        options:
+          - cutover
+          - features
   pull_request:
     paths:
       - .github/workflows/source-cutover.yml
@@ -16,6 +25,8 @@ jobs:
           - ubuntu-24.04
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    env:
+      SCENARIO: ${{ github.event_name == 'pull_request' && 'features' || github.event.inputs.scenario || 'cutover' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,10 +59,15 @@ jobs:
           npm run build --prefix ui
       - name: Run source cutover acceptance
         shell: bash
-        run: python acceptance/installed_package.py desktop_service.py . "$RUNNER_TEMP/source-cutover.json" --source --only fresh --cutover-only
+        run: |
+          args=(desktop_service.py . "$RUNNER_TEMP/source-cutover.json" --source --only fresh)
+          if [[ "$SCENARIO" == "cutover" ]]; then
+            args+=(--cutover-only)
+          fi
+          python acceptance/installed_package.py "${args[@]}"
       - name: Upload source cutover receipt
         uses: actions/upload-artifact@v4
         with:
-          name: source-cutover-${{ runner.os }}-${{ github.sha }}
+          name: source-cutover-${{ env.SCENARIO }}-${{ runner.os }}-${{ github.sha }}
           path: ${{ runner.temp }}/source-cutover.json
           if-no-files-found: error
