@@ -73,6 +73,36 @@ def from_csv(text):
     return validated(dict(mode=mode, areas=areas))
 
 
+def import_body(body):
+    if not isinstance(body, dict):
+        raise ValueError("Choose a UTF-8 territory CSV under 256 KiB.")
+    raw_csv = body.get("csv")
+    raw_files = body.get("files")
+    if isinstance(raw_csv, str):
+        texts = [raw_csv]
+    elif (
+        isinstance(raw_files, list)
+        and 1 <= len(raw_files) <= 2
+        and all(isinstance(part, str) for part in raw_files)
+    ):
+        texts = raw_files
+    else:
+        raise ValueError("Choose a UTF-8 territory CSV under 256 KiB.")
+    for text in texts:
+        if len(text.encode("utf-8", "replace")) > MAX_BYTES:
+            raise ValueError("Choose a UTF-8 territory CSV under 256 KiB.")
+    policies = [from_csv(text.lstrip("\ufeff")) for text in texts]
+    if len(policies) == 1:
+        return policies[0]
+    modes = {policy["mode"] for policy in policies}
+    if len(modes) != 1:
+        raise ValueError("Use all allowed records or all blocked records across files.")
+    areas = list(dict.fromkeys(area for policy in policies for area in policy["areas"]))
+    if len(areas) > MAX_AREAS:
+        raise ValueError(f"Use no more than {MAX_AREAS} territories total.")
+    return validated(dict(mode=modes.pop(), areas=areas))
+
+
 def csv_text(policy):
     out = StringIO(newline="")
     writer = csv.writer(out)

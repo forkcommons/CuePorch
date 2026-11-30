@@ -1,6 +1,7 @@
 """Policy and scoped video sharing for the CuePorch library."""
 
 import hashlib
+from csv import Error as CSVError
 from io import BytesIO
 import hmac
 import ipaddress
@@ -26,6 +27,7 @@ import library_interactivity
 import library_ratings
 import library_registration
 import library_analytics
+import regional_availability
 import library_salesforce_video_engagement as video_reports
 import library_hubspot_media_events as media_events
 from browser_account_security import json_mutation, private, same_origin, secure_site
@@ -57,10 +59,36 @@ CREATE TABLE IF NOT EXISTS library_email_gif(
  start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, bytes BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS library_email_gif_work_version
  ON library_email_gif(work, version);
+CREATE TABLE IF NOT EXISTS library_regional_availability(
+ work TEXT PRIMARY KEY, policy TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS library_regional_availability_change(
+ work TEXT PRIMARY KEY, policy TEXT NOT NULL, approval TEXT NOT NULL);
 """
 MODES = {"private", "password", "unlisted", "public", "embed_only"}
 DEFAULTS = dict(visibility="private", embed="disabled", domains=[], download=False)
 DOMAIN_PATTERN = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")
+
+
+def can_view_region(con, uid, proxies):
+    row = con.execute(
+        "SELECT policy FROM library_regional_availability WHERE work=?",
+        (uid,),
+    ).fetchone()
+    if row is None:
+        return True
+    if not row[0]:
+        return False
+    try:
+        parsed = json.loads(row[0])
+    except (TypeError, ValueError):
+        return False
+    if not parsed:
+        return False
+    try:
+        policy = regional_availability.validated(parsed)
+        return regional_availability.permits(policy, proxies)
+    except (TypeError, ValueError, KeyError):
+        return False
 
 
 def playback(work):
@@ -158,11 +186,61 @@ def try_password(con, operator, uid, value, password_hash):
 
 
 def manages_sharing(con, uid):
-    return con.execute(
+    return region_managed(con, uid) or con.execute(
         "SELECT 1 FROM library_privacy WHERE work=? UNION ALL "
         "SELECT 1 FROM library_privacy_change WHERE work=? UNION ALL "
         "SELECT 1 FROM library_peer_handoff WHERE work=? LIMIT 1", (uid, uid, uid),
     ).fetchone() is not None
+
+
+def region_managed(con, uid):
+    return con.execute(
+        "SELECT 1 FROM library_regional_availability WHERE work=? UNION ALL "
+        "SELECT 1 FROM library_regional_availability_change WHERE work=? LIMIT 1",
+        (uid, uid),
+    ).fetchone() is not None
+
+
+def _apply_region_pending(con):
+    regions = con.execute(
+        """SELECT c.*, a.status AS approval_status
+           FROM library_regional_availability_change c JOIN action a ON a.id=c.approval"""
+    ).fetchall()
+    for row in regions:
+        uid, approval = row["work"], row["approval"]
+        if row["approval_status"] == "rejected":
+            con.execute("DELETE FROM library_regional_availability_change WHERE work=? AND approval=?", (uid, approval))
+            continue
+        if row["approval_status"] != "eligible":
+            continue
+        try:
+            policy = regional_availability.validated(json.loads(row["policy"]))
+        except (TypeError, ValueError, KeyError):
+            con.execute("UPDATE action SET status='rejected',decision='invalid' WHERE id=? AND status='eligible'", (approval,))
+            con.execute("DELETE FROM library_regional_availability_change WHERE work=? AND approval=?", (uid, approval))
+            continue
+        if policy.get("mode") != "anywhere":
+            if con.execute(
+                "SELECT 1 FROM publication_job WHERE work=? AND want_public=1 AND status IN ('queued','waiting','processing') LIMIT 1",
+                (uid,),
+            ).fetchone():
+                continue
+            video = library_peer_handoff.managed_route(con, uid)
+            if video is False:
+                continue
+            if video:
+                library_peer_handoff.request_handoff(con, uid, video)
+            current = library_peer_handoff.get(con, uid)
+            if current and current["state"] == "pending":
+                continue
+            con.execute(
+                """INSERT INTO library_regional_availability(work,policy) VALUES(?,?)
+                   ON CONFLICT(work) DO UPDATE SET policy=excluded.policy""",
+                (uid, json.dumps(policy, sort_keys=True)),
+            )
+        else:
+            con.execute("DELETE FROM library_regional_availability WHERE work=?", (uid,))
+        con.execute("DELETE FROM library_regional_availability_change WHERE work=? AND approval=?", (uid, approval))
 
 
 def apply_pending(con):
@@ -183,6 +261,7 @@ def apply_pending(con):
         elif "rejected" not in statuses:
             continue
         cancel_pending(con, row)
+    _apply_region_pending(con)
 
 
 def save(con, uid, settings, password_hash, revision, share_key):
@@ -350,6 +429,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     analytics_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-analytics")
     viewer_key = operator.encode("utf-8")
     analytics_proxies = library_analytics.configured_proxies()
+    regional_proxies = frozenset(analytics_proxies)
 
     def find_work(uid):
         return next((work for work in read_works() if work["id"] == uid), None)
@@ -427,6 +507,109 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             pending=json.loads(pending["settings"]) if pending else None,
             allowed=allowed,
         )
+
+    @app.get("/operator/videos/<uuid:work>/regions")
+    def video_regions(work):
+        return render_template("video_regions.html", work=str(work), team=request.args.get("team") == "1")
+
+
+    def _region_target(con, uid):
+        team_editor = not operator_name(con)
+        if team_editor and not authorize_editor(con, uid):
+            abort(403)
+        if team_editor:
+            modes = sharing_access(con)["modes"]
+            if modes == ["private"] or current_settings(con, uid)["visibility"] not in modes:
+                abort(403)
+        work = find_work(uid)
+        if not work or hidden(con, "work", uid):
+            abort(404)
+        managed_video = library_peer_handoff.managed_route(con, uid)
+        retained = bool(operator_name(con) and work.get("provider") == "vimeo" and playback(work) is not None)
+        if not (editable(work) or retained):
+            abort(409, "Choose a Library upload or a retained broadcast recording.")
+        if protected_route(con, uid) or managed_video is False:
+            abort(409, "This video cannot use regional sharing rules.")
+        return work
+
+    @app.route("/api/library/work/<uid>/regions", methods=["GET", "PUT"])
+    def regions(uid):
+        body = request.get_json() if request.method == "PUT" else None
+        waiting_flag = False
+        with tx() as con:
+            work = _region_target(con, uid)
+            if request.method == "PUT":
+                if not isinstance(body, dict):
+                    abort(400)
+                try:
+                    policy = regional_availability.validated(dict(mode=body.get("mode"), areas=body.get("areas", [])))
+                except (TypeError, ValueError, KeyError):
+                    abort(400)
+                if policy.get("mode") != "anywhere" and not regional_proxies:
+                    abort(400, "Regional sharing requires a configured proxy.")
+                if policy.get("mode") != "anywhere" and con.execute(
+                    "SELECT 1 FROM publication_job WHERE work=? AND want_public=1 AND status IN ('queued','waiting','processing') LIMIT 1",
+                    (uid,),
+                ).fetchone():
+                    abort(409, "Complete pending publication before changing regional rights.")
+                old = con.execute("SELECT approval FROM library_regional_availability_change WHERE work=?", (uid,)).fetchone()
+                if old:
+                    con.execute(
+                        "UPDATE action SET status='rejected',decision='superseded' WHERE id=? AND status IN ('waiting','eligible')",
+                        (old["approval"],),
+                    )
+                    con.execute("DELETE FROM library_regional_availability_change WHERE work=?", (uid,))
+                approval = f"library-regions-{secrets.token_hex(16)}"
+                action(con, approval, "publication", dict(work=uid, title=work["title"], regional=policy))
+                con.execute(
+                    "INSERT INTO library_regional_availability_change(work,policy,approval) VALUES(?,?,?)",
+                    (uid, json.dumps(policy, sort_keys=True), approval),
+                )
+                apply_pending(con)
+                waiting = con.execute("SELECT approval FROM library_regional_availability_change WHERE work=?", (uid,)).fetchone()
+                if waiting:
+                    status = con.execute("SELECT status FROM action WHERE id=?", (waiting["approval"],)).fetchone()
+                    if status and status[0] == "eligible":
+                        waiting_flag = True
+            current = con.execute("SELECT policy FROM library_regional_availability WHERE work=?", (uid,)).fetchone()
+            pending = con.execute("SELECT policy FROM library_regional_availability_change WHERE work=?", (uid,)).fetchone()
+            result = dict(
+                current=json.loads(current["policy"]) if current else regional_availability.DEFAULT,
+                pending=json.loads(pending["policy"]) if pending else None,
+            )
+            if waiting_flag:
+                result["waiting"] = "managed_handoff"
+        if waiting_flag:
+            return result, 202
+        return result
+
+    @app.post("/api/library/work/<uid>/regions/import")
+    def regions_import(uid):
+        request.max_content_length = regional_availability.MAX_BYTES * 3
+        with tx() as con:
+            _region_target(con, uid)
+        try:
+            return regional_availability.import_body(request.get_json())
+        except (CSVError, ValueError) as error:
+            abort(422, str(error))
+
+    @app.get("/api/library/work/<uid>/regions/export")
+    def regions_export(uid):
+        with tx() as con:
+            _region_target(con, uid)
+            current = con.execute("SELECT policy FROM library_regional_availability WHERE work=?", (uid,)).fetchone()
+            if current:
+                try:
+                    policy = regional_availability.validated(json.loads(current["policy"]))
+                except (TypeError, ValueError, KeyError):
+                    abort(409, "The saved regional policy is corrupt.")
+            else:
+                policy = regional_availability.DEFAULT
+            response = make_response(regional_availability.csv_text(policy))
+        response.mimetype = "text/csv"
+        response.headers["Content-Disposition"] = 'attachment; filename="cueporch-work-regions.csv"'
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     def group_asset_eligible(con, work, row):
         uid = work["id"]
@@ -506,6 +689,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             return response
         with tx() as con:
             work = find_work(uid)
+            if not can_view_region(con, uid, regional_proxies):
+                return deny()
             if not email_preview_eligible(con, work):
                 return deny()
             thumbnail = selected_thumbnail(con, work)
@@ -530,6 +715,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             return response
         with tx() as con:
             work = find_work(uid)
+            if not can_view_region(con, uid, regional_proxies):
+                return deny()
             if not email_preview_eligible(con, work):
                 return deny()
             row = con.execute(
@@ -563,6 +750,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         uid, start = parsed
         with tx() as con:
             work = find_work(uid)
+            if not can_view_region(con, uid, regional_proxies):
+                abort(404)
             if not public_oembed_eligible(con, work, permits):
                 abort(404)
             body = library_embed.oembed_video(team_origin, uid, title_for(con, work), start, maxwidth, maxheight)
@@ -575,6 +764,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             alias = library_share.resolve(con, alias_slug) if alias_slug is not None else None
             if alias is not None:
                 uid = alias["work"]
+            if not can_view_region(con, uid, regional_proxies):
+                abort(404)
             row = get_privacy(con, uid)
             handoff = library_peer_handoff.get(con, uid)
             if handoff and handoff["state"] == "pending":
@@ -779,6 +970,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         try:
             uid, revision, digest, *alias = serializer.loads(token, max_age=4 * 3600)
         except (BadSignature, ValueError):
+            abort(404)
+        if not can_view_region(con, uid, regional_proxies):
             abort(404)
         row = get_privacy(con, uid)
         if not row or row["revision"] != revision or blocked(con, uid):

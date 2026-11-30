@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/cueporch.css">
+<title>Video regional availability · CuePorch</title>
+<main data-work="{{ work }}"{% if team %} data-team-access="yes"{% endif %}>
+  {% if team %}
+  <nav aria-label="Video"><a href="/team/video/{{ work }}/details">Video details</a></nav>
+  {% else %}
+  {% include "operator_navigation.html" %}
+  <nav aria-label="Video"><a href="/operator/videos/{{ work }}">Video details</a></nav>
+  {% endif %}
+  <h1>Regional availability</h1>
+  <p>Control which regions can view this video. Default is Anywhere. Changes apply automatically unless your workspace requires approval or the video host must first make its public copy private.</p>
+  <form id="regionsAccess">
+    <label>Operator credential <input type="password" autocomplete="current-password" required></label>
+    <button>Open regional availability</button>
+  </form>
+  <p id="regionsStatus" role="status"></p>
+  <section id="regionsPanel" hidden>
+    <section aria-labelledby="activeHeading">
+      <h2 id="activeHeading">Active</h2>
+      <p id="activeSummary"></p>
+    </section>
+    <section aria-labelledby="pendingHeading">
+      <h2 id="pendingHeading">Pending</h2>
+      <p id="pendingSummary"></p>
+    </section>
+    <form id="regionsForm">
+      <fieldset>
+        <legend>Mode</legend>
+        <label><input type="radio" name="mode" value="anywhere" checked> Anywhere</label>
+        <label><input type="radio" name="mode" value="allow"> Allow only these locations</label>
+        <label><input type="radio" name="mode" value="deny"> Deny these locations</label>
+      </fieldset>
+      <label for="regionsAreas">Locations (one per line)</label>
+      <textarea id="regionsAreas" name="areas" rows="6" cols="40" aria-describedby="areasHelp" disabled></textarea>
+      <p id="areasHelp">Enter one location per line, e.g. US or CA. Ignored when Anywhere is selected.</p>
+      <label for="regionsImport">Preview Vimeo CSV (one or two files)</label>
+      <input type="file" id="regionsImport" accept=".csv,text/csv" multiple>
+      <p id="previewStatus" role="status"></p>
+      <div id="previewResult" hidden>
+        <h3>Preview</h3>
+        <pre id="previewDetails"></pre>
+      </div>
+      <button type="submit">Save</button>
+    </form>
+    <button type="button" id="exportRegions">Download active CSV</button>
+  </section>
+</main>
+<script type="module" src="/static/ui/video_regions.js"></script>
+</html>

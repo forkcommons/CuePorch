@@ -177,6 +177,8 @@ def create_app(root, database, operator, institution, simulation=None):
             "Supply a private operator credential of at least 24 characters"
         )
     verify(root)
+    from library_analytics import configured_proxies
+    trusted_proxies = configured_proxies()
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))
     if manifest["institution"] != institution:
         raise ValueError("Collection does not belong to this institution")
@@ -1359,6 +1361,9 @@ def create_app(root, database, operator, institution, simulation=None):
             if not session:
                 abort(403)
             grant = active(con, session[0])
+            from library_privacy import can_view_region
+            if not can_view_region(con, grant["work"], trusted_proxies):
+                abort(403)
             if request.path == "/screen/" + token:
                 title = library_actions.title_for(con, works[grant["work"]])
         versions = [
@@ -1495,7 +1500,7 @@ def create_app(root, database, operator, institution, simulation=None):
         step = "replay" if kind == "meeting" else "publication"
         with tx() as con:
             enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
-            if library_peer_handoff.get(con, slug):
+            if library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug):
                 abort(409, "This library video uses CuePorch-managed viewer links.")
             if (
                 library_trash.hidden(con, "work", slug)
@@ -1531,7 +1536,7 @@ def create_app(root, database, operator, institution, simulation=None):
             if local is not None:
                 return local
         with tx() as con:
-            if library_peer_handoff.get(con, slug):
+            if library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug):
                 abort(404)
             row = con.execute(
                 """SELECT * FROM route WHERE kind=? AND slug=?
