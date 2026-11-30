@@ -12,7 +12,7 @@ import secrets
 import uuid
 
 from filelock import FileLock, Timeout
-from flask import abort, make_response, render_template, request, send_file, url_for
+from flask import abort, g, make_response, render_template, request, send_file, url_for
 from itsdangerous import BadSignature, URLSafeSerializer, URLSafeTimedSerializer
 import requests
 from werkzeug.exceptions import Conflict, UnprocessableEntity
@@ -765,6 +765,17 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     abort(422, "Save the Vimeo event privately with embeds disabled before changing its sharing.")
             setup = validate_setup(body["starting_options"]) if "starting_options" in body else None
             reference = body.get("reuse_event")
+            reuse_outputs = body.get("reuse_destinations", False)
+            if type(reuse_outputs) is not bool or (reuse_outputs and reference is None):
+                abort(422, "Choose an earlier event to copy its saved destinations.")
+            if reuse_outputs:
+                enforce_sharing(con, feature="outbound")
+                credential = g.get("event_api_credential")
+                if credential and not con.execute(
+                    "SELECT 1 FROM live_api_credential c,json_each(c.scopes) s WHERE c.id=? AND s.value='produce'",
+                    (credential,),
+                ).fetchone():
+                    abort(403, "Copying destinations also requires the produce scope.")
             if reference is not None:
                 if vimeo_id is not None:
                     abort(422, "Save the Vimeo event using its imported schedule.")
@@ -809,6 +820,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 if caption_member:
                     event_captions.set_requester(con, uid, None, caption_member)
                 apply_setup(con, uid, event, setup, reference)
+            if reuse_outputs:
+                event_simulcast.copy_saved_destinations(con, reference, uid)
             row, _ = read(con, uid)
             return summary(con, row, event, first, last), 201
 

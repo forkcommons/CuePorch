@@ -919,6 +919,7 @@ form.onsubmit = (event) => {
             revision: editing?.revision,
             preferred_method: editing && field("method").value !== (editing.event.setup?.method ?? "browser") ? field("method").value : undefined,
             starting_options: setup, reuse_event: !editing && mode.value === "reuse" ? preset.value : undefined,
+            reuse_destinations: !editing && mode.value === "reuse" && field("reuse_destinations").checked,
             vimeo_event: !editing ? vimeoEvent : undefined,
             slug: field("slug").value, title: field("title").value, description: field("description").value,
             type: field("type").value, visibility: field("visibility").value, latency: field("latency").value,

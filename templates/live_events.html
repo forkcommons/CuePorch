@@ -77,7 +77,10 @@
       <fieldset id="eventSetupMode">
         <legend>Starting settings</legend>
         <label>Setup <select id="eventMode"><option value="scratch">Set up from scratch</option><option value="type">Choose event type</option><option value="reuse">Reuse settings</option></select></label>
-        <label id="eventReuse" hidden>Reuse event settings <select id="eventPreset"><option value="">Choose an earlier event</option></select></label>
+        <div id="eventReuse" hidden>
+          <label>Reuse event settings <select id="eventPreset"><option value="">Choose an earlier event</option></select></label>
+          <label><input type="checkbox" name="reuse_destinations"> Copy saved reusable streaming destinations, initially turned off</label>
+        </div>
       </fieldset>
       <label>Event type <select name="type"><option value="live">Live broadcast</option><option value="webinar">Webinar</option><option value="team">Team event</option><option value="learning">Online learning</option><option value="custom">Custom event</option></select></label>
       <label>Title <input name="title" maxlength="128" required></label>

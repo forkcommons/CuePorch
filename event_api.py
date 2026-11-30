@@ -84,6 +84,7 @@ def guarded(tx, origin, view, scopes):
             secure_site(origin)
             uid = claim(tx, scopes[method])
             g.event_api_actor = "event-api:" + uid
+            g.event_api_credential = uid
             return private(view(**parameters))
         except HTTPException as error:
             response = private({"error": {"status": error.code, "message": error.description}}, error.code)
@@ -94,6 +95,7 @@ def guarded(tx, origin, view, scopes):
             return response
         finally:
             g.pop("event_api_actor", None)
+            g.pop("event_api_credential", None)
     return authorize
 
 
