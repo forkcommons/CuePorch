@@ -79,6 +79,14 @@ def check_prompter_controls(page):
     assert resized["width"] > size["width"] and resized["height"] > size["height"], (size, resized)
 
 
+def check_prompter_screen_suppression(page):
+    page.get_by_role("button", name="Share screen", exact=True).click()
+    expect(page.locator("#recordStatus")).to_have_text("Screen sharing is ready.")
+    expect(page.locator("#recordPrompter")).to_be_hidden()
+    expect(page.get_by_role("button", name="Move script")).to_be_hidden()
+    expect(page.get_by_text("Script preview is off during screen sharing.")).to_be_visible()
+
+
 @contextmanager
 def synthetic_microphone(playwright, speech):
     with TemporaryDirectory() as folder:
@@ -213,11 +221,7 @@ def check_recording(playwright, base, auth, clip_file):
         check_prompter_controls(page)
         page.get_by_role("button", name="Connect camera and microphone").click()
         expect(page.locator("#recordStatus")).to_have_text("Recording devices connected.")
-        page.get_by_role("button", name="Share screen", exact=True).click()
-        expect(page.locator("#recordStatus")).to_have_text("Screen sharing is ready.")
-        expect(page.locator("#recordPrompter")).to_be_hidden()
-        expect(page.get_by_role("button", name="Move script")).to_be_hidden()
-        expect(page.get_by_text("Script preview is off during screen sharing.")).to_be_visible()
+        check_prompter_screen_suppression(page)
         page.wait_for_function("""() => {
           const canvas=document.querySelector('#recordCanvas');
           return canvas.getContext('2d').getImageData(180,360,1,1).data[2]>235;
