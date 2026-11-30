@@ -19,6 +19,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from browser_account_security import json_mutation, private, same_origin, secure_site, token_hash
 import library_peer_handoff
+import playready_proxy
 import protected_dash_media
 import widevine_proxy
 
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS library_protected_publication(
  work TEXT PRIMARY KEY, job TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS library_protected_widevine(
  generation TEXT PRIMARY KEY, kid BLOB NOT NULL UNIQUE, fingerprint BLOB NOT NULL UNIQUE,
- pssh BLOB, content_key BLOB, credential BLOB);
+ pssh BLOB, content_key BLOB, credential BLOB, provider TEXT NOT NULL DEFAULT 'widevine');
 CREATE TABLE IF NOT EXISTS library_protected_cut(
  work TEXT NOT NULL, cut TEXT NOT NULL, source TEXT NOT NULL,
  parent_generation TEXT NOT NULL, state TEXT NOT NULL,
@@ -49,10 +50,17 @@ DELIVERY = {
     "team": "/team/protected-video/<uuid:work>/<generation>",
     "review": "/review/<review>/protected/<uuid:work>/<generation>",
 }
+PROVIDERS = {"widevine": widevine_proxy, "playready": playready_proxy}
+
+
+def initialize(con):
+    if "provider" not in {row[1] for row in con.execute("PRAGMA table_info(library_protected_widevine)")}:
+        con.execute("ALTER TABLE library_protected_widevine ADD COLUMN provider TEXT NOT NULL DEFAULT 'widevine'")
 
 
 def current(con, work):
-    return con.execute("SELECT * FROM library_protected_media WHERE work=?", (work,)).fetchone()
+    return con.execute("""SELECT p.*, c.provider FROM library_protected_media p
+        LEFT JOIN library_protected_widevine c ON c.generation=p.generation WHERE p.work=?""", (work,)).fetchone()
 
 
 def managed(con, work):
@@ -136,43 +144,48 @@ class ProtectedMedia:
         self.root = root / "protected-dash"
         self.receipts = database.parent / (database.stem + "-receipts")
         self.key = AESGCM(hmac.digest(operator.encode(), b"CuePorch protected media custody", "sha256"))
-        self.widevine_fingerprint = hmac.digest(operator.encode(), b"CuePorch used Widevine keys", "sha256")
-        self.widevine_url = os.environ.get("CUEPORCH_WIDEVINE_PROXY_URL", "")
-        if self.widevine_url:
-            widevine_proxy.endpoint(self.widevine_url)
+        # Retain this fingerprint domain so prior Widevine keys cannot be reused under PlayReady.
+        self.provider_fingerprint = hmac.digest(operator.encode(), b"CuePorch used Widevine keys", "sha256")
+        self.provider_urls = {name: os.environ.get(f"CUEPORCH_{name.upper()}_PROXY_URL", "") for name in PROVIDERS}
+        for url in self.provider_urls.values():
+            if url:
+                widevine_proxy.endpoint(url)
         self.signer = URLSafeTimedSerializer(operator, salt="cueporch-protected-playback")
         self.objects = root / "objects"
         self.stopping, self.wake = Event(), Event()
         self.lock = FileLock(str(root / ".protected-dash.lock"), timeout=0)
 
-    def seal_widevine(self, value, work, generation, source, kid, purpose):
+    def provider_binding(self, name, purpose, work, generation, source, kid):
+        return scope(work, generation, source, kid) + f"{name}-{purpose}:{self.provider_urls[name]}".encode("ascii")
+
+    def seal_provider(self, value, name, purpose, work, generation, source, kid):
         nonce = token_bytes(12)
-        binding = scope(work, generation, source, kid) + purpose + self.widevine_url.encode("ascii")
+        binding = self.provider_binding(name, purpose, work, generation, source, kid)
         return nonce + self.key.encrypt(nonce, value, binding)
 
-    def open_widevine(self, value, work, generation, source, kid, purpose):
-        binding = scope(work, generation, source, kid) + purpose + self.widevine_url.encode("ascii")
+    def open_provider(self, value, name, purpose, work, generation, source, kid):
+        binding = self.provider_binding(name, purpose, work, generation, source, kid)
         return self.key.decrypt(value[:12], value[12:], binding)
 
-    def provision_widevine(self, con, data, work, pending, source):
-        if not self.widevine_url:
-            abort(409, "Configure a trusted HTTPS Widevine partner proxy on the server first.")
+    def provision_provider(self, con, name, data, work, pending, source):
+        if not self.provider_urls[name]:
+            abort(409, "Configure the selected trusted HTTPS DRM license proxy on the server first.")
         try:
-            kid, key, pssh, bearer = widevine_proxy.provisioning(data)
+            kid, key, pssh, bearer = PROVIDERS[name].provisioning(data)
         except ValueError:
-            abort(400, "Invalid Widevine provisioning data.")
+            abort(400, "Invalid DRM provisioning data.")
         if data["source"] != source:
             abort(409, "The submitted rendition digest no longer matches the retained MP4.")
         if pending is None:
             return
-        fingerprint = hmac.digest(self.widevine_fingerprint, key, "sha256")
-        content_key = self.seal_widevine(key, work, pending, source, kid, b"widevine-content:")
-        credential = self.seal_widevine(bearer, work, pending, source, kid, b"widevine-license:")
+        fingerprint = hmac.digest(self.provider_fingerprint, key, "sha256")
+        content_key = self.seal_provider(key, name, "content", work, pending, source, kid)
+        credential = self.seal_provider(bearer, name, "license", work, pending, source, kid)
         inserted = con.execute("""INSERT OR IGNORE INTO library_protected_widevine
-            (generation,kid,fingerprint,pssh,content_key,credential) VALUES(?,?,?,?,?,?)""",
-            (pending, kid, fingerprint, pssh, content_key, credential))
+            (generation,kid,fingerprint,pssh,content_key,credential,provider) VALUES(?,?,?,?,?,?,?)""",
+            (pending, kid, fingerprint, pssh, content_key, credential, name))
         if not inserted.rowcount:
-            abort(409, "Widevine provisioning requires a fresh KID and content key.")
+            abort(409, "DRM provisioning requires a fresh KID and content key.")
 
     def register_control(self, app, source_for, owner):
         self.source_for = source_for
@@ -200,6 +213,9 @@ class ProtectedMedia:
                     return private(status(row) | {"renditionDigest": source})
                 action = event.get("action")
                 if action in ("enable", "rotate"):
+                    providers = PROVIDERS.keys() & event.keys()
+                    if len(providers) > 1 or ("keySystem" in event and (providers or event["keySystem"] != "clear-key")):
+                        abort(400, "Select exactly one protected playback profile.")
                     if source is None or not (self.objects / source).is_file():
                         abort(409, "This video has no eligible retained MP4.")
                     if row and row["pending"]:
@@ -207,14 +223,14 @@ class ProtectedMedia:
                     if row and action == "enable" and row["generation"]:
                         abort(409, "Use Rotate to replace the active generation.")
                     if (row and row["generation"] and row["sealed"] is None
-                            and "widevine" not in event and event.get("keySystem") != "clear-key"):
-                        abort(409, "Supply new Widevine provisioning or explicitly select clear-key.")
+                            and not providers and event.get("keySystem") != "clear-key"):
+                        abort(409, "Supply new DRM provisioning or explicitly select clear-key.")
                     con.execute("""UPDATE publication_job SET status='superseded' WHERE work=?
                         AND status IN ('queued','waiting')""", (uid,))
                     state, issue = external_state(con, uid, self.receipts)
                     pending = None if state == "blocked" else token_hex(16)
-                    if "widevine" in event:
-                        self.provision_widevine(con, event["widevine"], uid, pending, source)
+                    for name in providers:
+                        self.provision_provider(con, name, event[name], uid, pending, source)
                     con.execute("""INSERT INTO library_protected_media(work,state,pending,source,issue)
                         VALUES(?,?,?,?,?) ON CONFLICT(work) DO UPDATE SET state=excluded.state,pending=excluded.pending,
                         source=excluded.source,issue=excluded.issue""", (uid, state, pending, source, issue))
@@ -252,7 +268,12 @@ class ProtectedMedia:
         route = {"work": work, "generation": generation}
         if review is not None:
             route["review"] = review
-        key_system = widevine_proxy.KEY_SYSTEM if row["sealed"] is None else "org.w3.clearkey"
+        key_system = "org.w3.clearkey"
+        if row["sealed"] is None:
+            provider = row["provider"]
+            if provider not in PROVIDERS:
+                return None
+            key_system = PROVIDERS[provider].KEY_SYSTEM
         return dict(keySystem=key_system,
                     grant=self.signer.dumps([surface, review, token, work, generation, token_hash(cookie)]),
                     manifest=url_for(f"protected_dash_{surface}_artifact", name="dash.mpd", **route),
@@ -325,17 +346,19 @@ class ProtectedMedia:
                     return private(jsonify(keys=[{"kty": "oct", "kid": b64(kid), "k": b64(clear)}], type="temporary"))
                 provider = con.execute("SELECT credential FROM library_protected_widevine WHERE generation=? AND kid=?",
                                        (generation, kid)).fetchone()
-                if not provider or not provider["credential"] or not self.widevine_url:
+                name = row["provider"]
+                endpoint = self.provider_urls.get(name)
+                if not provider or not provider["credential"] or not endpoint:
                     abort(404)
                 try:
-                    bearer = self.open_widevine(provider["credential"], uid, generation, row["active_source"], kid,
-                                              b"widevine-license:")
+                    bearer = self.open_provider(provider["credential"], name, "license",
+                                                uid, generation, row["active_source"], kid)
                 except InvalidTag:
                     abort(404)
             request.max_content_length = widevine_proxy.CHALLENGE_LIMIT
             if request.mimetype != widevine_proxy.OCTETS or not (challenge := request.get_data()):
                 abort(404)
-            license_data = widevine_proxy.exchange(self.widevine_url, kid, bearer, challenge)
+            license_data = widevine_proxy.exchange(endpoint, kid, bearer, challenge)
             with self.tx() as con:
                 authorize(con, uid, generation, review)
             if not license_data:
@@ -369,18 +392,19 @@ class ProtectedMedia:
             provider = con.execute("SELECT * FROM library_protected_widevine WHERE generation=?", (pending,)).fetchone()
         try:
             if provider:
-                if not self.widevine_url:
-                    raise ValueError("The Widevine proxy is unavailable.")
+                name = provider["provider"]
+                if not self.provider_urls.get(name):
+                    raise ValueError("The DRM license proxy is unavailable.")
                 generation = pending
                 path = self.root / generation
                 kid = provider["kid"]
-                key = self.open_widevine(provider["content_key"], work, generation, source, kid, b"widevine-content:")
+                key = self.open_provider(provider["content_key"], name, "content", work, generation, source, kid)
                 # An interrupted publication can leave ciphertext at the pending path. It was never active.
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
                 protected_dash_media.package(self.objects / source, path, self.stopping,
                     generation=protected_dash_media.GenerationKey(kid, key),
-                    signal=(widevine_proxy.SYSTEM, provider["pssh"]))
+                    signal=(PROVIDERS[name].SYSTEM, provider["pssh"]))
                 sealed = None
             else:
                 generation, kid, sealed = self.package(work, source)
