@@ -11,6 +11,8 @@ from flask import Response, abort, redirect, render_template, request, send_file
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import folder_reviews
+import library_analytics
+import library_privacy
 import review_feedback
 from library_trash import hidden
 from library_languages import tracks_for
@@ -52,6 +54,8 @@ def session_digest(value):
 
 
 def register(app, tx, staff, get_work, title_for, root, replace_video, read_works):
+    proxies = library_analytics.configured_proxies()
+
     def locate(con, work, uid):
         row = con.execute(
             """SELECT * FROM review_link WHERE id=? AND work=?
@@ -565,7 +569,9 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
         works = [
             {"id": work["id"], "title": title_for(con, work)}
             for work in read_works()
-            if work["id"] in allowed and playable_versions(work, row)
+            if work["id"] in allowed
+            and playable_versions(work, row)
+            and library_privacy.can_view_region(con, work["id"], proxies)
         ]
         works.sort(key=lambda work: (work["title"].casefold(), work["id"]))
         page = confidential(
@@ -586,6 +592,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 abort(404)
             if not playable_versions(get_work(con, work), row):
                 abort(404)
+            if not library_privacy.can_view_region(con, work, proxies):
+                return "", 403, {"Cache-Control": "no-store"}
 
             link_row = con.execute(
                 "SELECT link FROM review_folder_item WHERE parent=? AND work=?",
@@ -619,6 +627,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 folder_review, folder = active_folder_review(con, uid)
                 return folder_landing(con, uid, folder_review, folder)
             row, work = active(con, uid)
+            if not library_privacy.can_view_region(con, row["work"], proxies):
+                return "", 403, {"Cache-Control": "no-store"}
             parent = folder_reviews.parent_for(con, uid)
             if not authorized(con, row):
                 if parent:
@@ -709,6 +719,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
     def review_media(uid, version, track=None):
         with tx() as con:
             row, work = active(con, uid)
+            if not library_privacy.can_view_region(con, row["work"], proxies):
+                return "", 403, {"Cache-Control": "no-store"}
             if not authorized(con, row):
                 abort(403)
             selected = playable_versions(work, row).get(version)
@@ -750,6 +762,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
     def review_frames(uid, version):
         with tx() as con:
             row, work = active(con, uid)
+            if not library_privacy.can_view_region(con, row["work"], proxies):
+                return "", 403, {"Cache-Control": "no-store"}
             if not authorized(con, row):
                 abort(403)
             selected = playable_versions(work, row).get(version)

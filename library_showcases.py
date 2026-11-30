@@ -801,6 +801,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                         work = works.get(uid)
                         if not work:
                             continue
+                        if not privacy.can_view_region(con, uid, trusted_proxies):
+                            continue
                         if preference is not None and content_rating.filtered(preference, library_details.details_for(con, work)):
                             continue
                         member_form = None if internal else library_registration.active(con, "video", uid)
@@ -939,7 +941,11 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
 
 
     def authorized_media(con, token):
-        return resolve_grant(con, token, media, 3600)[:6]
+        grant = resolve_grant(con, token, media, 3600)[:6]
+        work = grant[1]
+        if not work or not privacy.can_view_region(con, work["id"], trusted_proxies):
+            abort(404)
+        return grant
 
     @app.route("/showcase-registration/<token>", methods=["GET", "POST"])
     def showcase_member_registration(token):
@@ -952,6 +958,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
             _, work, values, allowed, internal, embed, claims, form = resolve_grant(
                 con, token, signer, max_age
             )
+            if not work or not privacy.can_view_region(con, work["id"], trusted_proxies):
+                abort(404)
             if internal or not form or ((form["timing"] == "before") != before):
                 abort(404)
             scope = ["showcase-member", token, form["revision"]]
@@ -1077,7 +1085,9 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         return settings, canonical
 
     def roku_entry(con, work, settings):
-        if not work or library_registration.active(con, "video", work["id"]):
+        if not work or not privacy.can_view_region(con, work["id"], trusted_proxies):
+            return None
+        if library_registration.active(con, "video", work["id"]):
             return None
         # A device does not arrive from an allowed embed site. Apply the existing
         # embed rules as well as public showcase and source privacy.

@@ -26,6 +26,7 @@ import library_interactivity
 import library_ratings
 import library_registration
 import library_analytics
+import regional_availability
 import library_salesforce_video_engagement as video_reports
 import library_hubspot_media_events as media_events
 from browser_account_security import json_mutation, private, same_origin, secure_site
@@ -57,10 +58,34 @@ CREATE TABLE IF NOT EXISTS library_email_gif(
  start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, bytes BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS library_email_gif_work_version
  ON library_email_gif(work, version);
+CREATE TABLE IF NOT EXISTS library_regional_availability(
+ work TEXT PRIMARY KEY, policy TEXT NOT NULL);
 """
 MODES = {"private", "password", "unlisted", "public", "embed_only"}
 DEFAULTS = dict(visibility="private", embed="disabled", domains=[], download=False)
 DOMAIN_PATTERN = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")
+
+
+def can_view_region(con, uid, proxies):
+    row = con.execute(
+        "SELECT policy FROM library_regional_availability WHERE work=?",
+        (uid,),
+    ).fetchone()
+    if row is None:
+        return True
+    if not row[0]:
+        return False
+    try:
+        parsed = json.loads(row[0])
+    except (TypeError, ValueError):
+        return False
+    if not parsed:
+        return False
+    try:
+        policy = regional_availability.validated(parsed)
+        return regional_availability.permits(policy, proxies)
+    except (TypeError, ValueError, KeyError):
+        return False
 
 
 def playback(work):
@@ -350,6 +375,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     analytics_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-analytics")
     viewer_key = operator.encode("utf-8")
     analytics_proxies = library_analytics.configured_proxies()
+    regional_proxies = frozenset(analytics_proxies)
 
     def find_work(uid):
         return next((work for work in read_works() if work["id"] == uid), None)
@@ -506,6 +532,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             return response
         with tx() as con:
             work = find_work(uid)
+            if not can_view_region(con, uid, regional_proxies):
+                return deny()
             if not email_preview_eligible(con, work):
                 return deny()
             thumbnail = selected_thumbnail(con, work)
@@ -530,6 +558,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             return response
         with tx() as con:
             work = find_work(uid)
+            if not can_view_region(con, uid, regional_proxies):
+                return deny()
             if not email_preview_eligible(con, work):
                 return deny()
             row = con.execute(
@@ -563,6 +593,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         uid, start = parsed
         with tx() as con:
             work = find_work(uid)
+            if not can_view_region(con, uid, regional_proxies):
+                abort(404)
             if not public_oembed_eligible(con, work, permits):
                 abort(404)
             body = library_embed.oembed_video(team_origin, uid, title_for(con, work), start, maxwidth, maxheight)
@@ -575,6 +607,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             alias = library_share.resolve(con, alias_slug) if alias_slug is not None else None
             if alias is not None:
                 uid = alias["work"]
+            if not can_view_region(con, uid, regional_proxies):
+                abort(404)
             row = get_privacy(con, uid)
             handoff = library_peer_handoff.get(con, uid)
             if handoff and handoff["state"] == "pending":
@@ -779,6 +813,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         try:
             uid, revision, digest, *alias = serializer.loads(token, max_age=4 * 3600)
         except (BadSignature, ValueError):
+            abort(404)
+        if not can_view_region(con, uid, regional_proxies):
             abort(404)
         row = get_privacy(con, uid)
         if not row or row["revision"] != revision or blocked(con, uid):

@@ -30,7 +30,7 @@ import team_analytics
 import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
                                       secure_site, token_hash, workspace_session, workspace_session_cookie)
-from library_privacy import blocked, current_settings, editable, playback, protected_route
+from library_privacy import blocked, can_view_region, current_settings, editable, playback, protected_route
 
 
 SCHEMA = """
@@ -230,6 +230,7 @@ def group_selection(values, available, label):
 
 def register(app, tx, origin, key, workspace_brand, operator_name, read_works, title_for, root, public_listing,
              entry_payload, sharing_access, remove_member_connections):
+    trusted_proxies = library_analytics.configured_proxies()
     rate_key = hmac.digest(key.encode(), b"CuePorch team attempts", "sha256")
     dummy = generate_password_hash(secrets.token_urlsafe(24))
     invitation_mail = mail_relay.configured(origin)
@@ -893,6 +894,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             row = member(con, secure)
             item = access(con, row, str(work)).get(str(work))
             if not item:
+                abort(404)
+            if not can_view_region(con, str(work), trusted_proxies):
                 abort(404)
             path = root / "objects" / playback(item)["sha256"]
             if not path.is_file():

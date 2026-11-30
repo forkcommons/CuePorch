@@ -177,6 +177,8 @@ def create_app(root, database, operator, institution, simulation=None):
             "Supply a private operator credential of at least 24 characters"
         )
     verify(root)
+    from library_analytics import configured_proxies
+    trusted_proxies = configured_proxies()
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))
     if manifest["institution"] != institution:
         raise ValueError("Collection does not belong to this institution")
@@ -1359,6 +1361,9 @@ def create_app(root, database, operator, institution, simulation=None):
             if not session:
                 abort(403)
             grant = active(con, session[0])
+            from library_privacy import can_view_region
+            if not can_view_region(con, grant["work"], trusted_proxies):
+                abort(403)
             if request.path == "/screen/" + token:
                 title = library_actions.title_for(con, works[grant["work"]])
         versions = [

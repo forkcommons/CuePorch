@@ -12,6 +12,7 @@ from flask import abort, render_template, request, send_file, url_for
 from werkzeug.exceptions import HTTPException
 
 import file_link_media
+import library_analytics
 import library_peer_handoff
 import library_privacy
 import library_registration
@@ -79,6 +80,7 @@ def state_for(work, row, privacy, settings):
 
 
 def register(app, tx, root, get_work, permits, operator_name, authorize_editor, enforce_sharing):
+    proxies = library_analytics.configured_proxies()
     destination = root / "renditions"
     wake, stopping = Event(), Event()
 
@@ -135,6 +137,8 @@ def register(app, tx, root, get_work, permits, operator_name, authorize_editor, 
             row = con.execute("SELECT * FROM video_file_link WHERE id=? AND state='ready'", (str(link),)).fetchone()
             if row is None:
                 abort(404)
+            if not library_privacy.can_view_region(con, row["work"], proxies):
+                return "", 403, {"Cache-Control": "no-store"}
             work = get_work(con, row["work"])
             privacy, settings = active_policy(con, work, permits)
             if privacy != row["privacy"] or video_version_key(work) != row["version"]:
