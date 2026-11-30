@@ -2,8 +2,18 @@ import {checked, sessionMarker, teamRequest} from "./team_api.js";
 
 interface Rule { enabled: boolean; administrators: boolean }
 interface Term { language: string; source: string; preferred: string }
-interface Settings { features: Record<string, Rule>; dictionary: Term[]; viewer_questions: boolean }
-interface Policy { revision: string; settings: Settings }
+interface Settings {
+  features: Record<string, Rule>;
+  dictionary: Term[];
+  viewer_questions: boolean;
+  result_limit: number | null;
+}
+interface Usage {
+  limit: number | null;
+  completed: number;
+  backends: {backend: string; model: string; completed: number}[];
+}
+interface Policy { revision: string; settings: Settings; usage: Usage }
 
 const access = document.querySelector<HTMLFormElement>("#aiAccess")!;
 const key = access.querySelector<HTMLInputElement>("input")!;
@@ -11,6 +21,9 @@ const form = document.querySelector<HTMLFormElement>("#aiSettings")!;
 const status = document.querySelector<HTMLElement>("#aiStatus")!;
 const save = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
 const usage = document.querySelector<HTMLButtonElement>("#aiUsage")!;
+const resultLimit = document.querySelector<HTMLInputElement>("#aiResultLimit")!;
+const usageTotal = document.querySelector<HTMLElement>("#aiUsageTotal")!;
+const usageBackends = document.querySelector<HTMLUListElement>("#aiUsageBackends")!;
 const dictionary = document.querySelector<HTMLTextAreaElement>("#aiDictionary")!;
 const questions = document.querySelector<HTMLInputElement>("#enableViewerQuestions")!;
 const workflows = Array.from(form.querySelectorAll<HTMLFieldSetElement>("[data-feature]"), row => ({
@@ -31,6 +44,18 @@ function show(policy: Policy) {
   dictionary.value = policy.settings.dictionary.map(({language, source, preferred}) =>
     [language, source, preferred].join("\t")).join("\n");
   questions.checked = policy.settings.viewer_questions;
+  const {limit, completed, backends} = policy.usage;
+  resultLimit.value = policy.settings.result_limit?.toString() ?? "";
+  usageTotal.textContent = limit === null
+    ? `${completed} completed results in the last 30 days. No workspace limit.`
+    : `${completed} of ${limit} results used in the last 30 days. ${Math.max(0, limit - completed)} available.`;
+  usageBackends.replaceChildren(...backends.map(row => {
+    const item = document.createElement("li");
+    const name = [row.backend, row.model].filter(Boolean).join(" · ");
+    item.textContent = `${name} · ${row.completed}`;
+    return item;
+  }));
+  usageBackends.hidden = !backends.length;
   access.hidden = true;
   form.hidden = false;
 }
@@ -72,7 +97,8 @@ form.onsubmit = async event => {
       row.feature, {enabled: row.enabled.checked, administrators: row.administrators.checked},
     ]));
     const response = await checked(await teamRequest("ai", "PUT", {
-      revision, settings: {features, dictionary: entries, viewer_questions: questions.checked},
+      revision, settings: {features, dictionary: entries, viewer_questions: questions.checked,
+        result_limit: resultLimit.value === "" ? null : resultLimit.valueAsNumber},
     }, credential));
     show(await response.json());
     status.textContent = "AI settings saved.";

@@ -196,3 +196,4 @@ def caption_work(work, collection, restriction=None):
                  language=record.get("language") or "und", provenance="TextFlowKit machine-generated")
         )
     work["caption_status"] = "machine-generated"
+    return record

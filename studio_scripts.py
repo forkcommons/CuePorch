@@ -7,6 +7,7 @@ from uuid import uuid4
 from flask import abort, request
 from werkzeug.exceptions import HTTPException
 
+import ai_usage
 from browser_account_security import private
 import local_model
 import team_ai_policy
@@ -141,6 +142,7 @@ def register(app, tx, database, action, actor, occurrence_access):
                 return
             update(con, job, "running")
         try:
+            backend = ai_usage.generation_backend()
             script = generate(json.loads(job["options"]))
         except local_model.ModelError as error:
             if not stopping.is_set():
@@ -151,6 +153,7 @@ def register(app, tx, database, action, actor, occurrence_access):
             with tx() as con:
                 if permitted(con, job):
                     update(con, job, "ready", script=script)
+                    ai_usage.record(con, job["id"], STEP, backend, event=job["event"])
 
     return local_model.start_worker(app, database.parent / f".{database.name}-studio-script.lock",
                                     "CuePorch studio script worker", process)

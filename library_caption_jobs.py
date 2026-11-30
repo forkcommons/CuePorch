@@ -9,6 +9,7 @@ import uuid
 from filelock import FileLock, Timeout
 from flask import abort, request
 
+import ai_usage
 import caption_adapter
 from catalog import video_version_key
 import library_languages
@@ -178,13 +179,15 @@ def start(app, root, tx, remember_work):
 
         try:
             if job["source_language"]:
+                backend = ai_usage.translation_backend()
                 verify_source(work)
                 source = (root / "objects" / job["source_digest"]).read_bytes()
                 cues = caption_adapter.translate_cues(subtitles.parse(source, "vtt"), job["language"], stopping)
                 provenance, kind = "TextFlowKit machine-translated", "subtitles"
             else:
                 media = next(item for item in work["files"] if item["role"] in ("original", "playback"))
-                vtt, _ = caption_adapter.transcribe_caption(root, media, language=job["language"], stopping=stopping)
+                vtt, transcript = caption_adapter.transcribe_caption(root, media, language=job["language"], stopping=stopping)
+                backend = ai_usage.caption_backend(transcript)
                 cues = subtitles.parse(vtt, "vtt")
                 provenance, kind = "TextFlowKit machine-generated", "captions"
             if not cues:
@@ -209,6 +212,8 @@ def start(app, root, tx, remember_work):
                 remember_work(library_languages.update(root, job["work"], job["version"], apply))
                 con.execute("UPDATE caption_job SET state='complete',error=NULL,cue_count=? WHERE id=?",
                             (len(cues), job["id"]))
+                ai_usage.record(con, job["id"], job["step"], backend, work=job["work"],
+                                language=job["language"], cues=len(cues))
             return
         except Superseded as exc:
             state, error = "superseded", str(exc)
