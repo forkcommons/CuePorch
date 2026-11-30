@@ -2199,6 +2199,16 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             abort(422, str(error))
         return "", 204
 
+    def local_live_source(uid, opens, event, target, captioned, now):
+        if target is None or target["delivery"] != "ready" or opens > now.timestamp():
+            return None, None, False
+        dash = event["latency"] == "fail-safe" and studio.dash_contribution(uid, opens)
+        finished = bool(dash and dash.playback.audience_finished())
+        source = studio.playback(uid, opens) if (
+            not finished and (dash or (event["latency"] == "low" and not captioned))
+        ) else None
+        return source, dash, finished
+
     @app.get("/api/live-events/<uid>/<int:opens>/health")
     def event_health(uid, opens):
         staff()
@@ -2208,6 +2218,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             target = occurrence(con, uid, opens)
             managed = private_delivery(con, event, uid, opens) or library_registration.active(con, "event", uid)
             asset = imported_source(con, event, target, uid, opens)
+            captioned = bool(event_captions.active_track(con, uid, opens))
         local = studio.health(uid, opens)
         if request.args.get("source") == "relay":
             return dict(encoder=local)
@@ -2229,21 +2240,32 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 viewers = event_analytics.current(con, uid, opens, "replay") if released else 0
             return dict(state="replay" if released else "preparing_replay", public=False,
                         viewers=viewers, duration=archive.duration, encoder=local)
+        source, _, _ = local_live_source(uid, opens, event, target, captioned, datetime.now(timezone.utc))
         try:
             with event_peer.connected_host(target["origin"]) as host:
                 result = event_peer.observe(host, target["remote"])
-                if result["state"] in ("live", "waiting_for_encoder"):
+                if source is None and result["state"] in ("live", "waiting_for_encoder"):
                     result["delivery_settings"] = event_peer.live_settings(host, target["remote"])
-                if managed:
-                    phase = result["state"]
-                    if phase == "live" or (phase == "replay" and target["delivery"] == "replay"):
-                        with tx() as con:
-                            result["viewers"] = event_analytics.current(con, uid, opens, phase)
-                    else:
-                        result["viewers"] = 0
-                return dict(result, encoder=local)
         except (ValueError, requests.RequestException, KeyError):
-            abort(502, "Could not read stream health from the connected video host.")
+            if source is None:
+                abort(502, "Could not read stream health from the connected video host.")
+            result = dict(state="unavailable")
+        if source is not None:
+            with tx() as con:
+                viewers = event_analytics.current(con, uid, opens, "live")
+            return dict(
+                result, state="live", hosted_state=result["state"], transport="local",
+                viewers=viewers, encoder=local,
+                delivery_settings=dict(latency=event["latency"], dvr_seconds=source.window),
+            )
+        if managed:
+            phase = result["state"]
+            if phase == "live" or (phase == "replay" and target["delivery"] == "replay"):
+                with tx() as con:
+                    result["viewers"] = event_analytics.current(con, uid, opens, phase)
+            else:
+                result["viewers"] = 0
+        return dict(result, encoder=local)
 
     @app.delete("/api/live-events/<uid>/<int:opens>/delivery")
     def withdraw_event(uid, opens):
@@ -2820,11 +2842,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         elif delivery and delivery["delivery"] == "archive_pending":
             status = "The replay is awaiting release"
         elif delivery and delivery["delivery"] in DELIVERED and shown["id"] <= now.timestamp():
-            dash = event["latency"] == "fail-safe" and studio.dash_contribution(row["id"], shown["id"])
-            finished = dash and dash.playback.audience_finished()
-            source = studio.playback(row["id"], shown["id"]) if (
-                delivery["delivery"] == "ready" and not finished and
-                (dash or (event["latency"] == "low" and not captioned))) else None
+            source, dash, finished = local_live_source(row["id"], shown["id"], event, delivery, captioned, now)
             if source:
                 transport = f"local:{source.identity}"
                 mixer = None if dash else interpreters.audience(row["id"], shown["id"], source)
