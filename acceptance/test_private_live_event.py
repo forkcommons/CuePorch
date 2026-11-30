@@ -894,7 +894,7 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
         record = response.get_json()
 
-        translated_title = "Repaso privado en espaÃƒÆ’Ã‚Â±ol ÃƒÆ’Ã‚Âºnico"
+        translated_title = "Repaso privado en español único"
         put_response = self.client.put(
             f"/api/live-events/{record['id']}/landing",
             headers=self.auth,
@@ -1076,7 +1076,7 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
         self.assertGreater(data["totals"]["watched_seconds"], 0)
-        self.assertTrue(any(r["category"] == "es Ãƒâ€šÃ‚Â· Alternate audio" and r["breakdown"] == caption for r in data["rows"]))
+        self.assertTrue(any(r["category"] == "es · Alternate audio" and r["breakdown"] == caption for r in data["rows"]))
         csv_resp = self.client.post('/api/analytics/video-report?format=csv', headers=self.auth, json=filters)
         self.assertEqual(csv_resp.status_code, 200)
         body = csv_resp.get_data(as_text=True)
@@ -1192,7 +1192,7 @@ class PrivateLiveEventTest(unittest.TestCase):
                 hear_frequency(page, 880)
                 replay_position = page.locator("#eventPlayer video").evaluate("video => video.currentTime")
                 self.flush_event_playback(page, replay_position, "captions_ai:en")
-                self.assert_track_report(event, "replay", "en Ãƒâ€šÃ‚Â· Automated captions")
+                self.assert_track_report(event, "replay", "en · Automated captions")
                 self.assertEqual(anon.request.get(replay).status, 404)
 
 
