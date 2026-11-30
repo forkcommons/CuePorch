@@ -131,6 +131,20 @@ def brand_image(con, digest, *, root=None, work=None, surface=None):
     return f"data:{mime};base64,{encoded}"
 
 
+def font_blob(con, digest):
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    return con.execute("SELECT mime,content FROM team_brand_font WHERE digest=?", (digest,)).fetchone()
+
+
+def brand_font(con, digest):
+    font = font_blob(con, digest)
+    if font is None or font["mime"] not in ("font/ttf", "font/otf"):
+        return None
+    encoded = base64.b64encode(font["content"]).decode("ascii")
+    return f"data:{font['mime']};base64,{encoded}"
+
+
 def validate(con, body, surface):
     if not isinstance(body, dict):
         abort(400, "Choose valid appearance settings.")
@@ -155,6 +169,11 @@ def validate(con, body, surface):
         or not con.execute("SELECT 1 FROM review_logo WHERE digest=?", (logo,)).fetchone()
     ):
         abort(400, "Choose an uploaded logo.")
+    custom_font = body.get("custom_font")
+    if custom_font is not None:
+        if font_blob(con, custom_font) is None:
+            abort(400, "Choose an uploaded brand kit font.")
+        values["custom_font"] = custom_font
     return values
 
 
@@ -206,11 +225,14 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                 store(con, uid, surface, values)
                 if target_all:
                     theme = {field: values[field] for field in PAGE_FIELDS}
+                    if "custom_font" in values:
+                        theme["custom_font"] = values["custom_font"]
                     for entry in read_works():
                         member = entry["id"]
                         if (member != uid and entry.get("asset_type", "video") == "video"
                                 and not hidden(con, "work", member)):
                             previous = resolve_settings(con, entry, surface) or surface_defaults(surface)
+                            previous.pop("custom_font", None)
                             store(con, member, surface, previous | theme)
             current = read_settings(con, uid, surface)
             presets = {

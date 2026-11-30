@@ -7,12 +7,13 @@
   {% if oembed_discovery %}
   <link rel="alternate" type="application/json+oembed" href="{{ oembed_discovery }}">
   {% endif %}
+  {% if title_font %}<style>@font-face { font-family: CuePorchTitle; src: url("{{ title_font }}"); }</style>{% endif %}
   <title>{{ title }} · CuePorch</title>
 </head>
 <body{% if appearance %}
       class="themed-video-page" data-surface="{{ 'embed' if embed else 'watch' }}"
       data-theme="{{ appearance.theme }}" data-font="{{ appearance.font }}"
-      style="--viewer-background:{{ appearance.background }};--viewer-text:{{ appearance.text }};--viewer-primary:{{ appearance.primary }};--viewer-accent:{{ appearance.accent }};--viewer-icon:{{ appearance.icon }}"
+      style="--viewer-background:{{ appearance.background }};--viewer-text:{{ appearance.text }};--viewer-primary:{{ appearance.primary }};--viewer-accent:{{ appearance.accent }};--viewer-icon:{{ appearance.icon }}{% if title_font %};--viewer-title-font:CuePorchTitle{% endif %}"
       {% endif %}>
   {% if not embed %}
     {% if appearance and appearance.show_chrome %}<nav aria-label="Video catalog"><a href="{{ url_for('catalog') }}">Video catalog</a></nav>{% endif %}
