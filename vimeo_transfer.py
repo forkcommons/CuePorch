@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import event_schedule
 import vimeo_adaptive
+import vimeo_dash
 from catalog import HDR_PREPARATION_FAILED, HDR_RENDITION_ROLES, prepare_retained_hdr, store_rendition
 from cueporch import checksum, dump, verify, work_id
 from vimeo_appearance import custom_logo, embed_appearance, embed_ending, watch_appearance
@@ -435,8 +436,10 @@ def assets(video, tracks):
             media.get("size"),
             media.get("md5") or None,
         )
-    elif (adaptive := vimeo_adaptive.link(video)):
+    elif (adaptive := vimeo_adaptive.link(video, "hls")):
         yield adaptive, dict(role="playback", format="mp4", provenance="Vimeo HLS"), None, None
+    elif (adaptive := vimeo_adaptive.link(video, "dash")):
+        yield adaptive, dict(role="playback", format="mp4", provenance="Vimeo DASH"), None, None
     for track in tracks:
         if not track.get("link"):
             raise ValueError("Caption track has no accessible download link")
@@ -1776,10 +1779,11 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
                             max_bytes=5*1024**2,
                             check_image=True,
                         )
-                    elif meta.get("provenance") == "Vimeo HLS":
+                    elif meta.get("provenance") in ("Vimeo HLS", "Vimeo DASH"):
+                        adaptive_store = vimeo_dash.store if meta["provenance"] == "Vimeo DASH" else vimeo_adaptive.store
                         try:
                             with tempfile.TemporaryDirectory(dir=root / "objects") as temporary:
-                                stored = vimeo_adaptive.store(
+                                stored = adaptive_store(
                                     root, Path(temporary),
                                     lambda url: source.open(url, vimeo_adaptive_media=True),
                                     link, lambda needed: _require_capacity(root, needed),
