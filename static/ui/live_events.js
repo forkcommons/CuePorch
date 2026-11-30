@@ -323,7 +323,7 @@ function choose(event, instance) {
     active = { event, instance };
     chooseLandingEvent(event.id);
     chooseEmailEvent(event.id);
-    chooseCsvOccurrence(event.id, instance.id);
+    chooseCsvOccurrence(`/api/live-events/${event.id}/${instance.id}/registration/import`);
     chooseRosterOccurrence(event.id, instance.id);
     closeEngagement();
     chatPanel.open = false;

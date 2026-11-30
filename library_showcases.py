@@ -638,6 +638,15 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
             get_showcase(con, uid)
             return library_registration.operator_form(con, "showcase", uid)
 
+    @app.post("/api/showcases/<uid>/registration/import")
+    def import_showcase_registrants(uid):
+        staff()
+        with tx() as con:
+            get_showcase(con, uid)
+            response = make_response(library_registration.import_registrants(con, "showcase", uid))
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+
     @app.get("/api/showcases/<uid>/registration/export")
     def export_showcase_registration(uid):
         staff()

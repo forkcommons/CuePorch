@@ -244,6 +244,41 @@ def enroll(con, kind, subject, definition, fields, query, *, replace=False, on_r
     return None
 
 
+def import_registrants(con, kind, uid):
+    request.max_content_length = registration_csv.MAX_BYTES + 32768
+    headers, rows = registration_csv.read_file(request.files.get("attendees"))
+    revision, settings = read_form(con, kind, uid)
+    available = [field for field in registration_csv.destinations(settings)
+                 if field.get("type") not in ("hidden", "description")]
+    if request.form.get("preview") == "1":
+        return dict(headers=headers, fields=available,
+                    mapping=registration_csv.suggested(available, headers),
+                    rows=len(rows), revision=revision or "")
+    if request.form.get("revision") != (revision or ""):
+        abort(409, "The registration form changed. Reopen the CSV mapping.")
+    assigned = registration_csv.mapping(request.form.get("mapping"), available, headers)
+    contacts = {}
+    for line, cells in rows:
+        fields = registration_csv.attendee_fields(line, cells, assigned)
+        email = fields.get("email", "").strip()
+        if not email:
+            abort(422, "CSV line %d: email is required." % line)
+        contacts[email.casefold()] = (line, fields)
+    added = 0
+    for line, fields in contacts.values():
+        email_key = fields["email"].casefold()
+        prior = con.execute(
+            "SELECT 1 FROM viewer_registrant WHERE kind=? AND subject=? AND email_key=?",
+            (kind, uid, email_key)).fetchone() is not None
+        error = enroll(con, kind, uid, settings, fields, {}, on_record=None)
+        if error:
+            abort(422, "CSV line %d: %s" % (line, error))
+        if not prior:
+            added += 1
+    return dict(added=added, existing=len(contacts) - added,
+                duplicates=len(rows) - len(contacts))
+
+
 def registrant_rows(con, kind, subject, limit=-1):
     return con.execute(
         """SELECT email,registered,answers FROM viewer_registrant WHERE kind=? AND subject=?
@@ -356,6 +391,17 @@ def register(app, tx, staff, get_work, protected_public):
                                     duration=work.get("duration_seconds"))
             payload.update({"vimeo_history": work.get("provider") == "vimeo"})
             return payload
+
+    @app.post("/api/library/work/<uid>/registration/import")
+    def import_video_registrants(uid):
+        staff()
+        with tx() as con:
+            work = get_work(con, uid)
+            if work.get("asset_type", "video") != "video":
+                abort(404)
+            response = make_response(import_registrants(con, "video", uid))
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
 
     @app.get("/api/library/work/<uid>/registration/export")
     def export_registration(uid):
