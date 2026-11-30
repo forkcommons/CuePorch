@@ -1116,14 +1116,18 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 staged, work = unpack(package, folder, institution, public == "true")
             except (KeyError, ValueError, zipfile.BadZipFile):
                 abort(422, "Invalid package or checksum")
-            new_work = work["id"] not in works
-            works.update(merge_collection(staged, root))
+            want_public = public == "true"
             with tx() as con:
+                # Check viewing rights before touching the stored source metadata or delivery queue.
+                try:
+                    library_worker.check_delivery_rights(con, work, want_public)
+                except ValueError as exc:
+                    abort(409, str(exc))
+                new_work = work["id"] not in works
+                works.update(merge_collection(staged, root))
                 if new_work:
                     create_upload_review(con, works[work["id"]])
-                job = library_worker.enqueue(
-                    con, works[work["id"]], public == "true", kind=kind
-                )
+                job = library_worker.enqueue(con, works[work["id"]], want_public, kind=kind)
         return {"work": work["id"], "job": job, "status_url": "/api/delivery"}, 202
 
     @app.get("/submit")
@@ -1255,17 +1259,17 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             works.update(updated)
         with tx() as con:
             for work in submitted:
-                create_upload_review(con, work)
+                create_upload_review(con, updated[work["id"]])
             status = "received"
             job = (
-                library_worker.enqueue(con, incoming, terms == "public", scheduled)
+                library_worker.enqueue(con, updated[incoming["id"]], terms == "public", scheduled)
                 if os.environ.get("CUEPORCH_PEERTUBE_ORIGIN")
                 else None
             )
             trailer_job = None
             if len(submitted) > 1 and os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"):
                 trailer_job = library_worker.enqueue(
-                    con, submitted[1], public_trailer, scheduled
+                    con, updated[submitted[1]["id"]], public_trailer, scheduled
                 )
         return {
             "work": incoming["id"],
