@@ -21,7 +21,9 @@
     <form method="dialog"><button type="submit">Close</button></form>
   </dialog>
 </div>
+{% if allow_public_comments | default(true) %}
 {% include "watch_comments.html" %}
 <script type="module" src="{{ url_for('static', filename='ui/watch_comments.js') }}"></script>
+{% endif %}
 <script type="module" src="{{ url_for('static', filename='ui/save_video.js') }}"></script>
 <script type="module" src="{{ url_for('static', filename='ui/video_community.js') }}"></script>

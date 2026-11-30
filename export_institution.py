@@ -122,6 +122,7 @@ def export(collection, database, target):
             for table in (
                 "library_folder",
                 "library_placement",
+                "library_folder_upload_metadata",
                 "library_star",
                 "library_title",
                 "library_video_details",

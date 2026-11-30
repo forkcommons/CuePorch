@@ -1,7 +1,7 @@
 import {editFolderSlack as showFolderSlack} from "./folder_slack.js";
 import {editFolderReviews} from "./folder_reviews.js";
 import { renderCommentText } from "./review_comment_text.js";
-import { folderChoices, libraryUploader, readUploadPrivacy } from "./library_upload.js";
+import { folderChoices, libraryUploader, readUploadPrivacy, uploadMetadataFields, type UploadMetadata } from "./library_upload.js";
 import { saveEmbedMap } from "./embed_map.js";
 import { openPrivacy, privateSettings, sharingFields, type Sharing, type SharingSettings } from "./library_privacy.js";
 
@@ -127,6 +127,7 @@ interface FolderPrivacy {
   has_password: boolean;
   allowed?: Sharing["allowed"];
   affected: number;
+  upload_metadata: UploadMetadata;
 }
 
 interface SourceSharing {
@@ -1047,7 +1048,7 @@ async function restoreVimeoPrivacy(work: Work) {
   };
 }
 
-async function defaultPrivacy(): Promise<Sharing> {
+async function defaultPrivacy(): Promise<Sharing & {upload_metadata: UploadMetadata}> {
   const response = await completed(await request("/api/library/upload-defaults"));
   return { ...privateSettings, ...await response.json() };
 }
@@ -1059,6 +1060,30 @@ function workPrivacy(work: Work) {
 async function folderPolicy(id: string): Promise<FolderPrivacy> {
   const response = await completed(await request(`/api/library/folders/${id}/privacy`));
   return response.json();
+}
+
+function editMetadataDefaults(container: HTMLElement, path: string, initial: UploadMetadata) {
+  const form = document.createElement("form");
+  const fields = uploadMetadataFields(form);
+  const save = document.createElement("button");
+  save.type = "submit";
+  save.textContent = "Save upload metadata";
+  form.append(save);
+  container.append(form);
+  fields.populate(initial ?? {});
+  form.onsubmit = async event => {
+    event.preventDefault();
+    save.disabled = true;
+    try {
+      const response = await completed(await request(path, "PUT", {upload_metadata: fields.values()}));
+      fields.populate((await response.json()).upload_metadata);
+      workDialogStatus.textContent = "Upload metadata saved for new videos.";
+    } catch (error) {
+      workDialogStatus.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      save.disabled = false;
+    }
+  };
 }
 
 async function editFolderPrivacy(folder: Folder) {
@@ -1077,6 +1102,7 @@ async function editFolderPrivacy(folder: Folder) {
   remove.textContent = "Remove folder override";
   remove.hidden = !existing.enabled;
   body.append(remove);
+  editMetadataDefaults(body, `/api/library/folders/${folder.id}/privacy`, existing.upload_metadata);
 
   async function save(enabled: boolean) {
     fields.save.disabled = remove.disabled = true;
@@ -1150,19 +1176,24 @@ const editFolderSlack = (folder: Folder) => showFolderSlack(folder, {
   request, checked: completed, openDialog: openWorkDialog, status: workDialogStatus,
 });
 
-const editUploadDefaults = () => openPrivacy({
-  title: "Your upload defaults",
-  success: "Upload defaults saved.",
-  open: openWorkDialog,
-  read: defaultPrivacy,
-  save: async (settings) => {
-    const response = await completed(await request("/api/library/upload-defaults", "PUT", settings));
-    return { ...privateSettings, ...await response.json() };
-  },
-  reload: async () => {},
-  absolute: publicAddress,
-  status: workDialogStatus,
-});
+async function editUploadDefaults() {
+  const initial = await defaultPrivacy();
+  const path = "/api/library/upload-defaults";
+  await openPrivacy({
+    title: "Your upload defaults",
+    success: "Upload defaults saved.",
+    open: openWorkDialog,
+    read: async () => initial,
+    save: async (settings) => {
+      const response = await completed(await request(path, "PUT", settings));
+      return { ...privateSettings, ...await response.json() };
+    },
+    reload: async () => {},
+    absolute: publicAddress,
+    status: workDialogStatus,
+  });
+  editMetadataDefaults(workDialogBody, path, initial.upload_metadata);
+}
 action(uploadDefaults, editUploadDefaults);
 
 action(privacySelected, async () => {

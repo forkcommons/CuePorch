@@ -26,6 +26,7 @@ import library_audio
 from library_languages import original_language, track_key, tracks_for, viewer_tracks
 import library_interactivity
 import library_ratings
+import library_upload_metadata
 import library_registration
 import library_analytics
 import regional_availability
@@ -423,21 +424,31 @@ def editable(work):
             and playback(work) is not None)
 
 
-def actor_defaults(con, actor):
+def actor_upload_defaults(con, actor):
     row = con.execute(
         "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
     ).fetchone()
-    return (json.loads(row["settings"]), row["password_hash"]) if row else (DEFAULTS, None)
+    settings = json.loads(row["settings"]) if row else DEFAULTS.copy()
+    metadata = settings.pop(library_upload_metadata.FIELD, {})
+    return settings, row["password_hash"] if row else None, metadata
 
 
 def save_upload_defaults(con, actor, body, enforce_sharing):
-    current, previous_hash = actor_defaults(con, actor)
-    settings, password_hash = requested_settings(body, previous_hash)
-    enforce_sharing(con, settings=settings, prior=current)
+    current, previous_hash, metadata = actor_upload_defaults(con, actor)
+    if not isinstance(body, dict):
+        abort(400)
+    if body.keys() == {library_upload_metadata.FIELD}:
+        settings, password_hash = current, previous_hash
+    else:
+        settings, password_hash = requested_settings(body, previous_hash)
+        enforce_sharing(con, settings=settings, prior=current)
+    if library_upload_metadata.FIELD in body:
+        metadata = library_upload_metadata.validate(body[library_upload_metadata.FIELD])
+    record = settings | {library_upload_metadata.FIELD: metadata} if metadata else settings
     con.execute("""INSERT INTO library_upload_defaults VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET
                    settings=excluded.settings,password_hash=excluded.password_hash""",
-                (actor, json.dumps(settings), password_hash))
-    return settings, password_hash
+                (actor, json.dumps(record), password_hash))
+    return settings, password_hash, metadata
 
 
 def apply_settings(con, action, work, settings, password_hash, *, source=None):
@@ -509,11 +520,11 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         actor = staff()
         with tx() as con:
             if request.method == "PUT":
-                settings, password = save_upload_defaults(con, actor, request.get_json(), enforce_sharing)
+                settings, password, metadata = save_upload_defaults(con, actor, request.get_json(), enforce_sharing)
             else:
-                settings, password = actor_defaults(con, actor)
+                settings, password, metadata = actor_upload_defaults(con, actor)
             allowed = sharing_access(con)
-        return dict(**settings, has_password=bool(password), allowed=allowed)
+        return dict(**settings, upload_metadata=metadata, has_password=bool(password), allowed=allowed)
 
     @app.put("/api/library/privacy")
     def bulk_privacy():
@@ -1023,6 +1034,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         response = make_response(
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
                             save_kind="work" if mode == "public" and not embed else None, save_slug=uid,
+                            allow_public_comments=details.get("allow_public_comments", True) if details else True,
                             creator=creator,
                             token=token, playback_token=playback_token, remote_playback=remote_playback, hdr_token=hdr_token,
                             tracks=viewer_tracks(work), download=settings["download"] and not protected_config,

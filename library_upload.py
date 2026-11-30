@@ -14,8 +14,10 @@ from flask import abort, request
 from catalog import build_intake, merge_collection
 from cueporch import checksum, work_id
 import folder_slack_queue
+import library_details
+import library_upload_metadata
 from library_folder_privacy import closest as folder_privacy
-from library_privacy import DEFAULTS, actor_defaults, apply_pending, apply_settings, get_privacy, requested_settings
+from library_privacy import DEFAULTS, actor_upload_defaults, apply_pending, apply_settings, get_privacy, requested_settings
 from library_trash import hidden
 from media_tools import prepare_hdr_playback, prepare_screening
 from review_settings import new_upload
@@ -99,10 +101,11 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         if stock_asset:
             stock_asset = normalize_upload(stock_asset)
         return ingest(actor, identity, incoming.filename, request.form.get("folder") or None,
-                      incoming.save, request.form.get("privacy"), member, stock_asset=stock_asset)
+                      incoming.save, request.form.get("privacy"), member, stock_asset=stock_asset,
+                      metadata_override=request.form.get(library_upload_metadata.FIELD))
 
     def ingest(actor, identity, filename, folder, save, overrides=None, member=None, authorize_import=None,
-               stock_asset=None):
+               stock_asset=None, metadata_override=None):
         name = PureWindowsPath(filename).name
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
         name_path = Path(name)
@@ -125,8 +128,16 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         if authorize_import and kind != "video":
             abort(415, "Choose a supported video file.")
         overrides = overrides if kind == "video" else None
-        if member and (folder or overrides is not None or kind != "video"):
+        if member and (folder or overrides is not None or metadata_override is not None or kind != "video"):
             abort(403, "Team workspace uploads are private videos in My Library.")
+        metadata = {}
+        if kind == "video" and metadata_override is not None:
+            if stock_asset:
+                abort(400, "Upload metadata overrides are available for direct Library videos.")
+            try:
+                metadata = library_upload_metadata.validate(json.loads(metadata_override))
+            except ValueError:
+                abort(400, "Use valid upload metadata.")
         if overrides is not None:
             try:
                 overrides = json.loads(overrides)
@@ -203,8 +214,12 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 if kind == "video":
                     if authorize_import or stock_asset:
                         enforce_sharing(con, settings=DEFAULTS)
-                    choices, password = ((DEFAULTS, None) if member or authorize_import or stock_asset
-                                         else upload_privacy(con, actor, folder, overrides))
+                    if member or authorize_import or stock_asset:
+                        choices, password = DEFAULTS, None
+                    else:
+                        choices, password, defaults = upload_privacy(con, actor, folder, overrides)
+                        _, folder_metadata = library_upload_metadata.folder_defaults(con, folder)
+                        metadata = defaults | folder_metadata | metadata
                 work = prior or merge_collection(staged, root)[uid]
                 if member and work.get("source_creator") != actor:
                     abort(409, "The upload identifier is already in use.")
@@ -212,6 +227,8 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 if member:
                     con.execute("INSERT INTO team_owned_work VALUES(?,?)", (uid, member))
                 if kind == "video":
+                    if metadata:
+                        library_details.save_details(con, uid, library_details.details_for(con, work) | metadata)
                     new_upload(con, work)
                     apply_settings(con, action, work, choices, password)
                     apply_pending(con)
@@ -226,15 +243,14 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             abort(403)
 
     def upload_privacy(con, actor, folder, overrides):
+        settings, password, metadata = actor_upload_defaults(con, actor)
         rule = folder_privacy(con, folder)
         if rule:
             settings, password = json.loads(rule["settings"]), rule["password_hash"]
-        else:
-            settings, password = actor_defaults(con, actor)
-            if overrides is not None:
-                settings, password = requested_settings(overrides, password)
+        elif overrides is not None:
+            settings, password = requested_settings(overrides, password)
         enforce_sharing(con, settings=settings)
-        return settings, password
+        return settings, password, metadata
 
     def prior_upload(con, uid, digest, stock_digest=None):
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))

@@ -5,12 +5,13 @@ import json
 from flask import abort, request
 
 import library_privacy as sharing
+import library_upload_metadata as upload_metadata
 from library_trash import hidden
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_folder_privacy(
  folder TEXT PRIMARY KEY, settings TEXT NOT NULL, password_hash TEXT);
-"""
+""" + upload_metadata.SCHEMA
 
 
 def closest(con, folder):
@@ -74,9 +75,13 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
             affected = 0
             if request.method == "PUT":
                 body = request.get_json()
-                enabled = body.get("enabled") if isinstance(body, dict) else None
-                if type(enabled) is not bool:
+                if not isinstance(body, dict) or ("enabled" not in body and upload_metadata.FIELD not in body):
                     abort(400, "Choose whether this folder overrides upload privacy.")
+                enabled = body.get("enabled")
+                if "enabled" in body and type(enabled) is not bool:
+                    abort(400, "Choose whether this folder overrides upload privacy.")
+                if upload_metadata.FIELD in body:
+                    upload_metadata.save_folder_defaults(con, folder, body[upload_metadata.FIELD])
                 if enabled:
                     settings, password = sharing.requested_settings(body, direct["password_hash"] if direct else None)
                     enforce_sharing(con, settings=settings, prior=json.loads(direct["settings"]) if direct else None)
@@ -88,15 +93,18 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
                     affected = sync_branch(con, action, folder, {work["id"]: work for work in read_works()},
                                            enforce_sharing, folder)
                     sharing.apply_pending(con)
-                else:
+                elif enabled is False:
                     con.execute("DELETE FROM library_folder_privacy WHERE folder=?", (folder,))
             effective = closest(con, folder)
+            own_metadata, inherited_metadata = upload_metadata.folder_defaults(con, folder)
             allowed = sharing_access(con)
         return dict(
             enabled=bool(effective and effective["folder"] == folder),
             inherited=bool(effective and effective["folder"] != folder),
             settings=json.loads(effective["settings"]) if effective else None,
             has_password=bool(effective and effective["password_hash"]),
+            upload_metadata=own_metadata,
+            effective_upload_metadata=inherited_metadata,
             affected=affected,
             allowed=allowed,
         )

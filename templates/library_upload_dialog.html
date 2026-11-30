@@ -8,9 +8,39 @@
     <summary>Customize privacy for these videos</summary>
     <div id="uploadSharingFields"></div>
   </details>
+  <details id="uploadMetadata">
+    <summary>Customize rating, license and comments</summary>
+    <div id="uploadMetadataFields"></div>
+  </details>
   <ul id="uploadFiles"></ul>
   <p id="uploadStatus" role="status"></p>
   <button type="button" id="startUpload" disabled>Upload selected files</button>
   <button type="button" id="closeUpload">Close</button>
 </dialog>
 {% include "video_privacy_fields.html" %}
+<template id="uploadMetadataSettings">
+  <fieldset>
+    <legend>New video metadata</legend>
+    <label>Content rating
+      <select name="rating">
+        <option value="inherit">Use default</option>
+        <option value="unrated">Unrated</option>
+        <option value="all">All audiences</option>
+        <option value="mature">Mature</option>
+      </select>
+    </label>
+    <label>Copyright license
+      <select name="license">
+        <option value="inherit">Use default</option>
+        {% include "video_license_options.html" %}
+      </select>
+    </label>
+    <label>Public comments
+      <select name="allow_public_comments">
+        <option value="inherit">Use default</option>
+        <option value="true">Allow</option>
+        <option value="false">Disable</option>
+      </select>
+    </label>
+  </fieldset>
+</template>
