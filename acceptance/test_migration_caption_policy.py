@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import sqlite3
@@ -91,6 +92,24 @@ def test_caption_migration_and_submission_behavior(tmp_path, monkeypatch):
         assert (root / "objects" / c71["sha256"]).read_bytes() == source_caption
         assert not any(f["role"] == "caption" for f in w72["files"])
         assert calls == []
+
+        r = client.get("/api/migration/reconciliation.csv", headers=auth)
+        assert r.status_code == 200, r.data
+        before_csv = r.data
+        (tmp_path / "reconciliation-before-policy-change.csv").write_bytes(before_csv)
+        rows = list(csv.DictReader(io.StringIO(before_csv.decode("utf8"))))
+        rows_by_source = {row["source_id"].rsplit("/", 1)[-1]: row for row in rows}
+        assert rows_by_source["71"]["caption_tracks"] == "1"
+        assert rows_by_source["71"]["generated_caption_tracks"] == "0"
+        assert rows_by_source["71"]["caption_status"] == "captions retained"
+        assert rows_by_source["72"]["caption_tracks"] == "0"
+        assert rows_by_source["72"]["generated_caption_tracks"] == "0"
+        assert rows_by_source["72"]["caption_status"] == w72.get("caption_status")
+        set_policy(True)
+        r = client.get("/api/migration/reconciliation.csv", headers=auth)
+        assert r.status_code == 200, r.data
+        assert r.data == before_csv
+        set_policy(False)
 
         creator_key = "creator-secret"
         monkeypatch.setenv("CUEPORCH_CREATOR_KEY", creator_key)
