@@ -50,22 +50,30 @@ def test_camera_effects_on_record_and_live_studio_takes(tmp_path, monkeypatch):
         page.on("request", lambda request: requests.append(request.url))
         assert page.goto(origin + "/operator/record").ok
         start = page.get_by_role("button", name="Start recording")
+        recording_status = page.locator("#recordStatus")
         status = page.locator("#cameraEffectStatus")
         effect = page.get_by_label("Camera background", exact=True)
         connect = page.get_by_role("button", name="Connect camera and microphone")
+        take = page.get_by_label("Finished recording")
 
         def devices():
             page.get_by_label("Aspect ratio").select_option("4:3")
             page.get_by_role("checkbox", name="Microphone").uncheck()
             connect.click()
-            expect(page.locator("#recordStatus")).to_have_text("Recording devices connected.")
+            expect(recording_status).to_have_text("Recording devices connected.")
 
         def record_pixels(points=((256, 145), (52, 130), (59, 130))):
             start.click()
+            expect(recording_status).to_have_text("Recording.")
             expect(page.locator("#recordTime")).to_have_text("0:01")
+            expect(take).to_be_hidden()
             page.get_by_role("button", name="Stop", exact=True).click()
-            take = page.get_by_label("Finished recording")
             expect(take).to_be_visible()
+            page.wait_for_function("""() => {
+                const video = document.querySelector("#takePreview");
+                return video.currentSrc.startsWith("blob:") && video.currentSrc === video.src
+                    && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+            }""")
             return take.evaluate("""async (video, points) => {
                 video.muted = true;
                 await video.play();
@@ -119,7 +127,7 @@ def test_camera_effects_on_record_and_live_studio_takes(tmp_path, monkeypatch):
 
         devices()
         page.get_by_role("button", name="Share screen", exact=True).click()
-        expect(page.locator("#recordStatus")).to_have_text("Screen sharing is ready.")
+        expect(recording_status).to_have_text("Screen sharing is ready.")
         expect(status).to_have_text("Camera effect ready.", timeout=45000)
         foreground, beneath_camera, outside_camera = record_pixels(((427, 301), (370, 301), (200, 301)))
         assert sum(abs(a - b) for a, b in zip(baseline[0], foreground)) < 80
