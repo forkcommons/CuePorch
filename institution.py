@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import csv
+import errno
 import io
 import hashlib
 import hmac
@@ -751,7 +752,7 @@ def create_app(root, database, operator, institution, simulation=None):
 
     @app.post("/api/migration")
     def begin_transfer():
-        from vimeo_transfer import Source, SourceFailure, migrate
+        from vimeo_transfer import InsufficientSpace, Source, SourceFailure, migrate
 
         staff()
         body = request.get_json()
@@ -857,7 +858,14 @@ def create_app(root, database, operator, institution, simulation=None):
                         429: "Vimeo asked CuePorch to slow down. Wait before resuming the transfer.",
                     }.get(exc.status, "Check the source and retry from your saved progress.")
                     update_transfer("failed", uid, f"Source HTTP {exc.status}. {detail}")
-                except (ValueError, OSError, KeyError) as exc:
+                except InsufficientSpace:
+                    update_transfer("failed", uid, "Destination storage is full. Free space and retry the transfer.")
+                except OSError as exc:
+                    if getattr(exc, "errno", None) == errno.ENOSPC:
+                        update_transfer("failed", uid, "Destination storage is full. Free space and retry the transfer.")
+                    else:
+                        update_transfer("failed", uid, type(exc).__name__ + ". Retry from the source inventory.")
+                except (ValueError, KeyError) as exc:
                     update_transfer("failed", uid, type(exc).__name__ + ". Retry from the source inventory.")
                 finally:
                     transfer_lock.release()

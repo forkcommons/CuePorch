@@ -254,7 +254,9 @@ def main():
 
 
 if __name__ == "__main__":
+    from vimeo_transfer import InsufficientSpace
+
     try:
         main()
-    except (OSError, ValueError, KeyError) as exc:
+    except (InsufficientSpace, OSError, ValueError, KeyError) as exc:
         sys.exit(str(exc))

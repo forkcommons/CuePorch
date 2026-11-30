@@ -16,7 +16,7 @@ Enter your institution name, select **Save setup**, then open the operator conso
 
 ### Use the operator Home
 
-Choose **Check storage** in the workspace overview to see how many archived objects CuePorch holds, their combined size, and how much space is available on the drive that holds them. Shared objects count once. Other applications can also use the free space on that drive.
+Choose **Check storage** in the workspace overview to see how many archived objects CuePorch holds, their combined size, and how much space is available on the drive that holds them. Shared objects count once. Other applications can also use the free space on that drive. During a transfer, CuePorch keeps staged and active collection objects on disk. If the drive runs out of space, release space and retry the transfer; verified downloads are reused.
 
 On an empty Home, play the three-second sample to check local video playback before adding media. Select **Open workspace overview** to see recent uploads and imports alongside the last 30 days of observed playback. Choose **Upload** or drop a file onto Home, then select a destination in the upload dialog. Use **Create** to start a project from an existing video or open the upload, import, recording, event or showcase workflows. **Search videos** can look through your authorized Library or public Watch. Use **Workspace navigation** to reach the Library, Recently deleted, Analytics and other operator screens. The menu remembers whether you collapsed it in this browser.
 
