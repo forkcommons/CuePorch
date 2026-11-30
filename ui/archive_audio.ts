@@ -8,6 +8,7 @@ function createAudioControls(panel: HTMLElement) {
   const notice = panel.querySelector<HTMLElement>("[data-audio-status]")!;
   const video = document.querySelector<HTMLVideoElement>("video")!;
   const download = document.querySelector<HTMLAnchorElement>("[data-audio-download]");
+  const originalDownload = download?.href;
   const original = new URL(video.src);
   original.hash = "";
   let selected = choice.options[0];
@@ -55,7 +56,8 @@ function createAudioControls(panel: HTMLElement) {
       video.dataset.audioTrack = option.value;
       video.dataset.analyticsAudioTrack = option.dataset.analyticsTrack || "original";
       if (download) {
-        const path = new URL(source(option), window.location.href);
+        const link = option.dataset.download || (option === choice.options[0] ? originalDownload : undefined);
+        const path = new URL(link || source(option), window.location.href);
         path.searchParams.set("download", "1");
         download.href = path.href;
       }
