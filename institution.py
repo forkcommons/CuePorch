@@ -66,6 +66,7 @@ import library_caption_jobs
 import library_ai_drafts
 import library_video_questions
 import studio_scripts
+import ai_usage
 import team_ai_policy
 import library_details
 import library_discovery
@@ -845,11 +846,24 @@ def create_app(root, database, operator, institution, simulation=None):
     def caption_work_with_policy(work, collection):
         from caption_adapter import caption_work
 
+        media = next((item for item in work["files"] if item["role"] in ("playback", "original")), None)
+        usage_id = f'auto-caption-{work["id"]}-{media["sha256"]}' if media else None
+
         def restriction():
             with tx() as con:
-                return team_ai_policy.restriction(con, "caption", None)
+                return team_ai_policy.restriction(con, "caption", None, job=usage_id)
 
-        caption_work(work, collection, restriction=restriction)
+        original_length = len(work["files"])
+        transcript = caption_work(work, collection, restriction=restriction)
+        if transcript is not None:
+            with tx() as con:
+                reason = team_ai_policy.restriction(con, "caption", None, job=usage_id)
+                if reason:
+                    del work["files"][original_length:]
+                    work["caption_status"] = reason
+                else:
+                    ai_usage.record(con, usage_id, "auto_caption", ai_usage.caption_backend(transcript), work=work["id"],
+                                    language=work["files"][original_length]["language"])
 
     @app.post("/api/migration")
     def begin_transfer():
@@ -1100,7 +1114,6 @@ def create_app(root, database, operator, institution, simulation=None):
             incoming = json.loads(
                 (staged / "manifest.json").read_text(encoding="utf8")
             )["works"][0]
-            caption_work_with_policy(incoming, staged)
             from cueporch import dump
 
             submitted = [incoming]
@@ -1140,6 +1153,7 @@ def create_app(root, database, operator, institution, simulation=None):
                         )
                     )["works"]
                 )
+            caption_work_with_policy(incoming, staged)
             dump(
                 staged / "manifest.json",
                 dict(schema=1, institution=institution, works=submitted),

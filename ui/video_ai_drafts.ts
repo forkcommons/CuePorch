@@ -6,7 +6,7 @@ interface Job {
   id: string; state: string; result: GeneratedDetails | {chapters: Chapter[]} | Reel | null; error: string | null;
 }
 interface Report {
-  version: string; tracks: string[]; original_language: string; configured: boolean;
+  version: string; tracks: string[]; original_language: string; configured: boolean; capacity: string | null;
   jobs: Partial<Record<Step, Job>>; restrictions: Record<Step, string | null>;
 }
 type Request = <T>(route: string, method?: string, body?: object) => Promise<T>;
@@ -43,12 +43,12 @@ export function videoAIDrafts(call: Request, updateDetails: (details: GeneratedD
     else if (next.tracks.includes(next.original_language)) track.value = next.original_language;
     track.disabled = next.tracks.length === 0;
     notice.textContent = !next.configured ? "Configure a local Ollama model to generate drafts."
-      : !next.tracks.length ? "Add a saved subtitle track in Languages and subtitles." : "";
+      : !next.tracks.length ? "Add a saved subtitle track in Languages and subtitles." : next.capacity || "";
     for (const {form, step, run, result, status} of tools) {
       const job = next.jobs[step];
       const prior = previous?.jobs[step];
       const restriction = next.restrictions[step];
-      run.disabled = Boolean(restriction || !next.configured || !track.value || (job && active.includes(job.state)));
+      run.disabled = Boolean(restriction || next.capacity || !next.configured || !track.value || (job && active.includes(job.state)));
       status.textContent = restriction || (job ? job.error || messages[job.state] || "" : "");
       result.hidden = job?.state !== "draft";
       result.disabled = Boolean(restriction);

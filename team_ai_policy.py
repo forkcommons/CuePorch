@@ -10,6 +10,7 @@ import time
 
 from flask import abort, render_template, request
 
+import ai_usage
 from browser_account_security import json_mutation, private, same_origin, secure_site
 from library_languages import language_tag
 from team_accounts import note
@@ -19,7 +20,7 @@ from team_group_roles import EFFECTIVE_ROLE
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS team_ai_policy(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, settings TEXT NOT NULL);
-"""
+""" + ai_usage.SCHEMA
 FEATURES = {"caption": "Generate captions", "translation": "Translate subtitles",
             "ai_details": "Generate video details", "ai_chapters": "Generate chapters",
             "ai_script": "Generate scripts", "ai_highlights": "Generate highlights",
@@ -28,6 +29,7 @@ DEFAULTS = {
     "features": {key: {"enabled": True, "administrators": True} for key in FEATURES},
     "dictionary": [],
     "viewer_questions": False,
+    "result_limit": None,
 }
 MAX_TERMS = 200
 
@@ -41,9 +43,14 @@ def load(con):
     return row["revision"], settings
 
 
-def validate(settings):
+def validate(settings, previous):
+    if isinstance(settings, dict) and "result_limit" not in settings:
+        settings = settings | {"result_limit": previous["result_limit"]}
     if not isinstance(settings, dict) or settings.keys() != DEFAULTS.keys():
         abort(400, "Supply generation settings and the subtitle dictionary.")
+    limit = settings["result_limit"]
+    if limit is not None and (type(limit) is not int or not 0 <= limit <= 1_000_000):
+        abort(400, "Enter a 30-day AI result limit between 0 and 1,000,000, or leave it blank.")
     if type(settings["viewer_questions"]) is not bool:
         abort(400, "Choose whether viewers can ask video questions.")
     features = settings["features"]
@@ -70,10 +77,10 @@ def validate(settings):
             abort(400, "Each original phrase can appear once per language.")
         seen.add(key)
         terms.append(dict(language=language, source=source, preferred=preferred))
-    return dict(features=features, dictionary=terms, viewer_questions=settings["viewer_questions"])
+    return dict(features=features, dictionary=terms, viewer_questions=settings["viewer_questions"], result_limit=limit)
 
 
-def restriction(con, feature, member, settings=None):
+def restriction(con, feature, member, settings=None, *, job=None, check_capacity=True):
     settings = load(con)[1] if settings is None else settings
     rule = settings["features"][feature]
     if not rule["enabled"]:
@@ -83,7 +90,7 @@ def restriction(con, feature, member, settings=None):
             WHERE m.id=? AND m.removed IS NULL""", (member,)).fetchone()
         if not row or (row["role"] != "owner" and (row["role"] != "admin" or not rule["administrators"])):
             return "Your team role cannot run this workflow under workspace AI settings."
-    return None
+    return ai_usage.limit_reason(con, settings["result_limit"], job) if check_capacity else None
 
 
 def apply_dictionary(cues, language, entries):
@@ -112,31 +119,52 @@ def usage_report(con):
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(("requested_at_utc", "workflow", "job_id", "work_id", "requested_by", "language", "status",
-                     "published_cues", "event_id"))
+                     "published_cues", "event_id", "completed_at_utc", "backend", "model"))
+    cutoff = time.time() - 90 * 86400
     for job in con.execute("""WITH jobs AS (
         SELECT j.id,j.work,j.language,j.created,j.requested_by,j.state,
             CASE WHEN j.requested_by IS NULL AND j.state='complete' AND j.cue_count=0
-                THEN NULL ELSE j.cue_count END AS cue_count,NULL AS event
+                THEN NULL ELSE j.cue_count END AS cue_count,NULL AS event,NULL AS workflow
         FROM caption_job j
-        UNION ALL SELECT id,work,source_language,created,requested_by,state,NULL,NULL FROM library_ai_draft
-        UNION ALL SELECT id,NULL,NULL,created,requested_by,state,NULL,event FROM studio_script_job
-        )
-        SELECT j.*,a.step,CASE
+        UNION ALL SELECT id,work,source_language,created,requested_by,state,NULL,NULL,NULL FROM library_ai_draft
+        UNION ALL SELECT id,NULL,NULL,created,requested_by,state,NULL,event,NULL FROM studio_script_job
+        UNION ALL SELECT id,NULL,language,created,member,state,NULL,replace(series,'event:',''),
+            CASE WHEN series LIKE 'event:%' THEN 'event_landing_translation' ELSE 'event_series_translation' END
+            FROM live_series_translation
+        ), history AS (
+        SELECT j.*,COALESCE(j.workflow,a.step) AS step,CASE
             WHEN a.status='rejected' AND j.state='queued' THEN 'rejected'
             WHEN a.status='waiting' AND j.state='queued' THEN 'waiting'
             ELSE j.state END AS public_state
-        FROM jobs j JOIN action a ON a.id=j.id WHERE j.created>=? ORDER BY j.created DESC,j.id""",
-        (time.time() - 90 * 86400,),
+        FROM jobs j JOIN action a ON a.id=j.id
+        )
+        SELECT h.id,h.work,h.language,h.created,h.requested_by,h.public_state,h.cue_count,
+            h.event,h.step,r.completed,r.backend,r.model
+        FROM history h LEFT JOIN team_ai_result r ON r.id=h.id
+        WHERE h.created>=? OR r.completed>=?
+        UNION ALL
+        SELECT r.id,r.work,r.language,NULL,NULL,'complete',r.cues,r.event,r.workflow,r.completed,r.backend,r.model
+        FROM team_ai_result r WHERE r.completed>=? AND NOT EXISTS (SELECT 1 FROM history h WHERE h.id=r.id)
+        ORDER BY created DESC,id""",
+        (cutoff, cutoff, cutoff),
     ):
-        actor = job["requested_by"] or ""
-        if actor.lstrip()[:1] in ("=", "+", "-", "@") or actor.startswith(("\t", "\r", "\n")):
-            actor = "'" + actor
-        writer.writerow((datetime.fromtimestamp(job["created"], timezone.utc).isoformat(), job["step"], job["id"],
-                         job["work"], actor, job["language"], job["public_state"], job["cue_count"], job["event"]))
+        writer.writerow((utc_timestamp(job["created"]), job["step"], job["id"], job["work"],
+                         spreadsheet_text(job["requested_by"]), job["language"], job["public_state"], job["cue_count"],
+                         job["event"], utc_timestamp(job["completed"]), job["backend"], spreadsheet_text(job["model"])))
     response = private(output.getvalue())
     response.mimetype = "text/csv"
     response.headers["Content-Disposition"] = 'attachment; filename="cueporch-ai-usage.csv"'
     return response
+
+
+def utc_timestamp(value):
+    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else ""
+
+
+def spreadsheet_text(value):
+    if value and (value.lstrip()[:1] in ("=", "+", "-", "@") or value.startswith(("\t", "\r", "\n"))):
+        return "'" + value
+    return value
 
 
 def register(app, tx, origin, operator_name, team_member):
@@ -171,12 +199,12 @@ def register(app, tx, origin, operator_name, team_member):
             if body is not None:
                 if body.get("revision") != revision:
                     abort(409, "AI settings changed. Reload before saving.")
-                settings, revision = validate(body.get("settings")), secrets.token_hex(16)
+                settings, revision = validate(body.get("settings"), settings), secrets.token_hex(16)
                 con.execute("""INSERT INTO team_ai_policy VALUES(1,?,?) ON CONFLICT(singleton)
                     DO UPDATE SET revision=excluded.revision,settings=excluded.settings""",
                     (revision, json.dumps(settings)))
                 note(con, name, "ai_policy_changed", "workspace")
-            return private(dict(revision=revision, settings=settings))
+            return private(dict(revision=revision, settings=settings, usage=ai_usage.summary(con, settings["result_limit"])))
 
     @app.get("/api/team/ai/usage")
     def team_ai_usage():

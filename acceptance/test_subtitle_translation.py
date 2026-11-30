@@ -410,6 +410,13 @@ class SubtitleTranslation(unittest.TestCase):
         self.assertEqual(recent[0]["requested_by"], "team:" + joined.json()["id"])
         self.assertEqual(recent[0]["workflow"], "translation")
         self.assertEqual(recent[0]["work_id"], work)
+        self.assertEqual((recent[0]["backend"], recent[0]["model"]),
+                         ("TextFlowKit / Ollama", "local-translation-fixture"))
+        self.assertTrue(recent[0]["completed_at_utc"])
+        self.assertFalse(recent[1]["backend"])
+        expect(form.get_by_role("group", name="Workspace AI usage")).to_contain_text(
+            "TextFlowKit / Ollama · local-translation-fixture"
+        )
         self.assertEqual(admin.request.get(settings_api + "/usage", headers=member_headers).status, 403)
         print("AI settings: Owner access, disabled/role restrictions, queued and running blocks, dictionary and usage verified.")
 
