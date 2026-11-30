@@ -89,6 +89,7 @@ def import_collection(source, destination):
                 if item["role"] not in (
                     "original",
                     "playback",
+                    "hdr_playback",
                     "caption",
                     "poster",
                     "caption-source",

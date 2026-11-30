@@ -105,6 +105,12 @@ def playback(work):
     )
 
 
+def hdr_playback(work):
+    originals = {item["sha256"] for item in work["files"] if item["role"] == "original"}
+    return next((item for item in work["files"] if item["role"] == "hdr_playback"
+                 and item["format"] == "webm" and item["sha256"] not in originals), None)
+
+
 def normalize_domain(value):
     if not isinstance(value, str) or len(value) > 300:
         raise ValueError("Enter an embed domain such as example.org.")
@@ -466,6 +472,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
              operator_name, authorize_editor, sharing_access, enforce_sharing, viewing_preferences, team_origin,
              questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
+    hdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-hdr-view")
     embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
     rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
     registration_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-registration")
@@ -961,6 +968,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             # Browser receivers may load the media URL. Keep analytics download
             # context and all scoped grants out of the castable media URL.
             playback_token = serializer.dumps(payload[:3]) if remote_playback and grant else token
+            hdr = hdr_playback(work) if token and protection_row is None else None
+            hdr_token = hdr_serializer.dumps([token, hdr["sha256"]]) if hdr else None
             questions = question_session(con, work, token, surface) if token else None
             title = "Protected video" if locked else title_for(con, work)
             creator = creator_for_work(con, uid) if can_watch and mode == "public" and not embed else None
@@ -1010,7 +1019,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
                             save_kind="work" if mode == "public" and not embed else None, save_slug=uid,
                             creator=creator,
-                            token=token, playback_token=playback_token, remote_playback=remote_playback,
+                            token=token, playback_token=playback_token, remote_playback=remote_playback, hdr_token=hdr_token,
                             tracks=viewer_tracks(work), download=settings["download"] and not protected_config,
                             audio_tracks=library_audio.tracks_for(work) if can_watch and not protected_config else [],
                             protected_config=protected_config,
@@ -1153,6 +1162,26 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             response.cache_control.private = True
             response.cache_control.no_store = True
         return media_bandwidth.measure(response, tx, work["id"]) if track is None else response
+
+    @app.get("/shared-hdr/<token>")
+    def shared_hdr(token):
+        try:
+            view_token, digest = hdr_serializer.loads(token, max_age=4 * 3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        with tx() as con:
+            work, _, _, _ = authorized_playback(con, view_token)
+            asset = hdr_playback(work)
+            if asset is None or asset["sha256"] != digest or protected_media.managed(con, work["id"]):
+                abort(404)
+            if request.args.get("download") == "1":
+                abort(403)
+            path = root / "objects" / digest
+            if not path.is_file():
+                abort(404)
+        response = private(send_file(path, mimetype="video/webm", conditional=True))
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return media_bandwidth.measure(response, tx, work["id"])
 
     @app.get("/shared-video/<token>/poster")
     def shared_poster(token):
