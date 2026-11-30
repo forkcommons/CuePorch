@@ -13,6 +13,10 @@
       <label>Profile handle <input name="handle" required minlength="3" maxlength="40"
         pattern="[a-z0-9][a-z0-9\-]{1,38}[a-z0-9]" autocapitalize="none" spellcheck="false"></label>
       <label>Biography <textarea name="bio" maxlength="2000"></textarea></label>
+      <label>Location <input name="location" maxlength="120"></label>
+      <img id="creatorAvatarPreview" class="creator-avatar" width="72" height="72" alt="Saved avatar" hidden>
+      <label>Profile avatar <input name="avatar" type="file" accept="image/png,image/jpeg"></label>
+      <label id="creatorAvatarRemoval" hidden><input type="checkbox" name="remove_avatar"> Remove saved avatar</label>
       <label>Profile links, one per line <textarea name="links" rows="3"></textarea></label>
       <label>Cover video <select name="cover"></select></label>
       <fieldset>
@@ -21,6 +25,16 @@
         <button type="button" id="creatorAdd">Add featured video</button>
         <ol id="creatorFeatured"></ol>
       </fieldset>
+      <fieldset>
+        <legend>Work details</legend>
+        <label>Video to describe <select id="creatorWork"></select></label>
+        <div id="creatorWorkFields" hidden>
+          <label>Work role <input name="role" maxlength="120"></label>
+          <label>Project type <input name="project_type" maxlength="120"></label>
+          <label>Intended use <input name="intended_use" maxlength="120"></label>
+        </div>
+      </fieldset>
+      <label><input type="checkbox" name="show_upload_dates"> Show video upload dates on my profile</label>
       <label><input type="checkbox" name="visible"> Publish profile</label>
       <p>Only videos currently available in public Watch appear on this profile.</p>
       <button type="submit">Save creator profile</button>

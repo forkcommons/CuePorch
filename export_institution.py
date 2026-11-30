@@ -159,9 +159,26 @@ def export(collection, database, target):
                 row["pages"] = json.loads(row["pages"])
             for row in record.get("library_video_details", []):
                 row["metadata"] = json.loads(row["metadata"])
+            has_creator_display = has_table(db, "creator_profile_display")
             for row in record.get("creator_profile", []):
                 row["links"] = json.loads(row["links"])
                 row["featured"] = json.loads(row["featured"])
+                display = (db.execute("""SELECT location,show_upload_dates,avatar,work_metadata
+                    FROM creator_profile_display WHERE member=?""", (row["member"],)).fetchone()
+                    if has_creator_display else None)
+                if display:
+                    row.update(dict(display))
+                    row["show_upload_dates"] = bool(row["show_upload_dates"])
+                    row["work_metadata"] = json.loads(row["work_metadata"])
+                    if digest := row["avatar"]:
+                        image = db.execute("SELECT mime,content FROM creator_avatar WHERE digest=?", (digest,)).fetchone()
+                        if image is None or hashlib.sha256(image["content"]).hexdigest() != digest:
+                            raise ValueError("Creator avatar verification failed.")
+                        folder = root / "creator-avatars"
+                        folder.mkdir(exist_ok=True)
+                        file = folder / digest
+                        file.write_bytes(image["content"])
+                        row["avatar_asset"] = dict(path=file.relative_to(root).as_posix(), mime=image["mime"])
             for row in record.get("video_file_link", []):
                 row["renditions"] = json.loads(row["renditions"]) if row["renditions"] else None
             for row in record.get("video_showcase", []):
