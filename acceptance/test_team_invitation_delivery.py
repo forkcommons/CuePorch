@@ -362,9 +362,9 @@ class InvitationDelivery(unittest.TestCase):
             (root / "manifest.json").write_text(json.dumps(dict(institution="station", schema=1, works=[])))
             operator = secrets.token_urlsafe(32)
             app = create_app(root, db, operator, "station")
-            cleanup.callback(app.extensions["stop_event_capture"])
-            cleanup.callback(app.extensions["stop_editor"])
-            cleanup.callback(app.extensions["stop_file_links"])
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
             request = app.test_client()
             team_headers = {"X-CuePorch-Team": "1"}
             operator_headers = {**team_headers, "Authorization": "Bearer " + operator}

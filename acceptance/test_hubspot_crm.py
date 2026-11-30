@@ -751,7 +751,12 @@ class HubSpotCRM(unittest.TestCase):
                 expect(box).not_to_be_checked()
                 if consent:
                     box.check()
-                visitor.locator("form button[type=submit]").first.click()
+                with visitor.expect_response(
+                    lambda response: response.request.method == "POST"
+                    and urlsplit(response.url).path == "/events/crm-rehearsal"
+                ) as registration:
+                    visitor.locator("form button[type=submit]").first.click()
+                assert registration.value.ok, f"Registration returned HTTP {registration.value.status}"
                 expect(box).to_have_count(0)
             finally:
                 visitor.close()

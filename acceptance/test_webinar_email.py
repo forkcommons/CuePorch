@@ -217,8 +217,9 @@ class WebinarEmail(unittest.TestCase):
             operator = secrets.token_urlsafe(32)
             database = root / "institution.sqlite"
             app = create_app(root, database, operator, "station")
-            for handler in ("stop_editor", "stop_file_links", "stop_ai_drafts", "stop_event_capture"):
-                cleanup.callback(app.extensions[handler])
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
             site = make_server("127.0.0.1", port, app, ssl_context=(str(certificate), str(keyfile)))
             cleanup.enter_context(service_worker(site))
             client = cleanup.enter_context(requests.Session())

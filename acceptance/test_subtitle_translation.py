@@ -61,7 +61,6 @@ class SubtitleTranslation(unittest.TestCase):
             generation_requests = []
             control = {"available": True}
             model_started, release_model = Event(), Event()
-            cleanup.callback(release_model.set)
             responses = {"es": "1. Bienvenidos al Consejo.\n2. La sesión pública comienza ahora.",
                          "fr": "1. Bienvenue au Conseil.\n2. La séance publique commence maintenant."}
             responses.update({"es-mx": responses["es"], "fr-ca": responses["fr"],
@@ -141,8 +140,10 @@ class SubtitleTranslation(unittest.TestCase):
             operator = secrets.token_urlsafe(32)
             headers = {"Authorization": "Bearer " + operator}
             app = create_app(collection, root / "institution.sqlite", operator, "station")
-            for name in ("stop_event_capture", "stop_editor", "stop_file_links", "stop_caption_jobs", "stop_ai_drafts"):
-                cleanup.callback(app.extensions[name])
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            cleanup.callback(release_model.set)
             origin = self.serve(cleanup, app)
             video = origin + "/api/library/work/" + work
             track = video + "/languages/"
