@@ -24,19 +24,32 @@ def configured(origin):
 
 
 def deliver(config, address, subject, text):
+    return delivery_outcome(config, address, subject, text) == "accepted"
+
+
+def delivery_outcome(config, address, subject, text):
+    """Distinguish an explicit temporary rejection from an unacknowledged message."""
     host, port, sender, username, secret = config
     message = EmailMessage()
     message["Subject"] = subject
-    accepted = False
+    outcome = "failed"
     try:
         message["From"] = sender
         message["To"] = address
         message.set_content(text)
         with smtplib.SMTP_SSL(host, port, timeout=6, context=ssl.create_default_context()) as relay:
-            if username:
-                relay.login(username, secret)
-            relay.send_message(message, from_addr=sender, to_addrs=[address])
-            accepted = True
+            try:
+                if username:
+                    relay.login(username, secret)
+                relay.send_message(message, from_addr=sender, to_addrs=[address])
+                outcome = "accepted"
+            except smtplib.SMTPRecipientsRefused as error:
+                codes = [reply[0] for reply in error.recipients.values()]
+                if codes and all(400 <= code < 500 for code in codes):
+                    outcome = "temporary"
+            except smtplib.SMTPResponseException as error:
+                if 400 <= error.smtp_code < 500:
+                    outcome = "temporary"
     except (OSError, ValueError):
         pass
-    return accepted
+    return outcome

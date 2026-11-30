@@ -32,6 +32,9 @@ from institution import create_app
 
 
 class Relay(StreamRequestHandler):
+    def recipient_reply(self, command):
+        return b"550 recipient unavailable" if b"fail@" in command else b"250 recipient accepted"
+
     def setup(self):
         self.request.settimeout(8)
         self.request = self.server.tls.wrap_socket(self.request, server_side=True)
@@ -50,7 +53,7 @@ class Relay(StreamRequestHandler):
             elif operation.startswith(b"mail from:"):
                 reply = b"250 sender accepted"
             elif operation.startswith(b"rcpt to:"):
-                reply = b"550 recipient unavailable" if b"fail@" in command else b"250 recipient accepted"
+                reply = self.recipient_reply(command)
             elif operation == b"data":
                 self.wfile.write(b"354 end with dot\r\n")
                 lines = []
