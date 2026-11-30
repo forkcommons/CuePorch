@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import secrets
@@ -7,11 +8,15 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
+from playwright.sync_api import expect, sync_playwright
 from werkzeug.security import check_password_hash
 
 import institution
+from browser import chromium
 from export_institution import export
+from installed_brand_kits import FIXTURE_FONT, PROBE
 from media_tools import LOCAL_FFMPEG, run_media
+from test_studio_scripts import serve
 
 
 def test_portable_presets_keep_settings_and_artwork_without_passwords(tmp_path, monkeypatch):
@@ -164,3 +169,162 @@ def test_portable_presets_keep_settings_and_artwork_without_passwords(tmp_path, 
         with pytest.raises(ValueError, match="Preset artwork verification failed"):
             export(collection, database, failed)
         assert not failed.exists()
+
+
+def test_browser_transfers_appearance_presets_with_assets(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+    monkeypatch.setattr(institution.library_worker, "start", lambda *args, **kwargs: None)
+    clip = tmp_path / "Station.mp4"
+    converted = run_media([*LOCAL_FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=4:d=1",
+                           "-c:v", "libx264", "-threads", "1", str(clip)], timeout=20)
+    assert converted.returncode == 0, converted.stderr
+    stamp = BytesIO()
+    Image.new("RGB", (23, 23), "#164e5a").save(stamp, "PNG")
+    logo = stamp.getvalue()
+    font = FIXTURE_FONT.read_bytes()
+    name = "Festival / Evening"
+    transfer_path = "/api/team/presets/appearance"
+
+    with ExitStack() as cleanup, sync_playwright() as playwright, chromium(playwright) as browser:
+        def installation(label):
+            root = tmp_path / label
+            (root / "objects").mkdir(parents=True)
+            (root / "manifest.json").write_text(json.dumps(dict(schema=1, institution=label, works=[])))
+            operator = secrets.token_urlsafe(32)
+            auth = {"Authorization": "Bearer " + operator, "X-CuePorch-Team": "1"}
+            database = tmp_path / (label + ".sqlite")
+            app = institution.create_app(root, database, operator, label)
+            for key, stop in app.extensions.items():
+                if key.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            client = app.test_client()
+            with clip.open("rb") as stream:
+                upload = client.post("/api/library/uploads", headers=auth, data={
+                    "file": (stream, clip.name), "upload_id": secrets.token_hex(16),
+                    "privacy": json.dumps({"visibility": "public", "embed": "anywhere"}),
+                })
+            assert upload.status_code == 201, upload.text
+            page = browser.new_page(accept_downloads=True)
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+            return page, serve(cleanup, app), upload.json["id"], client, auth, database
+
+        source, source_url, source_work, client, auth, _ = installation("source")
+        source.goto(source_url + "/operator/brand-kits")
+        source.get_by_role("button", name="New brand kit").click()
+        source.get_by_label("Kit name").fill("Transfer branding")
+        source.get_by_label("Background", exact=True).fill("#221143")
+        source.get_by_label("Custom font").set_input_files(FIXTURE_FONT)
+        source.get_by_label("Logo image").set_input_files({"name": "festival.png", "mimeType": "image/png", "buffer": logo})
+        source.get_by_role("button", name="Save brand kit").click()
+        expect(source.locator("#brandKitStatus")).to_have_text("Brand kit saved.")
+        [kit] = client.get("/api/library/brand-kits", headers=auth).json["kits"]
+        appearance = f"/operator/videos/{source_work}/appearance"
+        source.goto(source_url + appearance)
+
+        def select_surface(surface):
+            selector = source.get_by_label("Player surface")
+            expect(selector).to_be_visible()
+            if selector.input_value() != surface:
+                selector.select_option(surface)
+            expect(source.get_by_label("Saved preset")).to_be_enabled()
+
+        for surface in ("watch", "embed"):
+            select_surface(surface)
+            source.get_by_label("Reusable brand kit").select_option(kit["id"])
+            source.get_by_role("button", name="Use brand kit").click()
+            source.get_by_label("Show video title").check()
+            source.get_by_label("Save as a named preset").fill(name)
+            source.get_by_role("button", name="Save appearance").click()
+            expect(source.get_by_label("Saved preset").locator("option", has_text=name)).to_have_count(1)
+        assert client.delete("/api/library/brand-kits/" + kit["id"], headers=auth,
+                             json={"revision": kit["revision"]}).status_code == 204
+        source.reload()
+        packages = {}
+        for surface in ("watch", "embed"):
+            select_surface(surface)
+            source.get_by_label("Saved preset").select_option(name)
+            with source.expect_download() as completed:
+                source.get_by_role("button", name="Download selected preset").click()
+            file = tmp_path / completed.value.suggested_filename
+            completed.value.save_as(file)
+            package = json.loads(file.read_text())
+            assert package["record"]["surface"] == surface
+            for field, content in (("logo", logo), ("custom_font", font)):
+                asset = package["assets"][field]
+                digest = hashlib.sha256(content).hexdigest()
+                assert asset["sha256"] == package["record"]["settings"][field] == digest
+                assert base64.b64decode(asset["data"]) == content
+            packages[surface] = (file, package)
+
+        target, target_url, target_work, target_client, target_auth, target_db = installation("target")
+        package = packages["watch"][1]
+        assert target_client.post(transfer_path, json=package).status_code == 403
+        assert target_client.post(transfer_path, headers=target_auth | {"Origin": "https://elsewhere.test"},
+                                  json=package).status_code == 403
+        invite = client.post("/api/team/invitations", headers=auth, json=dict(email="admin@example.test", role="admin"))
+        admin = client.application.test_client()
+        headers = {"Authorization": "Bearer team-session", "X-CuePorch-Team": "1"}
+        joined = admin.post("/api/team/join", headers=headers, json=dict(
+            invitation=invite.json["path"].split("#", 1)[1], name="An administrator", password="Testing presets as admin",
+        ))
+        assert joined.status_code == 201
+        assert admin.get("/api/library/brand-kits", headers=headers).status_code == 200
+        assert admin.get(transfer_path, headers=headers, query_string={"surface": "watch", "name": name}).status_code == 403
+        assert admin.post(transfer_path, headers=headers, json=package).status_code == 403
+        target.goto(f"{target_url}/operator/videos/{target_work}/appearance")
+        choose = target.get_by_label("Appearance preset file")
+        submit = target.get_by_role("button", name="Import preset")
+        status = target.locator("#appearanceMessage")
+        invalid = package | {"assets": package["assets"] | {
+            "custom_font": package["assets"]["custom_font"] | {"data": "aW52YWxpZA=="},
+        }}
+        choose.set_input_files({"name": "tampered.json", "mimeType": "application/json",
+                                "buffer": json.dumps(invalid).encode()})
+        submit.click()
+        expect(status).to_have_text("The preset asset does not match its checksum.")
+        with closing(sqlite3.connect(target_db)) as db:
+            assert db.execute("SELECT count(*) FROM review_logo").fetchone()[0] == 0
+            assert db.execute("SELECT count(*) FROM team_brand_font").fetchone()[0] == 0
+        target.get_by_label("Save as a named preset").fill(name)
+        target.get_by_role("button", name="Save appearance").click()
+        expect(status).to_have_text("Appearance saved.")
+        choose.set_input_files(packages["watch"][0])
+        target.once("dialog", lambda dialog: dialog.dismiss())
+        submit.click()
+        expect(status).to_have_text("Preset kept. Import canceled.")
+        target.once("dialog", lambda dialog: dialog.accept())
+        for surface in ("watch", "embed"):
+            if surface == "embed":
+                choose.set_input_files(packages[surface][0])
+            submit.click()
+            expect(status).to_have_text("Preset imported. Save appearance to apply it to this video.")
+            expect(target.get_by_label("Player surface")).to_have_value(surface)
+            expect(target.get_by_label("Saved preset")).to_have_value(name)
+            expect(target.get_by_label("Background", exact=True)).to_have_value("#221143")
+            target.get_by_role("button", name="Save appearance").click()
+            expect(status).to_have_text("Appearance saved.")
+        assert target_client.get("/api/library/brand-kits", headers=target_auth).json["kits"] == []
+
+        viewer = browser.new_page()
+        assert viewer.goto(f"{target_url}/watch/work/{target_work}").ok
+        embed_url = f"{target_url}/embed/work/{target_work}"
+        with viewer.expect_response(embed_url) as loaded:
+            viewer.evaluate("""url => {
+                const frame = document.createElement("iframe");
+                frame.src = url;
+                document.body.append(frame);
+            }""", embed_url)
+        assert loaded.value.ok
+        for player, title in ((viewer, "h1"), (viewer.frame_locator("iframe"), ".player-brand span")):
+            logo_width = player.get_by_alt_text("Publisher logo").evaluate(
+                "async image => { await image.decode(); return image.naturalWidth; }")
+            assert logo_width == 23
+            ink = player.locator(title).evaluate("""async (node, glyph) => {
+                const family = getComputedStyle(node).fontFamily;
+                if (!family.startsWith("CuePorchTitle,") || !(await document.fonts.load("48px " + family, glyph)).length) return 0;
+                const context = document.createElement("canvas").getContext("2d");
+                context.font = "48px " + family;
+                context.fillText(glyph, 10, 60);
+                return context.getImageData(0, 0, 100, 80).data.filter((value, i) => i % 4 === 3 && value === 255).length;
+            }""", PROBE)
+            assert ink >= 400

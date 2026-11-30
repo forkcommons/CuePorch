@@ -126,6 +126,16 @@ def save_defaults(con, body):
     return updated | {"password": bool(password_hash)}
 
 
+def logo_mime(content):
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    abort(415, "Choose a JPEG, PNG or WebP logo.")
+
+
 def register(app, tx, staff):
     @app.get("/api/review-defaults")
     def review_defaults():
@@ -152,14 +162,7 @@ def register(app, tx, staff):
         if not upload:
             abort(400, "Choose a logo image.")
         content = upload.read()
-        if content.startswith(b"\x89PNG\r\n\x1a\n"):
-            mime = "image/png"
-        elif content.startswith(b"\xff\xd8"):
-            mime = "image/jpeg"
-        elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
-            mime = "image/webp"
-        else:
-            abort(415, "Choose a JPEG, PNG or WebP logo.")
+        mime = logo_mime(content)
         digest = hashlib.sha256(content).hexdigest()
         with tx() as con:
             con.execute(
