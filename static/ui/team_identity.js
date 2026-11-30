@@ -19,7 +19,7 @@ function field(name) {
 function render(result) {
     revision = result.revision;
     if (field("enabled")) {
-        for (const key of ["enabled", "jit", "force", "idp_initiated", "sync_groups", "scim_adopt_members"]) {
+        for (const key of ["enabled", "jit", "force", "idp_initiated", "signed_logout", "sync_groups", "scim_adopt_members"]) {
             field(key).checked = result.settings[key];
         }
         for (const key of ["entity_id", "login_url", "signing_certificate", "email_attribute", "groups_attribute", "default_role"]) {
@@ -96,6 +96,7 @@ settings.onsubmit = event => {
         jit: field("jit").checked,
         force: field("force").checked,
         idp_initiated: field("idp_initiated").checked,
+        signed_logout: field("signed_logout").checked,
         sync_groups: field("sync_groups").checked,
         scim_adopt_members: field("scim_adopt_members").checked,
         groups_attribute: field("groups_attribute").value,

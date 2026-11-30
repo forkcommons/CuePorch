@@ -15,6 +15,7 @@
     {% if public_origin %}
     <label>Service provider entity ID and metadata <input readonly value="{{ public_origin }}/team/sso/metadata"></label>
     <label>Assertion consumer URL <input readonly value="{{ public_origin }}/team/sso/acs"></label>
+    <label>SOAP single logout URL <input readonly value="{{ public_origin }}/team/sso/logout"></label>
     <p>Use HTTP Redirect for requests and HTTP POST for responses. Sign assertions using SHA-256 or stronger.</p>
     <label><input type="checkbox" name="enabled"> Allow team members to sign in with SAML</label>
     <label>Identity provider entity ID <input name="entity_id" maxlength="512"></label>
@@ -32,6 +33,7 @@
     <label><input type="checkbox" name="force"> Require SAML for team members on authorized email domains</label>
     <p>Requiring SAML signs out those members and disables their local password and email password reset.</p>
     <label><input type="checkbox" name="idp_initiated"> Allow members to start sign-in from the identity provider</label>
+    <label><input type="checkbox" name="signed_logout"> Accept signed SOAP logout from the identity provider</label>
     <label><input type="checkbox" name="sync_groups"> Synchronize groups from signed SAML assertions</label>
     <label>Signed group attribute name <input name="groups_attribute" value="groups" maxlength="256"></label>
     <label><input type="checkbox" name="scim_adopt_members"> Match SCIM users to existing team accounts</label>

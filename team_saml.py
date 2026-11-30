@@ -12,7 +12,7 @@ from uuid import uuid4
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from flask import abort, current_app, redirect, render_template, request
+from flask import Response, abort, current_app, redirect, render_template, request
 from lxml.etree import XMLSyntaxError
 from onelogin.saml2.auth import OneLogin_Saml2_Auth
 from onelogin.saml2.constants import OneLogin_Saml2_Constants as SAML
@@ -23,6 +23,7 @@ from onelogin.saml2.utils import OneLogin_Saml2_Error, OneLogin_Saml2_Utils
 from browser_account_security import TOKEN, email_key, private, same_origin, secure_site, token_hash
 from library_analytics import source_origin
 from team_group_roles import ROLES
+import team_saml_logout as logout
 
 
 SCHEMA = """
@@ -38,7 +39,11 @@ CREATE TABLE IF NOT EXISTS team_saml_assertion(
 CREATE TABLE IF NOT EXISTS team_saml_identity(
  issuer TEXT NOT NULL, subject TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(issuer,subject),
  UNIQUE(issuer,member));
-CREATE TABLE IF NOT EXISTS team_saml_session(token_hash TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS team_saml_session(token_hash TEXT PRIMARY KEY, subject TEXT, session_index TEXT);
+CREATE TABLE IF NOT EXISTS team_saml_logout_message(
+ request TEXT PRIMARY KEY, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS team_saml_logged_out(
+ subject TEXT NOT NULL, session_index TEXT NOT NULL, expires REAL NOT NULL, PRIMARY KEY(subject,session_index));
 CREATE TABLE IF NOT EXISTS team_saml_group(
  team_group TEXT PRIMARY KEY REFERENCES team_group(id), issuer TEXT NOT NULL, source_name TEXT NOT NULL COLLATE NOCASE,
  UNIQUE(issuer,source_name));
@@ -49,7 +54,7 @@ STATE_SECONDS = 300
 MAX_ASSERTION_AGE = 300
 DEFAULT = dict(enabled=False, entity_id="", login_url="", signing_certificate="", domains=[], email_attribute="email",
                jit=False, force=False, idp_initiated=False, sync_groups=False, groups_attribute="groups",
-               default_role="viewer", scim_adopt_members=False)
+               default_role="viewer", scim_adopt_members=False, signed_logout=False)
 DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
@@ -67,12 +72,20 @@ def allows_password(con, member):
     return bool(member and member["password_hash"] and not forces_saml(configured(con)[1], member))
 
 
-def mark_session(con, token, expiry):
+def initialize(con):
+    columns = {column[1] for column in con.execute("PRAGMA table_info(team_saml_session)")}
+    for name in ("subject", "session_index"):
+        if name not in columns:
+            con.execute(f"ALTER TABLE team_saml_session ADD COLUMN {name} TEXT")
+    con.execute("CREATE INDEX IF NOT EXISTS team_saml_session_idx ON team_saml_session(subject,session_index)")
+
+
+def mark_session(con, token, expiry, binding):
     digest = token_hash(token)
     if expiry is not None:
         con.execute("UPDATE team_session SET expires=min(expires,?) WHERE token_hash=?", (expiry, digest))
     con.execute("DELETE FROM team_saml_session WHERE token_hash NOT IN (SELECT token_hash FROM team_session)")
-    con.execute("INSERT INTO team_saml_session VALUES(?)", (digest,))
+    con.execute("INSERT INTO team_saml_session (token_hash,subject,session_index) VALUES(?,?,?)", (digest, *binding))
 
 
 def canonical_https(origin):
@@ -128,7 +141,7 @@ def validated_settings(body, origin):
     if any(not isinstance(value, str) or not DOMAIN.fullmatch(value.strip().lower()) for value in domains):
         abort(400, "Enter exact email domains such as example.org.")
     settings["domains"] = sorted({value.strip().lower() for value in domains})
-    for key in ("jit", "force", "idp_initiated", "sync_groups", "scim_adopt_members"):
+    for key in ("jit", "force", "idp_initiated", "sync_groups", "scim_adopt_members", "signed_logout"):
         value = body.get(key, DEFAULT[key])
         if not isinstance(value, bool):
             abort(400, "Choose which single sign-on policies to enable.")
@@ -154,6 +167,8 @@ def saml_settings(settings, origin):
         "sp": {
             "entityId": origin + METADATA,
             "assertionConsumerService": {"url": origin + CALLBACK, "binding": SAML.BINDING_HTTP_POST},
+            **({"singleLogoutService": {"url": origin + logout.PATH, "binding": SAML.BINDING_SOAP}}
+               if settings["signed_logout"] else {}),
             "NameIDFormat": SAML.NAMEID_UNSPECIFIED,
         },
         "idp": {
@@ -222,7 +237,14 @@ def assertion_for(settings, origin, encoded, expected, fresh_after=None):
                   for group in value.split(",") if group.strip()] if settings["sync_groups"] else []
         if len(groups) > 100 or any(len(group) > 64 or any(ord(char) < 32 for char in group) for group in groups):
             return None
-        return subject, address[0], name, groups, assertion_id, min(expiry, issued + MAX_ASSERTION_AGE), session_expiry
+        binding = None, None
+        if settings["signed_logout"]:
+            index = response.get_session_index()
+            name_id = logout.subject_hash(assertion.find("saml:Subject/saml:NameID", SAML.NSMAP))
+            if not logout.bounded(index) or not name_id:
+                return None
+            binding = name_id, logout.claim_hash(index)
+        return subject, address[0], name, groups, assertion_id, min(expiry, issued + MAX_ASSERTION_AGE), session_expiry, binding
     except (OneLogin_Saml2_Error, XMLSyntaxError, ValueError, TypeError, AttributeError, OverflowError):
         return None
 
@@ -302,7 +324,8 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
         if request.method in ("GET", "HEAD"):
             return private(dict(revision=revision, settings=configuration,
                                 metadata=origin + METADATA if origin.startswith("https://") else "",
-                                callback=origin + CALLBACK if origin.startswith("https://") else ""))
+                                callback=origin + CALLBACK if origin.startswith("https://") else "",
+                                logout=origin + logout.PATH if origin.startswith("https://") else ""))
         body = mutation(secure)
         configuration = validated_settings(body, origin)
         with tx() as con:
@@ -318,6 +341,8 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
             con.execute("DELETE FROM team_saml_private_mode")
             con.execute("DELETE FROM team_session WHERE token_hash IN (SELECT token_hash FROM team_saml_session)")
             con.execute("DELETE FROM team_saml_session")
+            con.execute("DELETE FROM team_saml_logout_message")
+            con.execute("DELETE FROM team_saml_logged_out")
             if not configuration["enabled"] or configuration["entity_id"] != old["entity_id"]:
                 con.execute("DELETE FROM team_scim_token")
             if (not configuration["enabled"] or not configuration["sync_groups"]
@@ -344,6 +369,43 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
         response = private(saml_settings(settings, origin).get_sp_metadata())
         response.mimetype = "application/samlmetadata+xml"
         return response
+
+    @app.post(logout.PATH)
+    def team_saml_logout():
+        if not canonical_https(origin) or request.mimetype != "text/xml":
+            abort(404)
+        request.max_content_length = logout.MAX_BYTES
+        with tx() as con:
+            revision, settings = configured(con)
+        if not settings["enabled"] or not settings["signed_logout"]:
+            abort(404)
+        try:
+            cert = current_certificate(settings["signing_certificate"])
+        except (ValueError, UnicodeError):
+            abort(403)
+        verified = logout.verify(request.get_data(), cert, settings["entity_id"], origin + logout.PATH)
+        if not verified:
+            abort(403, "The identity provider's logout could not be verified.")
+        request_id, subject, indices, expires = verified
+        with tx() as con:
+            now = time()
+            if configured(con)[0] != revision or expires <= now:
+                abort(403)
+            con.execute("DELETE FROM team_saml_logout_message WHERE expires<=?", (now,))
+            con.execute("DELETE FROM team_saml_logged_out WHERE expires<=?", (now,))
+            if con.execute("INSERT OR IGNORE INTO team_saml_logout_message VALUES(?,?)",
+                           (token_hash(request_id), expires)).rowcount:
+                for index in indices:
+                    con.execute("""INSERT INTO team_saml_logged_out VALUES(?,?,?) ON CONFLICT(subject,session_index)
+                                DO UPDATE SET expires=max(expires,excluded.expires)""",
+                                (subject, index, now + MAX_ASSERTION_AGE + 60))
+                    removed = con.execute("""DELETE FROM team_session WHERE token_hash IN
+                        (SELECT token_hash FROM team_saml_session WHERE subject=? AND session_index=?)""",
+                        (subject, index))
+                    con.execute("DELETE FROM team_saml_session WHERE subject=? AND session_index=?", (subject, index))
+                    if removed.rowcount:
+                        note(con, "saml", "saml_sessions_ended", "workspace", str(removed.rowcount))
+        return private(Response(logout.response(origin + METADATA, request_id), mimetype="text/xml"))
 
     def state_cookie():
         return "__Host-cueporch-sso-" + current_app.config["WORKSPACE_COOKIE_SCOPE"]
@@ -405,13 +467,16 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
                                  confirmation["started"] if confirmation else None)
         if not verified:
             abort(403, "The identity provider's sign-in could not be verified.")
-        subject, address, name, groups, assertion, expires, session_expiry = verified
+        subject, address, name, groups, assertion, expires, session_expiry, binding = verified
         if session_expiry is not None and session_expiry <= time():
             abort(403, "This single sign-on session has expired.")
         address = email_key(address)
         with tx() as con:
             if configured(con)[0] != revision:
                 abort(403, "Start single sign-on from this workspace again.")
+            if binding[0] is not None and con.execute("""SELECT 1 FROM team_saml_logged_out
+                WHERE subject=? AND session_index=? AND expires>?""", (*binding, time())).fetchone():
+                abort(403, "This identity provider session has ended. Sign in again.")
             if pending and not con.execute("DELETE FROM team_saml_request WHERE state=? AND expires>?",
                                            (digest, time())).rowcount:
                 abort(403, "Start single sign-on from this workspace again.")
@@ -433,7 +498,7 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
                 con.execute("DELETE FROM team_saml_private_mode WHERE state=?", (digest,))
             else:
                 token = issue(con, member["id"], True)
-                mark_session(con, token, session_expiry)
+                mark_session(con, token, session_expiry, binding)
                 note(con, "team:" + member["id"], "saml_signed_in", member["id"])
         if confirmation is not None:
             response = private(redirect("/team/profile", code=303))
