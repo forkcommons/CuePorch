@@ -1,3 +1,4 @@
+import { saveEmbedMap } from "./embed_map.js";
 const BASE = '/api/analytics/vimeo-history';
 const $ = (id) => document.getElementById(id);
 const details = $('vimeoHistoryDetails');
@@ -9,6 +10,8 @@ const tableEl = $('vimeoHistoryTable');
 const pageLabel = $('vimeoHistoryPage');
 const prevBtn = $('vimeoHistoryPrev');
 const nextBtn = $('vimeoHistoryNext');
+const download = $('vimeoComparisonDownload');
+const comparisons = ["impressions", "views", "finishes", "total_seconds_watched"];
 const pageSize = 100;
 const state = { reportId: null, page: 1, pageCount: 1, summary: null };
 let selection = 0;
@@ -76,6 +79,7 @@ async function loadReport(id, page) {
 function renderSummary() {
     summaryEl.replaceChildren();
     const s = state.summary;
+    download.hidden = !state.reportId || s?.report_kind !== "video";
     if (!s)
         return;
     const info = document.createElement('p');
@@ -90,6 +94,11 @@ function renderSummary() {
         tot.textContent = 'Provider total: (not reported)';
     }
     summaryEl.appendChild(tot);
+    if (!download.hidden) {
+        const comparison = document.createElement("p");
+        comparison.textContent = "CuePorch columns show playback across all surfaces for the matched video on the row’s UTC date or within the report dates. Provider counts remain separate.";
+        summaryEl.appendChild(comparison);
+    }
 }
 function renderTable(rows) {
     tableEl.replaceChildren();
@@ -102,6 +111,9 @@ function renderTable(rows) {
     const columns = showVideoCols
         ? ['Vimeo video ID', 'CuePorch video', ...s.columns.map(label)]
         : s.columns.map(label);
+    const showComparison = !download.hidden;
+    if (showComparison)
+        columns.push(...comparisons.map(key => "CuePorch " + label(key).toLowerCase()));
     for (const h of columns) {
         const th = document.createElement('th');
         th.scope = 'col';
@@ -125,11 +137,33 @@ function renderTable(rows) {
             else
                 add('');
         }
+        if (showComparison) {
+            for (const key of comparisons)
+                add(row.cueporch ? String(row.cueporch[key]) : "");
+        }
         tbody.appendChild(tr);
     }
     tableEl.appendChild(thead);
     tableEl.appendChild(tbody);
 }
+download.onclick = async () => {
+    if (!state.reportId)
+        return;
+    download.disabled = true;
+    try {
+        const res = await fetch(`${BASE}/${encodeURIComponent(state.reportId)}?format=csv`, { headers: headers() });
+        if (!res.ok)
+            throw new Error(`HTTP ${res.status}`);
+        await saveEmbedMap(res, "cueporch-vimeo-comparison.csv");
+        setStatus("Vimeo comparison CSV downloaded.");
+    }
+    catch (error) {
+        setStatus(`Error: ${error.message}`);
+    }
+    finally {
+        download.disabled = false;
+    }
+};
 function renderPager() {
     pageLabel.textContent = `Page ${state.page}`;
     prevBtn.disabled = state.page <= 1;
@@ -231,4 +265,3 @@ prevBtn.addEventListener('click', () => { if (state.reportId && state.page > 1)
     loadReport(state.reportId, state.page - 1); });
 nextBtn.addEventListener('click', () => { if (state.reportId && state.page < state.pageCount)
     loadReport(state.reportId, state.page + 1); });
-export {};

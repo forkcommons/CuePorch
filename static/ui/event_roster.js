@@ -55,6 +55,7 @@ export function setupEventRoster(request, download) {
                 row.insertCell().textContent = watchTime(attendee.watch_time?.live_seconds);
                 row.insertCell().textContent = watchTime(attendee.watch_time?.replay_seconds);
                 row.insertCell().textContent = replayWatched(attendee.watch_time?.replay_watched_fraction);
+                row.insertCell().textContent = attendee.watch_time?.plays.toLocaleString() ?? "—";
             }
             prev.disabled = page === 0;
             next.disabled = page + pageSize >= result.total;

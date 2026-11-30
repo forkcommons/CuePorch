@@ -3,8 +3,12 @@
 import hashlib
 import json
 from collections import Counter
+from datetime import date, datetime, time, timezone
 
 from flask import jsonify, request
+from analytics_reports import csv_download
+from library_analytics import COUNTS, metrics
+from library_registration import csv_cell
 
 from vimeo_analytics_api import fetch_video_reports
 from vimeo_analytics_api_fields import normalize
@@ -23,6 +27,7 @@ CREATE TABLE IF NOT EXISTS vimeo_analytics_snapshot (
 MAX_BYTES = 2 * 1024 * 1024
 PAGE_SIZE = 100
 FIELDS = "id,first,last,columns_json,total_json,sources_json,source,report_kind"
+COMPARISON = ("impressions", "views", "finishes", "total_seconds_watched")
 
 
 def initialize(con):
@@ -93,6 +98,30 @@ def private(value, status=200):
     response = jsonify(value)
     response.headers["Cache-Control"] = "no-store"
     return response, status
+
+
+def current_comparison(con, rows, first, last):
+    def utc_day(value):
+        return datetime.combine(date.fromisoformat(value), time.min, timezone.utc).timestamp()
+
+    works = {row["work"] for row in rows if row["work"]}
+    if not works:
+        return
+    measured = {(row["work"], row["day"]): metrics(row) for row in con.execute(
+        f"""SELECT work,date(created,'unixepoch') AS day,{COUNTS} FROM video_analytics_session
+            WHERE created>=? AND created<? AND work IN (SELECT value FROM json_each(?))
+            GROUP BY work,day""",
+        (utc_day(first), utc_day(last) + 86400, json.dumps(sorted(works))),
+    )}
+    totals = {work: Counter() for work in works}
+    for (work, _), daily in measured.items():
+        totals[work].update(daily)
+    for row in rows:
+        if row["work"]:
+            day = row["dimensions"].get("date")
+            current = measured.get((row["work"], day), {}) if day else totals[row["work"]]
+            row["cueporch"] = {key: current.get("watched_seconds" if key == "total_seconds_watched" else key, 0)
+                               for key in COMPARISON}
 
 
 def register(app, tx, staff, read_works, simulation):
@@ -197,8 +226,28 @@ def register(app, tx, staff, read_works, simulation):
             if record is None:
                 return private({"error": "Vimeo analytics report was not found."}, 404)
             works = present_works(con, read_works())
-            offset = (page - 1) * PAGE_SIZE
-            rows = json.loads(record["rows_json"])[offset:offset + PAGE_SIZE]
+            rows = json.loads(record["rows_json"])
+            export = request.args.get("format") == "csv"
+            comparable = record["report_kind"] == "video"
+            if export and not comparable:
+                return private({"error": "Choose a Vimeo Video report for comparison."}, 422)
+            if not export:
+                offset = (page - 1) * PAGE_SIZE
+                rows = rows[offset:offset + PAGE_SIZE]
             for row in rows:
                 row["work"], row["title"] = works.get(row["source_id"], (None, None))
+            if comparable:
+                current_comparison(con, rows, record["first"], record["last"])
+            if export:
+                return csv_download("vimeo-comparison", (
+                    "date_from_utc", "date_to_utc", "vimeo_video_id", "cueporch_work_id", "title",
+                    *(f"vimeo_{key}" for key in COMPARISON), *(f"cueporch_{key}" for key in COMPARISON),
+                ), (
+                    (row["dimensions"].get("date") or record["first"],
+                     row["dimensions"].get("date") or record["last"], row["source_id"], row["work"],
+                     csv_cell(row["title"] or row["dimensions"].get("video_title", "")),
+                     *(row["metrics"].get(key) for key in COMPARISON),
+                     *(row.get("cueporch", {}).get(key) for key in COMPARISON))
+                    for row in rows
+                ))
             return private(summary(record, works) | {"page": page, "rows": rows})
