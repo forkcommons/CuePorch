@@ -109,6 +109,7 @@ import marketo_crm
 import event_hubspot_outbound
 import event_contact_delivery
 import event_hubspot_engagement
+import event_marketo_engagement
 import library_integrations
 import intake_watch
 import social_publication
@@ -272,6 +273,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         team_accounts.initialize_permissions(db)
         event_registrants.initialize(db)
         event_simulcast.migrate(db)
+        event_marketo_engagement.initialize(db)
         team_sessions.initialize(db)
         library_caption_jobs.initialize(db)
         library_ai_drafts.initialize(db)
@@ -1313,6 +1315,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                             SELECT id FROM live_event_hubspot_engagement_job WHERE state='queued'
                             UNION SELECT action FROM library_hubspot_media_event WHERE state='queued'
                             UNION SELECT id FROM live_event_mailchimp_engagement WHERE state='queued' AND write_started=0
+                            UNION SELECT id FROM live_event_marketo_engagement WHERE state='queued' AND write_started=0
                             UNION SELECT id FROM live_event_salesforce_engagement WHERE state='queued'
                             UNION SELECT id FROM library_salesforce_video_report WHERE state='queued')""", (step,))
             if not required:

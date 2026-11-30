@@ -193,7 +193,7 @@ class MarketoBrowser(unittest.TestCase):
             receipt["program"] == 52
             and receipt["mapping"]["field_genre"] == "favoriteGenre"
         )
-        self.verify_delivery(page, base, auth, created, opens, outbound_url, provider)
+        self.verify_delivery(page, base, auth, created, opens, outbound_url, provider, restart)
 
     def verify_scheduled_import(
         self, page, base, auth, event_id, opens, provider, restart
@@ -536,7 +536,7 @@ class MarketoBrowser(unittest.TestCase):
         assert provider.engagement_posts == [expected_engagement]
         assert provider.attendance_posts == [expected_attendance, expected_attendance]
 
-    def verify_delivery(self, page, base, auth, created, opens, outbound_url, provider):
+    def verify_delivery(self, page, base, auth, created, opens, outbound_url, provider, restart):
         import time
 
         policy_url = base + "/api/policy/event_contact_sync"
@@ -650,12 +650,7 @@ class MarketoBrowser(unittest.TestCase):
         )
         assert get_receipt()["engagement_states"] == {}
         engagement_policy_url = base + "/api/policy/event_engagement_sync"
-        policy_response = page.request.put(
-            engagement_policy_url,
-            headers=auth,
-            data={"required": True},
-        )
-        assert policy_response.ok
+        assert page.request.get(base + "/api/policy", headers=auth).json()["event_engagement_sync"] is False
         email = f"marketo-consent-{uuid.uuid4().hex}@example.com"
         grant = self.register_viewer(
             page.context.browser,
@@ -665,6 +660,13 @@ class MarketoBrowser(unittest.TestCase):
             True,
             engagement=True,
         )
+        assert get_receipt()["engagement_states"] == {"queued": 1}
+        policy_response = page.request.put(
+            engagement_policy_url,
+            headers=auth,
+            data={"required": True},
+        )
+        assert policy_response.ok
         assert get_receipt()["engagement_states"] == {"waiting": 1}
         self.record_activity(page, base, auth, created["id"], opens, grant)
         secondary = "later-optout@example.test"
@@ -679,6 +681,8 @@ class MarketoBrowser(unittest.TestCase):
         assert get_receipt()["states"].get("sent") == 2
         provider.leads[secondary]["unsubscribed"] = True
         generation = self.complete_fixture(provider, created["id"], opens, email)
+        restart()
+        assert get_receipt()["engagement_states"] == {"waiting": 2}
         assert provider.engagement_posts == []
         policy_response = page.request.put(
             engagement_policy_url,

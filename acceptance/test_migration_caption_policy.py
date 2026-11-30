@@ -78,8 +78,15 @@ def test_caption_migration_and_submission_behavior(tmp_path, monkeypatch):
         r = client.post("/api/migration", json={"dry_run": True}, headers=auth)
         assert r.status_code == 202, r.data
         wait("inventoried")
+        gate = "/api/policy/migration"
+        assert client.put(gate, json={"required": True}, headers=auth).status_code == 200
         r = client.post("/api/migration", json={"dry_run": False}, headers=auth)
         assert r.status_code == 202, r.data
+        uid = r.json["action"]
+        wait("waiting")
+        assert client.get("/api/actions/" + uid, headers=auth).json["status"] == "waiting"
+        assert not json.loads((root / "manifest.json").read_text())["works"]
+        assert client.put(gate, json={"required": False}, headers=auth).status_code == 200
         wait("transferred")
 
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))
