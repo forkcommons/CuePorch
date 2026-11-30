@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS publication_job(
  scheduled REAL NOT NULL,status TEXT NOT NULL,remote TEXT,error TEXT,kind TEXT NOT NULL);
 """
 
+# Allow an in-flight publish to complete under PeerTube's existing operation
+# timeouts before stop() gives up and reports that the worker is still running.
+_STOP_JOIN_TIMEOUT = 60.0
+
 
 def enqueue(con, work, public, scheduled=0, kind="work"):
     if work.get("asset_type", "video") != "video":
@@ -68,6 +72,8 @@ def start(app, root, db, tx, action, apply_routes):
     manifest_path = root / "manifest.json"
     connection = None
     credentials = None
+    stop_event = threading.Event()
+    worker_thread = None
 
     def connect(origin):
         nonlocal connection, credentials
@@ -81,34 +87,46 @@ def start(app, root, db, tx, action, apply_routes):
         return connection
 
     def run():
+        nonlocal connection
         # One active delivery loop per database across server processes.
         observed = None
         next_replay_check = 0
-        with app.app_context():
-            while receipts.is_dir():
+        try:
+            with app.app_context():
+                while not stop_event.is_set() and receipts.is_dir():
+                    try:
+                        with FileLock(str(receipts / "worker.lock"), timeout=0):
+                            origin = os.environ.get("CUEPORCH_PEERTUBE_ORIGIN")
+                            library_peer_handoff.process(tx, receipts, origin, connect, apply_routes)
+                            library_trash.process(tx, receipts, origin, root, connect)
+                            if origin:
+                                stamp = manifest_path.stat().st_mtime_ns
+                                if stamp != observed:
+                                    reconcile_versions()
+                                    observed = stamp
+                                process(origin)
+                                sync_edits(tx, receipts, origin, root, connect)
+                                if time.monotonic() >= next_replay_check:
+                                    library_events.observe_delivery(tx, db, origin, connect)
+                                    library_events.publish_replays(tx, db, origin, connect, action)
+                                    next_replay_check = time.monotonic() + 5
+                    except Timeout:
+                        pass
+                    except Exception:
+                        app.logger.exception(
+                            "Delivery worker could not read the local queue"
+                        )
+                    # Interruptible idle wait; exit promptly when stop is signalled.
+                    if stop_event.wait(1):
+                        break
+        finally:
+            # The worker owns its PeerTube session; close it on this thread only.
+            if connection is not None:
                 try:
-                    with FileLock(str(receipts / "worker.lock"), timeout=0):
-                        origin = os.environ.get("CUEPORCH_PEERTUBE_ORIGIN")
-                        library_peer_handoff.process(tx, receipts, origin, connect, apply_routes)
-                        library_trash.process(tx, receipts, origin, root, connect)
-                        if origin:
-                            stamp = manifest_path.stat().st_mtime_ns
-                            if stamp != observed:
-                                reconcile_versions()
-                                observed = stamp
-                            process(origin)
-                            sync_edits(tx, receipts, origin, root, connect)
-                            if time.monotonic() >= next_replay_check:
-                                library_events.observe_delivery(tx, db, origin, connect)
-                                library_events.publish_replays(tx, db, origin, connect, action)
-                                next_replay_check = time.monotonic() + 5
-                except Timeout:
-                    pass
+                    connection.session.close()
                 except Exception:
-                    app.logger.exception(
-                        "Delivery worker could not read the local queue"
-                    )
-                time.sleep(1)
+                    app.logger.exception("Could not close PeerTube session")
+                connection = None
 
     def reconcile_versions():
         """Recover hosted delivery if the service stopped after saving the new cut."""
@@ -239,4 +257,29 @@ def start(app, root, db, tx, action, apply_routes):
                         (str(exc) if isinstance(exc, SourceReplacementUnavailable) else type(exc).__name__, uid),
                     )
 
-    threading.Thread(target=run, name="CuePorch delivery", daemon=True).start()
+    def stop():
+        """Idempotent shutdown: signal the worker and join it (never self-join).
+
+        The in-flight turn is allowed to complete under PeerTube's existing
+        operation timeouts; only then does the worker exit and close its own
+        session. Returns True iff the worker is no longer running.
+        """
+        stop_event.set()
+        if worker_thread is None or threading.current_thread() is worker_thread:
+            return True
+        if not worker_thread.is_alive():
+            return True
+        worker_thread.join(_STOP_JOIN_TIMEOUT)
+        if worker_thread.is_alive():
+            app.logger.warning(
+                "Delivery worker still running after %.0fs stop timeout",
+                _STOP_JOIN_TIMEOUT,
+            )
+            return False
+        return True
+
+    worker_thread = threading.Thread(
+        target=run, name="CuePorch delivery", daemon=True
+    )
+    app.extensions["stop_library_publication"] = stop
+    worker_thread.start()

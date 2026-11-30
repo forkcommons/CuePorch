@@ -483,8 +483,23 @@ class LiveInterpreterInputTest(unittest.TestCase):
         ], timeout=8)
         self.assertAlmostEqual(float(actual), duration, delta=.3)
         video = page.locator("#eventPlayer video")
-        for at, colour, program, interpretation in zip(switches[0], (0, 2, 1),
-                                                        (440, 620, 520), (440, 880, 880), strict=True):
+        def short_window_tone(path, stream, start, length=.1):
+            sample = subprocess.run(
+                ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", str(start), "-i", str(path),
+                 "-map", f"0:a:{stream}", "-t", str(length),
+                 "-f", "s16le", "-ac", "1", "-ar", "16000", "pipe:1"],
+                check=True, capture_output=True, timeout=8,
+            ).stdout
+            samples = array("h")
+            samples.frombytes(sample)
+            if not samples:
+                return None, None
+            crossings = sum((a < 0) != (b < 0) for a, b in zip(samples, samples[1:]))
+            rms = (sum(value * value for value in samples) / len(samples)) ** .5
+            return crossings * 8000 / len(samples), rms
+
+        for epoch, (at, colour, program, interpretation) in enumerate(zip(switches[0], (0, 2, 1),
+                                                        (440, 620, 520), (440, 880, 880), strict=True), 1):
             video.evaluate("(video, at) => { video.currentTime = at; }", at)
             page.wait_for_function(CHECK_COLOUR, arg=colour, timeout=10000)
             hear_frequency(page, interpretation)
@@ -494,8 +509,23 @@ class LiveInterpreterInputTest(unittest.TestCase):
             ], timeout=8)
             self.assertEqual(len(rgb), 3, (at, rgb))
             self.assertEqual(max(range(3), key=rgb.__getitem__), colour, (at, rgb))
-            self.assertAlmostEqual(decoded_tone(media, 0, at), program, delta=28)
-            self.assertAlmostEqual(decoded_tone(media, 1, at), interpretation, delta=28)
+            program_actual = decoded_tone(media, 0, at)
+            actual = decoded_tone(media, 1, at)
+            if abs(actual - interpretation) > 28:
+                previous = switches[0][epoch - 2] if epoch > 1 else None
+                following = switches[0][epoch] if epoch < len(switches[0]) else None
+                start = previous if previous is not None else 0
+                end = following if following is not None else duration
+                windows = [short_window_tone(media, 1, at + index * .1) for index in range(5)]
+                print(
+                    "replay switch tone mismatch "
+                    f"epoch={epoch} at={at} duration={duration} expected={interpretation} actual={actual} "
+                    f"program_expected={program} program_actual={program_actual} "
+                    f"epoch_start={start} epoch_end={end} previous_switch={previous} following_switch={following} "
+                    f"windows={[(at + index * .1, tone, rms) for index, (tone, rms) in enumerate(windows)]}"
+                )
+            self.assertAlmostEqual(program_actual, program, delta=28)
+            self.assertAlmostEqual(actual, interpretation, delta=28)
 
     def assert_caption_input(self, auth, path, at):
         def transcribe(source, output, language, stopping):
