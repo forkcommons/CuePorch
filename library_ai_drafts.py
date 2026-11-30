@@ -163,11 +163,12 @@ def save_result(con, root, work, job, result, title_for, save_title, remember_wo
 
 
 def report(con, work, member):
+    # Submission order remains stable when the system clock moves backward.
     suggestions = {}
     for step in FEATURES:
         row = con.execute("""SELECT j.id,j.state,j.error,j.result,j.source_language,a.status AS gate
             FROM library_ai_draft j JOIN action a ON a.id=j.id WHERE j.work=? AND j.version=? AND j.step=?
-            ORDER BY j.created DESC LIMIT 1""", (work["id"], video_version_key(work), step)).fetchone()
+            ORDER BY j.rowid DESC LIMIT 1""", (work["id"], video_version_key(work), step)).fetchone()
         if row:
             job = dict(row)
             if job.pop("gate") == "waiting" and job["state"] == "queued":
@@ -318,7 +319,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 job = con.execute("""SELECT j.*,a.status AS gate FROM library_ai_draft j JOIN action a ON a.id=j.id
                     WHERE j.state IN ('queued','running') AND a.status IN ('eligible','rejected')
                     AND (a.status='rejected' OR (j.step<>? AND ?) OR (j.step=? AND ?))
-                    ORDER BY j.created LIMIT 1""", (library_ai_dubbing.STEP, bool(local_model.runtime()),
+                    ORDER BY j.rowid LIMIT 1""", (library_ai_dubbing.STEP, bool(local_model.runtime()),
                     library_ai_dubbing.STEP, bool(library_ai_dubbing.voices()))).fetchone()
                 if not job:
                     return
