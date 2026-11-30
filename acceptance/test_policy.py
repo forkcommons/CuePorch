@@ -15,28 +15,28 @@ from institution import STEPS, create_app
 
 class Policy(unittest.TestCase):
     def test_all_steps(self):
-        with tempfile.TemporaryDirectory() as temp, ExitStack() as services:
-            # These workers hold Windows files and are unrelated to the policy API.
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as services, ExitStack() as station_workers:
+            # These workers are unrelated to the policy API.
             for worker in ("library_worker", "library_caption_jobs", "review_push"):
                 services.enter_context(patch(f"institution.{worker}.start"))
             root = Path(temp)
             secret = secrets.token_hex(24)
             headers = {"Authorization": "Bearer " + secret}
 
-            def institution(name):
+            def institution(name, workers):
                 library = root / name
                 library.mkdir(exist_ok=True)
                 (library / "manifest.json").write_text(
                     json.dumps(dict(institution=name, schema=1, works=[]))
                 )
                 app = create_app(library, root / (name + ".db"), secret, name)
-                services.callback(app.extensions["stop_event_capture"])
-                services.callback(app.extensions["stop_editor"])
-                services.callback(app.extensions["stop_file_links"])
+                for extension, stop in app.extensions.items():
+                    if extension.startswith("stop_") and callable(stop):
+                        workers.callback(stop)
                 return app.test_client()
 
-            first = institution("station")
-            other = institution("arts")
+            first = institution("station", station_workers)
+            other = institution("arts", services)
             self.assertEqual(first.get("/api/policy").status_code, 403)
             self.assertEqual(
                 first.get("/api/policy", headers=headers).json,
@@ -59,7 +59,8 @@ class Policy(unittest.TestCase):
                     self.assertEqual(
                         put(first, action + suffix, body).json["status"], "waiting"
                     )
-                first = institution("station")
+                station_workers.close()
+                first = institution("station", station_workers)
                 self.assertTrue(first.get("/api/policy", headers=headers).json[step])
                 for suffix, decision in [
                     ("rejected", "reject"),
