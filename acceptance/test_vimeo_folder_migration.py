@@ -1748,6 +1748,130 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual(("configured locally", saved["id"]),
                              (registration["state"], registration["destination_id"]))
 
+    def test_explicit_event_series_reconstructs_privately_when_all_events_map(self):
+        self.source.live_event_fixture = True
+        start = (datetime.now(timezone.utc) + timedelta(days=14)).replace(second=0, microsecond=0)
+        self.source.event_series_schedule = dict(
+            start_time=start.isoformat(), end_time=(start + timedelta(hours=1)).isoformat(), time_zone="UTC",
+        )
+        intake = "/api/migration/event-series"
+        event_url = "/api/live-events?from=2030-01-07&to=2030-01-26"
+        series_url = "/api/event-series"
+        known = dict(source_id="source-year-2030", title="Council program", description="January meetings",
+                     membership_complete=True, event_ids=["802", "801"])
+        unknown = dict(source_id="source-private", title="Incomplete program", membership_complete=False,
+                       event_ids=["801"])
+        pending = dict(source_id="source-missing", title="Unmapped private program", membership_complete=True,
+                       event_ids=["999"])
+        self.assertEqual(409, self.client.post(intake, headers=self.auth, json={}).status_code)
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+
+            def transfer():
+                page.goto(self.base + "/operator/migration")
+                page.locator("#inventory").click()
+                expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+                page.locator("#transfer").click()
+                expect(page.locator("#status")).to_have_text("transferred", timeout=15000)
+                return self.client.get("/api/migration", headers=self.auth).json
+
+            migration = transfer()
+            sources = {event["source_id"]: event for event in migration["live_event_archives"]}
+            panel = page.locator("#migrationEventSeries")
+            panel.locator("summary").click()
+            with page.expect_download() as exported:
+                panel.get_by_role("link", name="Download series inventory template").click()
+            manifest = json.loads(exported.value.path().read_text(encoding="utf-8"))
+            self.assertEqual("/users/10", manifest["account"])
+            manifest["series"] = [known, unknown, pending]
+
+            def import_series(document):
+                panel.get_by_label("Event Series inventory").set_input_files(
+                    dict(name="series.json", mimeType="application/json", buffer=json.dumps(document).encode())
+                )
+                with page.expect_response(lambda response: response.url.endswith(intake)) as result:
+                    panel.get_by_role("button", name="Import Event Series inventory").click()
+                self.assertEqual(200, result.value.status, result.value.text())
+                return result.value.json()["series"]
+
+            result = import_series(manifest)
+            expect(panel).to_contain_text("Unmapped Vimeo event IDs 802, 801")
+            states = {entry["source_id"]: entry["state"] for entry in result}
+            self.assertEqual({"source-year-2030": "event mappings needed", "source-private": "source membership incomplete",
+                              "source-missing": "event mappings needed"}, states)
+            self.assertEqual(403, self.client.post(intake, json=manifest).status_code)
+            self.assertEqual(409, self.client.post(intake, headers=self.auth,
+                             json=manifest | {"account": "/users/12"}).status_code)
+            self.assertEqual(422, self.client.post(intake, headers=self.auth,
+                             json=manifest | {"series": [known | {"event_ids": ["801", "801"]}]}).status_code)
+
+            # An unrelated same-title series must never become the destination.
+            local = self.client.post(series_url, headers=self.auth, json={}).json
+            same_title = self.client.put(f"{series_url}/{local['id']}", headers=self.auth, json=dict(
+                revision=local["revision"], slug="local-council", settings=local["settings"] | {"title": known["title"]},
+            ))
+            self.assertEqual(200, same_title.status_code, same_title.text)
+
+            events = {}
+            for source_id in ("801", "802"):
+                source = sources[source_id]
+                saved = self.client.post(event_url, headers=self.auth, json=dict(
+                    title=source["title"], visibility="private", type="live", latency="standard",
+                    schedule=source["schedule"], vimeo_event=source_id,
+                ))
+                self.assertEqual(201, saved.status_code, saved.text)
+                events[source_id] = saved.json["id"]
+                series = self.client.get(series_url, headers=self.auth).json["series"]
+                self.assertEqual(1 if source_id == "801" else 2, len(series))
+            destination = next(entry for entry in series if entry["id"] != local["id"])
+            self.assertEqual("private", destination["settings"]["visibility"])
+            self.assertEqual([events["802"], events["801"]], destination["settings"]["events"])
+            self.assertEqual("January meetings", destination["settings"]["description"])
+            self.assertIsNone(destination["watch"])
+            self.assertEqual(404, self.client.get(f"/event-series/{destination['slug']}").status_code)
+
+            page.reload()
+            panel.locator("summary").click()
+            expect(panel).to_contain_text("source-year-2030 · mapped")
+            expect(panel).to_contain_text("source-private · source membership incomplete")
+            panel.get_by_role("link", name="Open destination series").click()
+            expect(page.locator("#seriesTitle")).to_have_value(known["title"])
+            page.get_by_role("button", name="Preview", exact=True).click()
+            preview = page.get_by_role("link", name="Open preview").get_attribute("href")
+            destination_page = browser.new_page()
+            destination_page.goto(self.base + preview)
+            expect(destination_page.get_by_role("heading", name=known["title"])).to_be_visible()
+            expect(destination_page.get_by_text("Council public questions", exact=True).first).to_be_visible()
+
+            item = f"{series_url}/{destination['id']}"
+            changed = self.client.put(item, headers=self.auth, json=dict(
+                revision=destination["revision"], slug="locally-edited-series",
+                settings=destination["settings"] | {"title": "Locally edited series", "events": [events["801"]]},
+            ))
+            self.assertEqual(200, changed.status_code, changed.text)
+            transfer()
+            panel.locator("summary").click()
+            result = import_series(manifest)
+            saved = next(record for record in result if record["source_id"] == known["source_id"])
+            self.assertEqual(("destination differs", destination["id"]), (saved["state"], saved["target"]))
+            self.assertEqual(changed.json, self.client.get(item, headers=self.auth).json)
+            amended = manifest | {"series": [known | {"event_ids": [], "membership_complete": False}]}
+            saved = next(record for record in import_series(amended) if record["source_id"] == known["source_id"])
+            self.assertEqual(("destination differs", 2), (saved["state"], saved["event_count"]))
+            self.assertEqual(204, self.client.delete(item, headers=self.auth,
+                             json={"revision": changed.json["revision"]}).status_code)
+            result = import_series(manifest)
+            saved = next(record for record in result if record["source_id"] == known["source_id"])
+            self.assertEqual(("removed locally", None), (saved["state"], saved["target"]))
+            report = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            groups = {row["source_id"]: row for row in csv.DictReader(io.StringIO(report.text))
+                      if row["resource"] == "event series"}
+            self.assertEqual("removed locally", groups[known["source_id"]]["state"])
+            self.assertIn("999", groups[pending["source_id"]]["detail"])
+            self.assertEqual([local["id"]], [series["id"] for series in self.client.get(series_url, headers=self.auth).json["series"]])
+
     def test_vimeo_event_cutover_reopens_saved_recurring_event(self):
         self.source.live_event_fixture = True
         endpoint = "/api/live-events"

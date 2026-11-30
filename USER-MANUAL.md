@@ -555,6 +555,10 @@ Select **Load Vimeo form draft** and **Preview registration**. Check the policy 
 
 ### Event series
 
+To reconstruct a Vimeo Event Series, expand **Vimeo Event Series** on **Move from Vimeo** after the account inventory. Download the JSON template, keep its account value, and enter the source series identifier, title, and ordered Vimeo live event IDs from the owner’s series records. Set `membership_complete` to true only after confirming the whole list. An empty complete list creates an empty draft. An incomplete list stays in reconciliation until the owner supplies the complete membership. Additional fields, such as private links and passwords, do not belong in the template. [Vimeo Event Series builder](https://help.vimeo.com/hc/en-us/articles/51469824054161-How-to-create-and-manage-an-Event-series)
+
+Upload the inventory and save the matching events from **Live event recordings**. CuePorch creates the private series as soon as every listed event is saved against its Vimeo ID. Use **Open destination series** to review it. Later inventories report differences against the existing destination and leave saved edits, publication settings, and local deletion in place.
+
 From **Live events**, select **Event series** and create a private draft. Enter the title, description, and link name, then select the events to include.
 
 You can also open **Event series** from the Library. Select a collection or **Workspace root** to filter the list. New series are placed in the selected folder. To move a series, choose a destination and select **Move series**. Its address and audience settings stay in effect.
