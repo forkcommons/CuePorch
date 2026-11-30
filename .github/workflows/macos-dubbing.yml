@@ -1,0 +1,38 @@
+name: macOS offline dubbing
+on:
+  pull_request:
+    paths:
+      - library_ai_dubbing.py
+      - acceptance/test_library_ai_dubbing.py
+      - .github/workflows/macos-dubbing.yml
+permissions:
+  contents: read
+jobs:
+  native-voice:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare native source runtime
+        run: |
+          brew install ffmpeg-full
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+          python -m pip install pytest -r requirements-acceptance.txt
+          python -m playwright install chromium
+          npm ci --prefix ui
+          npm run build --prefix ui
+      - name: Generate and play a dub from an installed macOS voice
+        run: |
+          python -m pytest -q -rs acceptance/test_library_ai_dubbing.py::test_local_dub_generation --junitxml=dubbing.xml
+          python -c "import xml.etree.ElementTree as E; s=E.parse('dubbing.xml').find('testsuite'); assert all(int(s.get(k)) == v for k,v in {'tests':1,'skipped':0,'errors':0,'failures':0}.items()), s.attrib"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-dubbing-${{ github.sha }}
+          path: dubbing.xml
