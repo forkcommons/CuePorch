@@ -63,7 +63,7 @@ def withdraw_removed_modes(con, removed):
             sharing.save(con, row["work"], json.dumps(sharing.DEFAULTS), None, secrets.token_hex(16), None)
             withdrawn += 1
     for table in ("library_upload_defaults", "library_folder_privacy"):
-        con.executemany(f"""UPDATE {table} SET settings=?,password_hash=NULL
+        con.executemany(f"""UPDATE {table} SET settings=json_patch(settings,?),password_hash=NULL
             WHERE json_extract(settings,'$.visibility')=?""", [(json.dumps(sharing.DEFAULTS), mode) for mode in removed])
     return withdrawn
 

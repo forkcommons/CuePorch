@@ -35,6 +35,8 @@ On an empty Home, play the three-second sample to check local video playback bef
 
 Team pages use the same **Workspace navigation** disclosure and highlight the current section. Sign in to Team to see links available to your role, including creator profile editing and workspace administration where applicable.
 
+In **Library → Upload defaults**, choose a content rating, copyright license, and whether to allow public comments on new videos. In **Folder privacy**, you can also save upload metadata for a folder. Each field can inherit from the parent folder or your upload defaults. Use **Customize rating, license and comments** on an upload to override individual fields. Saving these metadata defaults applies to future uploads. You can change an existing video’s rating, license and comments in **Video details**. Public comments and private review feedback have separate controls.
+
 In **Team settings**, enter the institution’s privacy policy and terms of use URLs to show them on the viewer account page, including before sign-in. Clear a URL to remove its link.
 
 Open **Activity** in Workspace navigation or on your signed-in Team page. It shows the last 30 days of support messages and status changes, direct video shares to your account, and new live events if you manage the workspace. Under **Show activity about**, choose the categories you want to see. Your choices follow your account across browsers. Enabling a category again shows its recent items with their saved read status. Choose an item's title to open the support request, video or event editor. Use **Mark as read** to save your read status across browsers, and **Show older activity** to see more items within the same 30-day window.

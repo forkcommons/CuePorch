@@ -5,8 +5,47 @@ interface UploadContext {
   folder(): string | null;
   folderOptions(select: HTMLSelectElement): void;
   credential(): string;
-  defaults(folder: string): Promise<Sharing>;
+  defaults(folder: string): Promise<UploadDefaults>;
   reload(): Promise<void>;
+}
+
+export interface UploadMetadata {
+  rating?: "unrated" | "all" | "mature";
+  license?: string | null;
+  allow_public_comments?: boolean;
+}
+
+interface UploadDefaults extends Sharing {
+  upload_metadata?: UploadMetadata;
+}
+
+export function uploadMetadataFields(container: HTMLElement) {
+  const template = document.querySelector<HTMLTemplateElement>("#uploadMetadataSettings")!;
+  container.append(template.content.cloneNode(true));
+  const rating = container.querySelector<HTMLSelectElement>("[name=rating]")!;
+  const license = container.querySelector<HTMLSelectElement>("[name=license]")!;
+  const comments = container.querySelector<HTMLSelectElement>("[name=allow_public_comments]")!;
+  const inherit = "inherit";
+  function populate(choices: UploadMetadata, defaults?: UploadMetadata) {
+    rating.value = choices.rating ?? inherit;
+    license.value = choices.license === null ? "" : choices.license ?? inherit;
+    comments.value = choices.allow_public_comments === undefined ? inherit : String(choices.allow_public_comments);
+    if (defaults) {
+      for (const [field, defaultValue] of [[rating, defaults.rating ?? "unrated"],
+        [license, defaults.license ?? ""], [comments, String(defaults.allow_public_comments ?? true)]] as const) {
+        const label = Array.from(field.options).find(option => option.value === defaultValue)?.textContent;
+        field.options[0].textContent = `Use default (${label})`;
+      }
+    }
+  }
+  function values(): UploadMetadata {
+    const result: UploadMetadata = {};
+    if (rating.value !== inherit) result.rating = rating.value as UploadMetadata["rating"];
+    if (license.value !== inherit) result.license = license.value || null;
+    if (comments.value !== inherit) result.allow_public_comments = comments.value === "true";
+    return result;
+  }
+  return {populate, values};
 }
 
 interface UploadEntry {
@@ -42,12 +81,15 @@ export function folderChoices(select: HTMLSelectElement, folders: UploadFolder[]
   append(null, "");
 }
 
-export async function readUploadPrivacy(folder: string, load: (path: string) => Promise<Response>): Promise<Sharing> {
-  if (folder) {
-    const {settings, has_password, allowed} = await (await load(`/api/library/folders/${encodeURIComponent(folder)}/privacy`)).json();
-    if (settings) return {...privateSettings, ...settings, has_password, allowed, folder_override: true};
-  }
-  return {...privateSettings, ...await (await load("/api/library/upload-defaults")).json()};
+export async function readUploadPrivacy(folder: string, load: (path: string) => Promise<Response>): Promise<UploadDefaults> {
+  const defaults = load("/api/library/upload-defaults").then(response => response.json());
+  if (!folder) return {...privateSettings, ...await defaults};
+  const [actor, policy] = await Promise.all([
+    defaults, load(`/api/library/folders/${encodeURIComponent(folder)}/privacy`).then(response => response.json()),
+  ]);
+  const {settings, has_password, allowed, effective_upload_metadata} = policy;
+  const sharing = settings ? {...settings, has_password, allowed, folder_override: true} : actor;
+  return {...privateSettings, ...sharing, upload_metadata: {...actor.upload_metadata, ...effective_upload_metadata}};
 }
 
 export function uploadLibraryFile(
@@ -55,6 +97,7 @@ export function uploadLibraryFile(
   progress: (value: number | null) => void,
   endpoint = "/api/library/uploads",
   stockAsset?: object,
+  metadata?: UploadMetadata,
 ) {
   const data = new FormData();
   data.set("file", file);
@@ -62,6 +105,7 @@ export function uploadLibraryFile(
   data.set("folder", folder);
   if (options) data.set("privacy", JSON.stringify(options));
   if (stockAsset) data.set("stock_asset", JSON.stringify(stockAsset));
+  if (metadata && Object.keys(metadata).length) data.set("upload_metadata", JSON.stringify(metadata));
   return new Promise<UploadReceipt>((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.upload.onprogress = (event) => {
@@ -100,6 +144,8 @@ export function libraryUploader(context: UploadContext) {
   const summary = document.querySelector<HTMLElement>("#uploadVisibility")!;
   const overrides = document.querySelector<HTMLDetailsElement>("#uploadPrivacy")!;
   const fields = sharingFields(document.querySelector<HTMLElement>("#uploadSharingFields")!);
+  const metadata = document.querySelector<HTMLDetailsElement>("#uploadMetadata")!;
+  const metadataFields = uploadMetadataFields(document.querySelector<HTMLElement>("#uploadMetadataFields")!);
   const entries: UploadEntry[] = [];
   let running = false;
   let defaults: Sharing | null = null;
@@ -118,12 +164,16 @@ export function libraryUploader(context: UploadContext) {
     summary.textContent = "Reading upload privacy…";
     overrides.open = false;
     overrides.hidden = true;
+    metadata.open = false;
+    metadata.hidden = true;
     updateSend();
     try {
       const settings = await context.defaults(folder);
       if (invocation !== opening) return;
       defaults = settings;
       fields.populate(settings);
+      metadataFields.populate({}, settings.upload_metadata ?? {});
+      metadata.hidden = false;
       overrides.hidden = Boolean(settings.folder_override);
       const label = settings.folder_override ? "Folder privacy" : "Video default";
       summary.textContent = `${label}: ${settings.visibility.replace("_", " ")}. Other files are private.`;
@@ -168,7 +218,7 @@ export function libraryUploader(context: UploadContext) {
     updateSend();
   }
 
-  function upload(entry: UploadEntry, folder: string, options: object | null) {
+  function upload(entry: UploadEntry, folder: string, options: object | null, choices?: UploadMetadata) {
     entry.status.textContent = "Uploading…";
     entry.progress.value = 0;
     return uploadLibraryFile(entry.file, entry.id, folder, context.credential(), options, (progress) => {
@@ -178,7 +228,7 @@ export function libraryUploader(context: UploadContext) {
       } else {
         entry.progress.value = progress;
       }
-    });
+    }, undefined, undefined, choices);
   }
 
   open.onclick = openUpload;
@@ -227,6 +277,7 @@ export function libraryUploader(context: UploadContext) {
     const settings = defaults.folder_override ? null
       : overrides.open ? fields.values() : { ...defaults, password: "" };
     const folder = destination.value;
+    const choices = metadata.open ? metadataFields.values() : undefined;
     let added = 0;
     running = true;
     send.disabled = close.disabled = picker.disabled = destination.disabled = true;
@@ -234,7 +285,7 @@ export function libraryUploader(context: UploadContext) {
     try {
       for (const entry of entries.filter((item) => !item.saved)) {
         try {
-          const receipt = await upload(entry, folder, settings);
+          const receipt = await upload(entry, folder, settings, choices);
           entry.saved = true;
           entry.progress.value = 100;
           entry.status.textContent = receipt.pending ? "Added · sharing awaits approval"

@@ -18,6 +18,7 @@ interface VideoDetails {
   realistic_ai: boolean;
   advertisement: boolean;
   allow_viewer_collections?: boolean;
+  allow_public_comments: boolean;
   media: {
     bytes: number;
     format: string;
@@ -152,6 +153,7 @@ function show(details: VideoDetails) {
   input("realistic_ai").checked = details.realistic_ai;
   input("advertisement").checked = details.advertisement;
   input("allow_viewer_collections").checked = details.allow_viewer_collections ?? true;
+  input("allow_public_comments").checked = details.allow_public_comments;
   for (const control of form.querySelectorAll<HTMLInputElement>("[name=content]")) {
     control.checked = details.content.includes(control.value);
   }
@@ -560,6 +562,7 @@ form.onsubmit = async (event) => {
       realistic_ai: input("realistic_ai").checked,
       advertisement: input("advertisement").checked,
       allow_viewer_collections: input("allow_viewer_collections").checked,
+      allow_public_comments: input("allow_public_comments").checked,
       panorama: input("panorama").value,
       appearances: lines("appearances"),
     };
