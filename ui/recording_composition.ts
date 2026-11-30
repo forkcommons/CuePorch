@@ -4,6 +4,7 @@ export interface Composition {
   layout: Layout;
   color: string;
   background: "solid" | "gradient";
+  transparentCamera?: boolean;
 }
 
 export type CameraVisual = HTMLVideoElement | HTMLCanvasElement;
@@ -55,8 +56,10 @@ export function drawRecording(
     const insetHeight = height * .29;
     const left = width - insetWidth - width * .025;
     const top = height - insetHeight - height * .04;
-    context.fillStyle = options.color;
-    context.fillRect(left, top, insetWidth, insetHeight);
+    if (!options.transparentCamera) {
+      context.fillStyle = options.color;
+      context.fillRect(left, top, insetWidth, insetHeight);
+    }
     fit(context, camera, left, top, insetWidth, insetHeight);
   }
 }
