@@ -268,6 +268,7 @@ class PrivateLiveEventTest(unittest.TestCase):
                 data = response.request.post_data_json
                 return data["played"] and not data["playing"]
 
+            page.wait_for_function("() => { const v = document.querySelector('#eventPlayer video'); return v && v.readyState >= 2; }")
             video.evaluate("async v => { v.muted = true; await v.play(); }")
             page.wait_for_function("() => document.querySelector('video').currentTime >= 0.7")
             with page.expect_response(paused_sample, timeout=10000) as first:
