@@ -345,9 +345,19 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             headers = {protected.HEADER: config["grant"]}
             targets = [config["manifest"], urljoin(config["manifest"], "init-stream0.m4s"),
                        urljoin(config["manifest"], "chunk-stream0-00001.m4s")]
+
+            def protected_bytes():
+                response = client.post("/api/analytics/bandwidth-report", headers=auth, json={"videos": [uid]})
+                assert response.status_code == 200
+                return response.json["totals"]["vod_bytes"]
+
+            before = protected_bytes()
+            sent = 0
             for target in targets:
                 authorized = context.request.get(base + target, headers=headers | US)
                 assert authorized.ok and "no-store" in authorized.headers["cache-control"]
+                sent += len(authorized.body())
+                assert context.request.head(base + target, headers=headers | US).status == 200
                 assert context.request.get(base + target, headers=headers | CA).status == 404
                 assert client.get(target, headers=headers | US).status_code == 404
             assert context.request.post(base + config["license"], headers=headers | CA,
@@ -358,6 +368,7 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             with patch("itsdangerous.timed.TimestampSigner.get_timestamp", return_value=int(time()) + protected.AGE + 1):
                 assert context.request.post(base + config["license"], headers=headers | US,
                                             data=license_message).status == 404
+            assert protected_bytes() - before == sent > 0
 
             with patch("protected_dash_media.package", side_effect=ValueError("Rehearsed failed rotation")):
                 assert client.put(control, headers=auth, json={"action": "rotate"}).status_code == 200

@@ -21,6 +21,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from browser_account_security import json_mutation, private, same_origin, secure_site, token_hash
 import fairplay_proxy
 import library_peer_handoff
+import media_bandwidth
 import playready_proxy
 import protected_dash_media
 import widevine_proxy
@@ -345,8 +346,9 @@ class ProtectedMedia:
             path = self.root / generation / name
             if not path.is_file():
                 abort(404)
-            return private(send_file(path, mimetype="application/dash+xml" if name == "dash.mpd" else
-                                     "video/iso.segment", conditional=False, etag=False))
+            response = private(send_file(path, mimetype="application/dash+xml" if name == "dash.mpd" else
+                                         "video/iso.segment", conditional=False, etag=False))
+            return media_bandwidth.measure(response, self.tx, str(work))
 
         @app.get(DELIVERY[surface] + "/fps/<grant>/<name>", endpoint=f"protected_fairplay_{surface}_artifact")
         def protected_fairplay_artifact(work, generation, grant, name, review=None):
@@ -363,7 +365,7 @@ class ProtectedMedia:
                 "audio/mp4" if name.startswith("audio-") else "video/mp4")
             response = private(send_file(path, mimetype=mimetype, conditional=True, etag=False))
             response.headers["Referrer-Policy"] = "no-referrer"
-            return response
+            return media_bandwidth.measure(response, self.tx, str(work))
 
         @app.get(DELIVERY[surface] + "/certificate", endpoint=f"protected_fairplay_{surface}_certificate")
         def protected_fairplay_certificate(work, generation, review=None):
