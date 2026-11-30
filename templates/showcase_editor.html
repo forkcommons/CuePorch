@@ -125,6 +125,16 @@
           </fieldset>
           <button type="submit">Save showcase</button>
         </form>
+        <form id="channelPlaybackSettings" hidden>
+          <fieldset>
+            <legend>Channel playback</legend>
+            <p id="channelPlaybackScope"></p>
+            <p>Choose a saved password-protected video to let this audience play it from the Channel.</p>
+            <label>Work <select id="channelPlaybackWork"></select></label>
+            <button type="submit" data-showcase-action>Grant access</button>
+          </fieldset>
+          <ol id="channelPlaybackGrants"></ol>
+        </form>
         <aside aria-label="Showcase preview">
           <label>Preview width <select id="showcaseViewport"><option value="desktop">Desktop</option><option value="mobile">Mobile</option></select></label>
           <iframe title="Showcase preview" id="showcaseFrame" class="showcase-preview" data-width="desktop" hidden></iframe>

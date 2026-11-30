@@ -14,6 +14,7 @@ from flask import Response, abort, make_response, render_template, request, send
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import generate_password_hash
 
+import channel_protected
 import content_rating
 from catalog import video_version_key
 from browser_account_security import email_key, is_loopback, json_mutation, private, same_origin, secure_site, workspace_session
@@ -231,7 +232,7 @@ def validate_settings(con, raw, lookup):
     return values
 
 
-def content_policy(con, work, permits, showcase, embed, ancestor, internal):
+def content_policy(con, work, permits, showcase, embed, ancestor, internal, *, channel_password=False):
     uid = work["id"]
     file = privacy.playback(work)
     if file is None or privacy.blocked(con, uid):
@@ -250,6 +251,10 @@ def content_policy(con, work, permits, showcase, embed, ancestor, internal):
         return file, policy
     if not permits(work, policy):
         return None
+    if (channel_password and not embed and row and row["password_hash"]
+            and policy["visibility"] == "password"
+            and not privacy.protected_route(con, uid)):
+        return file, policy
     mode = policy["visibility"]
     if showcase["visibility"] == "public" and mode != "public":
         return None
@@ -267,7 +272,7 @@ def content_policy(con, work, permits, showcase, embed, ancestor, internal):
 
 
 def register(app, tx, staff, read_works, title_for, root, operator, permits, public_url, questions_enabled,
-             viewing_preferences, team_origin, operator_name, team_member, can_edit):
+             viewing_preferences, team_origin, operator_name, team_member, can_edit, action):
     access = URLSafeTimedSerializer(operator, salt="cueporch-showcase-access")
     media = URLSafeTimedSerializer(operator, salt="cueporch-showcase-media")
     member_access = URLSafeTimedSerializer(operator, salt="cueporch-showcase-member-access")
@@ -534,6 +539,7 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                 con.execute("DELETE FROM audience_channel_follow WHERE channel=?", (uid,))
                 con.execute("DELETE FROM audience_channel_invite WHERE channel=?", (uid,))
                 con.execute("DELETE FROM video_channel_moderator WHERE channel=?", (uid,))
+                channel_protected.clear(con, uid)
                 con.execute("DELETE FROM video_showcase WHERE id=?", (uid,))
                 con.execute("DELETE FROM viewer_form WHERE kind='showcase' AND subject=?", (uid,))
                 con.execute("DELETE FROM viewer_registrant WHERE kind='showcase' AND subject=?", (uid,))
@@ -564,7 +570,11 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
             hashed = (generate_password_hash(password) if password else row["password"]) if values["visibility"] == "password" else None
             if values["visibility"] == "password" and not hashed:
                 abort(422, "Set a password for this showcase.")
-            if values != state(row) or slug != row["slug"] or hashed != row["password"]:
+            old_values = state(row)
+            if values != old_values or slug != row["slug"] or hashed != row["password"]:
+                scope = ("channel_listed", "channel_access", "visibility")
+                if any(values[key] != old_values[key] for key in scope):
+                    channel_protected.clear(con, uid)
                 con.execute("UPDATE video_showcase SET slug=?,revision=?,settings=?,password=? WHERE id=?",
                             (slug, uuid.uuid4().hex, json.dumps(values), hashed, uid))
                 if not channel_visible(values):
@@ -576,6 +586,42 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                     if work not in previous:
                         folder_slack_queue.enqueue(con, work, "showcase")
             return summary(con, get_showcase(con, uid), public_url)
+
+    @app.route("/api/showcases/<uid>/channel-playback", methods=["GET", "POST"])
+    def showcase_channel_playback(uid):
+        with tx() as con:
+            name = operator_name(con)
+            if not name:
+                abort(403)
+            if name.startswith('team:'):
+                member = team_member(con)
+                if not member or member['role'] != 'owner':
+                    abort(403)
+                secure = secure_site(team_origin)
+                same_origin(secure)
+            row = get_showcase(con, uid)
+            values = state(row)
+            if not (channel_visible(values) or channel_restricted(values)):
+                abort(403)
+            scope = values['channel_access']
+            if request.method == 'POST':
+                body = json_mutation(secure, team_accounts.MUTATION_HEADER) if name.startswith('team:') else request.get_json()
+                if not isinstance(body, dict):
+                    abort(400)
+                if body.get('revision') != row['revision'] or body.get('scope') != scope:
+                    abort(409)
+                work_id = body.get('work')
+                allowed = body.get('allowed')
+                grant_revision = body.get('grant_revision')
+                if not isinstance(work_id, str) or not isinstance(allowed, bool) or not (grant_revision is None or isinstance(grant_revision, str)):
+                    abort(400)
+                work = library().get(work_id)
+                policy = privacy.get_privacy(con, work_id) if work else None
+                if allowed:
+                    if not work or not policy or work_id not in values['videos'] or not content_policy(con, work, permits, values, False, '', False, channel_password=True):
+                        abort(403)
+                channel_protected.save(con, uid, work_id, policy['revision'] if policy else None, scope, grant_revision, allowed, action)
+            return private(dict(revision=row['revision'], scope=scope, grants=[dict(item) for item in channel_protected.list_grants(con, uid)]))
 
     @app.post("/api/showcases/<uid>/preview")
     def issue_showcase_preview(uid):
@@ -750,15 +796,21 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                             continue
                         member_form = None if internal else library_registration.active(con, "video", uid)
                         member_revision = member_form["revision"] if member_form else None
-                        allowed = content_policy(con, work, permits, video_policy, embed, origin, internal)
+                        policy = privacy.get_privacy(con, uid)
+                        channel_grant = None
+                        if channel and not internal and not embed and policy and policy["password_hash"]:
+                            channel_grant = channel_protected.current(con, row["id"], uid, policy["revision"], values["channel_access"])
+                        allowed = content_policy(con, work, permits, video_policy, embed, origin, internal,
+                                                 channel_password=bool(channel_grant))
                         if not allowed:
                             continue
                         _, sharing = allowed
-                        policy = privacy.get_privacy(con, uid)
                         claims = [row["id"], row["revision"], uid, video_version_key(work),
                                   policy["revision"] if policy else None, internal, embed, origin, form_revision, member_revision]
                         if principal:
                             claims.append(principal)
+                        if channel_grant is not None:
+                            claims.append({"channel_password": channel_grant})
                         if member_form and member_form["timing"] == "before":
                             token = member_access.dumps(claims)
                             entries.append(dict(id=uid, title=title_for(con, work),
@@ -830,6 +882,9 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         try:
             claims = signer.loads(token, max_age=max_age)
             uid, version, work_id, cut, privacy_revision, internal, embed, origin, form_revision, *member_tail = claims
+            channel_grant = None
+            if member_tail and isinstance(member_tail[-1], dict):
+                channel_grant = member_tail.pop().get("channel_password")
             if len(member_tail) > 2:
                 raise ValueError
             member_revision = member_tail[0] if member_tail else None
@@ -849,6 +904,10 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         if (row["revision"] != version or work_id not in values["videos"] or not work
                 or video_version_key(work) != cut or (policy["revision"] if policy else None) != privacy_revision):
             abort(404)
+        if channel_grant is not None:
+            if (internal or embed or not (channel_visible(values) or channel_restricted(values))
+                    or channel_protected.current(con, row["id"], work_id, privacy_revision, values["channel_access"]) != channel_grant):
+                abort(404)
         if principal is not None:
             if (internal or embed or not channel_restricted(values)
                     or principal not in channel_principals(con, row, values)):
@@ -863,7 +922,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         if (form["revision"] if form else None) != form_revision:
             abort(404)
         video_policy = values | {"visibility": "public"} if principal is not None else values
-        allowed = content_policy(con, work, permits, video_policy, embed, origin, internal)
+        allowed = content_policy(con, work, permits, video_policy, embed, origin, internal,
+                                 channel_password=bool(channel_grant))
         if not allowed:
             abort(404)
         return uid, work, values, allowed, internal, embed, claims, member_form
