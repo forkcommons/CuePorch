@@ -656,9 +656,12 @@ async function open() {
     for (const item of catalog)
         if (item.event)
             eventIds.add(item.id);
-    const initial = new URLSearchParams(location.search).get("video");
+    const params = new URLSearchParams(location.search);
+    const initial = params.get("video");
     if (initial && catalog.some(item => item.id === initial))
         chosen.add(initial);
+    if (params.get("report") === "bandwidth")
+        reportType.value = "bandwidth";
     videoOptions();
     datePreset();
     await apply();

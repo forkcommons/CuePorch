@@ -4,8 +4,11 @@ import csv
 import io
 import json
 import secrets
+import sqlite3
 import unittest
 from collections import Counter
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -342,6 +345,13 @@ class VimeoVersionMigration(unittest.TestCase):
         reg = self.client.get(registration_path, headers=self.auth)
         assert reg.status_code == 200
         assert reg.json["registrants"] == []
+        resources = self.client.get("/api/migration/resources.csv", headers=self.auth)
+        assert resources.status_code == 200
+        archive, = (row for row in csv.DictReader(io.StringIO(resources.text))
+                    if row["resource"] == "registration history")
+        assert (archive["destination_id"], archive["state"]) == (uid, "archived")
+        assert "1 historical rows" in archive["detail"]
+        assert "archive@example.test" not in resources.text
 
         invalid_row = b"=1+1,Row,archive@example.test,invalid-date,0,,embed,https://example.test/\n"
         bad_payload = header + valid_row_bytes.replace(b"archive@", b"second@") + invalid_row
@@ -583,6 +593,14 @@ class VimeoVersionMigration(unittest.TestCase):
             page.get_by_role("button", name="Transfer privately", exact=True).click()
             expect(page.locator("#status")).to_have_text("transferred", timeout=20000)
 
+            with closing(sqlite3.connect(self.temp / "workspace.sqlite")) as con, con:
+                con.executemany("INSERT INTO video_analytics_session VALUES(?,?,?,?,?,?,?,?,?,?)", [
+                    (f"session-{day}", work_id("station", "vimeo", "71"), "current", surface,
+                     datetime(2024, 1, day, 12, tzinfo=timezone.utc).timestamp(), 2, played, 0, watched, "[]")
+                    for day, surface, played, watched in (
+                        (1, "embed", 1, 2500), (2, "watch", 0, 0), (3, "embed", 1, 9000)
+                    )
+                ])
             before = live_report()
             page.goto(self.base + "/operator/analytics")
             page.get_by_text("Vimeo analytics history", exact=True).click()
@@ -603,6 +621,10 @@ class VimeoVersionMigration(unittest.TestCase):
             expect(page.locator("#vimeoHistoryTable").get_by_role("cell", name="71", exact=True)).to_have_count(2)
             expect(page.locator("#vimeoHistoryTable").get_by_role("cell", name="Unmatched", exact=True)).to_be_visible()
             expect(page.locator("#vimeoHistorySummary")).to_contain_text("Unique viewers 70")
+            expect(page.locator("#vimeoHistoryTable").get_by_role("columnheader", name="CuePorch views", exact=True)).to_be_visible()
+            with page.expect_download() as downloaded:
+                page.locator("#vimeoComparisonDownload").click()
+            self.assertTrue(downloaded.value.suggested_filename.endswith(".csv"))
 
         reports = self.client.get(endpoint, headers=self.auth).json["reports"]
         self.assertEqual(1, len(reports))
@@ -618,7 +640,16 @@ class VimeoVersionMigration(unittest.TestCase):
         self.assertEqual([50, 60], [row["metrics"]["unique_viewers"] for row in known])
         self.assertTrue(all(row["work"] == work_id("station", "vimeo", "71") for row in known))
         self.assertEqual("archive.example", known[0]["dimensions"]["source"])
+        self.assertEqual([1, 0], [row["cueporch"]["views"] for row in known])
+        self.assertEqual([2.5, 0], [row["cueporch"]["total_seconds_watched"] for row in known])
         unknown = data["rows"][2]
+        self.assertNotIn("cueporch", unknown)
+        exported = self.client.get(report_path + "?format=csv", headers=self.auth)
+        rows = list(csv.DictReader(io.StringIO(exported.text)))
+        self.assertEqual(["100", "120", "10"], [row["vimeo_views"] for row in rows])
+        self.assertEqual(["1", "0", ""], [row["cueporch_views"] for row in rows])
+        self.assertNotIn("viewer@example.test", exported.text)
+        self.assertEqual(403, self.client.get(report_path + "?format=csv").status_code)
         self.assertIsNone(unknown["work"])
         self.assertEqual(0, unknown["metrics"]["unique_viewers"])
         self.assertNotIn("impressions", unknown["metrics"])
@@ -861,6 +892,9 @@ class VimeoVersionMigration(unittest.TestCase):
             self.assertEqual({'status': 'In progress', 'version': older_key}, editorial_status())
 
     def test_migration_replaces_vimeo_review_links(self):
+        import csv
+        import io
+
         from installed_cards import select_action
 
         uid = work_id("station", "vimeo", "71")
@@ -937,6 +971,15 @@ class VimeoVersionMigration(unittest.TestCase):
                 self.assertFalse(link[flag], flag)
             self.assertIsNone(link["logo"])
             self.assertEqual(1, len(self.client.get(work + "/review-links", headers=self.auth).json))
+            resources = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            self.assertEqual(200, resources.status_code)
+            rows = {row["title"]: row for row in csv.DictReader(io.StringIO(resources.text))
+                    if row["resource"] == "review link"}
+            self.assertEqual((uid, "mapped"), (rows["Panel feedback"]["destination_id"], rows["Panel feedback"]["state"]))
+            self.assertEqual(("", "unmapped"),
+                             (rows["Expired panel feedback"]["destination_id"], rows["Expired panel feedback"]["state"]))
+            for value in (*secrets_to_exclude, local_password, replacement_path):
+                self.assertNotIn(value, resources.text)
 
             viewer = browser.new_page()
             viewer.goto(self.base + replacement_path)

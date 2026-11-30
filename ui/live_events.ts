@@ -54,6 +54,7 @@ type PreviewHlsFactory = {new (config: object): PreviewHls; isSupported(): boole
 interface EventHealth extends RelayHealth {
   state: string; viewers?: number;
   delivery_settings?: {latency: string | null; dvr_seconds: number | null};
+  hosted_state?: string;
 }
 interface AudienceMetrics {
   current: number; peak: number; loads: number; plays: number;
@@ -1700,6 +1701,9 @@ button("readEventHealth").onclick = () => void action(async () => {
   const result = await request<EventHealth>(mediaPath("health"));
   const settings = result.delivery_settings;
   const lines = [result.state.replaceAll("_", " ")];
+  if (result.hosted_state && result.hosted_state !== result.state) {
+    lines.push(`Connected host: ${result.hosted_state.replaceAll("_", " ")}`);
+  }
   if (typeof result.viewers === "number") lines.push(`${result.viewers} viewers`);
   if (["live", "waiting_for_encoder", "preparing_replay", "replay", "ended"].includes(result.state)) {
     button("withdrawEvent").textContent = "Withdraw this occurrence";

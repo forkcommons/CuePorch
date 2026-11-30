@@ -3,15 +3,27 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>{{ name }} · CuePorch</title>
+{% macro work_details(video) %}
+  {% if video.upload_date %}<p>Uploaded <time datetime="{{ video.upload_date }}">{{ video.upload_date }}</time></p>{% endif %}
+  {% if video.work_metadata %}
+    <dl>
+      {% if video.work_metadata.role %}<dt>Role</dt><dd>{{ video.work_metadata.role }}</dd>{% endif %}
+      {% if video.work_metadata.project_type %}<dt>Project type</dt><dd>{{ video.work_metadata.project_type }}</dd>{% endif %}
+      {% if video.work_metadata.intended_use %}<dt>Intended use</dt><dd>{{ video.work_metadata.intended_use }}</dd>{% endif %}
+    </dl>
+  {% endif %}
+{% endmacro %}
 <body class="watch-catalog">
   {% include "viewer_watch_nav.html" %}
   <main>
     <header>
+      {% if avatar %}<img class="creator-avatar" src="{{ avatar }}" width="72" height="72" alt="">{% endif %}
       <h1>{{ name }}</h1>
       <p>@{{ handle }} · {{ video_count }} public {{ "video" if video_count == 1 else "videos" }}</p>
       <p data-follower-count>{{ followers }} {{ "follower" if followers == 1 else "followers" }}</p>
       {% set follow_handle = handle %}{% include "follow_creator.html" %}
       {% if bio %}<p>{{ bio }}</p>{% endif %}
+      {% if location %}<p>{{ location }}</p>{% endif %}
       {% if links %}
         <ul>{% for link in links %}<li><a href="{{ link }}" rel="noreferrer">{{ link }}</a></li>{% endfor %}</ul>
       {% endif %}
@@ -22,6 +34,7 @@
         <article class="watch-featured-item">
           {% if cover.cover %}<img src="{{ cover.cover }}" alt="">{% endif %}
           <h3><a href="{{ cover.watch }}">{{ cover.title }}</a></h3>
+          {{ work_details(cover) }}
         </article>
       </section>
     {% endif %}
@@ -33,7 +46,7 @@
             <li><a class="watch-card" href="{{ video.watch }}">
               {% if video.cover %}<img src="{{ video.cover }}" alt="" loading="lazy">{% endif %}
               {{ video.title }}
-            </a></li>
+            </a>{{ work_details(video) }}</li>
           {% endfor %}
         </ol>
       </section>

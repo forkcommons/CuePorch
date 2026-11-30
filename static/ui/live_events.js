@@ -1709,6 +1709,9 @@ button("readEventHealth").onclick = () => void action(async () => {
     const result = await request(mediaPath("health"));
     const settings = result.delivery_settings;
     const lines = [result.state.replaceAll("_", " ")];
+    if (result.hosted_state && result.hosted_state !== result.state) {
+        lines.push(`Connected host: ${result.hosted_state.replaceAll("_", " ")}`);
+    }
     if (typeof result.viewers === "number")
         lines.push(`${result.viewers} viewers`);
     if (["live", "waiting_for_encoder", "preparing_replay", "replay", "ended"].includes(result.state)) {

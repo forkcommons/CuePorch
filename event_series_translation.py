@@ -7,6 +7,7 @@ import uuid
 from flask import abort, request
 from werkzeug.exceptions import HTTPException
 
+import ai_usage
 import caption_adapter
 import event_landing_translation
 import event_series_locale
@@ -143,6 +144,7 @@ def process(tx, save_translation, stopping):
         update_job(con, job, 'running')
 
     try:
+        backend = ai_usage.translation_backend()
         if is_landing:
             translated = event_landing_translation.translation_fields(
                 source, job['language'], stopping
@@ -173,6 +175,9 @@ def process(tx, save_translation, stopping):
             update_job(con, job, 'saved')
         else:
             update_job(con, job, 'draft', result=translated)
+        workflow = "event_landing_translation" if is_landing else "event_series_translation"
+        ai_usage.record(con, job["id"], workflow, backend, event=job["series"].removeprefix("event:"),
+                        language=job["language"])
 
 
 def register(app, tx, ai_actor, action):

@@ -1,13 +1,48 @@
 /** CuePorch iframe playback API for websites that host the surrounding page. */
 
 export const PLAYER_CHANNEL = "cueporch-player-v1";
-export type PlayerEvent = "play" | "pause" | "ended" | "timeupdate" | "seeking" | "seeked" | "volumechange";
+export type PlayerEvent = keyof PlayerEvents;
 export interface PlaybackEvent {
   seconds: number;
   duration: number | null;
   percent: number;
   volume: number;
   muted: boolean;
+}
+
+export interface TextTrackInfo {
+  language: string;
+  kind: string;
+  label: string;
+  mode: TextTrackMode;
+}
+
+export interface AudioTrackInfo {
+  language: string | null;
+  kind: "main" | "translation" | "descriptions" | "commentary";
+  label: string;
+  enabled: boolean;
+}
+
+export type TimeRange = [start: number, end: number];
+interface PlayerEvents {
+  play: PlaybackEvent;
+  playing: PlaybackEvent;
+  pause: PlaybackEvent;
+  ended: PlaybackEvent;
+  timeupdate: PlaybackEvent;
+  seeking: PlaybackEvent;
+  seeked: PlaybackEvent;
+  volumechange: PlaybackEvent;
+  durationchange: PlaybackEvent;
+  progress: {seconds: number; duration: number | null; percent: number};
+  playbackratechange: {playbackRate: number};
+  texttrackchange: TextTrackInfo | {language: null; kind: null; label: null; mode: "disabled"};
+  cuechange: {cues: Array<{text: string; startTime: number; endTime: number}>};
+  fullscreenchange: {fullscreen: boolean};
+  enterpictureinpicture: undefined;
+  leavepictureinpicture: undefined;
+  error: {name: string; message: string; code?: number; method?: string};
 }
 
 interface Pending {
@@ -20,29 +55,57 @@ export class Player {
   private readonly instance = crypto.getRandomValues(new Uint32Array(2)).join("-");
   private sequence = 0;
   private readonly pending = new Map<string, Pending>();
-  private readonly events = new Map<PlayerEvent, Set<(event: PlaybackEvent) => void>>();
+  private readonly events = new Map<PlayerEvent, Set<(event: never) => void>>();
+  private readiness?: Promise<void>;
+  private readySrc = "";
   private closed = false;
 
   constructor(private readonly frame: HTMLIFrameElement) {
     this.origin = new URL(frame.src, document.baseURI).origin;
     window.addEventListener("message", this.receive);
+    frame.addEventListener("load", this.resetReady);
+    document.addEventListener("fullscreenchange", this.fullscreenChanged);
+  }
+
+  private resetReady = () => { this.readiness = undefined; };
+
+  private fullscreen = false;
+  private fullscreenChanged = () => {
+    const fullscreen = document.fullscreenElement === this.frame;
+    if (fullscreen === this.fullscreen) return;
+    this.fullscreen = fullscreen;
+    this.emit("fullscreenchange", {fullscreen});
+  };
+
+  private emit(event: PlayerEvent, value: unknown) {
+    for (const listener of this.events.get(event) || []) listener(value as never);
   }
 
   private receive = ({ source, origin, data }: MessageEvent) => {
     if (source !== this.frame.contentWindow || origin !== this.origin || data?.channel !== PLAYER_CHANNEL) return;
     if (data.event) {
-      for (const listener of this.events.get(data.event) || []) listener(data.value);
+      if (data.event !== "fullscreenchange" || !("fullscreenElement" in document)) this.emit(data.event, data.value);
       return;
     }
     const operation = this.pending.get(data.id);
-    if (data.error && operation) operation.reject(new Error(data.error));
-    else operation?.resolve(data.value);
+    if (typeof data.error === "string" && operation) {
+      const error = new Error(data.error);
+      if (typeof data.errorName === "string") error.name = data.errorName;
+      operation.reject(error);
+    } else operation?.resolve(data.value);
   };
 
-  private invoke<T>(method: string, value?: number | boolean, handshake = false): Promise<T> {
+  private async invoke<T>(method: string, value?: unknown): Promise<T> {
+    await this.ready();
+    return this.request<T>(method, value);
+  }
+
+  private request<T>(method: string, value?: unknown, handshake = false): Promise<T> {
     if (this.closed) return Promise.reject(new Error("Player has been disconnected."));
     const id = this.instance + "-" + (++this.sequence);
     const post = () => this.frame.contentWindow?.postMessage({channel: PLAYER_CHANNEL, id, method, value}, this.origin);
+    const audioSwitch = method === "selectAudioTrack" || method === "selectDefaultAudioTrack";
+    const timeoutMs = handshake ? 20000 : audioSwitch ? 65000 : 10000;
     return new Promise<T>((resolve, reject) => {
       const complete = () => {
         clearInterval(retry);
@@ -52,8 +115,10 @@ export class Player {
       const retry = handshake ? window.setInterval(post, 250) : undefined;
       const timeout = window.setTimeout(() => {
         complete();
-        reject(new Error("The iframe player did not respond."));
-      }, handshake ? 20000 : 10000);
+        const error = new Error("The iframe player did not respond.");
+        error.name = "TimeoutError";
+        reject(error);
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (result) => { complete(); resolve(result as T); },
         reject: (error) => { complete(); reject(error); },
@@ -62,31 +127,109 @@ export class Player {
     });
   }
 
-  ready() { return this.invoke<void>("ready", undefined, true); }
+  ready() {
+    if (this.closed) return this.request<void>("ready");
+    if (this.readySrc !== this.frame.src) this.resetReady();
+    if (!this.readiness) {
+      this.readySrc = this.frame.src;
+      const attempt = this.request<void>("ready", undefined, true).catch(error => {
+        if (this.readiness === attempt) this.resetReady();
+        throw error;
+      });
+      this.readiness = attempt;
+    }
+    return this.readiness;
+  }
+  getVersion() { return this.invoke<number>("getVersion"); }
   play() { return this.invoke<void>("play"); }
   pause() { return this.invoke<void>("pause"); }
   getCurrentTime() { return this.invoke<number>("getCurrentTime"); }
   setCurrentTime(seconds: number) { return this.invoke<number>("setCurrentTime", seconds); }
   getDuration() { return this.invoke<number>("getDuration"); }
+  getBuffered() { return this.invoke<TimeRange[]>("getBuffered"); }
+  getPlayed() { return this.invoke<TimeRange[]>("getPlayed"); }
+  getSeekable() { return this.invoke<TimeRange[]>("getSeekable"); }
+  getPaused() { return this.invoke<boolean>("getPaused"); }
+  getEnded() { return this.invoke<boolean>("getEnded"); }
+  getSeeking() { return this.invoke<boolean>("getSeeking"); }
+  getPlaybackRate() { return this.invoke<number>("getPlaybackRate"); }
+  setPlaybackRate(rate: number) { return this.invoke<number>("setPlaybackRate", rate); }
+  getVideoTitle() { return this.invoke<string>("getVideoTitle"); }
+  getVideoWidth() { return this.invoke<number>("getVideoWidth"); }
+  getVideoHeight() { return this.invoke<number>("getVideoHeight"); }
   getVolume() { return this.invoke<number>("getVolume"); }
   setVolume(volume: number) { return this.invoke<number>("setVolume", volume); }
   getMuted() { return this.invoke<boolean>("getMuted"); }
   setMuted(muted: boolean) { return this.invoke<boolean>("setMuted", muted); }
   getLoop() { return this.invoke<boolean>("getLoop"); }
   setLoop(loop: boolean) { return this.invoke<boolean>("setLoop", loop); }
+  getTextTracks() { return this.invoke<TextTrackInfo[]>("getTextTracks"); }
+  enableTextTrack(language: string, kind?: string | null, showing = true) {
+    return this.invoke<TextTrackInfo>("enableTextTrack", {language, kind, showing});
+  }
+  disableTextTrack() { return this.invoke<void>("disableTextTrack"); }
+  getAudioTracks() { return this.invoke<AudioTrackInfo[]>("getAudioTracks"); }
+  getEnabledAudioTrack() { return this.invoke<AudioTrackInfo>("getEnabledAudioTrack"); }
+  getDefaultAudioTrack() { return this.invoke<AudioTrackInfo>("getDefaultAudioTrack"); }
+  selectAudioTrack(language: string, kind?: AudioTrackInfo["kind"]) {
+    return this.invoke<AudioTrackInfo>("selectAudioTrack", {language, kind});
+  }
+  selectDefaultAudioTrack() { return this.invoke<AudioTrackInfo>("selectDefaultAudioTrack"); }
+  async requestFullscreen() {
+    if (document.fullscreenEnabled && navigator.userActivation?.isActive && this.frame.requestFullscreen) {
+      // The publisher's gesture belongs to this document. Ask the embedded
+      // player to authorize fullscreen before using it on the iframe element.
+      const src = this.frame.src;
+      await this.invoke<void>("checkFullscreen");
+      if (this.frame.src !== src || this.closed) throw new Error("The embed changed before entering fullscreen.");
+      if (document.fullscreenElement !== this.frame) {
+        await this.fullscreenOperation("requestFullscreen", () => this.frame.requestFullscreen());
+      }
+    } else {
+      await this.invoke<void>("requestFullscreen");
+    }
+  }
+  async exitFullscreen() {
+    if (!this.closed && document.fullscreenElement === this.frame) {
+      await this.fullscreenOperation("exitFullscreen", () => document.exitFullscreen());
+    } else {
+      await this.invoke<void>("exitFullscreen");
+    }
+  }
+  async getFullscreen() {
+    await this.ready();
+    return document.fullscreenElement === this.frame || this.request<boolean>("getFullscreen");
+  }
+  requestPictureInPicture() { return this.invoke<void>("requestPictureInPicture"); }
+  exitPictureInPicture() { return this.invoke<void>("exitPictureInPicture"); }
+  getPictureInPicture() { return this.invoke<boolean>("getPictureInPicture"); }
 
-  on(event: PlayerEvent, listener: (event: PlaybackEvent) => void) {
-    if (!this.events.has(event)) this.events.set(event, new Set());
-    this.events.get(event)!.add(listener);
+  private async fullscreenOperation(method: string, operation: () => Promise<void>) {
+    try {
+      await operation();
+    } catch (error) {
+      if (error instanceof Error || error instanceof DOMException) {
+        this.emit("error", {method, name: error.name, message: error.message});
+      }
+      throw error;
+    }
   }
 
-  off(event: PlayerEvent, listener?: (event: PlaybackEvent) => void) {
+  on<E extends PlayerEvent>(event: E, listener: (value: PlayerEvents[E]) => void) {
+    if (!this.events.has(event)) this.events.set(event, new Set());
+    this.events.get(event)!.add(listener);
+    void this.ready().catch(() => {});
+  }
+
+  off<E extends PlayerEvent>(event: E, listener?: (value: PlayerEvents[E]) => void) {
     if (listener) this.events.get(event)?.delete(listener);
     else this.events.delete(event);
   }
 
   disconnect() {
     window.removeEventListener("message", this.receive);
+    this.frame.removeEventListener("load", this.resetReady);
+    document.removeEventListener("fullscreenchange", this.fullscreenChanged);
     this.closed = true;
     for (const operation of this.pending.values()) operation.reject(new Error("Player has been disconnected."));
     this.events.clear();

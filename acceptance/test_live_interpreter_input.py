@@ -55,7 +55,7 @@ def interpreter_fixture(binary):
 def publish_tone(server, key, certificate, frequency):
     with subprocess.Popen(
         ["ffmpeg", "-nostdin", "-loglevel", "error", "-re", "-f", "lavfi",
-         "-i", f"sine=frequency={frequency}:sample_rate=48000", "-t", "40",
+         "-i", f"sine=frequency={frequency}:sample_rate=48000",
          "-vn", "-c:a", "aac", "-tls_verify", "1", "-ca_file", str(certificate),
          "-rw_timeout", "5000000", "-f", "flv", server + "/" + key],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -346,7 +346,9 @@ class LiveInterpreterInputTest(unittest.TestCase):
 
     def assert_failover(self, feeds, page, track, primary, encoder, certificate, path, auth, team):
         page.wait_for_function(CHECK_COLOUR, arg=0, timeout=25000)
-        video = page.locator("#eventPlayer video")
+        player = page.locator("#eventPlayer")
+        transport = player.get_attribute("data-transport")
+        video = player.locator("video")
         video.evaluate("el => { window.originalVideo = el; }")
         backup_server = encoder.get("backup_server", encoder["server"])
         backup_key = encoder.get("backup_passphrase") or encoder["backup_key"]
@@ -364,6 +366,7 @@ class LiveInterpreterInputTest(unittest.TestCase):
         primary.wait(timeout=6)
         page.wait_for_function(CHECK_COLOUR, arg=2, timeout=25000)
         hear_frequency(page, 880)
+        self.assertEqual(transport, player.get_attribute("data-transport"))
         self.assertTrue(video.evaluate("el => el === window.originalVideo"))
         self.assertEqual(track.locator("option:checked").text_content(), "Spanish")
         program_key = encoder.get("passphrase") or encoder["key"]
@@ -382,6 +385,7 @@ class LiveInterpreterInputTest(unittest.TestCase):
         backup.wait(timeout=6)
         page.wait_for_function(CHECK_COLOUR, arg=1, timeout=25000)
         hear_frequency(page, 880)
+        self.assertEqual(transport, player.get_attribute("data-transport"))
         self.assertTrue(video.evaluate("el => el === window.originalVideo"))
         self.assertEqual(track.locator("option:checked").text_content(), "Spanish")
         address = urljoin(page.url, page.locator("#eventPlayer").get_attribute("data-address"))

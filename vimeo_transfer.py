@@ -1072,6 +1072,7 @@ def order_folders(institution, nodes):
         parent = resolved.get(node["parent"])
         item = dict(
             id=work_id(institution, "vimeo-folder", uri),
+            source_uri=uri,
             parent=parent["id"] if parent else None,
             name=node["name"],
             color=node["color"],
@@ -1523,6 +1524,7 @@ def live_event_archive_inventory(institution, source, account, video_ids):
                     else:
                         issues.append("Vimeo automatic captions use an unsupported or missing language. Set the caption language in Live Events.")
         if event.get("has_forced_lead_capture_form") is True:
+            draft["registration_required"] = True
             issues.append("Vimeo reports required registration. Recreate the form and its consent fields in Live Events.")
         inventory.append(dict(source_id=identifier, title=(title.strip()[:128] if isinstance(title, str) else "")
                               or "Untitled live event", source_visibility=visibility,

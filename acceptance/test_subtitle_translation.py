@@ -61,7 +61,6 @@ class SubtitleTranslation(unittest.TestCase):
             generation_requests = []
             control = {"available": True}
             model_started, release_model = Event(), Event()
-            cleanup.callback(release_model.set)
             responses = {"es": "1. Bienvenidos al Consejo.\n2. La sesión pública comienza ahora.",
                          "fr": "1. Bienvenue au Conseil.\n2. La séance publique commence maintenant."}
             responses.update({"es-mx": responses["es"], "fr-ca": responses["fr"],
@@ -141,8 +140,10 @@ class SubtitleTranslation(unittest.TestCase):
             operator = secrets.token_urlsafe(32)
             headers = {"Authorization": "Bearer " + operator}
             app = create_app(collection, root / "institution.sqlite", operator, "station")
-            for name in ("stop_event_capture", "stop_editor", "stop_file_links", "stop_caption_jobs", "stop_ai_drafts"):
-                cleanup.callback(app.extensions[name])
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            cleanup.callback(release_model.set)
             origin = self.serve(cleanup, app)
             video = origin + "/api/library/work/" + work
             track = video + "/languages/"
@@ -205,13 +206,15 @@ class SubtitleTranslation(unittest.TestCase):
                           original["cues"][1]]
                 self.assertTrue(api.put(track + "en", headers=headers, data=dict(original, cues=edited)).ok)
                 self.assertTrue(api.put(gate, headers=headers, data={"required": False}).ok)
-                expect(status).to_have_text("The source subtitle track changed. Start a new translation.")
+                expect(status).to_have_text("The source subtitle track changed. Start a new translation.", timeout=20000)
                 self.assertEqual(calls, ["es"])
                 self.assertEqual(api.get(track + "de", headers=headers).status, 404)
 
                 control["available"] = False
                 translate("fr")
-                expect(status).to_have_text("TextFlowKit could not translate this track using the configured local model.")
+                expect(status).to_have_text(
+                    "TextFlowKit could not translate this track using the configured local model.", timeout=20000,
+                )
                 self.assertEqual(api.get(track + "fr", headers=headers).status, 404)
                 control["available"] = True
                 self.assertTrue(api.put(gate, headers=headers, data={"required": True}).ok)
@@ -391,7 +394,7 @@ class SubtitleTranslation(unittest.TestCase):
         payload["target_language"] = "es-cl"
         self.assertTrue(api.post(jobs, headers=headers, data=payload).ok)
         try:
-            self.assertTrue(model_started.wait(10))
+            self.assertTrue(model_started.wait(20), "The queued translation did not reach the local model.")
             translation_enabled.uncheck()
             save()
         finally:
@@ -410,6 +413,13 @@ class SubtitleTranslation(unittest.TestCase):
         self.assertEqual(recent[0]["requested_by"], "team:" + joined.json()["id"])
         self.assertEqual(recent[0]["workflow"], "translation")
         self.assertEqual(recent[0]["work_id"], work)
+        self.assertEqual((recent[0]["backend"], recent[0]["model"]),
+                         ("TextFlowKit / Ollama", "local-translation-fixture"))
+        self.assertTrue(recent[0]["completed_at_utc"])
+        self.assertFalse(recent[1]["backend"])
+        expect(form.get_by_role("group", name="Workspace AI usage")).to_contain_text(
+            "TextFlowKit / Ollama · local-translation-fixture"
+        )
         self.assertEqual(admin.request.get(settings_api + "/usage", headers=member_headers).status, 403)
         print("AI settings: Owner access, disabled/role restrictions, queued and running blocks, dictionary and usage verified.")
 

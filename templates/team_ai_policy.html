@@ -12,6 +12,16 @@
   </form>
   <p id="aiStatus" role="status"></p>
   <form id="aiSettings" hidden>
+    <fieldset>
+      <legend>Workspace AI usage</legend>
+      <p id="aiUsageTotal" aria-live="polite"></p>
+      <ul id="aiUsageBackends" hidden></ul>
+      <label for="aiResultLimit">30-day result limit</label>
+      <input id="aiResultLimit" type="number" min="0" max="1000000" step="1" aria-describedby="aiLimitHelp">
+      <p id="aiLimitHelp">Leave blank for no workspace limit. Each completed generation result counts once
+        for 30 days. A live caption track counts once per occurrence. Failed jobs and manual uploads use no capacity.
+        When the limit is reached, CuePorch blocks new results until capacity becomes available.</p>
+    </fieldset>
     {% for key, title in features.items() %}
       <fieldset data-feature="{{ key }}">
         <legend>{{ title }}</legend>

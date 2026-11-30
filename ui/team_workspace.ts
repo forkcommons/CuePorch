@@ -18,6 +18,13 @@ const slackHeading = document.querySelector<HTMLElement>("#teamSlackHeading");
 const slackBody = document.querySelector<HTMLElement>("#teamSlackBody");
 const slackStatus = document.querySelector<HTMLElement>("#teamSlackDialogStatus");
 let managesFolderSlack = false;
+const entitlements: Record<Member["role"], string> = {
+  owner: "Manage the workspace and its capacity settings.",
+  admin: "Manage the workspace Library and team within your assigned permissions.",
+  contributor_plus: "Upload to My Library and use advanced tools on videos you can edit.",
+  contributor: "Upload to My Library and edit videos you own or have permission to edit.",
+  viewer: "View videos shared with your account.",
+};
 
 async function openTeamSlack() {
   const option = slackFolder?.selectedOptions[0];
@@ -101,6 +108,8 @@ function reveal(member?: Member) {
   const profile = library.querySelector<HTMLAnchorElement>("#editCreatorProfile")!;
   const managesTeam = member?.role === "admin" || member?.role === "owner";
   nav.hidden = !managesTeam;
+  library.querySelector<HTMLElement>("#ownerCapacityLink")!.hidden = member?.role !== "owner";
+  library.querySelector<HTMLElement>("#teamEntitlement")!.textContent = member ? entitlements[member.role] : "";
   upload.hidden = !member || member.role === "viewer";
   profile.hidden = upload.hidden;
   if (member) {

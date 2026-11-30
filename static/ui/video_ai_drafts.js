@@ -30,12 +30,12 @@ export function videoAIDrafts(call, updateDetails) {
             track.value = next.original_language;
         track.disabled = next.tracks.length === 0;
         notice.textContent = !next.configured ? "Configure a local Ollama model to generate drafts."
-            : !next.tracks.length ? "Add a saved subtitle track in Languages and subtitles." : "";
+            : !next.tracks.length ? "Add a saved subtitle track in Languages and subtitles." : next.capacity || "";
         for (const { form, step, run, result, status } of tools) {
             const job = next.jobs[step];
             const prior = previous?.jobs[step];
             const restriction = next.restrictions[step];
-            run.disabled = Boolean(restriction || !next.configured || !track.value || (job && active.includes(job.state)));
+            run.disabled = Boolean(restriction || next.capacity || !next.configured || !track.value || (job && active.includes(job.state)));
             status.textContent = restriction || (job ? job.error || messages[job.state] || "" : "");
             result.hidden = job?.state !== "draft";
             result.disabled = Boolean(restriction);

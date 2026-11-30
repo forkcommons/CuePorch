@@ -3,18 +3,23 @@
 import hashlib
 import json
 from pathlib import Path
+from subprocess import TimeoutExpired
+import wave
 from tempfile import TemporaryDirectory
 import time
 import uuid
 
 from filelock import FileLock
-from flask import abort, request
+from flask import abort, request, send_file
 from werkzeug.exceptions import HTTPException
 
+import ai_usage
 from browser_account_security import private
 from catalog import video_version_key
 from cueporch import dump
+import library_ai_dubbing
 import library_ai_highlights
+import library_audio
 import library_caption_jobs
 import library_details
 from library_editing import timed_attachments
@@ -28,7 +33,7 @@ import subtitles
 import team_ai_policy
 
 
-FEATURES = ("ai_details", "ai_chapters", library_ai_highlights.STEP)
+FEATURES = ("ai_details", "ai_chapters", library_ai_highlights.STEP, library_ai_dubbing.STEP)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_ai_draft(
  id TEXT PRIMARY KEY, work TEXT NOT NULL, version TEXT NOT NULL, step TEXT NOT NULL,
@@ -170,45 +175,83 @@ def report(con, work, member):
             job["result"] = json.loads(job["result"]) if job["result"] else None
             suggestions[step] = job
     tracks = [library_languages.track_language(track) for track in library_languages.viewer_tracks(work)]
+    settings = team_ai_policy.load(con)[1]
     return dict(version=video_version_key(work), tracks=tracks, original_language=library_languages.original_language(work),
-                jobs=suggestions, configured=bool(local_model.runtime()),
-                restrictions={step: team_ai_policy.restriction(con, step, member) for step in FEATURES})
+                jobs=suggestions, configured=bool(local_model.runtime()), dubbing_voices=library_ai_dubbing.voices(),
+                capacity=ai_usage.limit_reason(con, settings["result_limit"]),
+                restrictions={step: team_ai_policy.restriction(con, step, member, settings, check_capacity=False)
+                              for step in FEATURES})
 
 
 def register(app, tx, root, get_work, title_for, save_title, remember_work, action, request_actor):
-    @app.route("/api/library/work/<uid>/ai-drafts", methods=("GET", "POST", "PUT"))
+    @app.route("/api/library/work/<uid>/ai-drafts", methods=("GET", "POST", "PUT", "DELETE"))
     def ai_drafts(uid):
         with tx() as con:
             name, member = request_actor(con)
             work = get_work(con, uid)
             if work.get("asset_type", "video") != "video":
                 abort(404)
-            if request.method in ("POST", "PUT"):
+            if request.method in ("POST", "PUT", "DELETE"):
                 body = request.get_json()
                 if not isinstance(body, dict) or body.get("version") != video_version_key(work):
                     abort(409, "The current cut changed. Reopen video details.")
                 step = body.get("step")
                 if step not in FEATURES:
-                    abort(400, "Choose video details or chapters.")
-                denied = team_ai_policy.restriction(con, step, member)
+                    abort(400, "Choose a video generation workflow.")
+                denied = team_ai_policy.restriction(con, step, member, check_capacity=request.method == "POST")
                 if denied:
                     abort(403, denied)
                 if request.method == "POST":
                     queue(con, work, body, step, name, member)
+                elif request.method == "DELETE":
+                    if step != library_ai_dubbing.STEP:
+                        abort(400)
+                    changed = con.execute("""UPDATE library_ai_draft SET state='cancelled',result=NULL,error=NULL
+                        WHERE id=? AND work=? AND version=? AND step=? AND state IN ('queued','running','draft')""",
+                        (body.get("id"), uid, body["version"], step)).rowcount
+                    if not changed:
+                        abort(409, "This dubbing job has already finished.")
+                    con.execute("""UPDATE action SET status='rejected',decision='reject'
+                        WHERE id=? AND status='waiting'""", (body.get("id"),))
                 else:
                     job = con.execute("""SELECT * FROM library_ai_draft
                         WHERE id=? AND work=? AND version=? AND step=? AND state='draft'""",
                         (body.get("id"), uid, body["version"], step)).fetchone()
                     if not job:
                         abort(409, "Choose a generated draft before saving.")
-                    result = normalize(root, work, step, body.get("result"))
-                    save_result(con, root, work, job, result, title_for, save_title, remember_work)
+                    if step == library_ai_dubbing.STEP:
+                        result = json.loads(job["result"])
+                        if any(not (root / "objects" / result[key]["sha256"]).is_file() for key in ("source", "rendition")):
+                            abort(409, "The generated audio is unavailable. Generate a new dub.")
+                        library_ai_dubbing.save(root, work, job, result, remember_work)
+                    else:
+                        result = normalize(root, work, step, body.get("result"))
+                        save_result(con, root, work, job, result, title_for, save_title, remember_work)
                     con.execute("UPDATE library_ai_draft SET state='saved',result=? WHERE id=?",
                                 (json.dumps(result), job["id"]))
             return private(report(con, work, member))
 
+    @app.get("/api/library/work/<uid>/ai-drafts/<job_id>/dub")
+    def dub_preview(uid, job_id):
+        with tx() as con:
+            _, member = request_actor(con)
+            denied = team_ai_policy.restriction(con, library_ai_dubbing.STEP, member, check_capacity=False)
+            if denied:
+                abort(403, denied)
+            work = get_work(con, uid)
+            job = con.execute("""SELECT * FROM library_ai_draft WHERE id=? AND work=? AND step=? AND state='draft'""",
+                              (job_id, uid, library_ai_dubbing.STEP)).fetchone()
+            if not job or not source_matches(work, job):
+                abort(404)
+            source = json.loads(job["result"])["source"]["sha256"]
+            path = root / "objects" / source
+            if not path.is_file():
+                abort(404)
+        return private(send_file(path, mimetype="audio/wav", conditional=True))
+
     def queue(con, work, body, step, name, member):
-        if not local_model.runtime():
+        dubbing = step == library_ai_dubbing.STEP
+        if not dubbing and not local_model.runtime():
             abort(409, "Configure a local Ollama model before generating a draft.")
         language = library_languages.language_tag(body.get("source_language"))
         digest = library_caption_jobs.translation_source(work, language)
@@ -218,6 +261,10 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
         if type(apply_now) is not bool:
             abort(400, "Choose whether to save the result automatically.")
         prompt = None
+        if dubbing:
+            prompt = body.get("voice")
+            if not playback(work) or not any(voice["id"] == prompt for voice in library_ai_dubbing.matching_voices(language)):
+                abort(409, "Choose a local voice that matches the saved subtitle track language and a retained playback copy.")
         if step == library_ai_highlights.STEP:
             prompt = body.get("prompt")
             if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 1200 or "\x00" in prompt:
@@ -226,13 +273,18 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
         pending = con.execute("""SELECT 1 FROM library_ai_draft j JOIN action a ON a.id=j.id
             WHERE j.work=? AND j.version=? AND j.step=? AND j.state IN ('queued','running') AND a.status<>'rejected'""",
             (work["id"], body["version"], step)).fetchone()
-        if pending:
-            abort(409, "A job is already running or waiting for this cut.")
+        if pending or (dubbing and con.execute("""SELECT 1 FROM library_ai_draft
+            WHERE work=? AND version=? AND step=? AND state='draft'""",
+            (work["id"], body["version"], step)).fetchone()):
+            abort(409, "Finish or cancel the existing job for this cut.")
+        before = library_ai_dubbing.existing_revision(work, language) if dubbing else baseline(con, work, step, title_for)
+        if dubbing and body.get("revision", "") != before:
+            abort(409, "This dub already exists or changed. Confirm the current alternate audio before replacing it.")
         uid = "video-ai-" + uuid.uuid4().hex
         action(con, uid, step, dict(work=work["id"], version=body["version"], source_language=language, apply=apply_now))
         con.execute("""INSERT INTO library_ai_draft(id,work,version,step,source_language,source_digest,baseline,
             apply_now,requested_by,requested_member,created,prompt,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'queued')""",
-            (uid, work["id"], body["version"], step, language, digest, baseline(con, work, step, title_for),
+            (uid, work["id"], body["version"], step, language, digest, before,
              apply_now, name, member, time.time(), prompt))
 
     def found(con, job):
@@ -247,6 +299,10 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                         (state, error, json.dumps(result) if result else None, job["id"]))
 
         def available(con, job):
+            if job["step"] == library_ai_dubbing.STEP:
+                state = con.execute("SELECT state FROM library_ai_draft WHERE id=?", (job["id"],)).fetchone()
+                if state["state"] == "cancelled":
+                    return None
             denied = team_ai_policy.restriction(con, job["step"], job["requested_member"])
             if denied:
                 status(con, job, "blocked", denied)
@@ -261,7 +317,9 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
             with tx() as con:
                 job = con.execute("""SELECT j.*,a.status AS gate FROM library_ai_draft j JOIN action a ON a.id=j.id
                     WHERE j.state IN ('queued','running') AND a.status IN ('eligible','rejected')
-                    ORDER BY j.created LIMIT 1""").fetchone()
+                    AND (a.status='rejected' OR (j.step<>? AND ?) OR (j.step=? AND ?))
+                    ORDER BY j.created LIMIT 1""", (library_ai_dubbing.STEP, bool(local_model.runtime()),
+                    library_ai_dubbing.STEP, bool(library_ai_dubbing.voices()))).fetchone()
                 if not job:
                     return
                 if job["gate"] == "rejected":
@@ -273,6 +331,29 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 reel_title = title_for(con, work)[:114] + " · Highlights" if job["step"] == library_ai_highlights.STEP else None
                 status(con, job, "running")
             try:
+                if job["step"] == library_ai_dubbing.STEP:
+                    with TemporaryDirectory(dir=root / "objects", prefix="dub-") as directory:
+                        scratch = Path(directory)
+                        cancellation = library_ai_dubbing.Cancellation(stopping, tx, job["id"])
+                        result = library_ai_dubbing.render(root, work, job, scratch, cancellation)
+                        if stopping.is_set():
+                            return
+                        with tx() as con:
+                            current = available(con, job)
+                            if not current:
+                                return
+                            existing = library_audio.get_track(library_audio.tracks_for(current), job["source_language"], "dubbed")
+                            if not (job["apply_now"] and library_ai_dubbing.matches_audio(existing, result)):
+                                library_audio.ensure_revision(existing, job["baseline"])
+                            library_audio.store(root, scratch / "dub.wav", result["source"])
+                            library_audio.store(root, scratch / "dub.mp4", result["rendition"])
+                            if job["apply_now"]:
+                                library_ai_dubbing.save(root, current, job, result, remember_work)
+                            status(con, job, "saved" if job["apply_now"] else "draft", result=result)
+                            ai_usage.record(con, job["id"], job["step"], ("Windows Speech", result["voice"]),
+                                            work=job["work"], language=job["source_language"], cues=result["cues"])
+                    return
+                backend = ai_usage.generation_backend()
                 result = draft_from_track(root, work, job)
                 if stopping.is_set():
                     return
@@ -290,6 +371,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                                 abort(409, "The subtitles or chapters changed while the highlight reel was rendering.")
                             library_ai_highlights.save(con, root, current, uid, staged, remember_work)
                             status(con, job, "saved", result=dict(work=uid, title=reel_title, duration=duration))
+                            ai_usage.record(con, job["id"], job["step"], backend, work=job["work"])
                     return
                 with tx() as con:
                     work = available(con, job)
@@ -298,17 +380,23 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                     if job["apply_now"]:
                         save_result(con, root, work, job, result, title_for, save_title, remember_work)
                     status(con, job, "saved" if job["apply_now"] else "draft", result=result)
+                    ai_usage.record(con, job["id"], job["step"], backend, work=job["work"])
             except InterruptedError:
                 return
-            except (HTTPException, ValueError, OSError) as exc:
+            except (HTTPException, ValueError, OSError, TimeoutExpired, wave.Error, EOFError) as exc:
                 if not stopping.is_set():
                     conflict = isinstance(exc, HTTPException) and exc.code == 409
                     error = exc.description if isinstance(exc, HTTPException) else str(exc) if isinstance(exc, ValueError) else (
                         "The source subtitle track could not be read."
                     )
                     with tx() as con:
-                        status(con, job, "superseded" if conflict else "failed", error)
+                        state = con.execute("SELECT state FROM library_ai_draft WHERE id=?", (job["id"],)).fetchone()
+                        if state["state"] != "cancelled":
+                            if isinstance(exc, (TimeoutExpired, wave.Error, EOFError)):
+                                error = "The local speech engine or audio renderer could not complete this dub."
+                            status(con, job, "superseded" if conflict else "failed", error)
 
-        return local_model.start_worker(app, root / ".ai-draft-run.lock", "CuePorch video draft worker", process)
+        return local_model.start_worker(app, root / ".ai-draft-run.lock", "CuePorch video draft worker", process,
+                                        ready=lambda: local_model.runtime() or library_ai_dubbing.voices())
 
     return start

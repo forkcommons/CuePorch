@@ -4,10 +4,12 @@ import hmac
 import json
 from threading import BoundedSemaphore
 import time
+from uuid import uuid4
 
 from flask import abort, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
+import ai_usage
 from browser_account_security import json_mutation, private, secure_site
 from catalog import video_version_key
 import library_appearance
@@ -122,22 +124,34 @@ def register(app, tx, root, secret, origin, enabled, authorized_work, *, resourc
             track, seek = available(con, work, surface, enabled)
             if not track:
                 abort(404)
-            return track, seek
+            return track, seek, work["id"]
+
+        def check_capacity(con):
+            from team_ai_policy import load
+
+            reason = ai_usage.limit_reason(con, load(con)[1]["result_limit"])
+            if reason:
+                abort(429, reason)
 
         with tx() as con:
-            track, _ = check(con)
+            track, _, work_id = check(con)
+            check_capacity(con)
             consume(con, secret)
         if not slots.acquire(blocking=False):
             abort(503, "The local model is busy. Try your question again shortly.")
         try:
             try:
+                backend = ai_usage.generation_backend()
                 result = answer(root, track, question.strip(), language)
             except local_model.ModelError as error:
                 abort(503, str(error))
             with tx() as con:
-                current, seek = check(con)
+                current, seek, _ = check(con)
                 if current["key"] != track["key"]:
                     abort(404)
+                check_capacity(con)
+                ai_usage.record(con, "video-answer-" + uuid4().hex, "video_question", backend, work=work_id,
+                                language=language)
             return private(result | {"seek": seek})
         finally:
             slots.release()

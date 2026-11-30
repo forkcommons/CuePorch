@@ -1,10 +1,13 @@
+import {saveEmbedMap} from "./embed_map.js";
+
 type Summary = {
   id: string; source: "csv" | "api"; report_kind: string;
   first: string; last: string; columns: string[]; count: number;
   matched: number; unmatched: number; aggregate: number;
   total: Record<string, number> | null;
 };
-type Row = { source_id: string; work: string | null; title: string | null; dimensions: Record<string, string>; metrics: Record<string, number> };
+type Row = { source_id: string; work: string | null; title: string | null; dimensions: Record<string, string>;
+  metrics: Record<string, number>; cueporch?: Record<string, number> };
 
 const BASE = '/api/analytics/vimeo-history';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -17,6 +20,8 @@ const tableEl = $<HTMLTableElement>('vimeoHistoryTable');
 const pageLabel = $('vimeoHistoryPage');
 const prevBtn = $<HTMLButtonElement>('vimeoHistoryPrev');
 const nextBtn = $<HTMLButtonElement>('vimeoHistoryNext');
+const download = $<HTMLButtonElement>('vimeoComparisonDownload');
+const comparisons = ["impressions", "views", "finishes", "total_seconds_watched"];
 
 const pageSize = 100;
 const state = { reportId: null as string | null, page: 1, pageCount: 1, summary: null as Summary | null };
@@ -81,6 +86,7 @@ async function loadReport(id: string, page: number): Promise<void> {
 function renderSummary(): void {
   summaryEl.replaceChildren();
   const s = state.summary;
+  download.hidden = !state.reportId || s?.report_kind !== "video";
   if (!s) return;
   const info = document.createElement('p');
   info.textContent = `${reportKindLabels[s.report_kind]} report · ${s.first} to ${s.last} · ${rowCounts(s)}`;
@@ -93,6 +99,11 @@ function renderSummary(): void {
     tot.textContent = 'Provider total: (not reported)';
   }
   summaryEl.appendChild(tot);
+  if (!download.hidden) {
+    const comparison = document.createElement("p");
+    comparison.textContent = "CuePorch columns show playback across all surfaces for the matched video on the row’s UTC date or within the report dates. Provider counts remain separate.";
+    summaryEl.appendChild(comparison);
+  }
 }
 
 function renderTable(rows: Row[]): void {
@@ -105,6 +116,8 @@ function renderTable(rows: Row[]): void {
   const columns = showVideoCols
     ? ['Vimeo video ID', 'CuePorch video', ...s.columns.map(label)]
     : s.columns.map(label);
+  const showComparison = !download.hidden;
+  if (showComparison) columns.push(...comparisons.map(key => "CuePorch " + label(key).toLowerCase()));
   for (const h of columns) {
     const th = document.createElement('th'); th.scope = 'col'; th.textContent = h; hr.appendChild(th);
   }
@@ -122,11 +135,29 @@ function renderTable(rows: Row[]): void {
       else if (Object.prototype.hasOwnProperty.call(row.dimensions, c)) add(row.dimensions[c] ?? '');
       else add('');
     }
+    if (showComparison) {
+      for (const key of comparisons) add(row.cueporch ? String(row.cueporch[key]) : "");
+    }
     tbody.appendChild(tr);
   }
   tableEl.appendChild(thead);
   tableEl.appendChild(tbody);
 }
+
+download.onclick = async () => {
+  if (!state.reportId) return;
+  download.disabled = true;
+  try {
+    const res = await fetch(`${BASE}/${encodeURIComponent(state.reportId)}?format=csv`, {headers: headers()});
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await saveEmbedMap(res, "cueporch-vimeo-comparison.csv");
+    setStatus("Vimeo comparison CSV downloaded.");
+  } catch (error) {
+    setStatus(`Error: ${(error as Error).message}`);
+  } finally {
+    download.disabled = false;
+  }
+};
 
 function renderPager(): void {
   pageLabel.textContent = `Page ${state.page}`;

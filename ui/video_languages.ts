@@ -10,6 +10,12 @@ interface CaptionJobs {
   available: boolean; translation_available: boolean;
   restrictions: {caption: string | null; translation: string | null}; jobs: CaptionJob[];
 }
+interface DubVoice { id: string; label: string; language: string; }
+interface DubJob { id: string; state: string; error: string | null; }
+interface DubReport {
+  version: string; dubbing_voices: DubVoice[]; capacity: string | null;
+  restrictions: {ai_dubbing: string | null}; jobs: {ai_dubbing?: DubJob};
+}
 interface AudioTrack { language: string; kind: string; digest: string; revision: string; format: string; }
 interface AudioTracks { version: string; tracks: AudioTrack[]; available?: boolean; }
 
@@ -48,6 +54,19 @@ const audioStatus = document.querySelector<HTMLElement>("#audioUploadStatus")!;
 const audioLanguage = audioForm.elements.namedItem("language") as HTMLInputElement;
 const audioType = audioForm.elements.namedItem("kind") as HTMLSelectElement;
 const audioFile = audioForm.elements.namedItem("track") as HTMLInputElement;
+const dubForm = document.querySelector<HTMLFormElement>("#dubAudio")!;
+const dubSource = dubForm.elements.namedItem("source") as HTMLSelectElement;
+const dubVoice = dubForm.elements.namedItem("voice") as HTMLSelectElement;
+const dubSubmit = dubForm.querySelector<HTMLButtonElement>("button[type=submit]")!;
+const dubStatus = document.querySelector<HTMLElement>("#dubStatus")!;
+const dubActions = document.querySelector<HTMLElement>("#dubActions")!;
+const dubPreview = document.querySelector<HTMLAudioElement>("#dubPreview")!;
+const dubEndpoint = endpoint + "/ai-drafts";
+const dubPending = ["waiting", "queued", "running"];
+let dubReport: DubReport | undefined;
+let dubPoll: number | undefined;
+let dubSaved: string | undefined;
+let dubBusy = false;
 const perPage = 30;
 let state: Languages;
 let selected: string | null = null;
@@ -119,6 +138,8 @@ function audioReplacement(track: AudioTrack | null) {
 function showAudio(updated: AudioTracks) {
   audioState = updated;
   audioForm.hidden = updated.available === false;
+  dubForm.hidden = audioForm.hidden;
+  updateDubControls();
   audioList.replaceChildren();
   if (!updated.tracks.length) {
     const empty = document.createElement("li");
@@ -151,6 +172,104 @@ function showAudio(updated: AudioTracks) {
   }
 }
 
+function updateDubControls() {
+  const source = dubSource.value;
+  const voice = dubVoice.value;
+  const voices = dubReport?.dubbing_voices || [];
+  const matches = (language: string, voice: DubVoice) =>
+    language === voice.language || language === voice.language.split("-")[0];
+  dubSource.replaceChildren(...(state?.tracks || [])
+    .filter(track => ["captions", "subtitles"].includes(track.kind) && voices.some(voice => matches(track.language, voice)))
+    .map(track => new Option(track.language, track.language)));
+  if (Array.from(dubSource.options).some(option => option.value === source)) dubSource.value = source;
+  dubVoice.replaceChildren(...voices.filter(voice => matches(dubSource.value, voice))
+    .map(voice => new Option(voice.label + " (" + voice.language + ")", voice.id)));
+  if (Array.from(dubVoice.options).some(option => option.value === voice)) dubVoice.value = voice;
+  const stateName = dubReport?.jobs.ai_dubbing?.state || "";
+  const busy = dubBusy || dubPending.includes(stateName) || stateName === "draft";
+  dubSubmit.disabled = !dubVoice.value || busy || Boolean(dubReport?.capacity || dubReport?.restrictions.ai_dubbing);
+  dubSource.disabled = dubVoice.disabled = busy;
+}
+
+function closeDubPreview() {
+  if (dubPreview.src.startsWith("blob:")) URL.revokeObjectURL(dubPreview.src);
+  dubPreview.removeAttribute("src");
+  dubPreview.load();
+  dubPreview.hidden = true;
+}
+
+async function dubRequest(method = "GET", data?: object) {
+  if (dubBusy) return;
+  dubBusy = true;
+  updateDubControls();
+  try {
+    const report = await json<DubReport>(dubEndpoint, method, data);
+    window.clearTimeout(dubPoll);
+    dubReport = report;
+    updateDubControls();
+    dubActions.replaceChildren();
+    const job = report.jobs.ai_dubbing;
+    const statuses: Record<string, string> = {
+      waiting: "Waiting for workspace approval.", queued: "Dubbing queued.", running: "Generating dubbed audio.",
+      draft: "Listen to the generated dub and save it when ready.", saved: "Dubbed audio saved.",
+      cancelled: "Dubbing cancelled.", rejected: "Dubbing rejected.",
+    };
+    dubStatus.textContent = report.restrictions.ai_dubbing || job?.error || (job && statuses[job.state]) || report.capacity
+      || (!report.dubbing_voices.length ? "Local dubbing requires Windows speech and operator configuration."
+        : !dubSource.value ? "Add a saved subtitle track that matches an installed local voice." : "");
+    if (!job) return;
+    const jobData = {step: "ai_dubbing", id: job.id, version: report.version};
+    if (dubPending.includes(job.state) || job.state === "draft") {
+      const cancel = button("Cancel dubbing");
+      cancel.onclick = () => { closeDubPreview(); void dubRequest("DELETE", jobData); };
+      dubActions.append(cancel);
+    }
+    if (job.state === "draft" && !report.restrictions.ai_dubbing) {
+      const listen = button("Load dub preview");
+      listen.onclick = () => void action(async () => {
+        const response = await request(dubEndpoint + "/" + encodeURIComponent(job.id) + "/dub");
+        const url = URL.createObjectURL(await response.blob());
+        if (dubReport?.jobs.ai_dubbing?.id !== job.id || dubReport.jobs.ai_dubbing.state !== "draft") {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        closeDubPreview();
+        dubPreview.src = url;
+        dubPreview.hidden = false;
+      });
+      const save = button("Save dubbed audio");
+      save.onclick = () => { closeDubPreview(); void dubRequest("PUT", jobData); };
+      dubActions.prepend(listen, save);
+    }
+    if (job.state === "saved" && dubSaved !== job.id) {
+      showAudio(await json<AudioTracks>(audio));
+      dubSaved = job.id;
+    }
+  } catch (error) {
+    dubStatus.textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    dubBusy = false;
+    updateDubControls();
+    if (dubPending.includes(dubReport?.jobs.ai_dubbing?.state || "")) {
+      window.clearTimeout(dubPoll);
+      dubPoll = window.setTimeout(() => void dubRequest(), 2000);
+    }
+  }
+}
+
+dubSource.onchange = updateDubControls;
+dubForm.onsubmit = event => {
+  event.preventDefault();
+  if (!dubReport || dubSubmit.disabled || !audioState) return;
+  const existing = audioState.tracks.find(track => track.kind === "dubbed" && track.language === dubSource.value);
+  if (existing && !window.confirm("Replace the currently saved dub for this language?")) return;
+  closeDubPreview();
+  void dubRequest("POST", {
+    step: "ai_dubbing", version: dubReport.version, source_language: dubSource.value, voice: dubVoice.value,
+    apply: new FormData(dubForm).has("apply"), revision: existing?.revision || "",
+  });
+};
+
 cancelReplacement.onclick = () => { if (!audioBusy) audioReplacement(null); };
 audioForm.onsubmit = event => {
   event.preventDefault();
@@ -179,6 +298,7 @@ async function action(callback: () => Promise<void>, done = "") {
 
 function present(updated: Languages) {
   state = updated;
+  updateDubControls();
   title.textContent = "Languages for " + state.title;
   (original.elements.namedItem("language") as HTMLInputElement).value = state.original_language;
   const source = translationSource.value;
@@ -350,6 +470,7 @@ async function load() {
   identify.hidden = true;
   pane.hidden = false;
   void audioAction(async () => { showAudio(await json<AudioTracks>(audio)); });
+  void dubRequest();
   await renderJobs();
   const info = await json<{preview: string | null}>(endpoint);
   if (info.preview) {

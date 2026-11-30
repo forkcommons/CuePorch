@@ -1,17 +1,20 @@
 """Public creator profiles scoped to the creator's current public Library videos."""
 
+from datetime import datetime
+import hashlib
 import json
 import re
 import time
 import uuid
 
-from flask import abort, make_response, render_template, request, url_for
+from flask import Response, abort, make_response, render_template, request, url_for
 
 import audience_comments
 import content_rating
 import creator_blocks
 import library_registration
 import library_showcases
+import team_branding
 import viewer_locale
 from browser_account_security import private, same_origin, secure_site
 from library_interactivity import text_field, web_link
@@ -23,6 +26,12 @@ CREATE TABLE IF NOT EXISTS creator_profile(
  member TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE, name TEXT NOT NULL, bio TEXT NOT NULL,
  links TEXT NOT NULL, visible INTEGER NOT NULL CHECK(visible IN (0,1)), cover TEXT,
  featured TEXT NOT NULL, revision TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS creator_avatar(
+ digest TEXT PRIMARY KEY, mime TEXT NOT NULL, content BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS creator_profile_display(
+ member TEXT PRIMARY KEY REFERENCES creator_profile(member), location TEXT NOT NULL,
+ show_upload_dates INTEGER NOT NULL CHECK(show_upload_dates IN (0,1)),
+ avatar TEXT REFERENCES creator_avatar(digest), work_metadata TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS creator_video_appearance(
  work TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY(work,member));
 CREATE INDEX IF NOT EXISTS creator_video_appearance_member ON creator_video_appearance(member);
@@ -45,6 +54,47 @@ CREATE TABLE IF NOT EXISTS audience_category_follow(
 """ + creator_blocks.SCHEMA
 HANDLE = re.compile(r"[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])")
 VISIBLE = "m.removed IS NULL AND m.role IN ('owner','admin','contributor','contributor_plus') AND p.visible=1"
+WORK_FIELDS = ("role", "project_type", "intended_use")
+
+
+def display_settings(con, uid):
+    row = con.execute("SELECT * FROM creator_profile_display WHERE member=?", (uid,)).fetchone()
+    if not row:
+        return dict(location="", show_upload_dates=False, avatar=None, work_metadata={})
+    return dict(location=row["location"], show_upload_dates=bool(row["show_upload_dates"]),
+                avatar=row["avatar"], work_metadata=json.loads(row["work_metadata"]))
+
+
+def work_metadata(body, works):
+    if not isinstance(body, dict) or any(uid not in works for uid in body):
+        abort(422, "Add work details only to videos you own.")
+    normalized = {}
+    for uid, values in body.items():
+        if not isinstance(values, dict) or values.keys() - WORK_FIELDS:
+            abort(422, "Use the listed work detail fields.")
+        fields = {key: text_field(values.get(key, ""), key.replace("_", " "), 120) for key in WORK_FIELDS}
+        if any(fields.values()):
+            normalized[uid] = fields
+    return normalized
+
+
+def upload_date(work):
+    for value in (work.get("source_created_time"), work.get("library_added_at")):
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value).date().isoformat()
+            except ValueError:
+                continue
+    return None
+
+
+def avatar_response(con, digest):
+    image = con.execute("SELECT mime,content FROM creator_avatar WHERE digest=?", (digest,)).fetchone()
+    if image is None:
+        abort(404)
+    response = private(Response(image["content"], mimetype=image["mime"]))
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 def for_work(con, uid):
@@ -360,6 +410,11 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
             settings = dict(handle="", name=row["name"], bio="", links=[], visible=False,
                             cover=None, featured=[], revision="")
         settings["url"] = url_for("creator_page", handle=settings["handle"]) if settings["handle"] else None
+        display = display_settings(con, row["id"])
+        display["work_metadata"] = {uid: values for uid, values in display["work_metadata"].items() if uid in works}
+        if display["avatar"]:
+            display["avatar"] = url_for("creator_private_avatar", digest=display["avatar"])
+        settings.update(display)
         settings["videos"] = sorted((dict(id=uid, title=title_for(con, work)) for uid, work in works.items()),
                                    key=lambda item: (item["title"].casefold(), item["id"]))
         return settings
@@ -379,7 +434,22 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
             uid = row["id"]
             works = owned_works(con, uid)
             if request.method == "PUT":
-                body = mutation(secure)
+                image = None
+                if request.mimetype == "multipart/form-data":
+                    if request.headers.get("X-CuePorch-Team") != "1":
+                        abort(403)
+                    request.max_content_length = team_branding.LOGO_BYTES + 65_536
+                    try:
+                        body = json.loads(request.form.get("settings", ""))
+                    except ValueError:
+                        abort(400, "Supply profile settings.")
+                    if not isinstance(body, dict):
+                        abort(400, "Supply profile settings.")
+                    upload = request.files.get("avatar")
+                    if upload:
+                        image = team_branding.logo_bytes(upload)
+                else:
+                    body = mutation(secure)
                 current = con.execute("SELECT revision FROM creator_profile WHERE member=?", (uid,)).fetchone()
                 if body.get("revision") != (current["revision"] if current else ""):
                     abort(409, "This profile changed. Reload before saving.")
@@ -401,13 +471,55 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
                         or any(not isinstance(work, str) or work not in works for work in featured)):
                     abort(422, "Choose up to 24 featured videos from your library.")
                 featured = list(dict.fromkeys(featured))
+                display = display_settings(con, uid)
+                location = text_field(body.get("location", display["location"]), "a location", 120)
+                show_dates = body.get("show_upload_dates", display["show_upload_dates"])
+                remove_avatar = body.get("remove_avatar", False)
+                if type(show_dates) is not bool or type(remove_avatar) is not bool or (remove_avatar and image):
+                    abort(422, "Choose whether to show upload dates or remove the avatar.")
+                details = display["work_metadata"]
+                if "work_metadata" in body:
+                    details = work_metadata(body["work_metadata"], works)
+                avatar = None if remove_avatar else display["avatar"]
+                if image:
+                    mime, content = image
+                    avatar = hashlib.sha256(content).hexdigest()
+                    con.execute("INSERT OR IGNORE INTO creator_avatar VALUES(?,?,?)", (avatar, mime, content))
                 con.execute("""INSERT INTO creator_profile VALUES(?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(member) DO UPDATE SET handle=excluded.handle,name=excluded.name,bio=excluded.bio,
                     links=excluded.links,visible=excluded.visible,cover=excluded.cover,featured=excluded.featured,
                     revision=excluded.revision""",
                     (uid, handle, name, bio, json.dumps(links), visible, cover, json.dumps(featured), uuid.uuid4().hex))
+                con.execute("""INSERT INTO creator_profile_display VALUES(?,?,?,?,?)
+                    ON CONFLICT(member) DO UPDATE SET location=excluded.location,
+                    show_upload_dates=excluded.show_upload_dates, avatar=excluded.avatar,
+                    work_metadata=excluded.work_metadata""", (uid, location, show_dates, avatar, json.dumps(details)))
+                if display["avatar"] and display["avatar"] != avatar:
+                    con.execute("""DELETE FROM creator_avatar WHERE digest=?
+                        AND NOT EXISTS (SELECT 1 FROM creator_profile_display WHERE avatar=creator_avatar.digest)""",
+                        (display["avatar"],))
                 note(con, "team:" + uid, "creator_profile_saved", uid, "public" if visible else "hidden")
             return private(draft(con, row, works))
+
+    @app.get("/api/team/profile/avatar/<digest>")
+    def creator_private_avatar(digest):
+        secure = secure_site(origin)
+        same_origin(secure)
+        with tx() as con:
+            member_id = creator(con, secure)["id"]
+            if display_settings(con, member_id)["avatar"] != digest:
+                abort(404)
+            return avatar_response(con, digest)
+
+    @app.get("/creators/<handle>/avatar/<digest>")
+    def creator_public_avatar(handle, digest):
+        with tx() as con:
+            row = con.execute(f"""SELECT 1 FROM creator_profile p JOIN team_member m ON m.id=p.member
+                JOIN creator_profile_display d ON d.member=p.member
+                WHERE p.handle=? AND d.avatar=? AND {VISIBLE}""", (handle, digest)).fetchone()
+            if not row:
+                abort(404)
+            return avatar_response(con, digest)
 
     @app.get("/api/team/profile/blocks")
     def creator_viewer_blocks():
@@ -473,10 +585,18 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
                       if kind == "work" and slug in owned}
             cover = videos.get(row["cover"])
             featured = [videos[uid] for uid in json.loads(row["featured"]) if uid in videos]
+            display = display_settings(con, row["member"])
+            dates = {}
+            if display["show_upload_dates"]:
+                dates = {work["id"]: upload_date(work) for work in read_works() if work["id"] in videos}
+            for uid, video in videos.items():
+                video.update(upload_date=dates.get(uid), work_metadata=display["work_metadata"].get(uid))
+            avatar = (url_for("creator_public_avatar", handle=handle, digest=display["avatar"])
+                      if display["avatar"] else None)
             followers = follower_count(con, row["member"])
         response = make_response(render_template("creator_profile.html", name=row["name"], bio=row["bio"],
                                                  handle=row["handle"], links=json.loads(row["links"]),
                                                  cover=cover, featured=featured, video_count=len(videos),
-                                                 followers=followers))
+                                                 followers=followers, location=display["location"], avatar=avatar))
         response.cache_control.no_store = True
         return response

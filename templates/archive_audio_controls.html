@@ -6,7 +6,8 @@
         {% for track in audio_tracks %}
         <option value="{{ track.kind }}:{{ track.language }}"
                 data-analytics-track="{{ track.kind }}:{{ track.language }}:{{ track.rendition.sha256 }}"
-                data-src="{{ url_for('shared_audio', token=token, kind=track.kind, language=track.language, digest=track.rendition.sha256) }}">
+                data-src="{{ url_for('shared_audio', token=playback_token|default(token), kind=track.kind, language=track.language, digest=track.rendition.sha256) }}"
+                {% if download and playback_token is defined and playback_token != token %}data-download="{{ url_for('shared_audio', token=token, kind=track.kind, language=track.language, digest=track.rendition.sha256, download=1) }}"{% endif %}>
           {{ track.language }} · {{ audio_labels[track.kind] }}
         </option>
         {% endfor %}

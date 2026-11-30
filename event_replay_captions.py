@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 from flask import Response, abort, request
 import requests
 
+import ai_usage
 import caption_adapter
 import event_captions
 import event_peer
@@ -111,7 +112,7 @@ class ReplayCaptionJobs:
                     if verified_path is None:
                         raise ValueError("The imported recording is unavailable.")
                     source = verified_path
-                vtt, _ = caption_adapter.transcribe_path(source, folder / "tracks", job["language"], self.stopping)
+                vtt, transcript = caption_adapter.transcribe_path(source, folder / "tracks", job["language"], self.stopping)
                 cues = subtitles.parse(vtt, "vtt")
                 if not cues:
                     state = "no_speech"
@@ -127,8 +128,13 @@ class ReplayCaptionJobs:
                     state, cues = "blocked", None
                 elif cues:
                     cues = team_ai_policy.apply_dictionary(cues, job["language"], policy["dictionary"])
-                con.execute("UPDATE live_replay_captions SET state=?,cues=? WHERE revision=? AND state='running'",
-                            (state, json.dumps(cues) if cues else None, job["revision"]))
+                changed = con.execute(
+                    "UPDATE live_replay_captions SET state=?,cues=? WHERE revision=? AND state='running'",
+                    (state, json.dumps(cues) if cues else None, job["revision"]),
+                ).rowcount
+                if changed and state == "ready":
+                    ai_usage.record(con, job["approval"], "replay_caption", ai_usage.caption_backend(transcript),
+                                    event=job["event"], language=job["language"], cues=len(cues))
 
     def download(self, job, destination):
         archive = event_replay_spool.available(self.replay_root, job["event"], job["opens"], job["remote"])

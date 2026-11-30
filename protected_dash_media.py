@@ -63,7 +63,7 @@ def common_pssh(kid):
     return atom(b"pssh", b"\x01\0\0\0" + COMMON.bytes + pack(">I", 1) + kid + pack(">I", 0))
 
 
-def protected_init(data, codec, kid):
+def protected_init(data, codec, kid, signal=None):
     def transform(raw, path):
         rewritten = []
         matched = False
@@ -92,6 +92,8 @@ def protected_init(data, codec, kid):
                     )
                     body = body[:8] + atom(b"encv" if codec == b"avc1" else b"enca", original_body + sinf)
                 if kind == b"moov":
+                    if signal:
+                        body += signal[1]
                     body += common_pssh(kid)
             rewritten.append(atom(kind, body))
         if not matched:
@@ -187,7 +189,7 @@ def protected_fragment(data, key, counter, video):
     return atom(b"styp", styp) + fragment + atom(b"mdat", b"".join(ciphertext)), counter
 
 
-def protected_manifest(path, kid):
+def protected_manifest(path, kid, signal=None):
     root = ET.parse(path).getroot()
     if root.tag != f"{{{MPD}}}MPD" or root.get("type") != "static":
         raise ValueError("Expected a static DASH manifest.")
@@ -230,12 +232,17 @@ def protected_manifest(path, kid):
         system = ET.Element(f"{{{MPD}}}ContentProtection", {"schemeIdUri": f"urn:uuid:{COMMON}"})
         ET.SubElement(system, f"{{{CENC}}}pssh").text = b64encode(common_pssh(kid)).decode("ascii")
         adaptation.insert(1, system)
+        if signal:
+            system_id, pssh = signal
+            system = ET.Element(f"{{{MPD}}}ContentProtection", {"schemeIdUri": f"urn:uuid:{system_id}"})
+            ET.SubElement(system, f"{{{CENC}}}pssh").text = b64encode(pssh).decode("ascii")
+            adaptation.insert(2, system)
     if "0" not in reps or reps["0"][0] != b"avc1" or ("1" in reps and reps["1"][0] != b"mp4a"):
         raise ValueError("Unexpected video or audio tracks in the retained cut.")
     return root, reps
 
 
-def package(source, destination, stopping=None):
+def package(source, destination, stopping=None, *, generation=None, signal=None):
     """Publish a new ciphertext-only generation and return its in-memory credentials."""
     destination = Path(destination)
     if destination.exists():
@@ -244,7 +251,8 @@ def package(source, destination, stopping=None):
     encrypted = Path(mkdtemp(prefix=".protected-cipher-", dir=destination.parent))
     try:
         with TemporaryDirectory(prefix=".protected-clear-", dir=destination.parent) as scratch:
-            generation = _prepare(source, Path(scratch), encrypted, stopping)
+            generation = generation or GenerationKey(token_bytes(16), token_bytes(16))
+            _prepare(source, Path(scratch), encrypted, stopping, generation, signal)
         encrypted.rename(destination)
     except BaseException:
         rmtree(encrypted)
@@ -252,7 +260,7 @@ def package(source, destination, stopping=None):
     return generation
 
 
-def _prepare(source, clear, encrypted, stopping):
+def _prepare(source, clear, encrypted, stopping, generation, signal):
     manifest = clear / "dash.mpd"
     result = run_media([
         *LOCAL_FFMPEG, "-v", "error", "-i", str(source), "-map", "0:V:0", "-map", "0:a:0?",
@@ -266,12 +274,12 @@ def _prepare(source, clear, encrypted, stopping):
     ], timeout=14400, stopping=stopping)
     if result.returncode or not manifest.is_file():
         raise ValueError("Unable to prepare protected inputs from the retained cut.")
-    generation = GenerationKey(token_bytes(16), token_bytes(16))
-    root, reps = protected_manifest(manifest, generation.kid)
+    root, reps = protected_manifest(manifest, generation.kid, signal)
     for identity, (codec, _) in reps.items():
         name = INIT.replace("$RepresentationID$", identity)
-        (encrypted / name).write_bytes(protected_init((clear / name).read_bytes(), codec, generation.kid))
-    counter = 0
+        (encrypted / name).write_bytes(protected_init((clear / name).read_bytes(), codec, generation.kid, signal))
+    # Keep provider-supplied keys in a separate IV space from local Clear Key.
+    counter = 1 << 63 if signal else 0
     segments = dict.fromkeys(reps, 0)
     inputs = []
     for path in clear.iterdir():
@@ -291,4 +299,3 @@ def _prepare(source, clear, encrypted, stopping):
     if stopping is not None and stopping.is_set():
         raise InterruptedError("The service is closing.")
     ET.ElementTree(root).write(encrypted / manifest.name, encoding="utf-8", xml_declaration=True)
-    return generation
