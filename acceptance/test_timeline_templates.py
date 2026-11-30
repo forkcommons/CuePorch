@@ -545,7 +545,17 @@ def check_timeline_graphics(page, base, auth, uid, root):
 
     with TemporaryDirectory() as export_tmp:
         export_target = Path(export_tmp) / "portable"
+        r = requests.post(base + "/api/library/timeline-projects", headers=auth, json={"title": "Unpublished cut"}, timeout=15)
+        assert r.status_code == 201
+        draft_id = r.json()["id"]
+        saved = requests.get(work + "/timeline", headers=auth, timeout=15).json()
+        assert saved["draft"]
         export(root, root.parent / "workspace.sqlite", export_target)
+        records = json.loads((export_target / "rights-and-routes.json").read_text(encoding="utf8"))
+        row = next(x for x in records["video_editor_project"] if x["work"] == uid)
+        assert row["contents"] == saved["settings"] and row["base"] == saved["base"] and row["revision"] == saved["revision"]
+        project = next(x for x in records["timeline_project"] if x["id"] == draft_id)
+        assert project["title"] == "Unpublished cut" and project["published"] == 0
         portable = json.loads((export_target / "collection" / "manifest.json").read_text())
         portable_work = next(
             w for w in portable["works"] if w.get("id") == uid or w.get("uid") == uid

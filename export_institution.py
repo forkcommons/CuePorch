@@ -40,6 +40,10 @@ def export(collection, database, target):
             }
             if has_table(db, "team_member"):
                 tables["team_member"] = "SELECT id,email,name,role,joined,removed FROM team_member"
+            if has_table(db, "timeline_project"):
+                tables["timeline_project"] = "SELECT id,actor,title,added,published FROM timeline_project"
+            if has_table(db, "video_editor_project"):
+                tables["video_editor_project"] = "SELECT work,actor,revision,base,contents,updated FROM video_editor_project"
             if has_table(db, "video_showcase"):
                 tables["video_showcase"] = "SELECT id,slug,revision,settings,created FROM video_showcase"
             if has_table(db, "video_showcase_migration"):
@@ -90,6 +94,8 @@ def export(collection, database, target):
                     tables[table] = "SELECT * FROM " + table
             for name, statement in tables.items():
                 record[name] = [dict(row) for row in db.execute(statement)]
+            for row in record.get("video_editor_project", []):
+                row["contents"] = json.loads(row["contents"])
             for row in record.get("library_embed_pages", []):
                 row["pages"] = json.loads(row["pages"])
             for row in record.get("library_video_details", []):
