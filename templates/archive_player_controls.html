@@ -28,5 +28,6 @@
   {% endif %}
   {% if appearance.pip %}<button type="button" data-control="pip" hidden>{{ pl.get('pip', 'Picture in picture') }}</button>{% endif %}
   {% if appearance.fullscreen %}<button type="button" data-control="fullscreen" hidden>{{ pl.get('fullscreen', 'Fullscreen') }}</button>{% endif %}
+  {% if remote_playback %}{% include "archive_remote_playback.html" %}{% endif %}
   <p data-control="status" aria-live="polite"></p>
 </div>

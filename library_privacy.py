@@ -908,6 +908,16 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 if protected_config is None:
                     return private(render_template("video_protected_unavailable.html", title=title_for(con, work)), 503)
                 panorama = "flat"
+            remote_playback = bool(
+                token and mode == "public" and settings["embed"] == "anywhere"
+                and protection_row is None and form is None and group_scope is None and alias_slug is None
+                and (appearance is None or appearance["remote_playback"])
+                and not con.execute("""SELECT 1 FROM library_regional_availability
+                    WHERE work=? AND json_extract(policy, '$.mode') != 'anywhere'""", (uid,)).fetchone()
+            )
+            # Browser receivers may load the media URL. Keep analytics download
+            # context and all scoped grants out of the castable media URL.
+            playback_token = serializer.dumps(payload[:3]) if remote_playback and grant else token
             questions = question_session(con, work, token, surface) if token else None
             title = "Protected video" if locked else title_for(con, work)
             creator = creator_for_work(con, uid) if can_watch and mode == "public" and not embed else None
@@ -956,7 +966,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
                             save_kind="work" if mode == "public" and not embed else None, save_slug=uid,
                             creator=creator,
-                            token=token, tracks=viewer_tracks(work), download=settings["download"] and not protected_config,
+                            token=token, playback_token=playback_token, remote_playback=remote_playback,
+                            tracks=viewer_tracks(work), download=settings["download"] and not protected_config,
                             audio_tracks=library_audio.tracks_for(work) if can_watch and not protected_config else [],
                             protected_config=protected_config,
                             stock_credits=stock_assets.public_credits(work) if can_watch else [],
