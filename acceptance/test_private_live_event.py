@@ -120,7 +120,7 @@ class PrivateLiveEventTest(unittest.TestCase):
             with con:
                 yield con
 
-    def create_event(self, slug, visibility, **settings):
+    def create_event(self, slug, visibility, *, recurring=False, **settings):
         now = datetime.now(timezone.utc)
         start = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
         end = (now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")
@@ -128,12 +128,19 @@ class PrivateLiveEventTest(unittest.TestCase):
             "/api/live-events", headers=self.auth, json={
                 "title": "Private rehearsal", "slug": slug, "visibility": visibility,
                 "type": "live", "latency": "standard", "save_replay": True,
-                "schedule": {"timezone": "UTC", "repeat": "none", "start": start, "end": end},
+                "schedule": {"timezone": "UTC", "repeat": "days" if recurring else "none",
+                             "count": 2 if recurring else None, "start": start, "end": end},
                 **settings,
             }
         )
         self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
         return response.get_json()
+
+    def issue_event_token(self, name, scope):
+        response = self.client.post("/api/operator/live-api/credentials", headers=self.auth,
+                                    json={"name": name, "scopes": [scope], "expires_in_days": 1})
+        self.assertEqual(201, response.status_code, response.get_data(as_text=True))
+        return {"Authorization": "Bearer " + response.json["token"]}
 
     def invite(self):
         response = self.client.post(
@@ -235,7 +242,7 @@ class PrivateLiveEventTest(unittest.TestCase):
 
     def test_registrant_replay_coverage(self):
         password = "synthetic-password"
-        created = self.create_event("coverage-replay", "password", view_password=password)
+        created = self.create_event("coverage-replay", "password", view_password=password, type="webinar", recurring=True)
         uid, opens = created["id"], created["occurrences"][0]["id"]
         registration_path = f"/api/live-events/{uid}/registration"
         registration = self.client.get(registration_path, headers=self.auth).get_json()
@@ -255,6 +262,16 @@ class PrivateLiveEventTest(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
         occurrence_path = f"/api/live-events/{uid}/{opens}"
         roster_path = occurrence_path + "/registrants"
+        analytics = occurrence_path.replace("/api/", "/api/v1/", 1) + "/analytics"
+        read_auth = self.issue_event_token("Webinar aggregate report", "read")
+        registrations_auth = self.issue_event_token("Webinar registration desk", "registrations")
+        denied = self.client.get(analytics, headers=registrations_auth)
+        self.assertEqual(403, denied.status_code)
+        self.assertIn("read scope", denied.json["error"]["message"])
+        self.assertEqual(403, self.client.get(analytics.replace("/analytics", "/registrants"), headers=read_auth).status_code)
+        empty = self.client.get(analytics, headers=read_auth)
+        self.assertEqual(200, empty.status_code)
+        self.assertEqual(0, empty.json["replay"]["plays"])
         venue = Flask("event-venue")
         venue.add_url_rule("/", view_func=lambda: f'<iframe name="event" src="{base}{created["watch"]}/embed"></iframe>')
         external = make_server("127.0.0.1", 0, venue, threaded=True, request_handler=QuietHandler)
@@ -331,6 +348,15 @@ class PrivateLiveEventTest(unittest.TestCase):
             self.assertTrue(all(row["watch_time"] is None for row in attendees))
             totals = self.client.get(occurrence_path + "/analytics", headers=self.auth).get_json()
             self.assertEqual(2, totals["replay"]["plays"])
+            service_totals = requests.get(base + analytics, headers=read_auth, timeout=10)
+            self.assertEqual(200, service_totals.status_code)
+            self.assertEqual(totals, service_totals.json())
+            self.assertNotIn("viewer@example.test", service_totals.text)
+            self.assertNotIn("declined@example.test", service_totals.text)
+            alternate = created["occurrences"][1]["id"]
+            separate = requests.get(f"{base}/api/v1/live-events/{uid}/{alternate}/analytics", headers=read_auth, timeout=10)
+            self.assertEqual(200, separate.status_code)
+            self.assertEqual((0, 0), (separate.json()["live"]["plays"], separate.json()["replay"]["plays"]))
             with self.tx() as con:
                 self.assertEqual(0, con.execute("SELECT count(*) FROM live_attendee_replay_coverage").fetchone()[0])
 
@@ -515,6 +541,19 @@ class PrivateLiveEventTest(unittest.TestCase):
             operator_token = self.auth["Authorization"].removeprefix("Bearer ")
             operator.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator_token)})")
             operator.goto(base + "/operator/live-events")
+            developer = operator.get_by_text("Developer access", exact=True)
+            developer.click()
+            operator.get_by_label("Token name").fill("Live audience report")
+            operator.get_by_role("button", name="Create token").click()
+            issued = operator.get_by_label("New event API token")
+            expect(issued).to_be_visible()
+            read_auth = {"Authorization": "Bearer " + issued.input_value()}
+            developer.click()
+            analytics_url = f"{base}/api/v1/live-events/{event}/{opens}/analytics"
+            unauthorized = requests.get(analytics_url, headers=self.auth, timeout=10)
+            self.assertEqual(401, unauthorized.status_code)
+            self.assertIn("Bearer", unauthorized.headers["WWW-Authenticate"])
+            self.assertEqual(404, requests.get(stable, headers=read_auth, timeout=10).status_code)
             production = operator.get_by_role("row").filter(
                 has=operator.get_by_role("cell", name="ready", exact=True)
             )
@@ -606,6 +645,12 @@ class PrivateLiveEventTest(unittest.TestCase):
                     self.assertEqual((204, 320), (duplicate_sample.value.status, duplicate_width))
                 finally:
                     duplicate.close()
+                live_report = requests.get(analytics_url, headers=read_auth, timeout=10)
+                self.assertEqual(200, live_report.status_code)
+                self.assertIn("no-store", live_report.headers["Cache-Control"])
+                self.assertEqual(2, live_report.json()["live"]["plays"])
+                self.assertGreaterEqual(live_report.json()["live"]["peak"], 1)
+                self.assertEqual(0, live_report.json()["replay"]["plays"])
                 expect(page.locator("body")).to_have_attribute("data-landing-theme", "dark")
                 expect(page.locator("body")).to_have_attribute("data-landing-layout", "stacked")
                 hero_poster = page.locator(".event-landing-poster img")
@@ -668,6 +713,23 @@ class PrivateLiveEventTest(unittest.TestCase):
                     (row["phase"], row["plays"], row["unique_viewers"]) for row in rows
                 ])
                 self.assertNotIn("viewer@example.com", contents)
+                versioned = requests.get(analytics_url, headers=read_auth, timeout=10)
+                self.assertEqual(200, versioned.status_code)
+                self.assertEqual(counts, versioned.json())
+                scoped_export = requests.get(analytics_url, params={"format": "csv"}, headers=read_auth, timeout=10)
+                self.assertEqual(200, scoped_export.status_code)
+                self.assertEqual(rows, list(csv.DictReader(StringIO(scoped_export.text))))
+                self.assertIn("private", scoped_export.headers["Cache-Control"])
+                head = requests.head(analytics_url, headers=read_auth, timeout=10)
+                self.assertEqual((200, b""), (head.status_code, head.content))
+                foreign = analytics_url.replace(f"/{opens}/", f"/{opens + 1}/")
+                error = requests.get(foreign, headers=read_auth, timeout=10)
+                self.assertEqual(404, error.status_code)
+                self.assertEqual(404, error.json()["error"]["status"])
+                developer.click()
+                operator.get_by_role("button", name="Revoke Live audience report").click()
+                expect(operator.locator("#liveApiStatus")).to_have_text("Token revoked.")
+                self.assertEqual(401, requests.get(analytics_url, headers=read_auth, timeout=10).status_code)
                 expect(page.locator("body")).to_have_attribute("data-landing-theme", "dark")
                 expect(page.locator("body")).to_have_attribute("data-landing-layout", "stacked")
                 self.assertEqual(anon.request.get(replay).status, 404)
