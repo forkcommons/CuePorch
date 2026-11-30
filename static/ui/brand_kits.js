@@ -13,11 +13,14 @@ const removeLogo = document.querySelector("#removeKitLogo");
 const preview = document.querySelector("#kitLogoPreview");
 const field = (name) => form.elements.namedItem(name);
 const fileInput = field("logo_file");
+const fontInput = field("font_file");
+const removeFont = document.querySelector("#removeKitFont");
 let library = [];
 let shelf;
 let kit;
 let logo = null;
 let localLogo = null;
+let customFont = null;
 let busy = false;
 const signedInTeam = document.body.dataset.brandKitTeam === "yes";
 key.value = signedInTeam ? sessionMarker : sessionStorage.getItem("cueporchOperator") || "";
@@ -78,6 +81,8 @@ function show(value) {
     form.reset();
     setLocalLogo(null);
     logo = kit?.style.logo || null;
+    customFont = kit?.style.custom_font || null;
+    removeFont.hidden = !customFont;
     if (kit) {
         field("name").value = kit.name;
         for (const setting of fields)
@@ -132,6 +137,12 @@ removeLogo.onclick = () => {
     setLocalLogo(null);
     renderLogo();
 };
+fontInput.onchange = () => { removeFont.hidden = !customFont && !fontInput.files?.length; };
+removeFont.onclick = () => {
+    customFont = null;
+    fontInput.value = "";
+    removeFont.hidden = true;
+};
 form.onsubmit = event => {
     event.preventDefault();
     void perform(async () => {
@@ -141,11 +152,17 @@ form.onsubmit = event => {
             data.append("logo", file);
             logo = (await call("/api/review-logos", "POST", data)).logo;
         }
-        const style = { ...Object.fromEntries(fields.map(name => [name, field(name).value])), logo };
+        const style = { ...Object.fromEntries(fields.map(name => [name, field(name).value])), logo, custom_font: customFont };
         const payload = { name: field("name").value, style, intro: field("intro").value || null,
             outro: field("outro").value || null, revision: kit?.revision };
-        const saved = kit ? await call(path + "/" + kit.id, "PUT", payload)
-            : await call(path, "POST", payload);
+        const selectedFont = fontInput.files?.[0];
+        const data = selectedFont ? new FormData() : null;
+        if (data && selectedFont) {
+            data.append("font", selectedFont);
+            data.append("settings", JSON.stringify(payload));
+        }
+        const saved = kit ? await call(path + "/" + kit.id, "PUT", data ?? payload)
+            : await call(path, "POST", data ?? payload);
         await refresh();
         show(saved);
         status.textContent = "Brand kit saved.";

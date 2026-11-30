@@ -60,13 +60,13 @@ def _motion(image, effect, phase):
     return shifted
 
 
-def render_text(layers, size, phase):
+def render_text(layers, size, phase, *, brand_font=None):
     canvas = Image.new("RGBA", size)
     try:
         for spec in layers:
             characters = math.ceil(len(spec["text"]) * phase) if spec["effect"] == "typewriter" else None
             with ExitStack() as cleanup:
-                source = cleanup.enter_context(draw_layer(spec, size, characters=characters))
+                source = cleanup.enter_context(draw_layer(spec, size, characters=characters, brand_font=brand_font))
                 frame = _motion(source, spec["effect"], phase)
                 if frame is not source:
                     cleanup.enter_context(frame)
@@ -77,14 +77,14 @@ def render_text(layers, size, phase):
         raise
 
 
-def prepare_text(layers, size, target):
+def prepare_text(layers, size, target, *, brand_font=None):
     target = Path(target)
     if not any(spec["effect"] in MOTIONS for spec in layers):
-        with render_text(layers, size, 1) as image:
+        with render_text(layers, size, 1, brand_font=brand_font) as image:
             image.save(target, "PNG")
         return target
     with ExitStack() as cleanup:
-        frames = [cleanup.enter_context(render_text(layers, size, i / 9)) for i in range(10)]
+        frames = [cleanup.enter_context(render_text(layers, size, i / 9, brand_font=brand_font)) for i in range(10)]
         frames[0].save(target, save_all=True, append_images=frames[1:], format="PNG",
                        duration=80, loop=1, default_image=False, disposal=0, blend=0)
     with Image.open(target) as im:

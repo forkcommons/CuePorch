@@ -17,7 +17,7 @@ from catalog import VideoReplacement, update_video_version, video_version_key
 from library_editing import clip_chapters
 from library_interactivity import readable_chapters
 from library_languages import save_blob, tracks_for, track_language
-from library_timeline import find_cut, SIZES, video_source
+from library_timeline import find_cut, SIZES, timeline_brand_font, video_source
 from media_tools import prepare_screening
 from stock_assets import stock_credit, write_credit_metadata
 import subtitles
@@ -162,14 +162,15 @@ def register(app, tx, staff, get_work, root, remember_work):
                 asset_type="sticker",
             )
             stickers.append((path, credit))
-        return render_input, sources, stickers, music, (source_credits, music_credit)
+        font = timeline_brand_font(con, brand)
+        return render_input, sources, stickers, music, (source_credits, music_credit), font
 
     def process(job):
         with tx() as con:
             loaded = load_job(con, job)
         if isinstance(loaded, str):
             return loaded
-        settings, sources, stickers, music, attribution = loaded
+        settings, sources, stickers, music, attribution, font = loaded
         with TemporaryDirectory(dir=root / "objects", prefix="timeline-") as name:
             scratch = Path(name)
             clips = []
@@ -186,7 +187,7 @@ def register(app, tx, staff, get_work, root, remember_work):
                 text_path = None
                 if item.get("text_layers"):
                     text_path = prepare_text(item["text_layers"], SIZES[settings["ratio"]],
-                                             scratch / (uuid.uuid4().hex + ".png"))
+                                             scratch / (uuid.uuid4().hex + ".png"), brand_font=font)
                 if cut is None:
                     path = scratch / (uuid.uuid4().hex + ".png")
                     timeline_cards.draw_card(path, item["card"], SIZES[settings["ratio"]])

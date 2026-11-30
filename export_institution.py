@@ -156,6 +156,18 @@ def export(collection, database, target):
                 row["settings"] = json.loads(row["settings"])
                 brands.append(row["settings"]["style"])
             for brand in brands:
+                if digest := brand.get("custom_font"):
+                    font = db.execute("SELECT mime,content FROM team_brand_font WHERE digest=?", (digest,)).fetchone()
+                    if font is None or hashlib.sha256(font["content"]).hexdigest() != digest:
+                        raise ValueError("Workspace font verification failed.")
+                    folder = root / "workspace-branding"
+                    folder.mkdir(exist_ok=True)
+                    extension = {"font/ttf": ".ttf", "font/otf": ".otf"}[font["mime"]]
+                    file = folder / (digest + extension)
+                    file.write_bytes(font["content"])
+                    if checksum(file) != digest:
+                        raise ValueError("Workspace font export verification failed.")
+                    brand["font_asset"] = dict(path=file.relative_to(root).as_posix(), mime=font["mime"])
                 if not (digest := brand["logo"]):
                     continue
                 image = db.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
