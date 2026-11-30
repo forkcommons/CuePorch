@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>{{ title }} · CuePorch team</title>
 <main>
-  <nav aria-label="Team"><a href="/team">Team workspace</a></nav>
+  {% include "team_navigation.html" %}
   <h1>{{ title }}</h1>
   {% if details %}<p><a href="{{ details }}">Edit video details</a></p>{% endif %}
   {% if interactivity %}<p><a href="{{ interactivity }}">Edit video interactivity</a></p>{% endif %}

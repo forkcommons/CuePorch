@@ -1,0 +1,19 @@
+{% set active = request.path %}
+{% set destinations = [
+  ('Team workspace', '/team', active == '/team'),
+  ('Public Watch', url_for('catalog'), active == url_for('catalog')),
+  ('Help center', url_for('help_center', team=1), active.startswith('/help')),
+  ("What's New", url_for('whats_new', team=1), active.startswith('/whats-new')),
+  ('Account security', url_for('team_security_page'), active == url_for('team_security_page')),
+  ('My connected apps', '/team/integrations', active == '/team/integrations'),
+  ('Channel curation', '/team/channels', active == '/team/channels')
+] %}
+<details class="operator-navigation" open>
+  <summary>Workspace navigation</summary>
+  <nav aria-label="Team workspace navigation">
+    {% for title, address, selected in destinations %}
+      <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+    {% endfor %}
+  </nav>
+</details>
+<script type="module" src="{{ url_for('static', filename='ui/operator_navigation.js') }}"></script>
