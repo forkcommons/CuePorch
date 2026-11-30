@@ -13,6 +13,8 @@ jobs:
   acceptance:
     name: Acceptance tests
     runs-on: ubuntu-24.04
+    env:
+      OPENBLAS_NUM_THREADS: "1"
     timeout-minutes: 150
 
     steps:
@@ -44,6 +46,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pytest
           python -m pip install -r requirements-acceptance.txt
+          python -m pip install git+https://github.com/scottconverse/textflowkit.git@b2da8e6d3b3a7dba544f84f9f41725807f173f21
 
       - name: Install Playwright Chromium
         run: python -m playwright install --with-deps chromium
