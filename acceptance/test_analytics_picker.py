@@ -11,6 +11,7 @@ from contextlib import closing
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from unittest.mock import patch
 
 from flask import Response, request, send_file
@@ -405,8 +406,8 @@ class AnalyticsPicker(unittest.TestCase):
         work, source = self._bandwidth_clip()
         viewer = self.app.test_client()
 
-        def check_range(viewer, path, first, last):
-            with viewer.get(path, headers={"Range": f"bytes={first}-{last}"}, buffered=True) as response:
+        def check_range(viewer, path, first, last, headers=None):
+            with viewer.get(path, headers={"Range": f"bytes={first}-{last}", **(headers or {})}, buffered=True) as response:
                 self.assertEqual(response.status_code, 206)
                 self.assertEqual(response.get_data(), source[first:last + 1])
                 self.assertEqual(
@@ -446,6 +447,7 @@ class AnalyticsPicker(unittest.TestCase):
 
         download_path = review_media + "?download=1"
         check_range(viewer, download_path, 20, 49)
+        check_range(viewer, download_path, 0, 4, {"Referer": "https://reviews.example/invitation/private-link"})
 
         delete_resp = self.client.delete(
             f"/api/library/work/{work}/review-links/{review['id']}",
@@ -472,6 +474,7 @@ class AnalyticsPicker(unittest.TestCase):
         contents = json.loads(m.group(1))
         download = contents[0]["download"]
         check_range(viewer, download, 50, 89)
+        check_range(viewer, download, 0, 10)
         r = self.client.delete(f"/api/showcases/{showcase['id']}", headers=self.auth)
         assert r.status_code == 204
         assert viewer.get(download).status_code == 404
@@ -482,13 +485,81 @@ class AnalyticsPicker(unittest.TestCase):
         self.assertIsNotNone(match)
         path = unescape(match.group(1).decode())
         check_range(viewer, path, 90, 149)
+        check_range(viewer, path, 0, 6)
+
+        link_api = f"/api/library/work/{work}/file-links"
+        available = self.client.get(link_api, headers=self.auth).get_json()
+        started = self.client.post(link_api, headers=self.auth, json={"version": available["version"]})
+        self.assertEqual(started.status_code, 202, started.get_data(as_text=True))
+        deadline = monotonic() + 30
+        while monotonic() < deadline:
+            links = self.client.get(link_api, headers=self.auth).get_json()
+            if links["state"] in ("ready", "failed"):
+                break
+            sleep(.25)
+        self.assertEqual(links["state"], "ready", links)
+        [rendition] = links["files"]
+        root_headers = {"Range": "bytes=0-12", "Referer": "https://publisher.example/private/list"}
+        with viewer.get(rendition["download"], headers=root_headers, buffered=True) as result:
+            self.assertEqual((result.status_code, len(result.data)), (206, 13))
+            self.assertTrue(result.headers["Content-Disposition"].startswith("attachment"))
+        with viewer.get(rendition["download"], headers=root_headers | {"Sec-GPC": "1"}, buffered=True) as result:
+            self.assertEqual((result.status_code, len(result.data)), (206, 13))
+        with viewer.get(rendition["download"], headers={"Range": "bytes=13-19"}, buffered=True) as result:
+            self.assertEqual((result.status_code, len(result.data)), (206, 7))
+        with viewer.get(rendition["play"], headers=root_headers, buffered=True) as result:
+            self.assertEqual((result.status_code, len(result.data)), (206, 13))
+        self.assertEqual(viewer.head(rendition["download"], headers=root_headers).status_code, 206)
+        self.assertEqual(viewer.get(rendition["download"], headers={"Range": "bytes=999999999-"}).status_code, 416)
+        self.assertEqual(viewer.options(rendition["download"]).status_code, 204)
+        with viewer.get(links["hls"], buffered=True) as manifest:
+            self.assertEqual(manifest.status_code, 200)
+            self.assertTrue(manifest.data.startswith(b"#EXTM3U"))
+            adaptive_bytes = len(manifest.data)
+        self.assertEqual(self.client.delete(link_api, headers=self.auth, json={"id": links["id"]}).status_code, 204)
+        self.assertEqual(viewer.get(rendition["download"], headers=root_headers).status_code, 404)
 
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        report = self.client.post("/api/analytics/bandwidth-report", headers=self.auth, json={
-            "videos": [work], "bandwidth_group": "video", "from": today, "to": today,
-        }).get_json()
+        selection = {"videos": [work], "from": today, "to": today}
+        bandwidth = "/api/analytics/bandwidth-report"
+        report = self.client.post(bandwidth, headers=self.auth, json=selection | {"bandwidth_group": "video"}).get_json()
         self.assertEqual(report["totals"]["live_bytes"], 0)
-        self.assertEqual(report["totals"]["total_bytes"], 130)
+        bytes_served = 130 + 5 + 11 + 7 + 13 + 13 + 7 + 13 + adaptive_bytes
+        self.assertEqual(report["totals"]["total_bytes"], bytes_served)
+        export = self.client.post(bandwidth + "?format=csv", headers=self.auth, json=selection).get_data(as_text=True)
+        self.assertEqual(list(csv.DictReader(io.StringIO(export)))[-1]["on_demand_bytes"], str(bytes_served))
+
+        video = "/api/analytics/video-report"
+        options = selection | {"group": "date", "breakdown": "surface"}
+        observed = self.client.post(video, headers=self.auth, json=options)
+        self.assertEqual(observed.status_code, 200, observed.get_data(as_text=True))
+        self.assertEqual(observed.json["totals"]["downloads"], 4)
+        self.assertEqual(observed.json["totals"]["views"], 0)
+        export = self.client.post(video + "?format=csv", headers=self.auth, json=options).get_data(as_text=True)
+        rows = list(csv.DictReader(io.StringIO(export)))
+        self.assertEqual({row["surface"]: int(row["downloads"]) for row in rows if row["surface"]},
+                         {"watch": 1, "review": 1, "showcase": 1, "file_link": 1})
+        direct = self.client.post(video, headers=self.auth,
+                                  json=selection | {"surface": "file_link", "group": "source"})
+        self.assertEqual(direct.status_code, 200, direct.get_data(as_text=True))
+        self.assertEqual(direct.json["rows"][0]["category"], "https://publisher.example")
+
+        server = make_server("127.0.0.1", 0, self.app, threaded=True, request_handler=QuietHandler)
+        self.enterContext(service_worker(server))
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(f"http://127.0.0.1:{server.server_port}/operator/analytics")
+            page.fill("[name=from]", today)
+            page.fill("[name=to]", today)
+            page.get_by_role("combobox", name="Playback or download surface").select_option("file_link")
+            page.get_by_role("button", name="Apply filters", exact=True).click()
+            downloads = page.get_by_text("Downloads", exact=True).and_(page.locator("#reportTotals dt"))
+            expect(downloads.locator("xpath=following-sibling::dd")).to_have_text("1")
+            with page.expect_download() as downloaded:
+                page.get_by_role("button", name="Download CSV", exact=True).click()
+            with downloaded.value.path().open(encoding="utf-8", newline="") as external:
+                self.assertEqual([row["downloads"] for row in csv.DictReader(external)], ["1"])
 
     def test_report_comparison(self):
         first, second = self.ids[:2]

@@ -1099,6 +1099,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.cache_control.no_store = True
         response.cache_control.private = True
+        if download:
+            library_analytics.record_download_request(tx, work_id, response, "showcase", trusted_proxies)
         return media_bandwidth.measure(response, tx, work_id) if kind == "video/mp4" else response
 
     def roku_context(con, uid):

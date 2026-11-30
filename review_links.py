@@ -795,6 +795,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 download_name="review-video.mp4" if download else None,
             )
         )
+        if download:
+            library_analytics.record_download_request(tx, work["id"], response, "review", proxies)
         return media_bandwidth.measure(response, tx, work["id"]) if track is None else response
 
     @app.get("/review/<uid>/frames/<version>")
