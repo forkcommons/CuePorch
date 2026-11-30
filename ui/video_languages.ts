@@ -215,7 +215,7 @@ async function dubRequest(method = "GET", data?: object) {
       cancelled: "Dubbing cancelled.", rejected: "Dubbing rejected.",
     };
     dubStatus.textContent = report.restrictions.ai_dubbing || job?.error || (job && statuses[job.state]) || report.capacity
-      || (!report.dubbing_voices.length ? "Local dubbing requires Windows speech and operator configuration."
+      || (!report.dubbing_voices.length ? "Configure a supported offline speech engine to generate dubbed audio."
         : !dubSource.value ? "Add a saved subtitle track that matches an installed local voice." : "");
     if (!job) return;
     const jobData = {step: "ai_dubbing", id: job.id, version: report.version};
