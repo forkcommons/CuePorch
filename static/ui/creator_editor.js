@@ -29,6 +29,7 @@ const privateModeStatus = document.querySelector("#creatorPrivateModeStatus");
 const privateModePreview = document.querySelector("#creatorPrivateModePreview");
 const privateModeForm = document.querySelector("#creatorPrivateModeForm");
 const privateModeImpact = document.querySelector("#creatorPrivateModeImpact");
+const privateModePasswordLabel = document.querySelector("#creatorPrivateModePassword");
 const privateModePassword = privateModeForm.querySelector("input");
 const privateModeConfirm = privateModeForm.querySelector("button[type=submit]");
 const privateModeCancel = document.querySelector("#creatorPrivateModeCancel");
@@ -120,7 +121,7 @@ function showPrivateMode(state) {
     privateModePreview.hidden = !state.available;
     privateModeStatus.textContent = state.available
         ? (state.enabled ? "Private Mode is on." : "Private Mode is off.")
-        : "Private Mode changes require a team account with password sign-in.";
+        : "Sign in with an eligible team account to change Private Mode.";
 }
 async function loadPrivateMode() {
     const response = await checked(await teamRequest("profile/private-mode"));
@@ -136,9 +137,14 @@ privateModePreview.onclick = () => {
             : `Owned videos covered: ${mode.owned}. Set to Public: ${mode.public}. `
                 + (mode.profile_published ? "Your published creator profile will be hidden. " : "")
                 + "Watch pages will be unavailable while Private Mode is on. Existing embed rules and scoped team and review links still apply.";
+        const federated = mode.confirmation === "saml";
+        if (federated)
+            privateModeImpact.textContent += " Continue to your organization’s sign-in page to confirm.";
+        privateModePasswordLabel.hidden = federated;
+        privateModePassword.required = !federated;
         privateModeConfirm.textContent = mode.enabled ? "Disable Private Mode" : "Enable Private Mode";
         privateModeForm.hidden = false;
-        privateModePassword.focus();
+        (federated ? privateModeConfirm : privateModePassword).focus();
     }).catch(error => { privateModeStatus.textContent = String(error.message || error); })
         .finally(() => { privateModePreview.disabled = false; });
 };
@@ -149,11 +155,18 @@ privateModeCancel.onclick = () => {
 privateModeForm.onsubmit = event => {
     event.preventDefault();
     privateModeConfirm.disabled = privateModePreview.disabled = true;
-    const { enabled, revision, profile_revision } = mode;
-    const confirmation = { enabled: !enabled, revision, password: privateModePassword.value };
+    const { enabled, revision, profile_revision, confirmation } = mode;
+    const target = { enabled: !enabled, revision };
+    const federated = confirmation === "saml";
+    const body = federated ? target : { ...target, password: privateModePassword.value };
     privateModePassword.value = "";
-    void teamRequest("profile/private-mode", "PUT", confirmation)
+    void teamRequest("profile/private-mode", federated ? "POST" : "PUT", body)
         .then(checked).then(async (response) => {
+        if (federated) {
+            const { redirect } = await response.json();
+            location.assign(redirect);
+            return;
+        }
         const updated = await response.json();
         if (draft.revision === profile_revision)
             draft.revision = updated.profile_revision;

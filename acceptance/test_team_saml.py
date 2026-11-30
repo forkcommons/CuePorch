@@ -51,9 +51,10 @@ def signing_material():
 
 
 def saml_document(origin, request_id, email, subject, private_key, certificate, *,
-                  audience=None, expired=False, groups=(), issuer=ISSUER):
+                  audience=None, expired=False, groups=(), issuer=ISSUER, authn_age=0):
     now = datetime.now(UTC) - (timedelta(minutes=10) if expired else timedelta())
     issued = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    authenticated = (now - timedelta(seconds=authn_age)).strftime("%Y-%m-%dT%H:%M:%SZ")
     expires = (now + timedelta(minutes=4 if expired else 60)).strftime("%Y-%m-%dT%H:%M:%SZ")
     start = (now - timedelta(seconds=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
     acs = origin + "/team/sso/acs"
@@ -75,7 +76,7 @@ def saml_document(origin, request_id, email, subject, private_key, certificate, 
         <saml:Conditions NotBefore="{start}" NotOnOrAfter="{expires}">
           <saml:AudienceRestriction><saml:Audience>{metadata}</saml:Audience></saml:AudienceRestriction>
         </saml:Conditions>
-        <saml:AuthnStatement AuthnInstant="{issued}" SessionNotOnOrAfter="{expires}">
+        <saml:AuthnStatement AuthnInstant="{authenticated}" SessionNotOnOrAfter="{expires}">
           <saml:AuthnContext><saml:AuthnContextClassRef>{SAML.AC_PASSWORD_PROTECTED}</saml:AuthnContextClassRef></saml:AuthnContext>
         </saml:AuthnStatement>
         <saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>{email}</saml:AttributeValue></saml:Attribute></saml:AttributeStatement>
@@ -100,6 +101,141 @@ class TeamSAML(unittest.TestCase):
         stack.callback(worker.join, 5)
         stack.callback(server.shutdown)
         return server.server_port
+
+    def test_private_mode_requires_fresh_same_member_saml(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:
+            root = Path(temporary)
+            tls = tls_certificate(root)
+            signing_key, certificate = signing_material()
+            port, idp_port = free_port(), free_port()
+            origin, provider = f"https://127.0.0.1:{port}", f"https://localhost:{idp_port}"
+            mode = origin + "/api/team/profile/private-mode"
+            callback = origin + "/team/sso/acs"
+            operator = secrets.token_urlsafe(32)
+            cleanup.enter_context(patch.dict("os.environ", {"CUEPORCH_PUBLIC_URL": origin}))
+            cleanup.enter_context(patch("institution.library_worker.start", return_value=lambda: None))
+            (root / "objects").mkdir()
+            (root / "manifest.json").write_text('{"institution":"station","schema":1,"works":[]}', encoding="utf8")
+            app = create_app(root, root / "station.sqlite", operator, "station")
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            self.server(cleanup, app, port, tls)
+            idp = Flask("private-mode-fixture")
+            policy, response = {"person": "Alice", "authn_age": 0}, {}
+            requests = []
+
+            @idp.get("/authorize")
+            def authorize():
+                document = etree.fromstring(Toolkit.decode_base64_and_inflate(request.args["SAMLRequest"]))
+                requests.append(document.get("ForceAuthn"))
+                person = policy["person"].lower()
+                response.update(RelayState=request.args["RelayState"], SAMLResponse=saml_document(
+                    origin, document.get("ID"), person + "@station.example", person + "-subject",
+                    signing_key, certificate, authn_age=policy["authn_age"],
+                ))
+                return render_template_string("""
+                  <form method="post" action="{{ callback }}">
+                    <input type="hidden" name="SAMLResponse" value="{{ response.SAMLResponse }}">
+                    <input type="hidden" name="RelayState" value="{{ response.RelayState }}">
+                    <button>Confirm through the fixture identity provider</button>
+                  </form>""", callback=callback, response=response)
+
+            self.server(cleanup, idp, idp_port, tls)
+            admin = app.test_client()
+            headers = TEAM | {"Authorization": "Bearer " + operator}
+            configured = admin.put("/api/team/identity", base_url=origin, headers=headers, json={
+                "enabled": True, "entity_id": ISSUER, "login_url": provider + "/authorize",
+                "signing_certificate": certificate, "email_attribute": "email", "domains": ["station.example"],
+                "jit": True, "force": True, "default_role": "contributor", "revision": "",
+            })
+            self.assertEqual(configured.status_code, 200, configured.get_data(as_text=True))
+
+            with sync_playwright() as playwright, chromium(playwright) as browser:
+                with (browser.new_context(ignore_https_errors=True) as alice,
+                      browser.new_context(ignore_https_errors=True) as bea):
+                    idp_button = "Confirm through the fixture identity provider"
+
+                    def sign_in(context, person):
+                        policy.update(person=person, authn_age=0)
+                        page = context.new_page()
+                        page.goto(origin + "/team/sso")
+                        self.assertIsNone(requests[-1])
+                        page.get_by_role("button", name=idp_button).click()
+                        expect(page).to_have_url(origin + "/team")
+                        profile = context.request.get(origin + "/api/team/profile").json()
+                        result = context.request.put(origin + "/api/team/profile", headers=TEAM,
+                            data=profile | {"handle": person.lower() + "-films", "visible": True})
+                        self.assertEqual(result.status, 200)
+                        return page
+
+                    alice_page = sign_in(alice, "Alice")
+                    sign_in(bea, "Bea")
+                    self.assertEqual(alice.request.get(mode).json()["confirmation"], "saml")
+                    self.assertEqual(alice.request.put(mode, headers=TEAM, data={
+                        "enabled": True, "revision": alice.request.get(mode).json()["revision"],
+                        "password": "Any password must be rejected",
+                    }).status, 403)
+
+                    def prepare(person="Alice", authn_age=0, enabled=True):
+                        policy.update(person=person, authn_age=authn_age)
+                        alice_page.goto(origin + "/team/profile")
+                        alice_page.get_by_role("button", name="Review Private Mode changes").click()
+                        expect(alice_page.get_by_label("Team password")).to_be_hidden()
+                        action = "Enable Private Mode" if enabled else "Disable Private Mode"
+                        alice_page.get_by_role("button", name=action, exact=True).click()
+                        expect(alice_page).to_have_url(re.compile("^" + re.escape(provider + "/authorize?")))
+                        self.assertEqual(requests[-1], "true")
+                        return alice_page.get_by_role("button", name=idp_button)
+
+                    prepare("Bea").click()
+                    expect(alice_page.get_by_text("Confirm Private Mode with the same team identity")).to_be_visible()
+                    self.assertEqual(alice.request.get(origin + "/api/team/account").json()["email"], "alice@station.example")
+                    self.assertFalse(alice.request.get(mode).json()["enabled"])
+                    self.assertFalse(bea.request.get(mode).json()["enabled"])
+
+                    prepare(authn_age=60).click()
+                    expect(alice_page.get_by_text("sign-in could not be verified")).to_be_visible()
+                    self.assertFalse(alice.request.get(mode).json()["enabled"])
+
+                    expired = prepare()
+                    with patch("team_saml.time", return_value=time() + 301):
+                        expired.click()
+                        expect(alice_page.get_by_text("Start single sign-on from this workspace again.")).to_be_visible()
+                    self.assertFalse(alice.request.get(mode).json()["enabled"])
+
+                    stale = prepare()
+                    profile_url = origin + "/api/team/profile"
+                    profile = alice.request.get(profile_url).json()
+                    self.assertEqual(alice.request.put(profile_url, headers=TEAM,
+                        data=profile | {"bio": "Changed while confirming"}).status, 200)
+                    stale.click()
+                    expect(alice_page.get_by_text("The Private Mode preview changed.")).to_be_visible()
+                    self.assertFalse(alice.request.get(mode).json()["enabled"])
+
+                    confirm = prepare()
+                    self.assertEqual(bea.request.post(callback, form=response).status, 403)
+                    signed = dict(response)
+                    state_cookie = [item for item in alice.cookies(origin) if item["name"].startswith("__Host-cueporch-sso-")]
+                    self.assertEqual(len(state_cookie), 1)
+                    confirm.click()
+                    expect(alice_page).to_have_url(origin + "/team/profile")
+                    expect(alice_page.locator("#creatorPrivateModeStatus")).to_have_text("Private Mode is on.")
+                    self.assertEqual(bea.request.get(origin + "/creators/alice-films").status, 404)
+                    self.assertEqual(bea.request.get(origin + "/creators/bea-films").status, 200)
+                    alice.add_cookies(state_cookie)
+                    self.assertEqual(alice.request.post(callback, form=signed).status, 403)
+
+                    prepare(enabled=False).click()
+                    expect(alice_page.locator("#creatorPrivateModeStatus")).to_have_text("Private Mode is off.")
+                    self.assertEqual(bea.request.get(origin + "/creators/alice-films").status, 404)
+                    self.assertEqual(bea.request.get(origin + "/creators/bea-films").status, 200)
+
+                    revoked = prepare()
+                    self.assertEqual(alice.request.delete(origin + "/api/team/session", headers=TEAM, data={}).status, 204)
+                    revoked.click()
+                    expect(alice_page.get_by_text("Your team session changed.")).to_be_visible()
+                    self.assertEqual(alice.request.get(mode).status, 401)
 
     def test_workspace_signed_login(self):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:
