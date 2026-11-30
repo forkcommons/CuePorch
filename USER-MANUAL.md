@@ -316,6 +316,8 @@ In a video's **Registration** settings, choose when to show the form. **Before p
 
 To enroll an existing attendee list for a video or showcase, open **Registration** and expand **Import attendee CSV**. Choose a UTF-8 CSV, match its columns to the form, and select **Import attendees**. CuePorch preserves existing registrations, reports duplicate addresses, and rolls the import back if a required value is invalid. The importer stores the roster locally without sending invitations.
 
+After importing a registrant CSV into a video or showcase, choose **Undo this import** before selecting another file or leaving the form. CuePorch removes the unchanged entries created by that import. People already registered keep their entries. The result shows how many entries were removed.
+
 To keep registration history for an imported Vimeo video, export its registrant CSV from Vimeo. In CuePorch, open the same video’s **Registration** settings and choose **Upload Vimeo registrants**. Use **Download Vimeo registration history** to reopen the archive. Imported history stays in the operator archive and does not give former registrants playback access, change the form, or subscribe anyone to a mailing list.
 
 Under **Registration appearance**, choose the form alignment, organizer logo, background image or color, and overlay color and opacity. Select **Preview registration** to view the draft at desktop or mobile width, then choose **Save registration** to apply it. The same controls and presets are available for a video, showcase or live event.

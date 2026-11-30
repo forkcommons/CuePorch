@@ -8,11 +8,67 @@ export function setupAttendeeCsv(request) {
     let destination = "";
     let generation = 0;
     let revision = "";
+    let undoToken = null;
+    let undoButton = null;
+    let undoing = false;
+    function clearUndo() {
+        if (undoButton) {
+            undoButton.remove();
+            undoButton = null;
+        }
+        undoToken = null;
+        undoing = false;
+    }
     function reset() {
         fields.hidden = true;
         fields.disabled = true;
         mapping.replaceChildren();
         status.textContent = "";
+        clearUndo();
+    }
+    function showUndoButton() {
+        if (!undoToken)
+            return;
+        if (undoButton)
+            undoButton.remove();
+        undoButton = document.createElement("button");
+        undoButton.type = "button";
+        undoButton.textContent = "Undo this import";
+        undoButton.onclick = async () => {
+            if (undoing || !undoToken)
+                return;
+            const token = undoToken;
+            const ticket = generation;
+            undoing = true;
+            undoButton.disabled = true;
+            input.disabled = true;
+            fields.disabled = true;
+            status.textContent = "Undoing import…";
+            try {
+                const body = new FormData();
+                body.set("undo_token", token);
+                const result = await request(destination, "POST", body);
+                if (ticket === generation) {
+                    status.textContent = `Removed ${result.removed} ${result.removed === 1 ? "row" : "rows"}.`;
+                    clearUndo();
+                }
+            }
+            catch (error) {
+                if (ticket === generation) {
+                    status.textContent = error.message;
+                    if (undoButton)
+                        undoButton.disabled = false;
+                }
+            }
+            finally {
+                if (ticket === generation) {
+                    undoing = false;
+                    input.disabled = false;
+                    fields.disabled = false;
+                }
+            }
+        };
+        status.after(undoButton);
     }
     input.onchange = async () => {
         const ticket = ++generation;
@@ -50,8 +106,9 @@ export function setupAttendeeCsv(request) {
     };
     form.onsubmit = async (event) => {
         event.preventDefault();
-        if (fields.disabled || !input.files?.length)
+        if (undoing || fields.disabled || !input.files?.length)
             return;
+        clearUndo();
         const ticket = generation;
         const body = new FormData();
         body.set("attendees", input.files[0]);
@@ -67,6 +124,10 @@ export function setupAttendeeCsv(request) {
                 const noun = result.duplicates === 1 ? "row" : "rows";
                 const repeats = result.duplicates ? `, ${result.duplicates} duplicate ${noun} combined` : "";
                 status.textContent = `${result.added} added, ${result.existing} already registered${repeats}.`;
+                if (result.undo_token) {
+                    undoToken = result.undo_token;
+                    showUndoButton();
+                }
             }
         }
         catch (error) {

@@ -2,6 +2,7 @@
 
 import csv
 from datetime import datetime, timezone
+import hashlib
 from io import StringIO
 import json
 import re
@@ -29,6 +30,12 @@ CREATE TABLE IF NOT EXISTS viewer_form_preset(
 CREATE TABLE IF NOT EXISTS vimeo_registration_history(
  work TEXT NOT NULL, row_key TEXT NOT NULL, row_json TEXT NOT NULL,
  PRIMARY KEY(work,row_key));
+CREATE TABLE IF NOT EXISTS viewer_registration_import(
+ token TEXT PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS viewer_registration_import_entry(
+ token TEXT NOT NULL, registrant_rowid INTEGER NOT NULL, registered REAL NOT NULL,
+ email_digest TEXT NOT NULL, answers_digest TEXT NOT NULL,
+ PRIMARY KEY(token,registrant_rowid));
 """
 UTM_FIELDS = ("utm_source", "utm_campaign", "utm_term", "utm_content", "utm_medium")
 DEFAULT = dict(enabled=False, heading="Register to watch", description="", privacy_url="",
@@ -38,6 +45,10 @@ DEFAULT_APPEARANCE = dict(alignment="center", logo=None, background_image=None,
                           background="#e7eee5", overlay="#ffffff", opacity=25)
 FORM_TYPES = ("text", "select", "checkbox", "description", "hidden")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+
+
+def import_digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def configured(settings):
@@ -246,6 +257,9 @@ def enroll(con, kind, subject, definition, fields, query, *, replace=False, on_r
 
 def import_registrants(con, kind, uid):
     request.max_content_length = registration_csv.MAX_BYTES + 32768
+    token = (request.form.get("undo_token") or "").strip()
+    if token:
+        return undo_import(con, kind, uid, token)
     headers, rows = registration_csv.read_file(request.files.get("attendees"))
     revision, settings = read_form(con, kind, uid)
     available = [field for field in registration_csv.destinations(settings)
@@ -265,18 +279,65 @@ def import_registrants(con, kind, uid):
             abort(422, "CSV line %d: email is required." % line)
         contacts[email.casefold()] = (line, fields)
     added = 0
+    undo_token = None
     for line, fields in contacts.values():
-        email_key = fields["email"].casefold()
+        email_key = fields['email'].casefold()
         prior = con.execute(
-            "SELECT 1 FROM viewer_registrant WHERE kind=? AND subject=? AND email_key=?",
+            'SELECT 1 FROM viewer_registrant WHERE kind=? AND subject=? AND email_key=?',
             (kind, uid, email_key)).fetchone() is not None
         error = enroll(con, kind, uid, settings, fields, {}, on_record=None)
         if error:
-            abort(422, "CSV line %d: %s" % (line, error))
+            abort(422, 'CSV line %d: %s' % (line, error))
         if not prior:
             added += 1
-    return dict(added=added, existing=len(contacts) - added,
-                duplicates=len(rows) - len(contacts))
+            if undo_token is None:
+                undo_token = uuid.uuid4().hex
+                con.execute(
+                    'INSERT INTO viewer_registration_import VALUES(?,?,?,?)',
+                    (undo_token, kind, uid, time.time()))
+            row = con.execute(
+                'SELECT rowid,email,registered,answers FROM viewer_registrant '
+                'WHERE kind=? AND subject=? AND email_key=?',
+                (kind, uid, email_key)).fetchone()
+            con.execute(
+                'INSERT INTO viewer_registration_import_entry '
+                '(token,registrant_rowid,registered,email_digest,answers_digest) '
+                'VALUES(?,?,?,?,?)',
+                (undo_token, row['rowid'], row['registered'], import_digest(row['email']),
+                 import_digest(row['answers'])))
+    result = dict(added=added, existing=len(contacts) - added,
+                  duplicates=len(rows) - len(contacts))
+    if added:
+        result['undo_token'] = undo_token
+    return result
+
+
+def undo_import(con, kind, subject, token):
+    receipt = con.execute(
+        'SELECT 1 FROM viewer_registration_import WHERE token=? AND kind=? AND subject=?',
+        (token, kind, subject)).fetchone()
+    if not receipt:
+        abort(404)
+    removed = 0
+    for entry in con.execute(
+            'SELECT registrant_rowid,registered,email_digest,answers_digest '
+            'FROM viewer_registration_import_entry WHERE token=?', (token,)):
+        row = con.execute(
+            'SELECT rowid,email,registered,answers FROM viewer_registrant '
+            'WHERE rowid=? AND kind=? AND subject=? AND registered=?',
+            (entry['registrant_rowid'], kind, subject, entry['registered'])).fetchone()
+        if row is None:
+            continue
+        if (import_digest(row['email']) != entry['email_digest']
+                or import_digest(row['answers']) != entry['answers_digest']):
+            continue
+        con.execute(
+            'DELETE FROM viewer_registrant '
+            'WHERE rowid=? AND kind=? AND subject=? AND registered=? AND email=? AND answers=?',
+            (row['rowid'], kind, subject, row['registered'], row['email'], row['answers']))
+        removed += 1
+    con.execute('DELETE FROM viewer_registration_import_entry WHERE token=?', (token,))
+    return dict(removed=removed)
 
 
 def registrant_rows(con, kind, subject, limit=-1):
