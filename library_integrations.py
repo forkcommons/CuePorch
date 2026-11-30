@@ -23,6 +23,7 @@ import event_hubspot_outbound
 import event_mailchimp_registration
 import facebook_upload
 import google_meet_recordings
+import heygen_intake
 import constant_contact_crm
 import campaign_monitor_crm
 import keap_crm
@@ -370,11 +371,28 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
         ),
         interval=editor_exports.POLL_SECONDS,
     )
+    heygen = heygen_intake.Source(os.environ.get("CUEPORCH_HEYGEN_API_KEY", ""))
+
+    def heygen_changes(state):
+        with tx() as con:
+            heygen_intake.authorize_actor(con, state["actor"])
+        return heygen.changes(state)
+
+    def import_heygen(revision, actor, row, folder, authorize):
+        with tx() as con:
+            authorize(con)
+            heygen_intake.authorize_actor(con, actor)
+        return heygen.ingest(import_video, revision, actor, row, folder, authorize)
+
+    heygen_watch = Watch(
+        app, tx, database, heygen, heygen_changes, heygen_intake.queue_entry, import_heygen,
+    )
     meetings = {meet.config.key: meet, zoom.config.key: zoom, webex.config.key: webex}
     watches = {
         dropbox.config.key: watch, meet.config.key: meet_watch, zoom.config.key: zoom_watch,
         webex.config.key: webex_watch,
         "editor-exports": editor_watch,
+        "heygen": heygen_watch,
     }
 
     def stop_watches():
@@ -493,6 +511,9 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
             browse_folders=False,
             meeting=False,
         ))
+        items.append(dict(id="heygen", name="HeyGen", category="Editing",
+                          description="Sync finished HeyGen videos to a Library folder.",
+                          configured=heygen.configured, connected=heygen_watch.receipt()["enabled"]))
         items.append(dict(id="slack", name="Slack", category="Collaboration",
                           description="Send upload, review and approval notices from a Library folder.",
                           configured=origin.startswith("https://"), connected=bool(slack),
@@ -960,6 +981,25 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
             editor_watch.disable()
 
         return private(editor_watch.receipt())
+
+    @app.post("/api/integrations/heygen/watch")
+    def configure_heygen_watch():
+        actor, body, _, _ = mutate()
+        if body.get("enabled") is False:
+            heygen_watch.disable()
+            return private(heygen_watch.receipt())
+        options = {key: body.get(key) for key in ("mode", "visibility", "comments")}
+        if (body.get("enabled") is not True or options["mode"] not in ("new", "all")
+                or options["visibility"] not in ("private", "unlisted", "public") or type(options["comments"]) is not bool):
+            abort(400, "Choose a HeyGen sync mode, video visibility and comment permission.")
+        destination = destination_folder(body.get("destination"))
+        if destination is None:
+            abort(400, "Choose a Library destination folder for HeyGen.")
+        with tx() as con:
+            heygen.authorize(con, heygen.revision)
+        heygen.read(heygen.revision, heygen_intake.API, limit=1)
+        heygen_watch.enable(heygen.revision, json.dumps(options), destination, actor, "", keep_queue=True)
+        return private(heygen_watch.receipt())
 
     @app.post("/api/integrations/<provider>/watch/<int:job>/retry")
     def retry_watch_job(provider, job):

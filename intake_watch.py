@@ -101,11 +101,13 @@ class Watch:
                 abort(404, "The selected Library folder no longer exists.")
             active = self.current(con)
             revision = uuid.uuid4().hex
-            if (keep_queue and active and (active["connection"], active["source"]) == (connection, source)):
-                if (active["destination"], active["actor"]) == (destination, actor):
+            if keep_queue and active and active["connection"] == connection:
+                if (active["source"], active["destination"], active["actor"]) == (source, destination, actor):
                     return
-                con.execute("""UPDATE workspace_intake_watch SET revision=?,destination=?,actor=? WHERE provider=?""",
-                            (revision, destination, actor, self.provider))
+                following = active["cursor"] if active["source"] == source else cursor
+                con.execute("""UPDATE workspace_intake_watch
+                            SET revision=?,source=?,destination=?,actor=?,cursor=? WHERE provider=?""",
+                            (revision, source, destination, actor, following, self.provider))
                 con.execute("UPDATE workspace_intake_queue SET watch=? WHERE watch=?", (revision, active["revision"]))
             else:
                 self.clear(con)

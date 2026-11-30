@@ -31,6 +31,9 @@ const watchJobs = document.querySelector("#dropboxWatchJobs");
 const enableWatch = document.querySelector("#enableDropboxWatch");
 const disableWatch = document.querySelector("#disableDropboxWatch");
 const refreshWatch = document.querySelector("#refreshDropboxWatch");
+const heygenOptions = document.querySelector("#heygenSyncOptions");
+const heygenVisibility = document.querySelector("#heygenVisibility");
+const heygenComments = document.querySelector("#heygenComments");
 const params = new URLSearchParams(location.search);
 const personal = document.body.dataset.personal === "1";
 let credential = sessionMarker;
@@ -137,7 +140,17 @@ function render() {
         const state = document.createElement("p");
         state.textContent = item.connected ? "Connected" : item.configured ? "Available" : "Setup required";
         card.append(name, description, state);
-        if (item.id === "editor-exports") {
+        if (item.id === "heygen") {
+            if (item.configured || item.connected) {
+                card.append(button("Manage HeyGen sync", () => openPicker(item)));
+            }
+            else {
+                const setup = document.createElement("span");
+                setup.textContent = "Configure CUEPORCH_HEYGEN_API_KEY on the CuePorch service.";
+                card.append(setup);
+            }
+        }
+        else if (item.id === "editor-exports") {
             if (item.configured || item.connected) {
                 card.append(button("Manage editor exports", () => openPicker(item)));
             }
@@ -282,7 +295,8 @@ function folderName(folder, lookup) {
 async function openPicker(item) {
     const folders = await api("/api/library/folders");
     const lookup = new Map(folders.map(folder => [folder.id, folder]));
-    destination.replaceChildren(new Option("Library root", ""), ...folders.map(folder => new Option(folderName(folder, lookup), folder.id)));
+    const heygen = item.id === "heygen";
+    destination.replaceChildren(new Option(heygen ? "Choose a folder" : "Library root", ""), ...folders.map(folder => new Option(folderName(folder, lookup), folder.id)));
     active = item;
     source = [];
     selectedFiles.clear();
@@ -292,9 +306,10 @@ async function openPicker(item) {
     remoteFolder.hidden = !active.browse_folders;
     const meeting = active.meeting;
     const editor = active.id === "editor-exports";
-    driveSearch.hidden = editor;
-    videos.hidden = editor;
-    watch.hidden = !meeting && !editor && active.id !== "dropbox";
+    driveSearch.hidden = editor || heygen;
+    videos.hidden = editor || heygen;
+    watch.hidden = !meeting && !editor && !heygen && active.id !== "dropbox";
+    heygenOptions.hidden = !heygen;
     watchHeading.textContent = meeting ? `Automatic ${active.name} archive` : "Dropbox auto-import";
     watchDescription.textContent = meeting
         ? "Copy generated recordings from meetings that end after you enable archiving."
@@ -304,14 +319,21 @@ async function openPicker(item) {
     receipt.hidden = true;
     query = "";
     videoName.value = "";
-    if (editor) {
-        pickerHeading.textContent = "Editor exports";
-        watchHeading.textContent = "Automatic export intake";
-        watchDescription.textContent = "Copy new completed exports into the selected private Library destination.";
+    if (editor || heygen) {
+        pickerHeading.textContent = heygen ? "HeyGen" : "Editor exports";
+        watchHeading.textContent = heygen ? "Finished-video sync" : "Automatic export intake";
+        watchDescription.textContent = heygen
+            ? "Sync newly finished videos from the time you start, or include all finished videos already in HeyGen. Folder privacy rules apply."
+            : "Copy new completed exports into the selected private Library destination.";
         noVideos.hidden = true;
         more.hidden = true;
         importSelected.hidden = true;
         const state = await api(pathFor(active, "watch"));
+        if (heygen) {
+            const choices = state.source ? JSON.parse(state.source) : { visibility: "private", comments: true };
+            heygenVisibility.value = choices.visibility;
+            heygenComments.checked = choices.comments;
+        }
         destination.value = state.destination || "";
         renderWatch(state);
         picker.hidden = false;
@@ -376,14 +398,22 @@ function renderWatch(data) {
     currentWatch = data;
     const meeting = active.meeting;
     const editor = active.id === "editor-exports";
+    const heygen = active.id === "heygen";
     disableWatch.hidden = !data.enabled;
     refreshWatch.hidden = !data.enabled;
     const selected = meeting || editor ? "" : source.at(-1)?.id || "";
-    enableWatch.hidden = (editor && !active.configured) || (data.enabled && data.source === selected && (data.destination || "") === destination.value);
+    enableWatch.hidden = heygen || (editor && !active.configured) || (data.enabled && data.source === selected && (data.destination || "") === destination.value);
     enableWatch.textContent = meeting
         ? (data.enabled ? "Change archive destination" : "Enable automatic archive")
         : (data.enabled ? "Change watched folder or destination" : "Watch this folder");
     disableWatch.textContent = meeting ? "Stop automatic archive" : "Stop watching";
+    if (heygen) {
+        disableWatch.textContent = "Stop HeyGen sync";
+        if (active.connected !== data.enabled) {
+            active.connected = data.enabled;
+            render();
+        }
+    }
     if (editor) {
         enableWatch.textContent = data.enabled ? "Change export destination" : "Watch for exports";
         if (active.connected !== data.enabled) {
@@ -397,9 +427,11 @@ function renderWatch(data) {
     const target = Array.from(destination.options).find(option => option.value === data.destination)?.text
         || (data.destination ? "Previously selected Library folder" : "Library root");
     const checked = data.checked ? ` Last checked ${new Date(data.checked * 1000).toLocaleString()}.` : "";
-    const mode = editor ? "Watching the configured export folder." : meeting ? `Archiving new ${active.name} recordings.` : `Watching ${folder}.`;
+    const mode = editor ? "Watching the configured export folder." : meeting ? `Archiving new ${active.name} recordings.`
+        : heygen ? (data.source && JSON.parse(data.source).mode === "all" ? "Syncing all finished HeyGen videos." : "Syncing newly finished HeyGen videos.")
+            : `Watching ${folder}.`;
     watchState.textContent = data.enabled ? `${mode} Destination: ${target}.${checked}${data.error ? " " + data.error : ""}`
-        : meeting ? "Automatic archive is off." : "Folder watching is off.";
+        : meeting ? "Automatic archive is off." : heygen ? "HeyGen sync is off." : "Folder watching is off.";
     watchJobs.replaceChildren(...data.jobs.map(job => {
         const line = document.createElement("li");
         line.append(job.work ? videoLink(job.work, job.name) : job.name, ` — ${job.state}`);
@@ -524,4 +556,12 @@ enableWatch.onclick = () => void run(async () => {
 disableWatch.onclick = () => void run(async () => {
     renderWatch(await api(pathFor(active, "watch"), { enabled: false }));
 });
+async function syncHeygen(mode) {
+    renderWatch(await api(pathFor(active, "watch"), {
+        enabled: true, mode, destination: destination.value || null,
+        visibility: heygenVisibility.value, comments: heygenComments.checked,
+    }));
+}
+document.querySelector("#syncNewHeygen").onclick = () => void run(() => syncHeygen("new"));
+document.querySelector("#syncAllHeygen").onclick = () => void run(() => syncHeygen("all"));
 void loadDirectory();
