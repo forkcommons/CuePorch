@@ -116,15 +116,31 @@ def save_report():
                 timeout=10,
                 check=True,
             ).stdout.strip()
-            source_dirty = bool(
-                subprocess.run(
-                    ["git", "-C", str(repo), "status", "--porcelain"],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    check=True,
-                ).stdout.strip()
+            _diff_proc = subprocess.run(
+                ["git", "-C", str(repo), "diff", "--quiet", "HEAD", "--"],
+                capture_output=True,
+                timeout=10,
             )
+            if _diff_proc.returncode not in (0, 1):
+                raise subprocess.CalledProcessError(
+                    _diff_proc.returncode,
+                    _diff_proc.args,
+                    _diff_proc.stdout,
+                    _diff_proc.stderr,
+                )
+            _untracked_proc = subprocess.run(
+                ["git", "-C", str(repo), "ls-files", "--others", "--exclude-standard", "-z"],
+                capture_output=True,
+                timeout=10,
+            )
+            if _untracked_proc.returncode != 0:
+                raise subprocess.CalledProcessError(
+                    _untracked_proc.returncode,
+                    _untracked_proc.args,
+                    _untracked_proc.stdout,
+                    _untracked_proc.stderr,
+                )
+            source_dirty = (_diff_proc.returncode == 1) or bool(_untracked_proc.stdout)
         except (OSError, subprocess.SubprocessError):
             source_dirty = None
 
