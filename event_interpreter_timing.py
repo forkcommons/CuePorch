@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
-from time import time
+from time import monotonic, time
 from uuid import uuid4
 
 from event_audio import timed_fragments
@@ -18,6 +18,7 @@ RATE = 48000
 AAC_FRAME = 1024
 PTS_PERIOD = (1 << 33) / 90000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+INTERPRETER_GRACE = 1.0
 
 
 def sample_span(fragment):
@@ -178,6 +179,9 @@ class AlignedAudio:
         self.identity = uuid4().hex
         self.path = None
         self.latest = None
+        self.deadline = None
+        self.timeline_key = None
+        self.timeline_time = None
         self.decoded = {}
 
     def available(self):
@@ -223,13 +227,34 @@ class AlignedAudio:
         # Refresh only audio needed for this pass. Capture paths change on reconnect.
         self.decoded = {}
         candidates = programme[:-1] if self.latest is not None else programme[-5:-1]
+        interpreter_end = (
+            interpreter[-1].start + interpreter[-1].duration if interpreter else None
+        )
+        timeline_key = (
+            interpreter_path,
+            interpreter[-1].name if interpreter else None,
+            interpreter_end,
+        )
+        now = monotonic()
+        if timeline_key != self.timeline_key:
+            self.timeline_key = timeline_key
+            self.timeline_time = now
+        stalled = (
+            interpreter_path is not None
+            and self.timeline_time is not None
+            and now - self.timeline_time >= INTERPRETER_GRACE
+        )
         changed = False
         for target in candidates:
             if not item.live() or (self.latest is not None and number(target) <= self.latest):
                 continue
+            sequence = number(target)
+            target_end = target.start + target.duration
+            # Decode only sources that overlap this target.  Keep partial sources:
+            # aligned_pcm overlays them on the programme fallback.
             sources = []
             for source in interpreter:
-                if source.start >= target.start + target.duration or source.start + source.duration <= target.start:
+                if source.start >= target_end or source.start + source.duration <= target.start:
                     continue
                 if source.name not in self.decoded:
                     try:
@@ -238,11 +263,27 @@ class AlignedAudio:
                         self.decoded[source.name] = b""
                 if self.decoded[source.name]:
                     sources.append(source)
+            lagging = (
+                interpreter_path is not None
+                and interpreter_end is not None
+                and interpreter_end < target_end
+            )
+            if lagging:
+                if not stalled:
+                    if self.deadline is None or self.deadline[0] != sequence:
+                        self.deadline = (sequence, now + INTERPRETER_GRACE)
+                        break
+                    if now < self.deadline[1]:
+                        break
+            elif self.deadline is not None and self.deadline[0] == sequence:
+                self.deadline = None
             if self.latest is None and not sources:
                 continue
             self.render(target, sources, item)
-            self.latest = number(target)
+            self.latest = sequence
             changed = True
+            if self.deadline is not None and self.deadline[0] == sequence:
+                self.deadline = None
         if not changed:
             return
         selected = []

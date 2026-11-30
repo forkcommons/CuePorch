@@ -1,6 +1,7 @@
 """Export a verified portable collection plus human-readable institutional rights and mapping records."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -94,6 +95,40 @@ def export(collection, database, target):
                     tables[table] = "SELECT * FROM " + table
             for name, statement in tables.items():
                 record[name] = [dict(row) for row in db.execute(statement)]
+            if has_table(db, "library_email_gif"):
+                email_previews = []
+                written = {}
+                folder = root / "email-previews"
+                for row in db.execute(
+                    "SELECT id,work,version,start_ms,end_ms,bytes FROM library_email_gif ORDER BY work,id"
+                ):
+                    content = row["bytes"]
+                    if not isinstance(content, (bytes, bytearray)):
+                        raise ValueError("Malformed email preview payload.")
+                    content = bytes(content)
+                    if not (1 <= len(content) <= 8 * 1024 * 1024):
+                        raise ValueError("Email preview size out of range.")
+                    if content[:6] not in (b"GIF87a", b"GIF89a"):
+                        raise ValueError("Email preview signature invalid.")
+                    digest = hashlib.sha256(content).hexdigest()
+                    if digest not in written:
+                        folder.mkdir(exist_ok=True)
+                        preview_file = folder / (digest + ".gif")
+                        preview_file.write_bytes(content)
+                        if checksum(preview_file) != digest:
+                            raise ValueError("Email preview verification failed.")
+                        written[digest] = preview_file.relative_to(root).as_posix()
+                    email_previews.append({
+                        "id": row["id"],
+                        "work": row["work"],
+                        "version": row["version"],
+                        "start_ms": row["start_ms"],
+                        "end_ms": row["end_ms"],
+                        "path": written[digest],
+                        "sha256": digest,
+                        "size": len(content),
+                    })
+                record["library_email_gif"] = email_previews
             for row in record.get("video_editor_project", []):
                 row["contents"] = json.loads(row["contents"])
             for row in record.get("library_embed_pages", []):
