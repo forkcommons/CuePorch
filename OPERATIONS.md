@@ -116,6 +116,12 @@ For optional reuse across CuePorch gateway processes, give the parent process a 
 
 Use gateways with current authoritative event and access state for the same installation. CuePorch does not replicate account or live-event state across independent installations. Each viewer gateway enforces access and territory before contacting the parent and again before serving its response. A scope or credential refusal fails closed. An unreachable parent falls back to that gateway's configured protected origin. A transfer interrupted after sending response headers requires a new client request. The parent still applies the same short immutable lease and resource limits. This option reduces duplicate reads at the source where the origin qualifies. Site selection, network provisioning and viewer egress remain operational responsibilities.
 
+For a bounded source rehearsal, run the focused local gateway check with FFmpeg available. It creates 12 separate viewer sessions and two short MPEG-TS segments. The report records cold and post-revocation delivery, upstream reads, elapsed time and the workspace bandwidth total that the client responses reconcile to. The fixture uses a loopback origin and small media payloads, so use its results for functional checks on that host.
+
+```bash
+python -m pytest -q -o junit_family=xunit1 --junitxml gateway-rehearsal.xml acceptance/test_live_segment_distribution.py::test_live_segment_reuses_only_current_authorized_immutable_bytes
+```
+
 ## Live event API
 
 Issue credentials in **Live events → Developer access**. A token belongs to a single CuePorch workspace and is revealed at creation. Send it in the `Authorization: Bearer` header to that workspace's HTTPS origin. Follow the normal watch and embed URLs for audience playback. Registration, privacy, regional restrictions and publication approval apply there as they do in the operator console.
