@@ -109,6 +109,8 @@ export class Player {
     getSeeking() { return this.invoke("getSeeking"); }
     getPlaybackRate() { return this.invoke("getPlaybackRate"); }
     setPlaybackRate(rate) { return this.invoke("setPlaybackRate", rate); }
+    getChapters() { return this.invoke("getChapters"); }
+    getCurrentChapter() { return this.invoke("getCurrentChapter"); }
     getVideoTitle() { return this.invoke("getVideoTitle"); }
     getVideoWidth() { return this.invoke("getVideoWidth"); }
     getVideoHeight() { return this.invoke("getVideoHeight"); }

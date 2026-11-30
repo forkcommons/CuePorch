@@ -51,6 +51,16 @@ function ranges(value: TimeRanges): TimeRange[] {
   return Array.from({length: value.length}, (_, index) => [value.start(index), value.end(index)]);
 }
 
+const chapterOptions = document.querySelectorAll<HTMLOptionElement>("[data-chapter-menu] option:not([value=''])");
+const chapters = Array.from(chapterOptions, (option, i) => ({
+  startTime: Number(option.value), title: option.text, index: i + 1,
+}));
+
+function currentChapter() {
+  if (video.ended || video.currentTime >= video.duration) return null;
+  return [...chapters].reverse().find(chapter => chapter.startTime <= video.currentTime) ?? null;
+}
+
 function allowedTextTracks() {
   if (player && !captions) return [];
   return Array.from(video.querySelectorAll("track"), item => item.track)
@@ -112,6 +122,8 @@ const commands: Record<string, (value: unknown) => unknown> = {
     video.playbackRate = bounded(value, 2, .5);
     return video.playbackRate;
   },
+  getChapters: () => chapters,
+  getCurrentChapter: currentChapter,
   getVideoTitle: () => video.getAttribute("aria-label") || "",
   getVideoWidth: async () => { await metadata(); return video.videoWidth; },
   getVideoHeight: async () => { await metadata(); return video.videoHeight; },
@@ -200,6 +212,15 @@ if (window.parent !== window) {
       });
     });
   }
+  let previousChapter: number | undefined;
+  const chapterChanged = () => {
+    if (!parentOrigin || !chapters.length) return;
+    const chapter = currentChapter();
+    if (chapter && chapter.index !== previousChapter) emit("chapterchange", chapter);
+    previousChapter = chapter?.index;
+  };
+  video.addEventListener("timeupdate", chapterChanged);
+  video.addEventListener("seeked", chapterChanged);
   video.addEventListener("progress", () => {
     const duration = Number.isFinite(video.duration) ? video.duration : null;
     const seconds = video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0;

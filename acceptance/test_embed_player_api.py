@@ -54,6 +54,10 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         uid = uploaded.get_json()["id"]
         work = f"/api/library/work/{uid}"
         assert client.put(work + "/privacy", headers=auth, json=privacy).status_code == 200
+        chapter_url = work + "/chapters"
+        chapter_data = client.get(chapter_url, headers=auth).get_json()
+        chapter_data["chapters"] = [{"title": "Opening", "timecode": 0}, {"title": "Discussion", "timecode": 2}]
+        assert client.put(chapter_url, headers=auth, json=chapter_data).status_code == 200
         languages = work + "/languages"
         version = client.get(languages, headers=auth).get_json()["version"]
         captions = tmp_path / "cue.vtt"
@@ -90,7 +94,7 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
             window.events = {};
             for (const name of ['play', 'playing', 'pause', 'ended', 'timeupdate', 'seeking', 'seeked',
                                 'volumechange', 'progress', 'durationchange', 'playbackratechange',
-                                'texttrackchange', 'cuechange', 'error', 'fullscreenchange',
+                                'texttrackchange', 'cuechange', 'chapterchange', 'error', 'fullscreenchange',
                                 'enterpictureinpicture', 'leavepictureinpicture']) {
                 sdk.on(name, value => (events[name] ||= []).push(value));
             }
@@ -114,6 +118,15 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         assert sdk("getSeekable")[0][0] == 0
         assert sdk("getPaused") and not sdk("getEnded") and not sdk("getSeeking")
         assert sdk("getCurrentTime") == 0 and sdk("getPlayed") == []
+        opening = {"index": 1, "startTime": 0, "title": "Opening"}
+        discussion = {"index": 2, "startTime": 2, "title": "Discussion"}
+        assert sdk("getChapters") == [opening, discussion]
+        assert sdk("getCurrentChapter") == opening
+        sdk("setCurrentTime", 2.1)
+        page.wait_for_function("events.chapterchange?.at(-1)?.index === 2")
+        assert sdk("getCurrentChapter") == event("chapterchange") == discussion
+        sdk("setCurrentTime", 0)
+        page.wait_for_function("events.chapterchange?.at(-1)?.index === 1")
         assert sdk("getMuted") and sdk("setMuted", False) is False
         assert sdk("setVolume", .5) == sdk("getVolume") == .5
         assert sdk("setLoop", True) and sdk("getLoop")
