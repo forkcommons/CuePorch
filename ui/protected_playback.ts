@@ -1,6 +1,6 @@
 interface Settings {
-  keySystem: "org.w3.clearkey" | "com.widevine.alpha" | "com.microsoft.playready.recommendation";
-  grant: string; manifest: string; license: string
+  keySystem: "org.w3.clearkey" | "com.widevine.alpha" | "com.microsoft.playready.recommendation" | "com.apple.fps";
+  grant: string; manifest: string; license: string; certificate?: string
 }
 interface Chunk {name: string; start: number; end: number}
 interface Track {mime: string; init: string; chunks: Chunk[]}
@@ -66,6 +66,7 @@ function update(buffer: SourceBuffer, operation: () => void): Promise<void> {
 
 async function enable(video: HTMLVideoElement, settings: Settings, message: HTMLElement) {
   const clearKey = settings.keySystem === "org.w3.clearkey";
+  const fairplay = settings.keySystem === "com.apple.fps";
   const requests = new AbortController();
   let failed = false, filling = false, licensed = false;
   const fail = () => {
@@ -73,6 +74,10 @@ async function enable(video: HTMLVideoElement, settings: Settings, message: HTML
     failed = true;
     requests.abort();
     video.pause();
+    if (fairplay && video.hasAttribute("src")) {
+      video.removeAttribute("src");
+      video.load();
+    }
     message.textContent = "Protected playback is unavailable. Reload to ask for access again.";
   };
   async function load(url: string, body?: ArrayBuffer) {
@@ -85,21 +90,17 @@ async function enable(video: HTMLVideoElement, settings: Settings, message: HTML
     if (!response.ok) throw new Error("Protected playback access expired.");
     return response;
   }
-  window.addEventListener("pagehide", event => { if (!event.persisted) requests.abort(); });
-  try {
-    const manifest = parseManifest(await (await load(settings.manifest)).text());
-    const capabilities = (format: string) => manifest.tracks.filter(track => track.mime.startsWith(format))
-      .map(track => ({contentType: track.mime}));
-    const audio = capabilities("audio/");
-    const access = await navigator.requestMediaKeySystemAccess(settings.keySystem, [{
-      initDataTypes: ["cenc"], sessionTypes: ["temporary"], videoCapabilities: capabilities("video/"),
-      ...(audio.length ? {audioCapabilities: audio} : {}),
-    }]);
+  async function attachKeys(configuration: MediaKeySystemConfiguration) {
+    const access = await navigator.requestMediaKeySystemAccess(settings.keySystem, [configuration]);
     const keys = await access.createMediaKeys();
+    if (fairplay && (!settings.certificate ||
+        !await keys.setServerCertificate(await (await load(settings.certificate)).arrayBuffer()))) {
+      throw new Error("The FairPlay application certificate is unavailable.");
+    }
     await video.setMediaKeys(keys);
     video.addEventListener("error", fail);
     video.addEventListener("encrypted", async event => {
-      if (licensed || failed || !event.initData) return;
+      if (licensed || failed || !event.initData || (fairplay && event.initDataType !== "skd")) return;
       licensed = true;
       try {
         const session = keys.createSession("temporary");
@@ -110,6 +111,30 @@ async function enable(video: HTMLVideoElement, settings: Settings, message: HTML
         });
         await session.generateRequest(event.initDataType, event.initData);
       } catch { fail(); }
+    });
+  }
+  window.addEventListener("pagehide", event => { if (!event.persisted) requests.abort(); });
+  try {
+    if (fairplay) {
+      if (!video.canPlayType("application/vnd.apple.mpegurl")) throw new Error("Native HLS is unavailable.");
+      await attachKeys({
+        initDataTypes: ["skd"], sessionTypes: ["temporary"],
+        videoCapabilities: [{contentType: 'video/mp4; codecs="avc1.42E01E"'}],
+      });
+      video.addEventListener("loadedmetadata", () => {
+        const start = Math.min(Number(video.dataset.protectedStart) || 0, video.duration);
+        if (start > 0) video.currentTime = start;
+      }, {once: true});
+      video.src = settings.manifest;
+      return;
+    }
+    const manifest = parseManifest(await (await load(settings.manifest)).text());
+    const capabilities = (format: string) => manifest.tracks.filter(track => track.mime.startsWith(format))
+      .map(track => ({contentType: track.mime}));
+    const audio = capabilities("audio/");
+    await attachKeys({
+      initDataTypes: ["cenc"], sessionTypes: ["temporary"], videoCapabilities: capabilities("video/"),
+      ...(audio.length ? {audioCapabilities: audio} : {}),
     });
 
     const source = new MediaSource();
