@@ -59,6 +59,7 @@ import event_playlist
 import event_program
 import event_questions
 import event_registrants
+import vimeo_event_registrations
 import event_replay_captions
 import event_schedule
 import event_scenes
@@ -102,7 +103,7 @@ CREATE TABLE IF NOT EXISTS live_event_access(event TEXT PRIMARY KEY, link_key TE
 """ + (event_capture.SCHEMA + event_program.SCHEMA + event_chat.SCHEMA + event_engagement.SCHEMA + event_scenes.SCHEMA
        + event_speakers.SCHEMA + event_captions.SCHEMA + event_analytics.SCHEMA
        + event_replay_captions.SCHEMA + event_simulcast.SCHEMA + event_library_recordings.SCHEMA
-       + event_imported_replay.SCHEMA
+       + event_imported_replay.SCHEMA + vimeo_event_registrations.SCHEMA
        + event_player.SCHEMA + event_playlist.SCHEMA + event_landing.SCHEMA + event_landing_speakers.SCHEMA + event_slide_decks.SCHEMA + event_attendance.SCHEMA
        + event_mail.SCHEMA + event_registrants.SCHEMA + event_hubspot_sync.SCHEMA + event_hubspot_outbound.SCHEMA
        + event_hubspot_engagement.SCHEMA + event_marketo_engagement.SCHEMA
@@ -520,6 +521,9 @@ def summary(con, row, event, first, last):
         upcoming["program"] = program["state"] if program else None
         sessions.append(upcoming)
     return dict(id=row["id"], slug=row["slug"], revision=row["revision"], event=event, editable=editable(con, row["id"]),
+                vimeo_registration_archive=con.execute(
+                    "SELECT 1 FROM vimeo_live_event_cutover WHERE event=?", (row["id"],)
+                ).fetchone() is not None,
                 preview_encoder=encoder_preview_enabled(con, row["id"]),
                 publication=visible, occurrences=sessions,
                 watch=viewer_url(row, event, False, key) if watchable else None,
@@ -922,6 +926,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         return candidate
 
     event_registrants.register(app, tx, staff, read, selected_open)
+    vimeo_event_registrations.register(app, tx, staff, read, selected_open, mail_origin)
 
     def registration_intake(con, uid, opens):
         row, event = read(con, uid)

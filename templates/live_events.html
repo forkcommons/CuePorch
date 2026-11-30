@@ -442,6 +442,7 @@
 
       </details>
       {% include "attendee_csv.html" %}
+      {% with attendee_csv_history=true %}{% include "attendee_csv.html" %}{% endwith %}
       <details id="eventMailSettings">
         <summary>Webinar emails</summary>
         <p id="eventMailRelay"></p>

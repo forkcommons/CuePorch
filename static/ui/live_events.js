@@ -218,6 +218,7 @@ setupOrganizationLiveAnalytics(request, downloadEventFile);
 const chooseLandingEvent = setupEventLandingEditor(request);
 const chooseEmailEvent = setupEventMail(request);
 const chooseCsvOccurrence = setupAttendeeCsv(request);
+const chooseVimeoCsvOccurrence = setupAttendeeCsv(request, true);
 const chooseRosterOccurrence = setupEventRoster(request, downloadEventFile);
 const chooseInterpreterOccurrence = interpreterControls(request);
 async function action(work, message = "") {
@@ -328,6 +329,8 @@ function choose(event, instance) {
     chooseLandingEvent(event.id);
     chooseEmailEvent(event.id);
     chooseCsvOccurrence(`/api/live-events/${event.id}/${instance.id}/registration/import`);
+    chooseVimeoCsvOccurrence(event.vimeo_registration_archive
+        ? `/api/live-events/${event.id}/${instance.id}/registration/vimeo-history` : "");
     chooseRosterOccurrence(event.id, instance.id);
     closeEngagement();
     chatPanel.open = false;
@@ -525,6 +528,7 @@ eventPlayerPanel.ontoggle = () => {
         void action(async () => showPlayerOptions(await request(`${root}/${active.event.id}/player`)));
     }
 };
+button("downloadVimeoEventRegistrationHistory").onclick = () => void action(() => downloadEventFile(mediaPath("registration/vimeo-history"), `vimeo-event-registration-history-${active.instance.id}.csv`));
 eventPlayerForm.oninput = (event) => {
     if (event.target === playerOption("customize"))
         appearanceFields.disabled = !playerOption("customize").checked;
