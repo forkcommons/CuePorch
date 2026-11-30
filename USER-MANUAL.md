@@ -305,7 +305,7 @@ Open **Embed on a website** beneath the embed code for WordPress, WooCommerce, W
 
 For a Videos tab or placement among classic WooCommerce product gallery images, use the [CuePorch Video companion](integrations/wordpress/README.md).
 
-CuePorch’s own embedded player offers an optional JavaScript API. Select **Include player API script** to turn it on for the generated iframe. Import the `Player` class from your CuePorch host and pass the iframe element. The API supports playback, pause, seek, elapsed time, duration, volume, mute, loop and playback events.
+CuePorch’s own embedded player offers an optional JavaScript API. Select **Include player API script** to turn it on for the generated iframe. Import the `Player` class from your CuePorch host and pass the iframe element. The API supports playback, seek, media ranges, speed, volume, mute, loop, captions, alternate audio and playback events. See [Player API compatibility](docs/player-api-compatibility.md) for methods, events and guidance for replacing Vimeo embeds.
 
 ```javascript
 import { Player } from "https://video.example.org/player.js";

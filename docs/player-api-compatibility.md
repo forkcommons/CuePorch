@@ -1,0 +1,50 @@
+# CuePorch player API compatibility
+
+Generate a CuePorch iframe with **Include player API script**, then replace the Vimeo import with the CuePorch host’s ES module at `/player.js`. Pass the existing CuePorch iframe element to `new Player(iframe)`. [Vimeo Player.js reference](https://github.com/vimeo/player.js#methods)
+
+```js
+import { Player } from "https://video.example.org/player.js";
+
+const player = new Player(document.querySelector("#film-player"));
+const onPlay = ({ seconds }) => console.log(seconds);
+player.on("play", onPlay);
+await player.ready();
+await player.setCurrentTime(20);
+// On page teardown:
+player.off("play", onPlay);
+player.disconnect();
+```
+
+## Methods
+
+Every row is exercised by the [cross-origin source acceptance](../acceptance/test_embed_player_api.py) with a real browser, application server, publisher site and retained MP4. The API applies to CuePorch-hosted video embeds with `api=1`.
+
+| Vimeo call | CuePorch behavior and exercised outcome |
+| --- | --- |
+| `ready`, `on`, `off` | Calls can queue before the handshake. `ready()` resolves when the bridge responds. `off(event, handler)` removes that handler, and `off(event)` removes all callbacks for the event. `getVersion()` reports CuePorch protocol version `1` (`cueporch-player-v1`). |
+| `play`, `pause`, `getPaused`, `getEnded`, `getSeeking` | Native playback state and the actual end of the clip. Browser autoplay policies still apply. |
+| `getCurrentTime`, `setCurrentTime`, `getDuration` | Seconds from the media. A successful seek returns the accepted time. Listen for `seeked` to sequence work after the browser finishes the seek. Disabled seeking rejects and invalid time returns `RangeError`. |
+| `getBuffered`, `getPlayed`, `getSeekable` | Browser ranges as `[start, end]` pairs in seconds. An empty array means no ranges were reported. A player with seeking disabled returns an empty seekable list. |
+| `getVolume`, `setVolume`, `getMuted`, `setMuted`, `getLoop`, `setLoop` | Read back the actual browser properties. Volume is 0–1. Muted and loop are booleans. Devices may reserve volume control for the operating system. |
+| `getPlaybackRate`, `setPlaybackRate` | Supports 0.5× through 2×. Values outside that range reject with `RangeError`. Disabling speed control in the embed settings also disables writes through the SDK. |
+| `getVideoTitle`, `getVideoWidth`, `getVideoHeight` | The iframe title label and the native dimensions of the active rendition. The fixture reports 256 × 144. |
+| `requestFullscreen`, `exitFullscreen`, `getFullscreen` | A publisher button can fullscreen the iframe after the player confirms the embed’s policy allows it. The test observes entry and exit from a trusted click. The SDK scopes exit to its player. |
+| `requestPictureInPicture`, `exitPictureInPicture`, `getPictureInPicture` | Controls video picture-in-picture where the browser implements it. When the browser requires activation in the player, use the in-player button. The fixture exercises the SDK with a trusted click inside the frame and observes the video entering and leaving that mode. |
+| `getTextTracks`, `enableTextTrack`, `disableTextTrack` | Exposes permitted captions and subtitles. Select by language and optional kind. Pass `false` as the third argument to receive cues while keeping them hidden. The test verifies the WebVTT cue, mode, picker state and errors for a missing language or kind. |
+| `getAudioTracks`, `getEnabledAudioTrack`, `getDefaultAudioTrack`, `selectAudioTrack`, `selectDefaultAudioTrack` | Exposes the embed’s alternate audio choices. CuePorch’s dubbed and description tracks map to `translation` and `descriptions`. The main track language can be null. The test switches between decoded 440 Hz original audio and an 880 Hz dub and checks position and speed. With no permitted alternate-audio picker, the list is empty and selection rejects. |
+| `destroy` | Use `disconnect()` to remove SDK listeners and reject pending calls. Remove the iframe separately to stop playback and dispose of its document. |
+
+## Events and errors
+
+The fixture observes `play`, `playing`, `pause`, `ended`, `timeupdate`, `seeking`, `seeked`, `volumechange`, `durationchange`, `progress`, `playbackratechange`, `texttrackchange`, `cuechange` and `error`. Playback events carry `seconds`, `duration`, `percent`, `volume` and `muted`. Progress measures buffered media. Rate and track events report the active selection. Cue events carry cue text and start/end timestamps. An asynchronous media failure emits `{name, message, code}`. Rejected calls carry the applicable error name. An unavailable iframe reports `TimeoutError` if it cannot complete the handshake.
+
+`fullscreenchange` reports `{fullscreen}`. `enterpictureinpicture` and `leavepictureinpicture` report transitions without a payload. Rejected display requests also emit `error` with `{method, name, message}`. The browser and the publisher must permit these features. The generated iframe declares `fullscreen` and `picture-in-picture`. A publisher’s permissions policy and the video’s appearance settings can each disable them. The test exercises both restrictions. A click in a different-origin publisher document does not grant activation to the player document. [Fullscreen standard](https://fullscreen.spec.whatwg.org/) · [Picture-in-picture standard](https://www.w3.org/TR/picture-in-picture/) · [HTML user activation](https://html.spec.whatwg.org/multipage/interaction.html#tracking-user-activation)
+
+The SDK checks both the iframe window and its origin. The player checks the actual parent window and binds the handshake to its origin. The test rejects a sibling’s commands and events, rejects messages after the same iframe navigates to a different origin, denies an unapproved publisher, and verifies that withdrawal denies the existing video, caption and alternate-audio requests. Browser-buffered bytes may remain playable until another fetch is required.
+
+## Other integration points
+
+- Swap the iframe URL to load another work. CuePorch has no Vimeo numeric IDs, `loadVideo` command, constructor by video ID, or provider URL detector. New iframe navigation applies the destination’s access rules.
+- Use the iframe’s chapter menu where available. The SDK does not expose chapter metadata, custom cue points, synchronized timing, cross-player autopause, 360° camera controls, appearance and color editing, interactive overlays, or Vimeo social events. The tables above list the implemented methods and events. Unlisted, password and registration workflows remain part of the player page.
+- CuePorch’s embed has no device-discovery control or casting API. A Chromecast or AirPlay acceptance run would require a compatible receiver and would verify discovery, playback, disconnect, and whether current access restrictions are enforced on the receiver.
+- Use **Video file links** for eligible direct HLS, DASH and MP4 delivery. These links have separate authorization and revocation rules. The iframe API does not expose signed media URLs or offer Vimeo’s quality-selection interface. See [Direct video file links](../USER-MANUAL.md#direct-video-file-links).

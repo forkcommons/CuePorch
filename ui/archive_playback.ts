@@ -57,11 +57,26 @@ if (position) position.oninput = () => { video.currentTime = position.valueAsNum
 if (volume) volume.oninput = () => { video.volume = volume.valueAsNumber; video.muted = video.volume === 0; };
 if (mute) mute.onclick = () => { video.muted = !video.muted; };
 if (speed) speed.onchange = () => { video.playbackRate = Number(speed.value); };
+if (speed) video.addEventListener("ratechange", () => {
+  speed.querySelector("[data-custom-rate]")?.remove();
+  const rate = video.playbackRate;
+  let option = Array.from(speed.options).find(item => Number(item.value) === rate);
+  if (!option) {
+    option = new Option(`${rate}×`, String(rate));
+    option.dataset.customRate = "";
+    speed.add(option);
+  }
+  speed.value = option.value;
+});
 if (captions) captions.onchange = () => {
   for (const [index, textTrack] of Array.from(video.textTracks).entries()) {
     textTrack.mode = String(index) === captions.value ? "showing" : "disabled";
   }
 };
+if (captions) video.textTracks.addEventListener("change", () => {
+  const index = Array.from(video.textTracks).findIndex(track => track.mode === "showing");
+  captions.value = index < 0 ? "" : String(index);
+});
 if (fullscreen && document.fullscreenEnabled) {
   fullscreen.hidden = false;
   fullscreen.onclick = () => {

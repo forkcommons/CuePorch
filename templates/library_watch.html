@@ -41,6 +41,7 @@
            {% if options.autoplay %}autoplay{% endif %}{% if options.muted %} muted{% endif %}{% if options.loop %} loop{% endif %}
            {% if poster %}poster="{{ url_for('shared_poster', token=token) }}"{% endif %}
            {% if not download %}controlslist="nodownload"{% endif %}
+           {% if appearance and not appearance.pip %}disablepictureinpicture{% endif %}
            {% if protected_config %}data-protected-start="{{ start }}"{% else %}
            src="{{ url_for('shared_video', token=token) }}{% if start %}#t={{ start }}{% endif %}"{% endif %}>
       {% for track in tracks %}
