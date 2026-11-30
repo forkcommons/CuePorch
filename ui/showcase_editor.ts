@@ -1,4 +1,5 @@
 import { setupRegistration } from "./video_registration.js";
+import { checked, teamRequest } from "./team_api.js";
 
 type Value = string | boolean | null | string[];
 type Settings = Record<string, Value> & {
@@ -21,6 +22,7 @@ interface Showcase {
   channel: string | null;
 }
 interface Work {id: string; title: string; asset_type: string;}
+interface Viewers {revision: string; emails: string[];}
 interface ShowcaseStats {
   date_from: string;
   date_to: string;
@@ -45,6 +47,9 @@ const link = document.querySelector<HTMLInputElement>("#showcaseLink")!;
 const code = document.querySelector<HTMLInputElement>("#showcaseCode")!;
 const rokuFeed = document.querySelector<HTMLInputElement>("#showcaseRokuFeed")!;
 const channelLink = document.querySelector<HTMLInputElement>("#showcaseChannelLink")!;
+const shareWithPeople = document.querySelector<HTMLButtonElement>("#showcaseShareWithPeople")!;
+const invitations = document.querySelector<HTMLFormElement>("#showcaseInvitations")!;
+const viewerEmails = invitations.elements.namedItem("emails") as HTMLTextAreaElement;
 const searchStatus = document.querySelector<HTMLElement>("#showcaseSearchStatus")!;
 const searchTitle = document.querySelector<HTMLElement>("#showcaseSearchTitle")!;
 const searchAddress = document.querySelector<HTMLElement>("#showcaseSearchAddress")!;
@@ -70,6 +75,7 @@ let showcases: Showcase[] = [];
 let library: Work[] = [];
 let selected: string[] = [];
 let busy = false;
+let viewers: Viewers | undefined;
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
 
 async function fetchResult(path: string, method = "GET", body?: object | FormData) {
@@ -90,6 +96,19 @@ async function request<T>(path: string, method = "GET", body?: object | FormData
 }
 
 function endpoint() { return "/api/showcases/" + encodeURIComponent(current.id); }
+
+async function invitedViewers(method = "GET", values = {}) {
+  const path = "channels/" + encodeURIComponent(current.id) + "/viewers";
+  const response = await checked(await teamRequest(path, method, values, credential.value));
+  return await response.json() as Viewers;
+}
+
+async function loadInvitations() {
+  viewers = await invitedViewers();
+  viewerEmails.value = viewers.emails.join("\n");
+  invitations.hidden = false;
+  shareWithPeople.setAttribute("aria-expanded", "true");
+}
 
 interface ChannelPlayback {
   revision: string;
@@ -263,11 +282,16 @@ function select(value: Showcase) {
   sharing.hidden = !value.watch && !value.embed && !value.channel;
   link.value = value.watch ? new URL(value.watch, base).href : "";
   code.value = value.embed ? `<iframe src="${new URL(value.embed, base).href}" title="Video showcase" width="960" height="640" allowfullscreen></iframe>` : "";
-  link.parentElement!.hidden = !value.watch;
-  code.parentElement!.hidden = !value.embed;
+  link.closest("span")!.hidden = !value.watch;
+  code.closest("span")!.hidden = !value.embed;
   renderRokuLink(value.roku);
   channelLink.value = value.channel ? new URL(value.channel, base).href : "";
-  channelLink.parentElement!.hidden = !value.channel;
+  channelLink.closest("span")!.hidden = !value.channel;
+  shareWithPeople.hidden = !value.channel || value.settings.channel_access !== "invited";
+  shareWithPeople.setAttribute("aria-expanded", "false");
+  invitations.hidden = true;
+  viewerEmails.value = "";
+  viewers = undefined;
   void refreshChannelPlayback(value);
   visibility();
   renderSearchPreview();
@@ -322,6 +346,41 @@ for (const {key, input, clear} of assets) {
 
 const on = (id: string, work: () => Promise<void>, success = "") => {
   document.querySelector<HTMLButtonElement>("#" + id)!.onclick = () => void action(work, success);
+};
+
+async function copySharing(input: HTMLInputElement) {
+  try {
+    await navigator.clipboard.writeText(input.value);
+  } catch {
+    input.select();
+    throw new Error("Clipboard access is unavailable. The text is selected for manual copying.");
+  }
+}
+
+on("showcaseCopyLink", () => copySharing(link), "Link copied.");
+on("showcaseCopyEmbed", () => copySharing(code), "Embed code copied.");
+on("showcaseCopyChannel", () => copySharing(channelLink), "Channel link copied.");
+on("showcaseShareWithPeople", async () => {
+  if (invitations.hidden) {
+    await loadInvitations();
+    viewerEmails.focus();
+  } else {
+    invitations.hidden = true;
+    shareWithPeople.setAttribute("aria-expanded", "false");
+  }
+});
+on("showcaseReloadInvitations", loadInvitations);
+invitations.onsubmit = (event) => {
+  event.preventDefault();
+  const revision = viewers?.revision;
+  if (!revision) return;
+  void action(async () => {
+    const emails = viewerEmails.value.split(/\r?\n/).map((email) => email.trim()).filter(Boolean);
+    viewers = await invitedViewers("PUT", {revision, emails});
+    viewerEmails.value = viewers.emails.join("\n");
+    // Keep the draft and only advance its revision when it matches the settings we loaded.
+    if (current.revision === revision) current.revision = viewers.revision;
+  }, "Invited viewers saved.");
 };
 
 async function addShowcase(path: string) {
