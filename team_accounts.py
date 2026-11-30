@@ -32,6 +32,7 @@ import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
                                       secure_site, token_hash, workspace_session, workspace_session_cookie)
 from library_privacy import blocked, can_view_region, current_settings, editable, playback, protected_route
+import library_protected_media
 
 
 SCHEMA = """
@@ -231,7 +232,7 @@ def group_selection(values, available, label):
 
 
 def register(app, tx, origin, key, workspace_brand, operator_name, read_works, title_for, root, public_listing,
-             entry_payload, sharing_access, remove_member_connections):
+             entry_payload, sharing_access, remove_member_connections, protection):
     trusted_proxies = library_analytics.configured_proxies()
     rate_key = hmac.digest(key.encode(), b"CuePorch team attempts", "sha256")
     dummy = generate_password_hash(secrets.token_urlsafe(24))
@@ -893,21 +894,47 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     @app.get("/team/video/<uuid:work>")
     def team_watch(work):
         secure = secure_site(origin)
+        uid = str(work)
+        protected_config = protected_cookie = None
         with tx() as con:
             row = member(con, secure)
-            item = access(con, row, str(work)).get(str(work))
+            item = access(con, row, uid).get(uid)
             if not item:
                 abort(404)
             title = title_for(con, item)
-            editable = can_edit(con, row, str(work))
+            protected_row = library_protected_media.current(con, uid)
+            if protected_row:
+                if not can_view_region(con, uid, trusted_proxies):
+                    return private("", 404)
+                protected_cookie = protection.viewer_cookie()
+                protected_config = protection.config(protected_row, playback(item)["sha256"],
+                                                      workspace_session("team", secure), protected_cookie,
+                                                      surface="team")
+                if not protected_config:
+                    return private(render_template("video_protected_unavailable.html", title=title), 503)
+            editable = can_edit(con, row, uid)
             interactive = editable and row["role"] == "contributor_plus"
-            analytics = can_read_analytics(con, row, str(work))
+            analytics = can_read_analytics(con, row, uid)
             telemetry = named_playback(con, item, row)
-        return private(render_template("team_watch.html", title=title, media=url_for("team_video", work=work),
+        response = private(render_template("team_watch.html", title=title, media=url_for("team_video", work=work),
                                        details=url_for("team_edit_video", work=work) if editable else None,
                                        interactivity=url_for("team_edit_interactivity", work=work) if interactive else None,
                                        analytics=url_for("team_video_analytics", work=work) if analytics else None,
-                                       telemetry=telemetry))
+                                       telemetry=telemetry, protected_config=protected_config))
+        if protected_config:
+            protection.set_cookie(response, protected_cookie)
+        return response
+
+    def team_grant(con, uid, session, _review, secure):
+        if not session or session != workspace_session("team", secure):
+            abort(404)
+        row = current(con, secure)
+        item = access(con, row, uid).get(uid) if row else None
+        if not item or not can_view_region(con, uid, trusted_proxies):
+            abort(404)
+        return playback(item)["sha256"], None
+
+    protection.register_delivery(app, "team", team_grant)
 
     @app.get("/team/video/<uuid:work>/analytics")
     def team_video_analytics(work):
@@ -955,6 +982,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             item = access(con, row, str(work)).get(str(work))
             if not item:
                 abort(404)
+            if library_protected_media.managed(con, str(work)):
+                return private("", 404)
             if not can_view_region(con, str(work), trusted_proxies):
                 abort(404)
             path = root / "objects" / playback(item)["sha256"]

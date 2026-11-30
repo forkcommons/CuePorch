@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from cueporch import checksum, dump, verify
 from live_slide_recovery import copy_decks, has_table
+from protected_dash_recovery import FOLDER as PROTECTED_DASH
 
 
 def export(collection, database, target):
@@ -21,7 +22,7 @@ def export(collection, database, target):
         root = Path(tmp) / "export"
         root.mkdir(mode=0o700)
         shutil.copytree(
-            collection, root / "collection", ignore=shutil.ignore_patterns("*.lock", ".render-*")
+            collection, root / "collection", ignore=shutil.ignore_patterns("*.lock", ".render-*", PROTECTED_DASH)
         )
         verify(root / "collection")
         with closing(
@@ -95,6 +96,20 @@ def export(collection, database, target):
                     tables[table] = "SELECT * FROM " + table
             for name, statement in tables.items():
                 record[name] = [dict(row) for row in db.execute(statement)]
+            if has_table(db, "library_protected_media"):
+                protected = {}
+                rows = db.execute("""SELECT media.work,media.state,coalesce(media.active_source,media.source) AS retained,
+                           privacy.settings FROM library_protected_media media
+                           LEFT JOIN library_privacy privacy ON media.work=privacy.work ORDER BY media.work""")
+                for row in rows:
+                    protected[row["work"]] = dict(work=row["work"], state=row["state"], retained=row["retained"],
+                                                    privacy=json.loads(row["settings"]) if row["settings"] else None)
+                if protected:
+                    record["library_protected_media"] = list(protected.values())
+                    for work in manifest["works"]:
+                        if work["id"] in protected:
+                            work["publication"] = "private"
+                    dump(root / "collection" / "manifest.json", manifest)
             if has_table(db, "library_email_gif"):
                 email_previews = []
                 written = {}
@@ -156,6 +171,18 @@ def export(collection, database, target):
                 row["settings"] = json.loads(row["settings"])
                 brands.append(row["settings"]["style"])
             for brand in brands:
+                if digest := brand.get("custom_font"):
+                    font = db.execute("SELECT mime,content FROM team_brand_font WHERE digest=?", (digest,)).fetchone()
+                    if font is None or hashlib.sha256(font["content"]).hexdigest() != digest:
+                        raise ValueError("Workspace font verification failed.")
+                    folder = root / "workspace-branding"
+                    folder.mkdir(exist_ok=True)
+                    extension = {"font/ttf": ".ttf", "font/otf": ".otf"}[font["mime"]]
+                    file = folder / (digest + extension)
+                    file.write_bytes(font["content"])
+                    if checksum(file) != digest:
+                        raise ValueError("Workspace font export verification failed.")
+                    brand["font_asset"] = dict(path=file.relative_to(root).as_posix(), mime=font["mime"])
                 if not (digest := brand["logo"]):
                     continue
                 image = db.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()

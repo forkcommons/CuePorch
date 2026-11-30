@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+import json
+import os
 import re
 from threading import Lock
 from time import monotonic
@@ -32,6 +34,9 @@ LIVE_CACHE_BYTES = 32 * 1024 * 1024
 LIVE_CACHE_ITEMS = 128
 LIVE_CACHE_FILL_SLOTS = 16
 LIVE_CACHE_SEGMENT_BYTES = 2 * 1024 * 1024
+PARENT_ENDPOINT = "/internal/live-segment"
+PARENT_RESPONSE = "X-CuePorch-Live-Parent"
+RELAY_TOKEN = re.compile(r"[a-zA-Z0-9_-]{43,128}")
 FORMATS = {
     "m3u8": "application/vnd.apple.mpegurl",
     "m4s": "video/iso.segment",
@@ -143,6 +148,69 @@ def cached_media(data, representation):
     result.cache_control.no_store = True
     result.headers["X-Content-Type-Options"] = "nosniff"
     return result
+
+
+def relay_token(name, operator):
+    token = os.environ.get(name)
+    if token is not None and (not RELAY_TOKEN.fullmatch(token) or token == operator):
+        raise ValueError(f"{name} must be a dedicated random live relay credential.")
+    return token
+
+
+def delivery_scope(scope, origin, remote, gateway, filename):
+    key = (*scope, origin, remote, gateway, filename)
+    return sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+
+
+class SegmentParent:
+    def __init__(self, address, token):
+        origin = urlsplit(address)
+        if (not origin.hostname or origin.username is not None or origin.password is not None
+                or origin.path not in ("", "/")
+                or origin.query or origin.fragment
+                or (origin.scheme != "https" and not
+                    (origin.scheme == "http" and origin.hostname in ("127.0.0.1", "::1", "localhost")))):
+            raise ValueError("The live segment parent needs an HTTPS origin or a loopback test origin.")
+        self.address = address.rstrip("/") + PARENT_ENDPOINT
+        self.token = token
+
+    @classmethod
+    def configured(cls, operator):
+        address = os.environ.get("CUEPORCH_LIVE_SEGMENT_PARENT")
+        if not address:
+            return None
+        token = relay_token("CUEPORCH_LIVE_SEGMENT_PARENT_TOKEN", operator)
+        if not token:
+            raise ValueError("The live segment parent needs a dedicated parent token.")
+        return cls(address, token)
+
+    def read(self, scope, origin, remote, gateway, filename):
+        request_body = dict(event=scope[0], revision=scope[1], opens=scope[2], gateway=gateway, filename=filename,
+                            scope=delivery_scope(scope, origin, remote, gateway, filename))
+        session = requests.Session()
+        session.trust_env = False
+        try:
+            response = session.post(self.address, json=request_body, allow_redirects=False, stream=True,
+                                    headers={"Authorization": "Bearer " + self.token, "Accept-Encoding": "identity"},
+                                    timeout=(1, 3))
+        except requests.RequestException:
+            session.close()
+            return None
+        if (response.status_code == 200 and response.headers.get(PARENT_RESPONSE) == "1"
+                and response.headers.get("Content-Type", "").split(";")[0] == FORMATS["ts"]
+                and response.headers.get("Content-Encoding", "identity").lower() == "identity"):
+            result = Response(response.iter_content(chunk_size=64 * 1024), mimetype=FORMATS["ts"])
+            for header in ("Content-Length", "Accept-Ranges"):
+                if header in response.headers:
+                    result.headers[header] = response.headers[header]
+            result.call_on_close(response.close)
+            result.call_on_close(session.close)
+            return result
+        response.close()
+        session.close()
+        if response.status_code in (401, 403, 409):
+            raise ValueError("The live segment parent refused this occurrence.")
+        return None
 
 
 class Gateway:

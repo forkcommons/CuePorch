@@ -85,6 +85,7 @@ import library_registration
 import library_showcases
 import library_analytics
 import library_peer_handoff
+import library_protected_media
 import library_privacy
 import library_share
 import library_thumbnail
@@ -193,6 +194,7 @@ def create_app(root, database, operator, institution, simulation=None):
             + library_folder_privacy.SCHEMA
             + library_peer_handoff.SCHEMA
             + library_privacy.SCHEMA
+            + library_protected_media.SCHEMA
             + library_share.SCHEMA
             + library_trash.SCHEMA
             + library_actions.SCHEMA
@@ -387,7 +389,7 @@ def create_app(root, database, operator, institution, simulation=None):
         pending = con.execute("""SELECT p.*,a.payload FROM pending_route p JOIN action a
             ON a.id=p.action_id WHERE a.status='eligible'""").fetchall()
         for row in pending:
-            if library_trash.hidden(con, "work", row["slug"]):
+            if library_trash.hidden(con, "work", row["slug"]) or library_protected_media.managed(con, row["slug"]):
                 continue
             data = json.loads(row["payload"])
             con.execute(
@@ -1326,7 +1328,7 @@ def create_app(root, database, operator, institution, simulation=None):
         AND NOT EXISTS(SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=grant_access.work)""",
             (uid, now, now),
         ).fetchone()
-        if not row:
+        if not row or library_protected_media.managed(con, row['work']):
             abort(403)
         return row
 
@@ -1500,7 +1502,8 @@ def create_app(root, database, operator, institution, simulation=None):
         step = "replay" if kind == "meeting" else "publication"
         with tx() as con:
             enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
-            if library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug):
+            if (library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug)
+                    or library_protected_media.managed(con, slug)):
                 abort(409, "This library video uses CuePorch-managed viewer links.")
             if (
                 library_trash.hidden(con, "work", slug)
@@ -1536,7 +1539,8 @@ def create_app(root, database, operator, institution, simulation=None):
             if local is not None:
                 return local
         with tx() as con:
-            if library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug):
+            if (library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug)
+                    or library_protected_media.managed(con, slug)):
                 abort(404)
             row = con.execute(
                 """SELECT * FROM route WHERE kind=? AND slug=?
@@ -1678,9 +1682,11 @@ def create_app(root, database, operator, institution, simulation=None):
         team_accounts.current,
     )
     library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences)
+    protection = library_protected_media.ProtectedMedia(tx, root, database, operator, team_origin)
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,
-        library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access, social_publication.remove_member,
+        library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access,
+        social_publication.remove_member, protection,
     )
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)
@@ -1692,7 +1698,7 @@ def create_app(root, database, operator, institution, simulation=None):
 
     start_editor, start_file_links, start_ai_drafts = library_actions.register(
         app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
-        authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor,
+        authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
     )
     analytics_reports.register(app, tx, staff, read_library_works)
     vimeo_analytics_history.register(app, tx, staff, read_library_works, simulation)
@@ -1829,6 +1835,11 @@ def create_app(root, database, operator, institution, simulation=None):
         folder_slack_membership, folder_slack_authorize, folder_slack_contributor_folders,
     )
     vimeo_privacy.register(app, tx, staff, action, read_library_works, enforce_sharing)
+    def protected_playback_owner(con):
+        actor = operator_name(con)
+        if not actor or not team_accounts.ownership(con, actor)["can_transfer"]:
+            abort(403, "Protected playback requires the workspace Owner or installation operator.")
+
     local_watch = library_privacy.register(
         app, tx, staff, action, read_library_works, root, library_actions.title_for, operator,
         vimeo_privacy.permits, library_details.details_for, creator_profiles.for_work,
@@ -1836,7 +1847,7 @@ def create_app(root, database, operator, institution, simulation=None):
         questions_enabled,
         hubspot=hubspot,
         hubspot_origins=hubspot_origins,
-        current_viewer=current_viewer,
+        current_viewer=current_viewer, protected_owner=protected_playback_owner, protection=protection,
     )
 
     @app.get("/api/library/header")

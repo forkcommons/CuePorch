@@ -84,12 +84,12 @@ def picture(value, choices):
     return value
 
 
-def settings(body, choices, playable, presentations):
+def settings(body, choices, playable, presentations, fonts=()):
     if not isinstance(body, dict) or not isinstance(body.get("brand"), dict):
         abort(422, "Enter studio scene settings.")
     brand = body["brand"]
     font = brand.get("font", "sans")
-    if font not in ("sans", "serif", "mono"):
+    if not isinstance(font, str) or font not in ("sans", "serif", "mono", *fonts):
         abort(422, "Choose an available graphic font.")
     brand = dict(primary=color(brand.get("primary")), text=color(brand.get("text")),
                  logo=picture(brand.get("logo"), choices), font=font)
@@ -144,8 +144,11 @@ def register(app, tx, staff, root, read_works, occurrence_access):
                 logo = kit_logo(kit)
                 if logo:
                     choices[logo] = {"title": kit["name"] + " logo"}
-                available_kits.append(dict(id=kit["id"], name=kit["name"], primary=kit["style"]["primary"],
-                                           text=kit["style"]["text"], font=kit["style"]["font"], logo=logo))
+                style = kit["style"]
+                custom_font = style.get("custom_font")
+                font = "custom-" + custom_font if custom_font else style["font"]
+                available_kits.append(dict(id=kit["id"], name=kit["name"], primary=style["primary"],
+                                           text=style["text"], font=font, logo=logo))
             for asset in [contents["brand"]["logo"], *(scene.get("image") for scene in contents["scenes"])]:
                 if asset and asset not in choices and (kit := selected_kit(con, asset)) and kit_logo(kit):
                     choices[asset] = {"title": kit["name"] + " logo (retained)"}
@@ -162,7 +165,8 @@ def register(app, tx, staff, root, read_works, occurrence_access):
             if request.method == "PUT":
                 if not isinstance(body, dict) or body.get("revision") != revision:
                     abort(409, "The studio scenes changed. Load them again before saving.")
-                changed = settings(body, choices, playable, presentations)
+                fonts = {contents["brand"]["font"], *(kit["font"] for kit in available_kits)}
+                changed = settings(body, choices, playable, presentations, fonts)
                 if changed != contents:
                     contents, revision = changed, uuid.uuid4().hex
                     con.execute("INSERT OR REPLACE INTO live_scene_deck VALUES(?,?,?)", (uid, revision, json.dumps(contents)))

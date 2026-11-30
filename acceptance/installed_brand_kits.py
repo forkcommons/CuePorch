@@ -15,6 +15,11 @@ import requests
 from installed_recording import DISPLAY_FIXTURE, PROMPTER_SCRIPT, check_guest_prompter, check_voice_prompter
 
 
+# Original single-glyph test fonts dedicated to the public domain under CC0-1.0.
+FIXTURE_FONT = Path(__file__).with_name("fixtures") / "brand-font-block.ttf"
+PROBE = "\ue001"
+
+
 def check_brand_kits(page, browser, base, auth, directory, fixture):
     private = {"visibility": "private", "embed": "disabled", "domains": [], "download": False}
     public = private | {"visibility": "public", "embed": "anywhere"}
@@ -58,11 +63,13 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
     page.get_by_label("Intro video").select_option(intro)
     page.get_by_label("Outro video").select_option(outro)
     page.get_by_label("Logo image").set_input_files({"name": "screens.png", "mimeType": "image/png", "buffer": logo_bytes})
+    page.get_by_label("Custom font").set_input_files(FIXTURE_FONT)
     page.get_by_role("button", name="Save brand kit").click()
     expect(page.locator("#brandKitStatus")).to_have_text("Brand kit saved.")
     [kit] = get(url)["kits"]
     assert kit["intro"]["work"] == intro and kit["outro"]["work"] == outro
     assert kit["style"]["logo"] == logo_hash
+    assert kit["style"]["custom_font"] == hashlib.sha256(FIXTURE_FONT.read_bytes()).hexdigest()
     assert requests.get(base + "/watch/work/" + intro, timeout=10).status_code == 404
 
     page.goto(f"{base}/operator/videos/{main}/appearance")
@@ -89,9 +96,23 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
     expect(page.locator("#timelineBrandSources")).to_contain_text("Outro: Closing for public screenings")
     expect(page.locator("#timelineDuration")).to_have_text("3 seconds")
     assert get(work + "/timeline")["settings"]["brand"]["revision"] == kit["revision"]
+    page.locator("#timelineClips").get_by_role("button", name="Community screening main").click()
+    page.locator("#timelineLayerText").fill(PROBE)
+    page.locator("#timelineLayerFont").select_option("brand")
+    page.locator("#applyTimelineText").click()
+    expect(page.locator("#timelineStatus")).to_have_text("Draft saved.")
+    expect(page.locator("#timelineTextPreview")).to_be_visible()
+    preview = page.locator("#timelineTextPreview").evaluate("async image => Array.from(new Uint8Array(await (await fetch(image.src)).arrayBuffer()))")
+    with Image.open(BytesIO(bytes(preview))) as image:
+        alpha = image.getchannel("A")
+        bounds = alpha.getbbox()
+        assert bounds is not None
+        left, top, right, bottom = bounds
+        assert right - left >= 14 and bottom - top >= 14
+        assert alpha.getpixel(((left + right) // 2, (top + bottom) // 2)) == 255
     saved = requests.put(url + "/" + kit["id"], headers=auth, timeout=10, json={
         "name": "Community screens revised", "intro": intro, "outro": outro, "revision": kit["revision"],
-        "style": kit["style"] | {"background": "#113322"},
+        "style": kit["style"] | {"background": "#113322", "custom_font": None},
     })
     saved.raise_for_status()
     assert requests.delete(url + "/" + kit["id"], headers=auth, timeout=10,
@@ -103,6 +124,8 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
     expect(page.locator("#timelineBrandSources")).to_contain_text("Community screens")
     expect(page.get_by_label("Background color")).to_have_value("#221143")
     assert get(work + "/appearance/watch")["settings"] == view_settings
+    page.locator("#timelineClips").get_by_role("button", name="Community screening main").click()
+    expect(page.locator("#timelineTextPreview")).to_be_visible()
 
     page.get_by_role("button", name="Render as a new version").click()
     expect(page.locator("#timelineStatus")).to_have_text("New version saved.", timeout=90000)
@@ -122,14 +145,20 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
             const frame = new Promise(resolve => video.addEventListener("seeked", resolve, {once: true}));
             video.currentTime = time;
             await frame;
-            paint.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1);
+            paint.drawImage(video, video.videoWidth * .7, video.videoHeight / 2, 1, 1, 0, 0, 1, 1);
             result.push(Array.from(paint.getImageData(0, 0, 1, 1).data).slice(0, 3));
           }
-          return {duration: video.duration, result};
+          const frame = new Promise(resolve => video.addEventListener("seeked", resolve, {once: true}));
+          video.currentTime = 1.25;
+          await frame;
+          paint.drawImage(video, video.videoWidth * .495, video.videoHeight * .47, 1, 1, 0, 0, 1, 1);
+          return {duration: video.duration, result, glyph: Array.from(paint.getImageData(0, 0, 1, 1).data).slice(0, 3)};
         }""")
     assert 2.95 <= samples["duration"] <= 3.05, samples
     for expected, rgb in zip((1, 0, 2), samples["result"], strict=True):
         assert all(value >= 190 if channel == expected else value < 75 for channel, value in enumerate(rgb)), rgb
+
+    assert min(samples["glyph"]) > 220, samples
 
     export = fixture.with_name("brand-kit-export")
     exporter = Path(__file__).resolve().parents[1] / "export_institution.py"
@@ -139,7 +168,9 @@ def check_brand_kits(page, browser, base, auth, directory, fixture):
     portable = next(row["settings"] for row in rights["team_brand_kit_revision"] if row["revision"] == kit["revision"])
     assert portable["intro"] == kit["intro"] and portable["outro"] == kit["outro"]
     assert (export / portable["style"]["artwork"]["path"]).read_bytes() == logo_bytes
-    return dict(reused_player_palette_font_and_logo=True, original_private_asset_stayed_private=True,
+    assert (export / portable["style"]["font_asset"]["path"]).read_bytes() == FIXTURE_FONT.read_bytes()
+    return dict(custom_timeline_glyph_verified=True, portable_brand_font_verified=True,
+                reused_player_palette_font_and_logo=True, original_private_asset_stayed_private=True,
                 render_pixels_intro_program_outro=samples["result"], versioned_kit_survived_update_and_removal=True,
                 portable_brand_kit_artwork_verified=True)
 
@@ -185,7 +216,9 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
             const finish = () => {
               video.cancelVideoFrameCallback(request);
               clearTimeout(timeout);
-              resolve({rgb, width: video.videoWidth, time: video.currentTime});
+              paint.drawImage(video, video.videoWidth * .5, video.videoHeight * .44, 1, 1, 0, 0, 1, 1);
+              const glyph = Array.from(paint.getImageData(0, 0, 1, 1).data).slice(0, 3);
+              resolve({rgb, glyph, width: video.videoWidth, time: video.currentTime});
             };
             const sample = () => {
               paint.drawImage(video, Math.floor(video.videoWidth * .91), Math.floor(video.videoHeight * .89), 1, 1, 0, 0, 1, 1);
@@ -203,6 +236,8 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
         }""", badge)
         assert result["rgb"] and result["width"] == 1280, result
         assert all(abs(actual - expected) < 24 for actual, expected in zip(result["rgb"], badge, strict=True)), result
+        if prompt_running:
+            assert result["glyph"][0] > 220 and result["glyph"][1] > 220, result
         return result["rgb"]
 
     page.goto(base + "/operator/record")
@@ -246,22 +281,50 @@ def check_studio_brand_kits(page, base, auth, playwright=None, speech=None):
     expect(status).to_have_text("On stage: Opening title")
     expect_logo_on_canvas()
 
+    update = requests.put(endpoint + "/" + kit["id"], headers=auth, timeout=10,
+                          data={"settings": json.dumps(settings | {"revision": kit["revision"]})},
+                          files={"font": (FIXTURE_FONT.name, FIXTURE_FONT.read_bytes(), "font/ttf")})
+    update.raise_for_status()
+    kit = update.json()
+    page.reload()
+    if not scenes.evaluate("panel => panel.open"):
+        page.get_by_text("Scenes and graphics", exact=True).click()
+    scenes.get_by_label("Reusable brand kit").select_option(kit["id"])
+    scenes.get_by_role("button", name="Use brand kit").click()
+    expect(status).to_have_text("Scenes saved.")
+    scenes.get_by_role("button", name="Opening title", exact=True).click()
+    scene_form = scenes.locator("#studioSceneForm")
+    scene_form.get_by_label("Scene name", exact=True).fill(PROBE)
+    scene_form.get_by_role("button", name="Save scene", exact=True).click()
+    expect(status).to_have_text("Scenes saved.")
+    brand = requests.get(scenes_api, headers=auth, timeout=10).json()["brand"]
+    assert brand["font"] == "custom-" + kit["style"]["custom_font"]
+    font = base + "/api/library/brand-kits/font/" + kit["style"]["custom_font"]
+    assert requests.get(font, timeout=10).status_code == 403
+    assert requests.get(font, headers=auth, timeout=10).content == FIXTURE_FONT.read_bytes()
+
     removal = requests.delete(endpoint + "/" + kit["id"], headers=auth, timeout=10, json={"revision": kit["revision"]})
     assert removal.status_code == 204
     page.reload()
     if not scenes.evaluate("panel => panel.open"):
         page.get_by_text("Scenes and graphics", exact=True).click()
-    scenes.get_by_role("button", name="Opening title", exact=True).click()
-    expect(scenes.get_by_label("Graphic font")).to_have_value("mono")
+    scenes.get_by_role("button", name=PROBE, exact=True).click()
+    expect(scenes.get_by_label("Graphic font")).to_have_value(brand["font"])
     expect(scenes.get_by_label("Event logo")).to_have_value(brand["logo"])
     scenes.get_by_role("button", name="Take scene").click()
     expect_logo_on_canvas()
+    page.wait_for_function("""() => {
+      const canvas = document.querySelector('#recordCanvas');
+      const ctx = canvas.getContext('2d');
+      return [[.49, .44], [.50, .44], [.51, .44]].every(([x, y]) =>
+        ctx.getImageData(canvas.width * x, canvas.height * y, 1, 1).data[0] > 220);
+    }""")
     page.get_by_label("Production mode").select_option("record")
     page.get_by_text("Teleprompter", exact=True).click()
     page.get_by_label("Script", exact=True).fill(PROMPTER_SCRIPT)
     page.get_by_text("Teleprompter", exact=True).click()
     event_recording = record_pixel(prompt_running=True)
-    result = dict(record_studio_logo_rgb=recording, live_scene_recording_logo_rgb=event_recording,
+    result = dict(live_scene_custom_glyph_verified=True, record_studio_logo_rgb=recording, live_scene_recording_logo_rgb=event_recording,
                   live_scene_font_and_colors_persisted=True, retained_event_logo_after_kit_removal=True,
                   event_artwork_requires_staff=True, teleprompter_reopens_and_scrolls_for_live_studio_recording=True)
     if speech:

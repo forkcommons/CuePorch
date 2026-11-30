@@ -17,6 +17,7 @@ from werkzeug.exceptions import HTTPException
 from catalog import video_version_key
 from event_capture import BusyError, CapacityError
 from library_privacy import blocked, get_privacy, protected_route
+from library_protected_media import managed as protected_media_managed
 from library_timeline import find_cut, video_source
 from timeline_render import Clip, render
 
@@ -44,7 +45,7 @@ def export(row):
 
 def permitted(con, work, visibility):
     uid = work["id"]
-    if (work.get("asset_type", "video") != "video" or blocked(con, uid)
+    if (work.get("asset_type", "video") != "video" or blocked(con, uid) or protected_media_managed(con, uid)
             or not any(file["role"] in ("original", "playback") for file in work["files"])):
         return False
     if visibility == "private":
