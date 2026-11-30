@@ -61,7 +61,7 @@ def walkthrough(site, keys, started):
         else:
             raise RuntimeError("Public delivery timed out")
         page.get_by_role("button", name="Load library").click()
-        page.get_by_role("link", name="Watch", exact=True).click()
+        page.locator("#items").get_by_role("link", name="Watch", exact=True).click()
         frame = page.frame_locator("iframe")
         frame.get_by_role("button", name="Play Video", exact=True).click(timeout=30000)
         video = frame.locator("video").first

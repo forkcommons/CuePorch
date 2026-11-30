@@ -18,6 +18,11 @@ const form = document.querySelector<HTMLFormElement>("#appearanceForm")!;
 const submit = form.querySelector<HTMLButtonElement>("[type=submit]")!;
 const choices = document.querySelector<HTMLSelectElement>("#selectedPreset")!;
 const removePreset = document.querySelector<HTMLButtonElement>("#removePreset")!;
+const transfer = document.querySelector<HTMLFieldSetElement>("#appearancePresetTransfer")!;
+const exportPreset = document.querySelector<HTMLButtonElement>("#exportAppearancePreset")!;
+const importPreset = document.querySelector<HTMLButtonElement>("#importAppearancePreset")!;
+const presetFile = document.querySelector<HTMLInputElement>("#appearancePresetFile")!;
+const presetTransferPath = "/api/team/presets/appearance";
 const reset = document.querySelector<HTMLButtonElement>("#resetAppearance")!;
 const message = document.querySelector<HTMLElement>("#appearanceMessage")!;
 const sample = document.querySelector<HTMLElement>(".appearance-preview")!;
@@ -41,15 +46,20 @@ let kitShelf: BrandKits;
 
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
 
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
 async function request<T>(path: string, method = "GET", body?: object | FormData): Promise<T> {
   const headers: Record<string, string> = {Authorization: "Bearer " + credential.value};
   if (body && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
+  if (path === presetTransferPath && method === "POST") headers["X-CuePorch-Team"] = "1";
   const response = await fetch(path, {
     method, headers, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
     const error = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
-    throw new Error(error?.textContent || `Request failed (${response.status})`);
+    throw new RequestError(response.status, error?.textContent || `Request failed (${response.status})`);
   }
   return response.status === 204 ? undefined as T : response.json();
 }
@@ -119,7 +129,7 @@ function render(value: Appearance) {
   document.querySelector("#appearanceTitle")!.textContent = "Appearance for " + value.title;
   choices.replaceChildren(new Option("Current settings", ""),
                           ...value.presets.map((preset) => new Option(preset.name, preset.name)));
-  removePreset.disabled = true;
+  removePreset.disabled = exportPreset.disabled = true;
   for (const field of form.querySelectorAll<HTMLElement>("[data-watch-only]")) {
     field.hidden = surface.value !== "watch";
   }
@@ -141,6 +151,7 @@ function error(value: unknown) {
 async function signIn() {
   try {
     await load();
+    void request(presetTransferPath).then(() => { transfer.hidden = false; }).catch(() => {});
     kitShelf = await request<BrandKits>("/api/library/brand-kits");
     for (const kit of kitShelf.kits) kitPicker.add(new Option(kit.name, kit.id));
     sessionStorage.setItem("cueporchOperator", credential.value);
@@ -157,25 +168,64 @@ async function signIn() {
   }
 }
 
-async function change(action: () => Promise<void>, success: string) {
-  surface.disabled = submit.disabled = choices.disabled = true;
+async function change(action: () => Promise<void | false>, success?: string) {
+  surface.disabled = submit.disabled = choices.disabled = transfer.disabled = true;
   try {
-    await action();
-    message.textContent = success;
+    if (await action() !== false && success) message.textContent = success;
   } catch (value) {
     error(value);
   } finally {
-    surface.disabled = submit.disabled = choices.disabled = false;
+    surface.disabled = submit.disabled = choices.disabled = transfer.disabled = false;
   }
 }
 
 identify.onsubmit = (event) => { event.preventDefault(); void signIn(); };
-surface.onchange = () => { void load().catch(error); };
-choices.onchange = () => {
+surface.onchange = () => { void change(load); };
+function choosePreset() {
   const preset = stored.presets.find((entry) => entry.name === choices.value);
-  removePreset.disabled = !preset;
+  removePreset.disabled = exportPreset.disabled = !preset;
   fill(preset?.settings || stored.settings);
-};
+}
+choices.onchange = choosePreset;
+exportPreset.onclick = () => void change(async () => {
+  const query = new URLSearchParams({surface: surface.value, name: choices.value});
+  const bundle = await request<object>(presetTransferPath + "?" + query);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(bundle)], {type: "application/json"}));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `cueporch-${surface.value}-appearance.json`;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}, "Preset downloaded.");
+presetFile.onchange = () => { importPreset.disabled = !presetFile.files?.length; };
+importPreset.onclick = () => void change(async () => {
+  const file = presetFile.files?.[0];
+  if (!file || file.size > 8 * 1024 ** 2 + 16384) throw new Error("The appearance preset file is too large.");
+  let bundle;
+  try { bundle = JSON.parse(await file.text()); }
+  catch { throw new Error("Choose a readable CuePorch appearance preset file."); }
+  if (bundle?.kind !== "video_appearance_preset" || bundle.version !== 1 || !bundle.record) {
+    throw new Error("Choose a CuePorch appearance preset file.");
+  }
+  type ImportedPreset = {surface: string; name: string};
+  let result: ImportedPreset;
+  try {
+    result = await request<ImportedPreset>(presetTransferPath, "POST", {...bundle, replace: false});
+  } catch (value) {
+    if (!(value instanceof RequestError) || value.status !== 409) throw value;
+    if (!window.confirm(`Replace the saved appearance preset "${bundle.record.name}"?`)) {
+      message.textContent = "Preset kept. Import canceled.";
+      return false;
+    }
+    result = await request<ImportedPreset>(presetTransferPath, "POST", {...bundle, replace: true});
+  }
+  presetFile.value = "";
+  importPreset.disabled = true;
+  surface.value = result.surface;
+  await load();
+  choices.value = result.name;
+  choosePreset();
+}, "Preset imported. Save appearance to apply it to this video.");
 removePreset.onclick = () => void change(async () => {
   const path = "/api/library/appearance-preset/" + surface.value + "/" + encodeURIComponent(choices.value);
   await request<void>(path, "DELETE");

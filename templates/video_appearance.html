@@ -21,6 +21,12 @@
       <form id="appearanceForm">
         <label>Saved preset <select id="selectedPreset"></select></label>
         <button type="button" id="removePreset" disabled>Remove selected preset</button>
+        <fieldset id="appearancePresetTransfer" hidden>
+          <legend>Transfer appearance presets</legend>
+          <button type="button" id="exportAppearancePreset" disabled>Download selected preset</button>
+          <label>Appearance preset file <input type="file" id="appearancePresetFile" accept=".json,application/json"></label>
+          <button type="button" id="importAppearancePreset" disabled>Import preset</button>
+        </fieldset>
         <fieldset>
           <legend>Branding</legend>
           <label for="appearanceBrandKit">Reusable brand kit</label>

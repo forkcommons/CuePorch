@@ -65,6 +65,7 @@ interface VideoVersion {
   current: boolean;
   saved_at: string | null;
   duration_seconds: number | null;
+  hdr_status: string | null;
   video_files: FileInfo[];
 }
 
@@ -1943,6 +1944,21 @@ async function versionsDialog(work: Work) {
       body: inputs,
     }), "New version saved.");
   });
+  const prepareHdr = document.createElement("button");
+  prepareHdr.textContent = "Prepare HDR from retained original";
+  workDialogStatus.textContent = versions[0].hdr_status ?? "";
+  prepareHdr.hidden = versions[0].hdr_status === "HDR ready";
+  action(prepareHdr, async () => {
+    workDialogStatus.textContent = "Preparing HDR viewing copies…";
+    try {
+      const response = await completed(await request(endpoint + "/prepare-hdr", "POST", { current }));
+      const { hdr_status } = await response.json();
+      workDialogStatus.textContent = hdr_status;
+      prepareHdr.hidden = hdr_status === "HDR ready";
+    } catch (error) {
+      workDialogStatus.textContent = String(error);
+    }
+  });
   const heading = document.createElement("h3");
   heading.textContent = "Version history";
   const list = document.createElement("ol");
@@ -1966,7 +1982,7 @@ async function versionsDialog(work: Work) {
     }
     list.append(entry);
   }
-  workDialogBody.append(uploadLabel, replace, heading, list);
+  workDialogBody.append(uploadLabel, replace, prepareHdr, heading, list);
 }
 
 async function infoDialog(work: Work, download: boolean) {

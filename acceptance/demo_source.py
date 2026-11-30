@@ -23,7 +23,7 @@ def version_audio_fixture(directory):
     return files
 
 
-def build_server(directory, port=0, *, version_fixture=False, audio_fixture=False):
+def build_server(directory, port=0, *, version_fixture=False, audio_fixture=False, hdr_fixture=False):
     directory.mkdir(parents=True, exist_ok=True)
     clip = directory / "meeting.mp4"
     if not clip.exists():
@@ -393,6 +393,9 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                             download=[],
                         ),
                     ]
+                    if hdr_fixture:
+                        values[0]["privacy"]["download"] = False
+                        values[0]["license"] = "by"
                     if getattr(self.server, "folder_fixture", False):
                         folders = {
                             "/videos/71": {"uri": "/users/10/projects/101", "name": "Gallery edits"},

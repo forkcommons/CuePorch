@@ -107,6 +107,8 @@ def check_workspace(page, browser, base, auth, database):
     assert alias == base + "/v/city-arts-reel?start=0.450"
     row = requests.get(api + "/share-link", headers=auth, timeout=10).json()
     assert abs(row["alias"]["expires"] - time.time() - 86400) < 60
+    displayed = page.evaluate("expires => new Date(expires * 1000).toLocaleString()", row["alias"]["expires"])
+    expect(page.locator("#customExpires")).to_have_text("Expires " + displayed)
 
     response = requests.post(api + "/review-links", headers=auth, timeout=10,
                              json=dict(name="Workspace reviewer", password="", allow_status=True))
@@ -118,8 +120,15 @@ def check_workspace(page, browser, base, auth, database):
         view.goto(alias)
         expect(view.get_by_role("heading", name=title, exact=True)).to_be_visible()
         player = view.locator("video")
-        width = player.evaluate("async v => {v.muted=true;await v.play();v.pause();return v.videoWidth}")
-        assert width == 256 and player.evaluate("v => v.currentTime") >= 0.4
+        width, first_frame = player.evaluate("""async v => {
+            const decoded = new Promise(resolve => v.requestVideoFrameCallback((_, frame) => resolve(frame.mediaTime)));
+            v.muted = true;
+            await v.play();
+            const mediaTime = await decoded;
+            v.pause();
+            return [v.videoWidth, mediaTime];
+        }""")
+        assert width == 256 and 0.4 <= first_frame < 1
         media = base + player.get_attribute("src")
         assert requests.head(media, timeout=10).status_code == 200
         with closing(sqlite3.connect(database)) as con, con:

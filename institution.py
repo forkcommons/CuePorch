@@ -178,7 +178,7 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def create_app(root, database, operator, institution, simulation=None):
+def create_app(root, database, operator, institution, simulation=None, *, initial_branding=None):
     if len(operator) < 24:
         raise ValueError(
             "Supply a private operator credential of at least 24 characters"
@@ -267,6 +267,8 @@ def create_app(root, database, operator, institution, simulation=None):
         if existing and existing[0] != institution:
             raise ValueError("Policy database belongs to another institution")
         db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (institution,))
+        if initial_branding and not db.execute("SELECT 1 FROM team_branding WHERE id=1").fetchone():
+            team_branding.save_identity(db, institution, *initial_branding)
         team_accounts.initialize_permissions(db)
         event_registrants.initialize(db)
         event_simulcast.migrate(db)
@@ -649,6 +651,11 @@ def create_app(root, database, operator, institution, simulation=None):
                 caption_status = "no captions retained"
             else:
                 caption_status = "not transferred"
+        hdr_status = entry.get("hdr_status")
+        if local:
+            hdr_status = local.get("hdr_status") or (
+                "HDR ready" if library_privacy.hdr_playback(local) else "Not prepared"
+            )
         values = (
             entry.get("source_id"), uid, entry.get("title"), entry.get("source_privacy"),
             entry.get("source_folder_path"), entry.get("disposition"), media,
@@ -659,6 +666,7 @@ def create_app(root, database, operator, institution, simulation=None):
             caption_tracks,
             generated_caption_tracks,
             caption_status,
+            hdr_status,
         )
         return tuple(team_accounts.spreadsheet_cell(str(value or "")) for value in values)
 
@@ -752,7 +760,7 @@ def create_app(root, database, operator, institution, simulation=None):
                     "transfer_result", "destination_media", "public_catalog", "media_issues",
                     "unavailable_source_metadata",
                     "version_recovery", "text_track_recovery", "audio_recovery",
-                    "caption_tracks", "generated_caption_tracks", "caption_status",
+                    "caption_tracks", "generated_caption_tracks", "caption_status", "hdr_viewing",
                 ])
             with tx() as con:
                 current = {work["id"]: work for work in read_library_works()}

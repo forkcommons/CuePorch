@@ -11,20 +11,23 @@ from pathlib import Path
 
 from filelock import FileLock
 from cueporch import checksum, dump, import_collection, work_id
+from media_tools import hdr_compatible, prepare_hdr_playback, prepare_screening, probe_video
 
 
 VERSION_FIELDS = (
     "duration_seconds", "disposition", "chapters", "editor_job", "editor_assets", "stock_asset",
-    "source_version", "source_version_number",
+    "source_version", "source_version_number", "hdr_status",
 )
+HDR_RENDITION_ROLES = {"hdr_playback", "sdr_playback"}
+HDR_PREPARATION_FAILED = "HDR preparation failed"
 
 
 def video_version_key(work):
-    # Text track classification is descriptive metadata. Keep existing cut IDs when it is imported.
+    # Text classification and added viewing copies do not change the cut.
     files = [
         {field: value for field, value in item.items() if field != "text_kind"}
         for item in work["files"]
-        if item.get("role") != "chapter_picture"
+        if item.get("role") not in HDR_RENDITION_ROLES | {"chapter_picture"}
     ]
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
@@ -39,6 +42,64 @@ def version_snapshot(work):
 
 def cut_chapters(work):
     return work.get("chapter_edits", {}).get(video_version_key(work), work.get("chapters", []))
+
+
+def store_rendition(root, role, source):
+    digest = checksum(source)
+    size = source.stat().st_size
+    target = root / "objects" / digest
+    if not target.exists() or checksum(target) != digest:
+        source.replace(target)
+    return dict(role=role, format=source.suffix.lower().lstrip("."), sha256=digest, bytes=size)
+
+
+def prepare_retained_hdr(root, work, scratch, *, verify_original=False):
+    """Prepare viewing copies of the current retained original in temporary storage."""
+    original = next((item for item in work["files"] if item["role"] == "original"), None)
+    if original is None:
+        return "Original unavailable", {}
+    source = root / "objects" / original["sha256"]
+    if not source.is_file():
+        return "Original unavailable", {}
+    if verify_original and checksum(source) != original["sha256"]:
+        return "Original unreadable", {}
+    properties = probe_video(source)
+    if not properties.get("width"):
+        return "Original unreadable", {}
+    if not hdr_compatible(properties):
+        return "Original does not use supported HDR", {}
+    files = {}
+    # Keep a separate SDR screening copy, including when HDR encoding needs a retry.
+    sdr = scratch / "sdr.mp4"
+    usable_sdr = next((
+        item for item in work["files"]
+        if item["role"] == "sdr_playback" and (root / "objects" / item["sha256"]).is_file()
+    ), None)
+    if not usable_sdr:
+        try:
+            prepare_screening(source, sdr, strip_metadata=True)
+        except ValueError:
+            return HDR_PREPARATION_FAILED, {}
+        files["sdr_playback"] = sdr
+    hdr = prepare_hdr_playback(source, scratch / "hdr.webm", properties=properties)
+    if hdr is None:
+        return HDR_PREPARATION_FAILED, files
+    files["hdr_playback"] = hdr
+    return "HDR ready", files
+
+
+def attach_hdr_viewing(root, uid, expected, status, renditions):
+    with FileLock(str(root / ".catalog.lock"), timeout=30):
+        path = root / "manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf8"))
+        work = next((item for item in manifest["works"] if item["id"] == uid), None)
+        if work is None or video_version_key(work) != expected:
+            raise ValueError("The video changed. Reload the current version.")
+        work["files"] = [item for item in work["files"] if item["role"] not in renditions]
+        work["files"].extend(store_rendition(root, role, source) for role, source in renditions.items())
+        work["hdr_status"] = status
+        dump(path, manifest)
+        return work
 
 
 @dataclass
@@ -78,22 +139,10 @@ def update_video_version(root, uid, expected, replacement=None, restore_key=None
         if guard is not None:
             guard(work)
         if replacement is not None:
-            files = []
             sources = [("original", replacement.original), ("playback", replacement.screening)]
             if replacement.hdr_playback:
                 sources.append(("hdr_playback", replacement.hdr_playback))
-            for role, source in sources:
-                digest = checksum(source)
-                size = source.stat().st_size
-                target = root / "objects" / digest
-                if not target.exists() or checksum(target) != digest:
-                    source.replace(target)
-                files.append({
-                    "role": role,
-                    "format": source.suffix.lower().lstrip("."),
-                    "sha256": digest,
-                    "bytes": size,
-                })
+            files = [store_rendition(root, role, source) for role, source in sources]
             files.extend(f for f in work["files"] if f["role"] == "poster")
             files.extend(replacement.captions)
             version = {
@@ -271,6 +320,22 @@ def merge_collection(source, destination):
                 and not (prior.get("source_version") and work.get("source_version")
                          and prior["source_version"] != work["source_version"])
             ):
+                # Retry missing copies without switching the viewing bytes of an existing playable cut.
+                prior_screening = next((item for item in prior["files"] if item["role"] == "sdr_playback"), None)
+                retry_hdr = (
+                    prior.get("hdr_status") == HDR_PREPARATION_FAILED
+                    and work.get("hdr_status") == "HDR ready"
+                    and (prior_screening in work["files"] or (
+                        prior_screening is None and not any(item["role"] == "playback" for item in prior["files"])
+                    ))
+                )
+                if "hdr_status" in work and not retry_hdr:
+                    work["files"] = [
+                        item for item in work["files"] if item["role"] not in HDR_RENDITION_ROLES
+                    ] + [item for item in prior["files"] if item["role"] in HDR_RENDITION_ROLES]
+                    work.pop("hdr_status")
+                    if "hdr_status" in prior:
+                        work["hdr_status"] = prior["hdr_status"]
                 unavailable = work.get("unavailable_metadata", {})
                 chapters_denied = unavailable.get("/chapters") in (403, 404)
                 if chapters_denied and "chapters" in prior:

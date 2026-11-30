@@ -28,9 +28,13 @@ FONT_FORMATS = {".ttf": (b"\x00\x01\x00\x00", "font/ttf"), ".otf": (b"OTTO", "fo
 
 def upload_font(upload):
     content = upload.read(FONT_BYTES + 1)
+    extension = "." + upload.filename.rsplit(".", 1)[-1].lower()
+    return validate_font(content, extension), content
+
+
+def validate_font(content, extension):
     if len(content) > FONT_BYTES:
         abort(413, "Choose a font up to 2 MiB.")
-    extension = "." + upload.filename.rsplit(".", 1)[-1].lower()
     signature, mime = FONT_FORMATS.get(extension, (None, None))
     if len(content) < 12 or signature != content[:4]:
         abort(415, "Choose a TrueType (.ttf) or OpenType (.otf) font.")
@@ -47,7 +51,7 @@ def upload_font(upload):
         font.getmask("CuePorch")
     except (OSError, ValueError, OverflowError):
         abort(415, "Choose a readable font.")
-    return mime, content
+    return mime
 
 
 def written_kit(con, kit_id, revision):

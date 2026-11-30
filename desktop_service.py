@@ -1,6 +1,7 @@
 """Local desktop onboarding and runtime for the packaged institution service."""
 
 import argparse
+import base64
 import hmac
 import json
 import os
@@ -17,6 +18,8 @@ from flask import Flask, abort, jsonify, render_template, request
 from waitress import create_server, wasyncore
 
 import dash_transmitter
+import team_branding
+from browser_account_security import same_origin
 from institution import create_app
 from peertube_destination import PeerTube
 
@@ -107,6 +110,7 @@ def main():
 
     def activate():
         keys = read(owner)
+        pending = keys.get("first_run_branding")
         destination = settings.get("origin") or os.environ.get(
             "CUEPORCH_PEERTUBE_ORIGIN"
         )
@@ -127,13 +131,27 @@ def main():
                 collection / "manifest.json",
                 {"schema": 1, "institution": keys["institution"], "works": []},
             )
-        return create_app(
+        options = {}
+        if pending:
+            logo = pending.get("logo")
+            image = (logo["mime"], base64.b64decode(logo["data"])) if logo else None
+            options["initial_branding"] = (pending["accent"], image)
+        app = create_app(
             collection,
             home / "institution.sqlite",
             keys["operator"],
             keys["institution"],
             os.environ.get("CUEPORCH_SIMULATOR"),
+            **options,
         )
+        if pending:
+            keys.pop("first_run_branding")
+            try:
+                save(owner, keys)
+            except OSError:
+                _stop_app(app)
+                raise
+        return app
 
     if owner.exists():
         institution = activate()
@@ -153,7 +171,7 @@ def main():
 
     @shell.get("/desktop/api/status")
     def status():
-        keys = read(owner) if owner.exists() else {}
+        keys = read(owner) if institution is not None else {}
         return jsonify(
             institution=keys.get("institution"),
             operator=keys.get("operator"),
@@ -164,18 +182,31 @@ def main():
     @shell.post("/desktop/api/setup")
     def setup():
         nonlocal institution, settings
+        same_origin(False)
+        request.max_content_length = team_branding.CREATION_LOGO_BYTES + 65_536
         with mutation:
-            body = request.get_json()
-            name = str(body.get("institution", "")).strip()
-            if not name or len(name) > 150:
+            if request.mimetype == "multipart/form-data":
+                body = request.form
+                local_host = body.get("localHost") == "yes"
+                upload = request.files.get("logo")
+            else:
+                body = request.get_json()
+                if not isinstance(body, dict):
+                    abort(400, "Enter workspace setup details.")
+                local_host = body.get("localHost") is True
+                upload = None
+            name = body.get("institution", "")
+            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 150:
                 abort(400, "Enter the institution name.")
-            if owner.exists() and read(owner)["institution"] != name:
+            name = name.strip()
+            keys = read(owner) if owner.exists() else None
+            if keys and keys["institution"] != name:
                 abort(409, "The existing institution name must be preserved.")
             if institution and os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"):
                 abort(409, "A publishing host is already configured.")
             origin = str(body.get("origin", "")).strip().rstrip("/")
             new = {}
-            if not owner.exists():
+            if not keys:
                 if (home / "institution.sqlite").exists() or (
                     home / "collection/manifest.json"
                 ).exists():
@@ -183,17 +214,25 @@ def main():
                         409,
                         "Existing data requires its original operator.json. Restore that file first.",
                     )
-                save(
-                    owner,
-                    dict(
-                        institution=name,
-                        **{
-                            k: secrets.token_urlsafe(32)
-                            for k in ("operator", "creator", "station", "publisher")
-                        },
-                    ),
+                keys = dict(
+                    institution=name,
+                    **{k: secrets.token_urlsafe(32) for k in ("operator", "creator", "station", "publisher")},
                 )
-            if body.get("localHost"):
+            first_run = institution is None
+            if first_run:
+                previous = keys.get("first_run_branding") or {}
+                name, accent = team_branding.identity_fields(
+                    name, body.get("accent", previous.get("accent", team_branding.DEFAULT_ACCENT)),
+                )
+                logo = previous.get("logo")
+                if upload and upload.filename:
+                    mime, content = team_branding.logo_bytes(upload, team_branding.CREATION_LOGO_BYTES)
+                    logo = dict(mime=mime, data=base64.b64encode(content).decode("ascii"))
+                keys["first_run_branding"] = dict(accent=accent, logo=logo)
+                save(owner, keys)
+            elif upload or "accent" in body:
+                abort(409, "Edit an existing workspace’s branding in Team settings.")
+            if local_host:
                 from deploy.bootstrap import provision as provision_host
                 from provision_publisher import provision as provision_account
 
@@ -218,7 +257,6 @@ def main():
                         origin = "http://localhost:" + values.get(
                             "PUBLIC_PORT", "19000"
                         )
-                    keys = read(owner)
                     username = provision_account(
                         origin, keys, values["OPERATOR_PASSWORD"]
                     )

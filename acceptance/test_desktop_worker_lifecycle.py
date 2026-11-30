@@ -1,13 +1,23 @@
 import json
+import os
+import random
+import socket
+import subprocess
 import sys
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
+import requests
 from filelock import FileLock
 from flask import Flask
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
 
 import desktop_service
+from browser import chromium
+from test_transfer_restart import wait_for
 
 KNOWN = (
     'stop_editor',
@@ -249,3 +259,104 @@ def test_unlink_failure_still_releases_lock(tmp_path, monkeypatch):
     lock = FileLock(home / desktop_service.LOCK_FILE)
     lock.acquire(timeout=0)
     lock.release()
+
+
+def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
+    name = "North Shore Community Television"
+    assert len(name) == 32
+    logo = tmp_path / "logo.png"
+    Image.new("RGB", (25, 40), "#c53b6d").save(logo)
+    oversized = tmp_path / "large-logo.png"
+    pixels = random.Random(42).randbytes(900 * 900 * 3)
+    Image.frombytes("RGB", (900, 900), pixels).save(oversized)
+    assert 2_000_000 < oversized.stat().st_size < 5_000_000
+
+    @contextmanager
+    def launch(home):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        env = dict(os.environ, CUEPORCH_DESKTOP_PORT=str(port), CUEPORCH_PUBLIC_URL="")
+        for variable in ("CUEPORCH_PEERTUBE_ORIGIN", "CUEPORCH_SIMULATOR"):
+            env.pop(variable, None)
+        process = subprocess.Popen(
+            [sys.executable, desktop_service.__file__, "--data", str(home)],
+            env=env, stdout=subprocess.DEVNULL,
+        )
+        base = f"http://127.0.0.1:{port}"
+        try:
+            def session():
+                assert process.poll() is None, "Desktop service exited during startup"
+                marker = home / "desktop-session.json"
+                return json.loads(marker.read_text(encoding="utf8")) if marker.exists() else None
+
+            url = wait_for(session, "desktop workspace")["url"]
+            headers = {"Authorization": "Bearer " + url.split("#", 1)[1]}
+            yield base, url, headers
+            requests.post(base + "/desktop/api/quit", headers=headers, timeout=5).raise_for_status()
+            assert process.wait(timeout=20) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+    with ExitStack() as cleanup, sync_playwright() as playwright, chromium(playwright) as browser:
+        home = tmp_path / "primary"
+        base, url, headers = cleanup.enter_context(launch(home))
+        other_home = tmp_path / "second"
+        other_base, other_url, _ = cleanup.enter_context(launch(other_home))
+        page = browser.new_page()
+        assert page.goto(url).ok
+        page.get_by_label("Institution name").fill(name)
+        page.get_by_label("Accent color").fill("#aa2266")
+        pick_logo = page.get_by_label("Workspace logo", exact=False)
+        save = page.get_by_role("button", name="Save setup")
+        pick_logo.set_input_files(oversized)
+        save.click()
+        expect(page.get_by_role("status")).to_have_text("Use a JPEG or PNG image up to 2 MB.")
+        endpoint = base + "/desktop/api/setup"
+        fields = {"institution": name, "accent": "#aa2266"}
+        with oversized.open("rb") as stream:
+            assert requests.post(endpoint, headers=headers, data=fields, files={
+                "logo": ("large.png", stream.read(2_000_001), "image/png"),
+            }, timeout=10).status_code == 413
+        assert requests.post(endpoint, headers=headers, data=fields | {"institution": name + "x"},
+                             files={"logo": ("", b"")}, timeout=5).status_code == 400
+        assert requests.post(endpoint, json=fields, timeout=5).status_code == 403
+        assert requests.post(endpoint, json=fields, headers=headers | {"Origin": "https://elsewhere.test"},
+                             timeout=5).status_code == 403
+        assert not (home / "operator.json").exists()
+        assert not (home / "institution.sqlite").exists()
+        pick_logo.set_input_files(logo)
+        save.click()
+        expect(page.get_by_role("status")).to_have_text("Setup saved.")
+        expect(page.get_by_label("Accent color")).to_be_hidden()
+        page.get_by_role("link", name="Open operator console").click()
+        expect(page.get_by_role("heading", name=name + " · CuePorch")).to_be_visible()
+        brand = page.locator(".workspace-mark")
+        assert brand.evaluate("(node) => getComputedStyle(node).getPropertyValue('--workspace-accent').trim()") == "#aa2266"
+        assert brand.locator("img").evaluate("async image => { await image.decode(); return image.naturalHeight; }") == 40
+        credentials = json.loads((home / "operator.json").read_text(encoding="utf8"))
+        assert "first_run_branding" not in credentials
+        assert requests.post(endpoint, json=fields, headers=headers, timeout=5).status_code == 409
+
+        # The second installation has its own first-run token and brand.
+        assert requests.get(other_base + "/desktop/api/status", headers=headers, timeout=5).status_code == 403
+        assert page.goto(other_url).ok
+        page.get_by_label("Institution name").fill("Harbor Arts")
+        page.get_by_label("Accent color").fill("#777799")
+        save.click()
+        expect(page.get_by_role("status")).to_have_text("Setup saved.")
+        page.get_by_role("link", name="Open operator console").click()
+        expect(page.get_by_role("heading", name="Harbor Arts · CuePorch")).to_be_visible()
+        assert brand.locator("img").count() == 0
+        assert brand.evaluate("(node) => getComputedStyle(node).getPropertyValue('--workspace-accent').trim()") == "#777799"
+
+        assert page.goto(base + "/team/settings").ok
+        expect(page.get_by_label("Workspace name")).to_have_value(name)
+        expect(page.get_by_label("Accent color")).to_have_value("#aa2266")
+        page.get_by_label("Upload workspace logo").set_input_files(oversized)
+        page.get_by_role("button", name="Save workspace branding").click()
+        expect(page.locator("#teamSettingsStatus")).to_have_text("Workspace branding saved.")
+        assert page.get_by_alt_text("Current workspace logo").evaluate(
+            "async image => { await image.decode(); return image.naturalWidth; }") == 900
