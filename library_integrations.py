@@ -264,7 +264,8 @@ def meeting_archive_notifier(tx, origin):
     try:
         configured = Address(addr_spec=os.environ.get("CUEPORCH_MEETING_ARCHIVE_EMAIL", "").strip())
         operator_email = configured.addr_spec if configured.domain else None
-    except (ValueError, HeaderParseError):
+    except (ValueError, HeaderParseError, IndexError):
+        # Older Python email parsers raise IndexError for incomplete addresses.
         operator_email = None
 
     def notify(actor, provider, work):

@@ -1,6 +1,7 @@
 """Generate, edit and record with scripts in the two Studio entry points."""
 
 from contextlib import ExitStack
+import csv
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -71,8 +72,9 @@ class StudioScripts(unittest.TestCase):
             for service in ("library_worker", "review_push"):
                 cleanup.enter_context(patch(f"institution.{service}.start"))
             app = create_app(library, root / "workspace.sqlite", operator, "station")
-            for name in ("stop_event_capture", "stop_editor", "stop_file_links", "stop_caption_jobs", "stop_ai_drafts"):
-                cleanup.callback(app.extensions[name])
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
             origin = serve(cleanup, app)
             headers = {"Authorization": "Bearer " + operator}
             flags = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
@@ -168,7 +170,12 @@ class StudioScripts(unittest.TestCase):
                 self.assertEqual(model_calls[3]["mode"], "shorter")
                 self.assertEqual(page.request.get(live_api, headers=headers).json()["job"]["state"], "ready")
                 usage = page.request.get(origin + "/api/team/ai/usage", headers=headers).text()
-                self.assertTrue(any(",ai_script," in line and line.endswith(event["id"]) for line in usage.splitlines()))
+                rows = list(csv.DictReader(usage.splitlines()))
+                event_scripts = [row for row in rows if row["workflow"] == "ai_script" and row["event_id"] == event["id"]]
+                self.assertEqual(len(event_scripts), 2)
+                for row in event_scripts:
+                    self.assertEqual((row["backend"], row["model"]), ("Ollama", "studio-script-fixture"))
+                    self.assertTrue(row["completed_at_utc"])
         print("Script templates, tone, duration, optional approval, revisions, event isolation and decoded Record and Live takes passed.")
 
     def record_with_prompter(self, page, first_line, camera=True):
