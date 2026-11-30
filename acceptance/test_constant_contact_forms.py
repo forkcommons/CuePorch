@@ -10,6 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -263,6 +264,8 @@ class ConstantContactFormsTest(unittest.TestCase):
 
 
     def test_registration_delivery_lifecycle(self):
+        # Enqueue and delivery must share the clock that advances the polling deadline.
+        self.enterContext(patch.object(forms, "time", SimpleNamespace(time=lambda: self.now)))
         embed_path, outbound_path = self.enable_video()
 
         def receipt():
