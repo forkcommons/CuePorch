@@ -1,4 +1,5 @@
 import { folderChoices, libraryUploader, readUploadPrivacy } from "./library_upload.js";
+import { roleLabels } from "./team_api.js";
 const identity = document.querySelector("#workspaceHomeIdentity");
 const key = identity.querySelector("#key");
 const open = identity.querySelector("button");
@@ -12,6 +13,13 @@ let folders = [];
 let credential = "";
 const checkStorage = document.querySelector("#homeCheckStorage");
 const storageStatus = document.querySelector("#homeStorageStatus");
+const uploadCapacity = document.querySelector("#homeUploadCapacity");
+const capacityPanel = document.querySelector("#homeCapacity");
+const teamCapacity = document.querySelector("#homeTeamCapacity");
+const roleCounts = document.querySelector("#homeRoleCounts");
+const bandwidthCapacity = document.querySelector("#homeBandwidthCapacity");
+const aiCapacity = document.querySelector("#homeAICapacity");
+let capacityRequest = 0;
 function formatBytes(bytes) {
     const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
     let value = bytes;
@@ -24,45 +32,68 @@ function formatBytes(bytes) {
     const rounded = Number(value.toFixed(digits));
     return `${format.format(rounded)} ${units[unit]}`;
 }
-checkStorage.addEventListener("click", async () => {
-    const access = key.value;
-    if (!access) {
-        storageStatus.textContent = "Enter an operator credential to check storage.";
-        return;
+function clearCapacity() {
+    ++capacityRequest;
+    capacityPanel.hidden = true;
+    for (const field of [storageStatus, uploadCapacity, teamCapacity, roleCounts, bandwidthCapacity, aiCapacity]) {
+        field.replaceChildren();
     }
-    const requestedFor = access;
+}
+async function loadCapacity(access) {
+    const current = ++capacityRequest;
     checkStorage.disabled = true;
-    storageStatus.textContent = "Checking storage…";
     try {
-        const response = await fetch("/api/library/storage", {
-            headers: { "Authorization": "Bearer " + access },
-        });
-        if (key.value !== requestedFor)
+        const response = await fetch("/api/workspace/capacity", { headers: { Authorization: "Bearer " + access } });
+        if (key.value !== access || current !== capacityRequest)
             return;
-        if (response.status === 403)
-            throw new Error("Open the workspace with an Administrator session or operator credential.");
+        if (response.status === 403) {
+            clearCapacity();
+            return;
+        }
         if (!response.ok)
-            throw new Error("Could not read storage.");
-        const data = await response.json();
-        if (key.value !== requestedFor)
+            throw new Error("Could not read workspace capacity.");
+        const { storage, max_upload_bytes, team, bandwidth, ai } = await response.json();
+        if (key.value !== access || current !== capacityRequest)
             return;
-        const objects = Number(data.archive_objects) || 0;
-        const bytes = Number(data.archive_object_bytes) || 0;
-        const free = Number(data.host_volume_free_bytes) || 0;
+        const objects = storage.archive_objects;
         const archivePart = objects === 0
             ? "Archive: empty (0 B)."
-            : `Archive: ${format.format(objects)} object${objects === 1 ? "" : "s"} (${formatBytes(bytes)}).`;
-        storageStatus.textContent = `${archivePart} Host disk free: ${formatBytes(free)}.`;
+            : `Archive: ${format.format(objects)} object${objects === 1 ? "" : "s"} (${formatBytes(storage.archive_object_bytes)}).`;
+        storageStatus.textContent = `${archivePart} Host disk free: ${formatBytes(storage.host_volume_free_bytes)}. `
+            + `Host volume used: ${formatBytes(storage.host_volume_used_bytes)} of ${formatBytes(storage.host_volume_total_bytes)}.`;
+        uploadCapacity.textContent = `Configured Library upload limit: ${formatBytes(max_upload_bytes)} per file.`;
+        teamCapacity.textContent = `${format.format(team.active)} active team account${team.active === 1 ? "" : "s"}.`;
+        roleCounts.replaceChildren(...Object.keys(roleLabels).map(role => {
+            const group = document.createElement("div");
+            const title = document.createElement("dt");
+            const value = document.createElement("dd");
+            title.textContent = roleLabels[role];
+            value.textContent = format.format(team.roles[role]);
+            group.append(title, value);
+            return group;
+        }));
+        bandwidthCapacity.textContent = `${formatBytes(bandwidth.total_bytes)} served · Live ${formatBytes(bandwidth.live_bytes)} `
+            + `· On demand ${formatBytes(bandwidth.vod_bytes)}`;
+        const used = format.format(ai.completed);
+        aiCapacity.textContent = ai.limit === null
+            ? `${used} completed results. No workspace limit.`
+            : `${used} of ${format.format(ai.limit)} results used. ${format.format(Math.max(0, ai.limit - ai.completed))} available.`;
+        const wasHidden = capacityPanel.hidden;
+        capacityPanel.hidden = false;
+        if (wasHidden && location.hash === "#homeCapacityHeading")
+            capacityPanel.scrollIntoView();
     }
     catch (error) {
-        if (key.value !== requestedFor)
-            return;
-        storageStatus.textContent = error instanceof Error ? error.message : "Could not read storage.";
+        if (key.value === access && current === capacityRequest) {
+            status.textContent = error instanceof Error ? error.message : "Could not read workspace capacity.";
+        }
     }
     finally {
-        checkStorage.disabled = false;
+        if (current === capacityRequest)
+            checkStorage.disabled = false;
     }
-});
+}
+checkStorage.onclick = () => void loadCapacity(key.value);
 async function load(path, access, filters) {
     const response = await fetch(path, {
         method: filters ? "POST" : "GET",
@@ -96,6 +127,7 @@ async function refresh() {
     if (!access || open.disabled)
         return;
     open.disabled = true;
+    clearCapacity();
     overview.hidden = true;
     status.textContent = "Loading workspace…";
     try {
@@ -115,6 +147,7 @@ async function refresh() {
         sessionStorage.setItem("cueporchOperator", credential);
         overview.hidden = false;
         status.textContent = "";
+        void loadCapacity(access);
     }
     catch (error) {
         if (key.value === access)
@@ -125,7 +158,7 @@ async function refresh() {
     }
 }
 identity.onsubmit = event => { event.preventDefault(); void refresh(); };
-key.addEventListener("input", () => { overview.hidden = true; status.textContent = ""; storageStatus.textContent = ""; });
+key.addEventListener("input", () => { overview.hidden = true; status.textContent = ""; clearCapacity(); });
 project.onsubmit = event => {
     event.preventDefault();
     if (startVideo.value)

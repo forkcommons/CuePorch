@@ -34,11 +34,28 @@
       <p id="homeNoProjectVideo">Upload a video to start an editing project.</p>
     </details>
   </div>
-  <section aria-labelledby="homeStorageHeading">
-  <h2 id="homeStorageHeading">Storage</h2>
-  <button type="button" id="homeCheckStorage">Check storage</button>
-  <p id="homeStorageStatus" aria-live="polite"></p>
-</section>
+  <section id="homeCapacity" aria-labelledby="homeCapacityHeading" hidden>
+    <h2 id="homeCapacityHeading">Workspace capacity</h2>
+    <p>Your institution manages the archive drive, media hosting, and local AI runtime. In desktop setup, connect
+      an existing PeerTube host or provision one locally. On a hosted installation, configure the institution's
+      media origin during deployment.</p>
+    <h3>Storage</h3>
+    <p id="homeStorageStatus" aria-live="polite"></p>
+    <p id="homeUploadCapacity"></p>
+    <p>The archive counts each stored object once. The volume also holds files used by other applications.</p>
+    <button type="button" id="homeCheckStorage">Check storage</button>
+    <h3>Team accounts</h3>
+    <p id="homeTeamCapacity"></p>
+    <dl id="homeRoleCounts"></dl>
+    <a href="/team/members">Manage team members</a>
+    <h3>Bandwidth in the last 30 days</h3>
+    <p id="homeBandwidthCapacity"></p>
+    <p>These totals cover media served through this installation. Check your media host for traffic it serves directly.</p>
+    <a href="/operator/analytics?report=bandwidth">Open bandwidth report</a>
+    <h3>AI results in the last 30 days</h3>
+    <p id="homeAICapacity"></p>
+    <a href="/team/ai">Open AI settings</a>
+  </section>
 
 <section aria-labelledby="homeRecentHeading">
     <h2 id="homeRecentHeading">Recently added</h2>

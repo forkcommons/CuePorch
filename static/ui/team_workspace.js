@@ -17,6 +17,13 @@ const slackHeading = document.querySelector("#teamSlackHeading");
 const slackBody = document.querySelector("#teamSlackBody");
 const slackStatus = document.querySelector("#teamSlackDialogStatus");
 let managesFolderSlack = false;
+const entitlements = {
+    owner: "Manage the workspace and its capacity settings.",
+    admin: "Manage the workspace Library and team within your assigned permissions.",
+    contributor_plus: "Upload to My Library and use advanced tools on videos you can edit.",
+    contributor: "Upload to My Library and edit videos you own or have permission to edit.",
+    viewer: "View videos shared with your account.",
+};
 async function openTeamSlack() {
     const option = slackFolder?.selectedOptions[0];
     if (!option?.value || !slackDialog || !slackHeading || !slackBody || !slackStatus)
@@ -111,6 +118,8 @@ function reveal(member) {
     const profile = library.querySelector("#editCreatorProfile");
     const managesTeam = member?.role === "admin" || member?.role === "owner";
     nav.hidden = !managesTeam;
+    library.querySelector("#ownerCapacityLink").hidden = member?.role !== "owner";
+    library.querySelector("#teamEntitlement").textContent = member ? entitlements[member.role] : "";
     upload.hidden = !member || member.role === "viewer";
     profile.hidden = upload.hidden;
     if (member) {

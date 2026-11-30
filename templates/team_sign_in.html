@@ -28,6 +28,11 @@
     {% if series_continue %}<a id="returnToEventSeries" href="{{ url_for('event_series_team_connect', challenge=series_continue) }}">Return to Event Series</a>{% endif %}
     {% with activity_team=true %}{% include "workspace_activity.html" %}{% endwith %}
     {% include "team_navigation.html" %}
+    <section aria-labelledby="teamEntitlementHeading">
+      <h3 id="teamEntitlementHeading">Your workspace access</h3>
+      <p id="teamEntitlement"></p>
+      <a id="ownerCapacityLink" href="/operator#homeCapacityHeading" hidden>Review workspace capacity</a>
+    </section>
     <a id="editCreatorProfile" href="/team/profile" hidden>Edit creator profile</a>
     <nav id="teamAdminLinks" aria-label="Administration" hidden>
       <a href="/operator/library">Manage Library</a> · <a href="/team/members">Manage team members</a>

@@ -16,7 +16,17 @@ Enter your institution name, select **Save setup**, then open the operator conso
 
 ### Use the operator Home
 
-Choose **Check storage** in the workspace overview to see how many archived objects CuePorch holds, their combined size, and how much space is available on the drive that holds them. Shared objects count once. Other applications can also use the free space on that drive. During a transfer, CuePorch keeps staged and active collection objects on disk. If the drive runs out of space, release space and retry the transfer; verified downloads are reused.
+The workspace Owner can open **Workspace capacity** from Team or the operator Home. It shows the archive size, free and used space on its drive, the configured Library upload limit, active accounts by effective role, media bandwidth served here, and the last 30 days of completed AI results. Choose **Check storage** to refresh the readings. The archive counts shared objects once. Volume usage includes other applications. During a transfer CuePorch also keeps staged collection objects on disk. If the drive runs out of space, release space and retry the transfer. CuePorch reuses verified downloads.
+
+Use **Manage team members** to change roles, **Open bandwidth report** to inspect traffic by month or content, and **Open AI settings** to change the optional rolling 30-day result limit. Team members can see their role and what it allows under **Your workspace access**.
+
+| Commercial or legacy account function | CuePorch self-hosted control |
+| --- | --- |
+| Plans, trials, renewals, and payment details | The institution manages hosting contracts, purchasing, and payments with its providers. |
+| Purchased and unassigned seats | Team members shows invitations and assigned roles. Workspace capacity counts active accounts by effective role. |
+| Hosted storage and transfer allowances | Workspace capacity reports the archive drive and media served by CuePorch. Check the media host directly for traffic it serves. |
+| AI credits | The Owner can set a local result limit. The AI report measures completed results. |
+| Legacy purchases and invoices | Keep billing and purchase records with the original provider. CuePorch exports its own collection and rights records. |
 
 On an empty Home, play the three-second sample to check local video playback before adding media. Select **Open workspace overview** to see recent uploads and imports alongside the last 30 days of observed playback. Choose **Upload** or drop a file onto Home, then select a destination in the upload dialog. Use **Create** to start a project from an existing video or open the upload, import, recording, event or showcase workflows. **Search videos** can look through your authorized Library or public Watch. Use **Workspace navigation** to reach the Library, Recently deleted, Analytics and other operator screens. The menu remembers whether you collapsed it in this browser.
 
