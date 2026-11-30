@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
-from time import monotonic, time
+from time import monotonic
 from uuid import uuid4
 
 from event_audio import timed_fragments
@@ -186,8 +186,10 @@ class AlignedAudio:
 
     def available(self):
         path = self.path
+        # An active mixer retains its rendition while the programme changes encoder.
+        # The last paired manifests can still serve buffered fragments until capture resumes.
         try:
-            return path is not None and time() - (path / "master.m3u8").stat().st_mtime < 6
+            return path is not None and (path / "master.m3u8").is_file()
         except OSError:
             return False
 

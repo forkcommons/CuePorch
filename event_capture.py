@@ -796,9 +796,12 @@ class Studio:
             if not room or room.stop.is_set() or room.done.is_set():
                 return None
             source = room.playback
-        if source and (identity is None or identity == source.identity) and source.live():
-            return source
-        return None
+        if source is None:
+            return None
+        # Existing audience URLs still serve buffered assets while the live input pauses.
+        if identity is not None:
+            return source if identity == source.identity else None
+        return source if source.live() else None
 
     def srt_credentials(self, uid, opens, endpoints):
         with self.lock:
