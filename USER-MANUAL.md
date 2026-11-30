@@ -823,6 +823,10 @@ The directory watcher hands packages to CuePorch. Use a ZIP path without `--watc
 
 For live use, `live_destination.py ORIGIN TITLE PRIVATE_SETTINGS_FILE` creates a PeerTube destination and writes encoder settings. Keep the stream key private. Stable channel and meeting routes can point to the captioned CivicCast player or a PeerTube embed. The rehearsal demonstrated synchronized live captions on the CivicCast web path and separate RTMP playback on PeerTube. Choose the path whose caption behavior your station has verified. [Live configuration and replay handoff](OPERATIONS.md#live-and-replay)
 
+### Portable desktop export
+
+Shut down CuePorch and run the desktop launcher with `--export-archive` followed by a new directory outside the collection. The archive includes media, checksums and private rights records. Choose a location accessible only to people authorized to handle those records. To transfer private Vimeo live-event and Event Series bindings into another initialized workspace for the same institution, shut down that instance and run its launcher with `--restore-live-bindings` and the archive directory. Restored events start private. Preserve the entire private data directory and host backup for disaster recovery. [Recovery instructions](OPERATIONS.md)
+
 ### HTTP integrations
 
 For automatic editor exports, set `CUEPORCH_EDITOR_EXPORT_FOLDER` to a dedicated absolute folder the CuePorch service can read. Restart the service, open **Integrations > Editor exports > Manage editor exports**, choose a Library destination, and select **Watch for exports**. Set Premiere or Media Encoder to export completed videos into that folder. In Media Encoder's watch-folder mode, use the encoder's **Output** directory. CuePorch waits for new MP4, MOV, WebM, and MKV files to settle before copying them to the private Library. Files already present when watching begins stay in place. Open the intake panel to see the result, retry a failed copy, change the destination, or select **Stop watching**. [Media Encoder export and watch folders](https://helpx.adobe.com/media-encoder/desktop/encoding-and-exporting/encode-export-video-audio.html)

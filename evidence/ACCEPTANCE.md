@@ -2,7 +2,7 @@
 
 ## Development version 0.3.0
 
-The development suite at commit 2be7fd7 recorded 240 passes, one skip and zero failures. The following checks exercise specific workflows from source. Installer acceptance for 0.3.0 is pending. [Full suite run](https://github.com/forkcommons/CuePorch/actions/runs/46401964138)
+The integration tree merged in PR 224 passed 344 tests. CI skipped the native live-voice and WordPress/WooCommerce cases in that environment. The earlier platform-specific runs below provide separate evidence for their tested revisions. Development version 0.3.0 still needs acceptance on the final native packages. [Acceptance run and JUnit artifact](https://github.com/forkcommons/CuePorch/actions/runs/46535207703) · [Merged pull request](https://github.com/forkcommons/CuePorch/pull/224)
 
 | Workflow | Observed result |
 | --- | --- |
