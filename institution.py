@@ -49,6 +49,7 @@ import audience_accounts
 import audience_comments
 import content_rating
 import event_api
+import organization_live_analytics
 import event_series_pages
 import event_series_translation
 import event_registrants
@@ -245,6 +246,7 @@ def create_app(root, database, operator, institution, simulation=None):
             + library_hubspot_media_events.SCHEMA
             + event_contact_delivery.SCHEMA
             + event_api.SCHEMA
+            + organization_live_analytics.SCHEMA
             + event_webhooks.SCHEMA
             + library_showcases.SCHEMA
             + library_showcases.channel_protected.SCHEMA
@@ -1855,6 +1857,7 @@ def create_app(root, database, operator, institution, simulation=None):
     event_series_pages.register(app, tx, staff, action, operator, enforce_sharing, team_origin)
     event_series_translation.register(app, tx, ai_actor, action)
     event_api.register(app, tx, team_origin, credential_owner)
+    organization_live_analytics.register(app, tx, team_origin, credential_owner, operator)
     app.extensions["stop_event_webhooks"] = event_webhooks.register(app, tx, team_origin, credential_owner, database)
 
     def questions_enabled(con):
