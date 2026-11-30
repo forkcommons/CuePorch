@@ -1,6 +1,7 @@
 """Per-video protected delivery policy and installation-bound key custody."""
 
 from base64 import urlsafe_b64encode
+from hashlib import sha256
 import hmac
 import json
 import os
@@ -18,6 +19,7 @@ from flask import Response, abort, jsonify, render_template, request, send_file,
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from browser_account_security import json_mutation, private, same_origin, secure_site, token_hash
+import fairplay_proxy
 import library_peer_handoff
 import playready_proxy
 import protected_dash_media
@@ -50,7 +52,7 @@ DELIVERY = {
     "team": "/team/protected-video/<uuid:work>/<generation>",
     "review": "/review/<review>/protected/<uuid:work>/<generation>",
 }
-PROVIDERS = {"widevine": widevine_proxy, "playready": playready_proxy}
+PROVIDERS = {"widevine": widevine_proxy, "playready": playready_proxy, "fairplay": fairplay_proxy}
 
 
 def initialize(con):
@@ -150,13 +152,24 @@ class ProtectedMedia:
         for url in self.provider_urls.values():
             if url:
                 widevine_proxy.endpoint(url)
+        self.fairplay_certificate = self.fairplay_packager = None
+        if self.provider_urls["fairplay"]:
+            cert_path = os.environ.get("CUEPORCH_FAIRPLAY_CERTIFICATE")
+            if cert_path:
+                self.fairplay_certificate = fairplay_proxy.certificate(cert_path)
+            packager_path = os.environ.get("CUEPORCH_FAIRPLAY_PACKAGER")
+            if packager_path:
+                self.fairplay_packager = fairplay_proxy.packager_path(packager_path)
         self.signer = URLSafeTimedSerializer(operator, salt="cueporch-protected-playback")
         self.objects = root / "objects"
         self.stopping, self.wake = Event(), Event()
         self.lock = FileLock(str(root / ".protected-dash.lock"), timeout=0)
 
     def provider_binding(self, name, purpose, work, generation, source, kid):
-        return scope(work, generation, source, kid) + f"{name}-{purpose}:{self.provider_urls[name]}".encode("ascii")
+        binding = scope(work, generation, source, kid) + f"{name}-{purpose}:{self.provider_urls[name]}".encode("ascii")
+        if name == "fairplay":
+            binding += sha256(self.fairplay_certificate or b"").digest()
+        return binding
 
     def seal_provider(self, value, name, purpose, work, generation, source, kid):
         nonce = token_bytes(12)
@@ -170,6 +183,8 @@ class ProtectedMedia:
     def provision_provider(self, con, name, data, work, pending, source):
         if not self.provider_urls[name]:
             abort(409, "Configure the selected trusted HTTPS DRM license proxy on the server first.")
+        if name == "fairplay" and (not self.fairplay_certificate or not self.fairplay_packager):
+            abort(409, "Configure the FairPlay application certificate and CBCS packager on the server first.")
         try:
             kid, key, pssh, bearer = PROVIDERS[name].provisioning(data)
         except ValueError:
@@ -274,10 +289,16 @@ class ProtectedMedia:
             if provider not in PROVIDERS:
                 return None
             key_system = PROVIDERS[provider].KEY_SYSTEM
-        return dict(keySystem=key_system,
-                    grant=self.signer.dumps([surface, review, token, work, generation, token_hash(cookie)]),
-                    manifest=url_for(f"protected_dash_{surface}_artifact", name="dash.mpd", **route),
-                    license=url_for(f"protected_dash_{surface}_license", **route))
+        grant = self.signer.dumps([surface, review, token, work, generation, token_hash(cookie)])
+        player = dict(keySystem=key_system, grant=grant, license=url_for(f"protected_dash_{surface}_license", **route))
+        if key_system == fairplay_proxy.KEY_SYSTEM:
+            if not self.fairplay_certificate:
+                return None
+            return player | dict(
+                manifest=url_for(f"protected_fairplay_{surface}_artifact", grant=grant, name=fairplay_proxy.MASTER, **route),
+                certificate=url_for(f"protected_fairplay_{surface}_certificate", **route),
+            )
+        return player | dict(manifest=url_for(f"protected_dash_{surface}_artifact", name="dash.mpd", **route))
 
     def viewer_cookie(self):
         value = request.cookies.get(COOKIE, "")
@@ -290,14 +311,15 @@ class ProtectedMedia:
         response.cache_control.no_store = True
 
     def register_delivery(self, app, surface, validate_grant):
-        def authorize(con, uid, generation, review):
+        def authorize(con, uid, generation, review, grant=None):
             secure = secure_site(self.origin)
             same_origin(secure)
             cookie = request.cookies.get(COOKIE, "")
             if not GENERATION.fullmatch(generation) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie):
                 abort(404)
             try:
-                source, link, token, work, version, binding = self.signer.loads(request.headers.get(HEADER, ""), max_age=AGE)
+                source, link, token, work, version, binding = self.signer.loads(
+                    request.headers.get(HEADER, "") if grant is None else grant, max_age=AGE)
             except (BadSignature, ValueError, TypeError):
                 abort(404)
             if (source, link, work, version, binding) != (surface, review, uid, generation, token_hash(cookie)):
@@ -325,6 +347,31 @@ class ProtectedMedia:
                 abort(404)
             return private(send_file(path, mimetype="application/dash+xml" if name == "dash.mpd" else
                                      "video/iso.segment", conditional=False, etag=False))
+
+        @app.get(DELIVERY[surface] + "/fps/<grant>/<name>", endpoint=f"protected_fairplay_{surface}_artifact")
+        def protected_fairplay_artifact(work, generation, grant, name, review=None):
+            if not fairplay_proxy.ARTIFACT.fullmatch(name):
+                abort(404)
+            with self.tx() as con:
+                row, cut = authorize(con, str(work), generation, review, grant)
+                if cut is not None or row["provider"] != "fairplay" or not self.fairplay_certificate:
+                    abort(404)
+            path = self.root / generation / name
+            if not path.is_file() or path.is_symlink():
+                abort(404)
+            mimetype = "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else (
+                "audio/mp4" if name.startswith("audio-") else "video/mp4")
+            response = private(send_file(path, mimetype=mimetype, conditional=True, etag=False))
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
+
+        @app.get(DELIVERY[surface] + "/certificate", endpoint=f"protected_fairplay_{surface}_certificate")
+        def protected_fairplay_certificate(work, generation, review=None):
+            with self.tx() as con:
+                row, cut = authorize(con, str(work), generation, review)
+                if cut is not None or row["provider"] != "fairplay" or not self.fairplay_certificate:
+                    abort(404)
+            return private(Response(self.fairplay_certificate, mimetype=widevine_proxy.OCTETS))
 
         @app.post(DELIVERY[surface] + "/license", endpoint=f"protected_dash_{surface}_license")
         def protected_dash_license(work, generation, review=None):
@@ -402,9 +449,14 @@ class ProtectedMedia:
                 # An interrupted publication can leave ciphertext at the pending path. It was never active.
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
-                protected_dash_media.package(self.objects / source, path, self.stopping,
-                    generation=protected_dash_media.GenerationKey(kid, key),
-                    signal=(PROVIDERS[name].SYSTEM, provider["pssh"]))
+                if name == "fairplay":
+                    if not self.fairplay_packager or not self.fairplay_certificate:
+                        raise ValueError("FairPlay packaging is unavailable.")
+                    fairplay_proxy.package(self.objects / source, path, self.stopping, self.fairplay_packager, kid, key)
+                else:
+                    protected_dash_media.package(self.objects / source, path, self.stopping,
+                        generation=protected_dash_media.GenerationKey(kid, key),
+                        signal=(PROVIDERS[name].SYSTEM, provider["pssh"]))
                 sealed = None
             else:
                 generation, kid, sealed = self.package(work, source)

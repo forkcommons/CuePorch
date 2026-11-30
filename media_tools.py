@@ -14,21 +14,24 @@ REVIEW_FRAME_OUTPUT_LIMIT = 1024 * 1024
 HDR_TRANSFERS = {"smpte2084": "HDR (PQ)", "arib-std-b67": "HDR (HLG)"}
 
 
-def run_media(args, timeout=None, stopping=None, *, cwd=None):
+def run_media(args, timeout=None, stopping=None, *, cwd=None, input_bytes=None):
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     if stopping is None:
-        return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=flags, cwd=cwd)
+        return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=flags, cwd=cwd, input=input_bytes)
     deadline = time.monotonic() + timeout if timeout is not None else None
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags, cwd=cwd) as process:
+    stdin = subprocess.PIPE if input_bytes is not None else None
+    with subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
+                          cwd=cwd) as process:
         try:
             while not stopping.is_set():
                 remaining = 0.4 if deadline is None else deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(args, timeout)
                 try:
-                    stdout, stderr = process.communicate(timeout=min(remaining, 0.4))
+                    stdout, stderr = process.communicate(input_bytes, timeout=min(remaining, 0.4))
                     return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
                 except subprocess.TimeoutExpired:
+                    input_bytes = None
                     continue
             raise InterruptedError("The service is closing.")
         finally:
