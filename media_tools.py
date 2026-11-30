@@ -37,7 +37,8 @@ def run_media(args, timeout=None, stopping=None, *, cwd=None):
                 process.communicate()
 
 
-def prepare_screening(source, target, input_format=None, *, interval=None, full_resolution=False, stopping=None, credit_metadata=None):
+def prepare_screening(source, target, input_format=None, *, interval=None, full_resolution=False, stopping=None,
+                      credit_metadata=None, strip_metadata=False):
     format_option = ["-f", input_format] if input_format else []
     decoder = list(format_option)
     clip = []
@@ -59,6 +60,8 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
         )
         output_color = ["-color_primaries", "bt709", "-color_trc", "bt709",
                         "-colorspace", "bt709", "-color_range", "tv"]
+    if strip_metadata:
+        filters += ",sidedata=mode=delete"
     result = run_media(
         [
             *LOCAL_FFMPEG,
@@ -75,8 +78,10 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
             "0:a:0?",
             "-map_metadata",
             "1" if credit_metadata else "-1",
+              *(["-map_metadata:s", "-1", "-map_chapters", "-1"] if strip_metadata else []),
             "-vf",
             filters,
+              *(["-af", "asidedata=mode=delete"] if strip_metadata else []),
             *output_color,
             "-c:v",
             "libx264",
@@ -106,14 +111,19 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
     return duration[-1] / 1_000_000 if duration else None
 
 
-def prepare_hdr_playback(source, target, input_format=None):
+def hdr_compatible(media):
+    return (
+        media.get("color_transfer") in HDR_TRANSFERS
+        and media.get("color_primaries") == "bt2020"
+        and media.get("color_space") in ("bt2020nc", "bt2020c")
+    )
+
+
+def prepare_hdr_playback(source, target, input_format=None, *, properties=None):
     """Encode only the program picture and first sound track for HDR viewing."""
     decoder = ["-f", input_format] if input_format else []
-    media = probe_video(source, decoder=decoder)
-    transfer = media.get("color_transfer")
-    if transfer not in HDR_TRANSFERS or media.get("color_primaries") != "bt2020":
-        return None
-    if media.get("color_space") not in ("bt2020nc", "bt2020c"):
+    media = probe_video(source, decoder=decoder) if properties is None else properties
+    if not hdr_compatible(media):
         return None
     result = run_media([
         *LOCAL_FFMPEG, "-v", "error", "-filter_threads", "2", *decoder, "-i", str(source),
@@ -124,7 +134,7 @@ def prepare_hdr_playback(source, target, input_format=None):
         "-af", "asidedata=mode=delete",
         "-c:v", "libvpx-vp9", "-profile:v", "2", "-deadline", "realtime", "-cpu-used", "6",
         "-crf", "24", "-b:v", "0", "-row-mt", "1", "-threads", "2",
-        "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", media["color_space"],
+        "-color_primaries", "bt2020", "-color_trc", media["color_transfer"], "-colorspace", media["color_space"],
         "-color_range", "tv", "-c:a", "libopus", str(target),
     ])
     if result.returncode == 0 and target.is_file() and target.stat().st_size:

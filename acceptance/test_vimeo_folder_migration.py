@@ -1276,6 +1276,7 @@ class VimeoFolderMigration(unittest.TestCase):
         self.assertEqual(105, len(rows))
         self.assertEqual(expected_ids, set(by_source_id))
         self.assertEqual("original recovered", by_source_id["71"]["transfer_result"])
+        self.assertEqual("Original does not use supported HDR", by_source_id["71"]["hdr_viewing"])
         self.assertEqual("playable", by_source_id["71"]["destination_media"])
         self.assertEqual("ready", by_source_id["71"]["public_catalog"])
         self.assertEqual("playback copy only", by_source_id["72"]["transfer_result"])
