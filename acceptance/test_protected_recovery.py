@@ -19,6 +19,7 @@ from werkzeug.serving import make_server
 from browser import chromium
 from cueporch import checksum
 from deploy import recovery
+import export_institution
 from export_institution import export
 from institution import create_app
 from protected_dash_media import package
@@ -64,6 +65,24 @@ def host_at(path):
     (host / ".env").write_text("HTTP_PORT=8000\nRTMP_PORT=1935\n", encoding="utf-8")
     (host / "compose.yml").write_text("services: {}\n", encoding="utf-8")
     return host
+
+
+def test_portable_export_rejects_destinations_inside_collection_without_writes(tmp_path, monkeypatch):
+    collection = collection_at(tmp_path)
+    database = tmp_path / "institution.sqlite"
+    before = set(collection.rglob("*"))
+
+    def reject_staging(*args, **kwargs):
+        pytest.fail("Export tried to create a staging directory inside the collection")
+
+    monkeypatch.setattr(export_institution.tempfile, "TemporaryDirectory", reject_staging)
+    direct = collection / "portable"
+    deep = collection / "objects" / ".." / "new" / "nested" / "portable"
+    for target in (direct, deep):
+        with pytest.raises(ValueError, match="outside the source collection"):
+            export(collection, database, target)
+        assert set(collection.rglob("*")) == before
+    assert not database.exists()
 
 
 def test_private_seller_reports_survive_snapshot_but_stay_out_of_portable_export(tmp_path, peer_boundary, monkeypatch):
