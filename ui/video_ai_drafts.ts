@@ -2,8 +2,10 @@ type Step = "ai_details" | "ai_chapters" | "ai_highlights";
 interface GeneratedDetails {title: string; description: string; tags: string[]}
 interface Chapter {timecode: number; title: string}
 interface Reel {work: string; title: string; duration: number}
+interface Range {start: number; end: number}
+interface HighlightDraft {clips: Range[]; duration: number}
 interface Job {
-  id: string; state: string; result: GeneratedDetails | {chapters: Chapter[]} | Reel | null; error: string | null;
+  id: string; state: string; result: GeneratedDetails | {chapters: Chapter[]} | HighlightDraft | Reel | null; error: string | null;
 }
 interface Report {
   version: string; tracks: string[]; original_language: string; configured: boolean; capacity: string | null;
@@ -11,14 +13,16 @@ interface Report {
 }
 type Request = <T>(route: string, method?: string, body?: object) => Promise<T>;
 
-const active = ["queued", "waiting", "running"];
+const active = ["queued", "waiting", "running", "rendering"];
 const messages: Record<string, string> = {
   queued: "Generation queued.", waiting: "Waiting for operator approval.", running: "Generating with the local model.",
   saved: "Generated result saved.", draft: "Draft ready. Edit it here before saving.",
+  rendering: "Rendering the reviewed highlight ranges.",
   rejected: "The operator rejected this job.",
 };
 
-export function videoAIDrafts(call: Request, updateDetails: (details: GeneratedDetails) => void) {
+export function videoAIDrafts(call: Request, previewSource: () => string | null,
+                              updateDetails: (details: GeneratedDetails) => void) {
   const panel = document.querySelector<HTMLElement>("#aiVideoTools")!;
   const track = document.querySelector<HTMLSelectElement>("#aiVideoTrack")!;
   const auto = document.querySelector<HTMLInputElement>("#aiVideoAuto")!;
@@ -52,6 +56,17 @@ export function videoAIDrafts(call: Request, updateDetails: (details: GeneratedD
       status.textContent = restriction || (job ? job.error || messages[job.state] || "" : "");
       result.hidden = job?.state !== "draft";
       result.disabled = Boolean(restriction);
+      if (step === "ai_highlights") {
+        form.querySelector<HTMLElement>("[data-range-review]")!.hidden = job?.state !== "draft";
+        form.querySelector<HTMLElement>("[data-saved-reel]")!.hidden = job?.state !== "saved";
+        if (job?.state !== "draft" && prior?.state === "draft") {
+          const video = form.querySelector<HTMLVideoElement>("[data-range-video]")!;
+          video.pause();
+          video.hidden = true;
+          video.removeAttribute("src");
+          video.load();
+        }
+      }
       if (step === "ai_highlights" && job?.state === "saved" && job.result && "work" in job.result) {
         const path = "/operator/videos/" + encodeURIComponent(job.result.work);
         result.querySelector<HTMLAnchorElement>("[data-reel-preview]")!.href = path;
@@ -92,6 +107,8 @@ export function videoAIDrafts(call: Request, updateDetails: (details: GeneratedD
           (form.elements.namedItem("title") as HTMLInputElement).value = job.result.title;
           (form.elements.namedItem("description") as HTMLTextAreaElement).value = job.result.description;
           (form.elements.namedItem("tags") as HTMLTextAreaElement).value = job.result.tags.join("\n");
+        } else if ("clips" in job.result) {
+          showRanges(form, job.result, status, previewSource);
         }
         result.dataset.draft = job.id;
       }
@@ -132,7 +149,7 @@ export function videoAIDrafts(call: Request, updateDetails: (details: GeneratedD
       if (job?.state !== "draft") return;
       const submit = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
       const data = new FormData(form);
-      const result = step === "ai_details" ? {
+      const result = step === "ai_highlights" ? {clips: reviewedRanges(form)} : step === "ai_details" ? {
         title: data.get("title"), description: data.get("description"),
         tags: String(data.get("tags")).split("\n").map(tag => tag.trim()).filter(Boolean),
       } : {chapters: Array.from(form.querySelectorAll<HTMLElement>("[data-chapter]"), row => ({
@@ -150,4 +167,83 @@ export function videoAIDrafts(call: Request, updateDetails: (details: GeneratedD
     };
   }
   return load;
+}
+
+function reviewedRanges(form: HTMLElement): Range[] {
+  return Array.from(form.querySelectorAll("[data-highlight-range]"), row => ({
+    start: Math.round(row.querySelector<HTMLInputElement>("[data-start]")!.valueAsNumber * 1000),
+    end: Math.round(row.querySelector<HTMLInputElement>("[data-end]")!.valueAsNumber * 1000),
+  }));
+}
+
+function showRanges(form: HTMLFormElement, {clips, duration}: HighlightDraft, status: HTMLElement,
+                    source: () => string | null) {
+  const list = form.querySelector("[data-highlight-ranges]")!;
+  const player = form.querySelector<HTMLVideoElement>("[data-range-video]")!;
+  const save = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+  let stopAt = 0;
+  player.ontimeupdate = () => {
+    if (stopAt && player.currentTime >= stopAt) {
+      player.pause();
+      player.currentTime = stopAt;
+      stopAt = 0;
+    }
+  };
+  save.disabled = false;
+  list.replaceChildren(...clips.map(({start, end}, index) => {
+    const row = document.createElement("fieldset");
+    row.dataset.highlightRange = "";
+    const title = document.createElement("legend");
+    title.textContent = `Range ${index + 1}`;
+    const times = [["Start (seconds)", start, "start"], ["End (seconds)", end, "end"]] as const;
+    const inputs = times.map(([name, time, key]) => {
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "0";
+      input.max = String(duration / 1000);
+      input.step = "0.001";
+      input.required = true;
+      input.value = String(time / 1000);
+      input.dataset[key] = "";
+      const label = document.createElement("label");
+      label.append(name, input);
+      return {label, input};
+    });
+    const play = document.createElement("button");
+    play.type = "button";
+    play.textContent = "Preview range";
+    play.onclick = async () => {
+      const [first, last] = inputs.map(({input}) => input.valueAsNumber);
+      if (inputs.some(({input}) => !input.reportValidity()) || last - first < 0.0999) {
+        status.textContent = "Choose a range of at least 0.1 seconds within the video.";
+        return;
+      }
+      const url = source();
+      if (!url) {
+        status.textContent = "A playable source preview is unavailable.";
+        return;
+      }
+      player.pause();
+      if (player.getAttribute("src") !== url) player.setAttribute("src", url);
+      player.hidden = false;
+      player.currentTime = first;
+      stopAt = last;
+      try {
+        await player.play();
+        status.textContent = "Previewing range.";
+      } catch {
+        status.textContent = "The source preview could not play.";
+      }
+    };
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove range";
+    remove.onclick = () => {
+      player.pause();
+      row.remove();
+      save.disabled = !list.children.length;
+    };
+    row.append(title, ...inputs.map(({label}) => label), play, remove);
+    return row;
+  }));
 }

@@ -436,7 +436,7 @@ class SubtitleTranslation(unittest.TestCase):
         chapters = tools.locator('[data-ai-step="ai_chapters"]')
         details_button = details.get_by_role("button", name="Generate video details")
         chapters_button = chapters.get_by_role("button", name="Generate chapters")
-        automatic = tools.get_by_label("Save generated results automatically")
+        automatic = tools.get_by_label("Save generated details and chapters automatically")
         expect(automatic).to_be_checked()
         tools.get_by_label("Source subtitle track").select_option("en")
         details_button.click()
@@ -505,26 +505,47 @@ class SubtitleTranslation(unittest.TestCase):
         self.assertTrue(api.put(approvals, headers=headers, data={"required": True}).ok)
         reel = page.locator('[data-ai-step="ai_highlights"]')
         description = reel.get_by_label("Describe the highlight reel")
-        create = reel.get_by_role("button", name="Create private highlight reel")
+        create = reel.get_by_role("button", name="Suggest highlight ranges")
         description.fill("Open with the public session, then replay the welcome.")
         take_count = len(calls)
         create.click()
         expect(reel.get_by_role("status")).to_have_text("Waiting for operator approval.")
         self.assertEqual(len(calls), take_count)
         self.assertTrue(api.put(approvals, headers=headers, data={"required": False}).ok)
+        expect(reel.get_by_role("status")).to_have_text("Draft ready. Edit it here before saving.")
+        draft = api.get(source + "/ai-drafts", headers=headers).json()["jobs"]["ai_highlights"]
+        self.assertEqual(draft["state"], "draft")
+        self.assertNotIn("work", draft["result"])
+        ranges = reel.locator("[data-highlight-range]")
+        expect(ranges).to_have_count(2)
+        first = ranges.first
+        first.get_by_label("End (seconds)").fill("1.700")
+        first.get_by_role("button", name="Preview range").click()
+        selection = reel.get_by_label("Highlight range preview")
+        expect(selection).to_be_visible()
+        page.wait_for_function("""() => {
+            const v = document.querySelector('[data-range-video]');
+            return v.videoWidth === 256 && v.paused && Math.abs(v.currentTime - 1.7) < .025;
+        }""")
+        save = reel.get_by_role("button", name="Save private highlight reel")
+        ranges.nth(1).get_by_label("End (seconds)").fill("1.100")
+        save.click()
+        expect(reel.get_by_role("status")).to_have_text("Use non-overlapping highlights totaling three minutes or less.")
+        ranges.nth(1).get_by_label("End (seconds)").fill("0.900")
+        save.click()
         expect(reel.get_by_role("status")).to_have_text("Private highlight reel saved.", timeout=25000)
         self.assertEqual(calls[-1], "Open with the public session, then replay the welcome.")
         report = api.get(source + "/ai-drafts", headers=headers).json()["jobs"]["ai_highlights"]
         self.assertEqual(report["state"], "saved")
         target = report["result"]["work"]
         self.assertNotEqual(target, work)
-        self.assertAlmostEqual(report["result"]["duration"], 1.7, delta=0.12)
+        self.assertAlmostEqual(report["result"]["duration"], 1.5, delta=0.12)
         self.assertEqual(api.get(source + "/details", headers=headers).json()["title"], "Approved Council record")
         self.assertEqual(api.get(origin + f"/watch/work/{target}").status, 404)
         result = api.get(origin + f"/api/library/work/{target}/languages/en", headers=headers).json()
         self.assertEqual([cue["text"] for cue in result["cues"]],
                          ["The public session starts now.", "Welcome to the Council. Today is our regular session."])
-        self.assertEqual([cue["start"] for cue in result["cues"]], [0, 900])
+        self.assertEqual([cue["start"] for cue in result["cues"]], [0, 700])
 
         preview = browser.new_page()
         preview.add_init_script("sessionStorage.setItem('cueporchOperator', " +

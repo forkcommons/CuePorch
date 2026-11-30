@@ -54,9 +54,9 @@ def test_private_profile_edits_public_updates_and_portable_assets(tmp_path, monk
     admin_headers = {"Authorization": "Bearer " + operator, "X-CuePorch-Team": "1"}
     team_headers = {"X-CuePorch-Team": "1"}
 
-    def set_visibility(uid, visibility):
+    def set_visibility(uid, visibility, embed="disabled"):
         result = admin.put(f"/api/library/work/{uid}/privacy", headers=admin_headers,
-                           json=dict(visibility=visibility, embed="disabled"))
+                           json=dict(visibility=visibility, embed=embed))
         assert result.status_code == 200, result.get_data(as_text=True)
         assert result.json["visibility"] == visibility
 
@@ -90,7 +90,7 @@ def test_private_profile_edits_public_updates_and_portable_assets(tmp_path, monk
             with closing(sqlite3.connect(database)) as con, con:
                 con.executemany("INSERT INTO team_owned_work VALUES(?,?)",
                                 ((public, alice_id), (private, alice_id), (foreign, bea_id)))
-            set_visibility(public, "public")
+            set_visibility(public, "public", "anywhere")
             set_visibility(foreign, "public")
 
             alice.goto(origin + "/team/profile")
@@ -145,6 +145,27 @@ def test_private_profile_edits_public_updates_and_portable_assets(tmp_path, monk
             alice.get_by_label("Publish profile").check()
             save()
             visitor.goto(profile)
+            cover = visitor.frame_locator("iframe.creator-cover-frame")
+            video = cover.locator("video")
+            expect(video).to_be_visible()
+            assert video.evaluate("async v => { v.muted = true; await v.play(); return v.videoWidth; }") == 128
+            media_url = video.get_attribute("src")
+            assert media_url
+            preferences = origin + "/api/viewer/preferences"
+            marker = {"X-CuePorch-Viewer": "1"}
+            assert visitor.request.post(origin + "/api/viewer/signup", headers=marker, data={
+                "name": "Profile visitor", "email": "cover-viewer@example.test", "password": "Local fixture password",
+            }).status == 201
+            assert visitor.request.put(preferences, headers=marker,
+                                       data={"mode": "custom", "excluded": ["unrated"]}).ok
+            visitor.reload()
+            expect(visitor.locator("iframe.creator-cover-frame")).to_have_count(0)
+            assert visitor.request.put(preferences, headers=marker, data={"mode": "all"}).ok
+            set_visibility(public, "public")
+            visitor.reload()
+            expect(visitor.locator("iframe.creator-cover-frame")).to_have_count(0)
+            expect(visitor.get_by_role("region", name="Cover video").get_by_role("link")).to_have_text("Mountain festival")
+            assert visitor.request.get(origin + media_url, headers={"Range": "bytes=0-31"}).status == 404
             expect(visitor.get_by_text("Boulder", exact=True)).to_be_visible()
             expect(visitor.get_by_text("Director <em>literal</em>")).to_have_count(2)
             expect(visitor.get_by_text("Documentary", exact=True)).to_have_count(2)
@@ -185,6 +206,7 @@ def test_private_profile_edits_public_updates_and_portable_assets(tmp_path, monk
             save()
             set_visibility(public, "private")
             visitor.reload()
+            expect(visitor.get_by_role("region", name="Cover video")).to_have_count(0)
             expect(visitor.get_by_text("Director <em>literal</em>")).to_have_count(0)
             expect(visitor.locator("time")).to_have_count(0)
             alice.get_by_label("Publish profile").uncheck()

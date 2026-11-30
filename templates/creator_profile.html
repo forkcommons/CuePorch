@@ -32,9 +32,14 @@
       <section class="watch-featured" aria-labelledby="creatorCoverHeading">
         <h2 id="creatorCoverHeading">Cover video</h2>
         <article class="watch-featured-item">
-          {% if cover.cover %}<img src="{{ cover.cover }}" alt="">{% endif %}
-          <h3><a href="{{ cover.watch }}">{{ cover.title }}</a></h3>
-          {{ work_details(cover) }}
+          {% if cover_embed %}
+            <iframe class="creator-cover-frame" src="{{ cover_embed }}" title="Cover video · {{ cover.title }}"
+              loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+          {% elif cover.cover %}<img src="{{ cover.cover }}" alt="">{% endif %}
+          <div>
+            <h3><a href="{{ cover.watch }}">{{ cover.title }}</a></h3>
+            {{ work_details(cover) }}
+          </div>
         </article>
       </section>
     {% endif %}

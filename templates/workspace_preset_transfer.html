@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+<title>Preset transfer · CuePorch</title>
+<body>
+{% if team %}{% include "team_navigation.html" %}
+{% else %}{% include "operator_navigation.html" %}{% endif %}
+<main>
+  <h1>Preset transfer</h1>
+  <form id="presetTransferAccess" hidden>
+    <label>Operator credential <input type="password" required autocomplete="current-password"></label>
+    <button>Open preset transfer</button>
+  </form>
+  <p id="presetTransferStatus" role="status"></p>
+  <section id="presetTransfer" hidden>
+    <form id="exportWorkspacePreset">
+      <h2>Download a saved preset</h2>
+      <label>Saved preset <select id="workspacePresetChoice" required></select></label>
+      <button disabled>Download preset</button>
+    </form>
+    <form id="importWorkspacePreset">
+      <h2>Import a preset</h2>
+      <label>Preset file <input name="file" type="file" accept=".json,application/json" required></label>
+      <p id="presetFileSelection"></p>
+      <label id="presetPassword" hidden>New password <input name="password" type="password" maxlength="256"
+        autocomplete="new-password" disabled></label>
+      <label id="presetReplacement" hidden><input name="replace" type="checkbox" disabled>
+        Replace existing settings with this preset</label>
+      <button disabled>Import preset</button>
+    </form>
+  </section>
+</main>
+<script type="module" src="{{ url_for('static', filename='ui/workspace_preset_transfer.js') }}"></script>
+</body>
+</html>

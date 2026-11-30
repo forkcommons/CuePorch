@@ -131,7 +131,8 @@ main { max-width: 65rem; }
   display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); align-items: center; gap: 1.3rem;
   min-height: 9rem;
 }
-.watch-featured-item:not(:has(img)) { grid-template-columns: 1fr; }
+.watch-featured-item:not(:has(img, .creator-cover-frame)) { grid-template-columns: 1fr; }
+.creator-cover-frame { display: block; width: 100%; aspect-ratio: 16/9; border: 0; border-radius: .45rem; }
 .watch-featured-item img { aspect-ratio: 16/9; object-fit: contain; width: 100%; border-radius: .45rem; background: #0d2023; }
 .watch-featured-item h3 { margin: 0; font-size: clamp(1.55rem, 4vw, 2.75rem); line-height: 1.14; overflow-wrap: anywhere; }
 .watch-carousel-controls:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; margin-block-start: .8rem; }

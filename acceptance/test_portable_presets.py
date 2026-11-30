@@ -15,8 +15,104 @@ import institution
 from browser import chromium
 from export_institution import export
 from installed_brand_kits import FIXTURE_FONT, PROBE
+import library_registration
 from media_tools import LOCAL_FFMPEG, run_media
 from test_studio_scripts import serve
+
+
+def test_browser_transfers_workspace_preset_families(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+    monkeypatch.setattr(institution.library_worker, "start", lambda *args: lambda: None)
+    artwork = BytesIO()
+    Image.new("RGB", (20, 20), "#164e5a").save(artwork, "PNG")
+    image = artwork.getvalue()
+    digest = hashlib.sha256(image).hexdigest()
+    with ExitStack() as cleanup, sync_playwright() as playwright, chromium(playwright) as browser:
+        def installation(name):
+            collection = tmp_path / name
+            (collection / "objects").mkdir(parents=True)
+            (collection / "manifest.json").write_text(json.dumps(dict(schema=1, institution=name, works=[])))
+            database = tmp_path / (name + ".sqlite")
+            token = secrets.token_urlsafe(32)
+            app = institution.create_app(collection, database, token, name)
+            for key, stop in app.extensions.items():
+                if key.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(token)})")
+            page.goto(serve(cleanup, app) + "/operator/presets")
+            return database, app.test_client(), {"Authorization": "Bearer " + token, "X-CuePorch-Team": "1"}, page
+
+        source, _, _, sender = installation("source")
+        destination, client, auth, receiver = installation("destination")
+        secret = "original station password"
+        with closing(sqlite3.connect(source)) as db, db:
+            db.execute("INSERT INTO review_logo VALUES (?,?,?)", (digest, "image/png", image))
+            for surface in ("watch", "embed"):
+                db.execute("INSERT INTO video_appearance_preset VALUES (?,?,?)",
+                           (surface, "Festival", json.dumps(dict(theme="dark", logo=digest))))
+            form = library_registration.DEFAULT | dict(enabled=True, appearance=dict(logo=digest, background_image=digest))
+            db.execute("INSERT INTO viewer_form_preset VALUES (?,?)", ("Festival", json.dumps(form)))
+            db.execute("INSERT INTO review_defaults VALUES (1,?,?)",
+                       (json.dumps(dict(auto_create=True, allow_versions=True, logo=digest)), secret))
+            db.execute("INSERT INTO library_upload_defaults VALUES (?,?,?)",
+                       ("operator", json.dumps(dict(visibility="password", embed="disabled", download=False)), secret))
+        assert client.put("/api/review-defaults", headers=auth, json={"auto_create": False, "dark": True}).status_code == 200
+        assert client.put("/api/library/upload-defaults", headers=auth,
+                          json={"upload_metadata": {"allow_public_comments": False}}).status_code == 200
+        sender.reload()
+        family_labels = ("Watch appearance and page theme · Festival", "Embed appearance · Festival",
+                         "Registration · Festival", "Review defaults", "My upload defaults")
+        for label in family_labels:
+            sender.get_by_label("Saved preset").select_option(label=label)
+            with sender.expect_download() as downloaded:
+                sender.get_by_role("button", name="Download preset").click()
+            path = downloaded.value.path()
+            content = path.read_bytes()
+            assert secret.encode() not in content and b"password_hash" not in content and b'"actor"' not in content
+            if label.startswith("Registration"):
+                invalid = json.loads(content)
+                invalid["assets"]["background_image"]["data"] = base64.b64encode(b"bad bytes").decode()
+                receiver.get_by_label("Preset file").set_input_files(
+                    {"name": "damaged.json", "mimeType": "application/json", "buffer": json.dumps(invalid).encode()})
+                receiver.get_by_role("button", name="Import preset").click()
+                expect(receiver.get_by_role("status")).to_contain_text("asset does not match its checksum")
+            receiver.get_by_label("Preset file").set_input_files(path)
+            expect(receiver.locator("#presetFileSelection")).to_have_text(label)
+            if label in ("Review defaults", "My upload defaults"):
+                receiver.get_by_label("New password").fill("destination station password")
+            receiver.get_by_role("button", name="Import preset").click()
+            if label in ("Review defaults", "My upload defaults"):
+                expect(receiver.get_by_role("status")).to_contain_text("Approve replacing")
+                receiver.get_by_label("Replace existing settings with this preset").check()
+                receiver.get_by_role("button", name="Import preset").click()
+            expect(receiver.get_by_role("status")).to_have_text(label + " imported.")
+
+        with closing(sqlite3.connect(destination)) as db:
+            for table in ("review_defaults", "library_upload_defaults"):
+                [password] = db.execute(f"SELECT password_hash FROM {table}").fetchone()
+                assert check_password_hash(password, "destination station password")
+            assert db.execute("SELECT COUNT(*) FROM video_appearance_preset").fetchone() == (2,)
+            [form] = db.execute("SELECT settings FROM viewer_form_preset WHERE name='Festival'").fetchone()
+            assert json.loads(form)["appearance"]["background_image"] == digest
+            assert db.execute("SELECT content FROM review_logo WHERE digest=?", (digest,)).fetchone() == (image,)
+            [upload] = db.execute("SELECT settings FROM library_upload_defaults").fetchone()
+            assert "upload_metadata" not in json.loads(upload)
+        review = client.get("/api/review-defaults", headers=auth).json
+        assert review["auto_create"] and not review["dark"]
+        assert client.get("/api/team/presets").status_code == 403
+        invite = client.post("/api/team/invitations", headers=auth, json=dict(email="admin@example.test", role="admin"))
+        admin = receiver.context.browser.new_page()
+        join = admin.request.post(receiver.url.split("/operator", 1)[0] + "/api/team/join",
+                                  headers={"X-CuePorch-Team": "1"},
+                                  data=dict(invitation=invite.json["path"].split("#", 1)[1],
+                                            name="Administrator", password="Administrator fixture password"))
+        assert join.status == 201
+        admin.goto(receiver.url + "?team=1")
+        expect(admin.get_by_label("Saved preset")).to_have_value("")
+        expect(admin.get_by_label("Saved preset").locator("option")).to_have_text(["No saved presets"])
+        assert admin.request.get(receiver.url.split("/operator", 1)[0] + "/api/team/presets/export?kind=review_defaults",
+                                 headers={"Authorization": "Bearer team-session"}).status == 403
 
 
 def test_portable_presets_keep_settings_and_artwork_without_passwords(tmp_path, monkeypatch):
