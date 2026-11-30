@@ -8,11 +8,11 @@ from io import BytesIO
 from struct import unpack_from
 
 from flask import Response, abort, render_template, request
-from PIL import ImageFont
+from PIL import Image, ImageFont
 
 from browser_account_security import private, same_origin, secure_site
 from catalog import video_version_key
-from library_appearance import COLORS, brand_image, validate
+from library_appearance import COLORS, brand_image, imported_settings, stored_image_blob, validate
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS team_brand_kit(
@@ -70,6 +70,51 @@ def current_kits(con):
     rows = con.execute("""SELECT r.settings FROM team_brand_kit k
           JOIN team_brand_kit_revision r ON r.revision=k.revision ORDER BY k.name""")
     return [json.loads(row[0]) for row in rows]
+
+
+def write_kit(con, kit):
+    kit_id, name, revision = (kit[key] for key in ("id", "name", "revision"))
+    con.execute("INSERT INTO team_brand_kit_revision VALUES (?,?,?)", (revision, kit_id, json.dumps(kit)))
+    con.execute("""INSERT INTO team_brand_kit VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name,revision=excluded.revision""", (kit_id, name, revision))
+    return kit
+
+
+def import_vimeo_logos(con, root, works):
+    # The original revision remains after edits or removal, preserving that decision on repeat transfers.
+    imported = {row[0] for row in con.execute("""
+        SELECT json_extract(settings, '$.vimeo_logo') FROM team_brand_kit_revision
+        WHERE json_type(settings, '$.vimeo_logo') = 'text'
+    """)}
+    for work in works:
+        style = imported_settings(work, "embed")
+        digest = style.get("logo") if style else None
+        if not digest or digest in imported:
+            continue
+        asset = stored_image_blob(root, work.get("source_embed_logo"), digest)
+        if asset is None:
+            continue
+        mime, content = asset
+        try:
+            with Image.open(BytesIO(content), formats=("PNG", "JPEG", "WEBP")) as image:
+                if image.width * image.height > 25_000_000:
+                    continue
+                image.load()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            continue
+        title = "".join(char for char in work["title"] if char.isprintable()).strip()
+        prefix = f"Vimeo logo - {title}" if title else "Vimeo logo"
+        name = prefix[:80].rstrip()
+        number = 2
+        while con.execute("SELECT 1 FROM team_brand_kit WHERE name=?", (name,)).fetchone():
+            suffix = f" ({number})"
+            name = prefix[:80 - len(suffix)].rstrip() + suffix
+            number += 1
+        con.execute("INSERT OR IGNORE INTO review_logo VALUES (?,?,?)", (digest, mime, content))
+        write_kit(con, dict(id=uuid.uuid4().hex, revision=uuid.uuid4().hex, name=name,
+                            style={field: style[field] for field in VISUAL_FIELDS},
+                            intro=None, outro=None, vimeo_logo=digest))
+        imported.add(digest)
 
 
 def register(app, tx, staff, origin, root, get_work, video_source):
@@ -136,10 +181,7 @@ def register(app, tx, staff, origin, root, get_work, video_source):
         kit = dict(id=kit_id, revision=revision, name=name, style=visual,
                    intro=clip(con, body.get("intro"), previous.get("intro")),
                    outro=clip(con, body.get("outro"), previous.get("outro")))
-        con.execute("INSERT INTO team_brand_kit_revision VALUES (?,?,?)", (revision, kit_id, json.dumps(kit)))
-        con.execute("""INSERT INTO team_brand_kit VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
-                    name=excluded.name,revision=excluded.revision""", (kit_id, name, revision))
-        return kit
+        return write_kit(con, kit)
 
     @app.route("/api/library/brand-kits", methods=["GET", "POST"])
     def brand_kits_api():
