@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -198,6 +199,55 @@ class PrivateLiveEventTest(unittest.TestCase):
             payload = json.loads(deliveries[0][0])
             self.assertEqual(("live-event-deleted", uid, None), (payload["type"], payload["event"], payload["occurrence"]))
             self.assertEqual("deleted-calendar", con.execute("SELECT slug FROM live_deleted_event WHERE id=?", (uid,)).fetchone()[0])
+
+    def test_remove_one_occurrence_registration_and_notify(self):
+        created = self.create_event("remove-attendee", "public", recurring=True)
+        uid = created["id"]
+        dates = [entry["id"] for entry in created["occurrences"]]
+        enroll = self.issue_event_token("Roster", "registrations")
+        root = "/api/v1/live-events/" + uid
+        form = self.client.get(root + "/registration", headers=enroll).json
+        form["settings"]["enabled"] = True
+        self.assertEqual(200, self.client.put(root + "/registration", json=form, headers=enroll).status_code)
+        with self.tx() as con:
+            con.execute("INSERT INTO live_webhook VALUES(?,?,?,?,0)",
+                        ("receiver", "https://receiver.example/event", "unused", '["registration-deleted"]'))
+        urls = [f"{root}/{date}/registrants" for date in dates]
+        def add(url, email):
+            response = self.client.post(url, json={"email": email}, headers=enroll)
+            self.assertEqual(201, response.status_code, response.get_data(as_text=True))
+            return response.json["id"]
+        personal = add(urls[0], "one@example.org")
+        add(urls[0], "two@example.org")
+        add(urls[1], "one@example.org")
+        page = "/events/remove-attendee"
+        def viewer_grant(address):
+            form_page = self.client.get(page).get_data(as_text=True)
+            ticket = re.search(r'name="enrollment" value="([^"]+)"', form_page)[1]
+            response = self.client.post(page, data={"enrollment": ticket, "email": address})
+            self.assertEqual(200, response.status_code)
+            return re.search(r'data-viewer-grant="([^"]+)"', response.get_data(as_text=True))[1]
+        first_grant = viewer_grant("one@example.org")
+        second_grant = viewer_grant("two@example.org")
+        roster = self.client.get(urls[0] + "?email=one", headers=enroll).json["attendees"][0]["id"]
+        self.assertEqual(404, self.client.delete(urls[1] + "/" + roster, headers=enroll).status_code)
+        for _ in range(2):
+            self.assertEqual(204, self.client.delete(urls[0] + "/" + roster, headers=enroll).status_code)
+        self.assertEqual(404, self.client.get(root + "/registrants/" + roster, headers=enroll).status_code)
+        for grant, retained in [(first_grant, False), (second_grant, True)]:
+            page_html = self.client.get(page, headers={"X-CuePorch-Event-Viewer": grant}).get_data(as_text=True)
+            self.assertEqual(retained, ('data-viewer-grant="' + grant + '"') in page_html)
+        for url, remaining in zip(urls, ["two@example.org", "one@example.org"]):
+            attendees = self.client.get(url, headers=enroll).json["attendees"]
+            self.assertEqual([remaining], [attendee["email"] for attendee in attendees])
+        with self.tx() as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM live_attendance_link WHERE id=?", (personal,)).fetchone())
+            event_registrants.initialize(con)
+            self.assertIsNone(con.execute("SELECT 1 FROM live_event_registrant WHERE id=?", (roster,)).fetchone())
+            payloads = [json.loads(row[0]) for row in con.execute("SELECT payload FROM live_webhook_delivery")]
+            self.assertEqual(1, len(payloads))
+            self.assertEqual((uid, dates[0], {"registrant": roster}),
+                             (payloads[0]["event"], payloads[0]["occurrence"], payloads[0]["data"]))
 
     def test_event_hosted_analytics(self):
         created = self.create_event("hosted-analytics", "private")
@@ -818,7 +868,7 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
         record = response.get_json()
 
-        translated_title = "Repaso privado en español único"
+        translated_title = "Repaso privado en espaÃƒÂ±ol ÃƒÂºnico"
         put_response = self.client.put(
             f"/api/live-events/{record['id']}/landing",
             headers=self.auth,
@@ -1000,7 +1050,7 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
         self.assertGreater(data["totals"]["watched_seconds"], 0)
-        self.assertTrue(any(r["category"] == "es · Alternate audio" and r["breakdown"] == caption for r in data["rows"]))
+        self.assertTrue(any(r["category"] == "es Ã‚Â· Alternate audio" and r["breakdown"] == caption for r in data["rows"]))
         csv_resp = self.client.post('/api/analytics/video-report?format=csv', headers=self.auth, json=filters)
         self.assertEqual(csv_resp.status_code, 200)
         body = csv_resp.get_data(as_text=True)
@@ -1116,7 +1166,7 @@ class PrivateLiveEventTest(unittest.TestCase):
                 hear_frequency(page, 880)
                 replay_position = page.locator("#eventPlayer video").evaluate("video => video.currentTime")
                 self.flush_event_playback(page, replay_position, "captions_ai:en")
-                self.assert_track_report(event, "replay", "en · Automated captions")
+                self.assert_track_report(event, "replay", "en Ã‚Â· Automated captions")
                 self.assertEqual(anon.request.get(replay).status, 404)
 
 

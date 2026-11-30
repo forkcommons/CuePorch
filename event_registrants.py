@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS live_event_registrant(
  email TEXT NOT NULL, registered REAL, source TEXT NOT NULL, answers TEXT NOT NULL,
  UNIQUE(event,opens,email_key));
 CREATE INDEX IF NOT EXISTS live_event_registrant_calendar ON live_event_registrant(event,opens,registered DESC,id);
+CREATE TABLE IF NOT EXISTS live_removed_registrant(
+ id TEXT PRIMARY KEY, event TEXT NOT NULL, opens INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS live_removed_date ON live_removed_registrant(event,opens);
 CREATE TABLE IF NOT EXISTS live_attendee_sharing(
  id TEXT PRIMARY KEY, registrant TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS live_attendee_sharing_registrant ON live_attendee_sharing(registrant,revoked);

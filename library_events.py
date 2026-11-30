@@ -687,7 +687,20 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             return False, None, None
         joined = None
         sharing = None
-        if isinstance(registered_scope, list) and len(registered_scope) in (6, 7):
+        if not isinstance(registered_scope, list) or len(registered_scope) not in (5, 6, 7, 8):
+            return False, None, None
+        if len(registered_scope) == 8:
+            identity = registered_scope.pop()
+            if not con.execute("SELECT 1 FROM live_event_active_registrant WHERE event=? AND opens=? AND id=?",
+                               (registered_scope[0], registered_scope[2], identity)).fetchone():
+                return False, None, None
+        elif not (len(registered_scope) >= 6 and registered_scope[5]) and con.execute(
+            "SELECT 1 FROM live_removed_registrant WHERE event=? AND opens=? LIMIT 1",
+            (registered_scope[0], registered_scope[2]),
+        ).fetchone():
+            # Older anonymous form grants have no identity to check against the removed attendee.
+            return False, None, None
+        if len(registered_scope) in (6, 7):
             joined = registered_scope[5]
             candidate = registered_scope[6] if len(registered_scope) == 7 else None
             if len(registered_scope) == 6 and not joined:
@@ -1542,6 +1555,34 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         event_mailchimp_engagement.cancel(con, sharing=sharing)
         event_salesforce_engagement.cancel(con, sharing=sharing)
         con.execute("DELETE FROM live_event_shared_qa_vote WHERE sharing=?", (sharing,))
+
+    @app.delete("/api/live-events/<uid>/<int:opens>/registrants/<registrant>")
+    def delete_event_registrant(uid, opens, registrant):
+        actor = staff()
+        with tx() as con:
+            _, event = read(con, uid)
+            selected_open(event, opens)
+            key = (uid, opens, registrant)
+            if con.execute("SELECT 1 FROM live_removed_registrant WHERE event=? AND opens=? AND id=?", key).fetchone():
+                return "", 204
+            row = con.execute("SELECT email_key FROM live_event_registrant WHERE event=? AND opens=? AND id=?", key).fetchone()
+            if row is None:
+                abort(404)
+            for sharing in con.execute("SELECT id FROM live_attendee_sharing WHERE registrant=?", (registrant,)).fetchall():
+                stop_attendee_sharing(con, sharing["id"])
+            identity = (uid, opens, row["email_key"])
+            con.execute("""UPDATE live_event_mail_job SET state='canceled' WHERE state='queued' AND link IN
+                        (SELECT id FROM live_attendance_link WHERE event=? AND opens=? AND email_key=?)""", identity)
+            con.execute("DELETE FROM live_attendance_link WHERE event=? AND opens=? AND email_key=?", identity)
+            con.execute("DELETE FROM live_event_hubspot_member WHERE registrant=?", (registrant,))
+            con.execute("DELETE FROM live_event_registrant WHERE id=?", (registrant,))
+            con.execute("""DELETE FROM viewer_registrant WHERE kind='event' AND subject=? AND email_key=?
+                        AND NOT EXISTS (SELECT 1 FROM live_event_registrant WHERE event=? AND email_key=?)""",
+                        (uid, row["email_key"], uid, row["email_key"]))
+            con.execute("INSERT INTO live_removed_registrant(event,opens,id) VALUES(?,?,?)", key)
+            event_webhooks.enqueue(con, "registration-deleted", uid, opens, registrant, dict(registrant=registrant))
+            note(con, actor, "live_event_registration_deleted", uid, registrant)
+        return "", 204
 
     @app.delete("/api/live-events/<uid>/<int:opens>/registrants/<registrant>/join")
     def revoke_event_join(uid, opens, registrant):
@@ -2794,9 +2835,19 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     if not valid_ticket(forms, request.form.get("enrollment", ""), scope, 1200):
                         abort(403, "Open the registration form again.")
 
+                    registration_id = None
+
+                    def returning(email_key):
+                        nonlocal registration_id
+                        registration_id = con.execute(
+                            "SELECT id FROM live_event_active_registrant WHERE event=? AND opens=? AND email_key=?",
+                            (row["id"], shown["id"], email_key),
+                        ).fetchone()["id"]
+
                     def remember(email, answers):
-                        nonlocal sharing
+                        nonlocal sharing, registration_id
                         registrant, created = event_registrants.record(con, row["id"], shown["id"], email, answers, "form")
+                        registration_id = registrant
                         salesforce_agreed = bool(salesforce_plan and valid_ticket(forms, request.form.get("salesforce_consent", ""), salesforce_scope, 1200))
                         if salesforce_agreed:
                             event_salesforce_registration.enqueue(con, action, salesforce_plan, registrant, answers, int(now.timestamp()), form=form)
@@ -2827,9 +2878,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
 
                     admitted, sign_on, form_error = library_registration.admit(
                         con, "event", row["id"], form, scope, shown["id"],
-                        on_record=remember)
+                        on_record=remember, on_verified=returning)
                     if admitted:
-                        grant = guests.dumps([*scope, None, sharing] if sharing else scope)
+                        grant = guests.dumps([*scope, None, sharing, registration_id])
                         if (mail_configured and not request.form.get("registration_action")
                                 and event["visibility"] in event_mail.WATCHABLE):
                             _, rules = event_mail.settings(con, row["id"])
@@ -3119,7 +3170,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         same_origin(secure_site(mail_origin))
         try:
             uid, _, opens, _, _, _, sharing = guests.loads(request.headers.get("X-CuePorch-Event-Viewer", ""),
-                                                         max_age=12 * 3600)
+                                                          max_age=12 * 3600)[:7]
         except (BadSignature, ValueError, TypeError):
             abort(404)
         with tx() as con:

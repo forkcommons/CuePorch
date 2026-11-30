@@ -69,7 +69,7 @@ class SignOn:
             ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count""", (bucket, now + interval)).fetchone()[0]
         return count <= maximum
 
-    def attempt(self, con, kind, subject, form, scope, occurrence=None):
+    def attempt(self, con, kind, subject, form, scope, occurrence=None, on_verified=None):
         if not self.relay:
             abort(404)
         action = request.form.get("registration_action")
@@ -108,5 +108,7 @@ class SignOn:
         if (row and hmac.compare_digest(row["proof"], self.digest("registration code", challenge, code))
                 and self.recipient(con, kind, subject, occurrence, row["address_key"], form)):
             con.execute("DELETE FROM registration_sign_on WHERE id=?", (challenge,))
+            if on_verified:
+                on_verified(row["address_key"])
             return True, None, None
         return False, {"step": "code", "challenge": challenge[:43]}, "The code was invalid or expired."
