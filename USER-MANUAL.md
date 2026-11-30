@@ -797,7 +797,7 @@ In CivicCast, use the existing **Cable file package** output with its caption si
 python civiccast_destination.py ./station-packages --institution-url https://watch.example.org --watch --kind meeting
 ```
 
-The directory watcher hands packages to CuePorch. Use a ZIP path without `--watch` for a single package. Add `--public` only for a work cleared for public viewing and embedding. A receipt identifies the local job. Corrections to the same station work can retain its remote identity. CivicCast continues to own the schedule, playout and local recording.
+The directory watcher hands packages to CuePorch. Use a ZIP path without `--watch` for a single package. Add `--public` only for a work cleared for public viewing and embedding. A receipt identifies the local job. The optional **Intake** approval holds PeerTube delivery for station packages and creator submissions after CuePorch receives the files. Corrections to the same station work can retain its remote identity. A private resubmission of a designated public record is rejected. CivicCast continues to own the schedule, playout and local recording.
 
 For live use, `live_destination.py ORIGIN TITLE PRIVATE_SETTINGS_FILE` creates a PeerTube destination and writes encoder settings. Keep the stream key private. Stable channel and meeting routes can point to the captioned CivicCast player or a PeerTube embed. The rehearsal demonstrated synchronized live captions on the CivicCast web path and separate RTMP playback on PeerTube. Choose the path whose caption behavior your station has verified. [Live configuration and replay handoff](OPERATIONS.md#live-and-replay)
 

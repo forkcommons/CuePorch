@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS publication_job(
 _STOP_JOIN_TIMEOUT = 60.0
 
 
-def enqueue(con, work, public, scheduled=0, kind="work"):
+def check_delivery_rights(con, work, public):
     if work.get("asset_type", "video") != "video":
         raise ValueError("Only videos can be delivered to PeerTube")
     if public and manages_sharing(con, work["id"]):
@@ -38,13 +38,12 @@ def enqueue(con, work, public, scheduled=0, kind="work"):
         or work.get("source_embed_policy") not in ("anywhere", "public")
     ):
         raise ValueError("This work's viewing terms require private delivery")
-    if (
-        not public
-        and con.execute(
-            "SELECT 1 FROM route WHERE slug=? AND public_record=1", (work["id"],)
-        ).fetchone()
-    ):
+    if not public and library_trash.designated_public_record(con, work["id"]):
         raise ValueError("Designated public records require a public route")
+
+
+def enqueue(con, work, public, scheduled=0, kind="work"):
+    check_delivery_rights(con, work, public)
     rev = hashlib.sha256(json.dumps(work, sort_keys=True).encode()).hexdigest()
     last = con.execute(
         "SELECT id,revision,want_public,scheduled,kind FROM publication_job WHERE work=? ORDER BY rowid DESC LIMIT 1",
