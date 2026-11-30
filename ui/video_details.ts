@@ -74,6 +74,12 @@ const embedCode = document.querySelector<HTMLTextAreaElement>("#workspaceEmbed")
 const copyEmbed = document.querySelector<HTMLButtonElement>("#copyEmbed")!;
 const reviewLink = document.querySelector<HTMLInputElement>("#workspaceReview")!;
 const copyReview = document.querySelector<HTMLButtonElement>("#copyReview")!;
+const emailEmbed = document.querySelector<HTMLDetailsElement>("#emailEmbed")!;
+const emailDestination = document.querySelector<HTMLInputElement>("#emailDestination")!;
+const emailIncludePoster = document.querySelector<HTMLInputElement>("#emailIncludePoster")!;
+const emailHtml = document.querySelector<HTMLTextAreaElement>("#emailEmbedHtml")!;
+const copyEmailEmbed = document.querySelector<HTMLButtonElement>("#copyEmailEmbed")!;
+const emailEmbedStatus = document.querySelector<HTMLElement>("#emailEmbedStatus")!;
 const custom = document.querySelector<HTMLFormElement>("#customLink")!;
 const expires = document.querySelector<HTMLElement>("#customExpires")!;
 const clearCustom = document.querySelector<HTMLButtonElement>("#clearCustom")!;
@@ -88,6 +94,9 @@ const endpoint = "/api/library/work/" + encodeURIComponent(document.body.dataset
 let info: WorkspaceInfo;
 let sharing: ShareLink;
 let editorialState: EditorialStatus;
+let emailPosterAvailable = false;
+let emailPosterChecked = false;
+let emailDefaultTarget: URL | null = null;
 
 async function call<T>(resource = "", method = "GET", body?: object): Promise<T> {
   const headers = {Authorization: "Bearer " + key.value, "Content-Type": "application/json",
@@ -163,6 +172,126 @@ function address(path: string) {
   return new URL(path, document.body.dataset.publicUrl || location.origin);
 }
 
+let emailPosterGeneration = 0;
+
+function safeEmailUrl(value: string, httpsOnly = false) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (httpsOnly && url.protocol !== "https:") return null;
+    if (url.username || url.password) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function defaultWatchAddress() {
+  const uid = document.body.dataset.work;
+  return uid ? address(`/watch/work/${encodeURIComponent(uid)}`) : null;
+}
+
+function emailPosterAddress() {
+  const uid = document.body.dataset.work;
+  return uid ? new URL(`/email-preview/${encodeURIComponent(uid)}/poster`, location.origin) : null;
+}
+
+function hideEmail() {
+  emailEmbed.hidden = true;
+  emailHtml.value = "";
+  copyEmailEmbed.disabled = true;
+  emailEmbedStatus.textContent = "";
+}
+
+function composeEmail() {
+  const fallback = emailDefaultTarget;
+  if (!fallback || !emailPosterAvailable) {
+    hideEmail();
+    return;
+  }
+  const supplied = emailDestination.value.trim();
+  const destination = supplied ? safeEmailUrl(supplied, true) : fallback;
+  if (!destination) {
+    emailHtml.value = "";
+    copyEmailEmbed.disabled = true;
+    emailEmbedStatus.textContent = "Enter a valid HTTPS destination without credentials.";
+    return;
+  }
+  const title = heading.textContent?.trim() || "this video";
+  const wrapper = document.createElement("div");
+  const linkParagraph = document.createElement("p");
+  const link = document.createElement("a");
+  link.href = destination.href;
+  link.textContent = `Watch ${title}`;
+  linkParagraph.append(link);
+  wrapper.append(linkParagraph);
+  if (emailIncludePoster.checked && emailPosterAvailable) {
+    const poster = emailPosterAddress();
+    if (poster) {
+      const imageParagraph = document.createElement("p");
+      const imageLink = document.createElement("a");
+      imageLink.href = destination.href;
+      const image = document.createElement("img");
+      image.src = address(poster.pathname).href;
+      image.alt = `${title} video poster`;
+      imageLink.append(image);
+      imageParagraph.append(imageLink);
+      wrapper.append(imageParagraph);
+    }
+  }
+  emailHtml.value = wrapper.outerHTML;
+  copyEmailEmbed.disabled = false;
+  emailEmbedStatus.textContent = "Public thumbnail is available only while this video remains public.";
+}
+
+async function checkEmailPoster() {
+  const poster = emailPosterAddress();
+  const generation = ++emailPosterGeneration;
+  emailPosterAvailable = false;
+  emailIncludePoster.disabled = true;
+  hideEmail();
+  if (!poster || !emailDefaultTarget) return;
+  try {
+    const response = await fetch(poster, {
+      method: "HEAD",
+      credentials: "omit",
+      cache: "no-store",
+      mode: "same-origin",
+    });
+    if (generation !== emailPosterGeneration) return;
+    if (!response.ok) return;
+    emailPosterAvailable = true;
+    emailIncludePoster.disabled = false;
+    emailEmbed.hidden = false;
+    composeEmail();
+  } catch {
+    if (generation !== emailPosterGeneration) return;
+  }
+}
+
+function renderEmail() {
+  const target = defaultWatchAddress();
+  emailPosterGeneration++;
+  if (!target) {
+    emailDefaultTarget = null;
+    emailEmbed.hidden = true;
+    emailHtml.value = "";
+    copyEmailEmbed.disabled = true;
+    emailEmbedStatus.textContent = "";
+    return;
+  }
+  emailDefaultTarget = target;
+  const previousDefault = emailDestination.dataset.default;
+  const current = emailDestination.value.trim();
+  if (target.protocol === "http:") {
+    if (!current || current === previousDefault) emailDestination.value = "";
+  } else {
+    if (!current || current === previousDefault) emailDestination.value = target.href;
+  }
+  emailDestination.dataset.default = target.href;
+  void checkEmailPoster();
+}
+
 function renderLinks() {
   const watch = sharing.alias?.path || sharing.watch || info.watch;
   const embed = sharing.embed_url || info.embed;
@@ -179,6 +308,7 @@ function renderLinks() {
   document.querySelector<HTMLButtonElement>("#copyWatch")!.hidden = !target;
   capture.hidden = !sharing.watch || preview.hidden;
   builder.show(embed ? address(embed) : null, heading.textContent || "Video player", Boolean(sharing.embed_url));
+  renderEmail();
   custom.hidden = !sharing.watch;
   const alias = sharing.alias;
   clearCustom.hidden = !alias;
@@ -350,6 +480,9 @@ function copy(button: HTMLButtonElement, field: HTMLInputElement | HTMLTextAreaE
 copy(document.querySelector<HTMLButtonElement>("#copyWatch")!, viewerLink, "Viewer link copied.");
 copy(copyEmbed, embedCode, "Embed code copied.");
 copy(copyReview, reviewLink, "Review link copied.");
+copy(copyEmailEmbed, emailHtml, "Email HTML copied.");
+emailDestination.oninput = composeEmail;
+emailIncludePoster.onchange = composeEmail;
 
 custom.onsubmit = async (event) => {
   event.preventDefault();

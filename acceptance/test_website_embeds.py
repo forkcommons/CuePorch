@@ -563,6 +563,73 @@ class WebsiteEmbeds(unittest.TestCase):
         page.set_content(html_blank)
         expect(page.get_by_role("link")).to_have_count(0)
 
+    def verify_email_ui(self, context, base, uid, operator, watch, poster):
+        import re
+        from urllib.parse import urljoin, urlsplit
+        from playwright.sync_api import expect
+
+        watch_url = urljoin(base + "/", watch)
+        poster_url = urljoin(watch_url, urlsplit(poster).path)
+        email = context.new_page()
+        try:
+            email.add_init_script(
+                f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})"
+            )
+            email.goto(f"{base}/operator/videos/{uid}")
+            email.get_by_role("heading", name="Share", exact=True).wait_for()
+            expect(email.locator("#emailEmbed")).to_be_visible()
+            email.locator("#emailEmbed summary").click()
+            expect(email.locator("#emailDestination")).to_have_value("")
+            expect(email.locator("#emailIncludePoster")).not_to_be_checked()
+            expect(email.locator("#emailEmbedHtml")).to_have_value(
+                re.compile(re.escape(f'href="{watch_url}"'))
+            )
+            expect(email.locator("#emailEmbedHtml")).to_have_value(re.compile(r"\bWatch\s"))
+            expect(email.locator("#emailEmbedHtml")).not_to_have_value(re.compile(r"<img\s"))
+            expect(email.locator("#emailIncludePoster")).to_be_enabled()
+            email.locator("#emailIncludePoster").check()
+            expect(email.locator("#emailEmbedHtml")).to_have_value(
+                re.compile(re.escape(f'src="{poster_url}"'))
+            )
+            expect(email.locator("#emailEmbedHtml")).to_have_value(re.compile(r"<img\s"))
+            safe = "https://campaign.example.invalid/watch"
+            email.locator("#emailDestination").fill(safe)
+            email.locator("#emailDestination").dispatch_event("input")
+            expect(email.locator("#emailEmbedHtml")).to_have_value(
+                re.compile(re.escape(f'href="{safe}"'))
+            )
+            expect(email.locator("#emailEmbedHtml")).to_have_value(re.compile(r"\bWatch\s"))
+            expect(email.locator("#emailEmbedHtml")).to_have_value(
+                re.compile(re.escape(f'src="{poster_url}"'))
+            )
+            assert email.locator("#copyEmailEmbed").is_enabled()
+            for invalid in ("https://user:pass@example.invalid/watch", "javascript:alert(1)"):
+                email.locator("#emailDestination").fill(invalid)
+                email.locator("#emailDestination").dispatch_event("input")
+                expect(email.locator("#emailEmbedHtml")).to_have_value("")
+                expect(email.locator("#copyEmailEmbed")).to_be_disabled()
+                expect(email.locator("#emailEmbedStatus")).to_contain_text("valid HTTPS")
+            email.locator("#emailDestination").fill(safe)
+            email.locator("#emailDestination").dispatch_event("input")
+            html = email.locator("#emailEmbedHtml").input_value()
+
+            def block_images(route):
+                if route.request.resource_type == "image":
+                    route.abort()
+                else:
+                    route.continue_()
+
+            email.route("**/*", block_images)
+            email.set_content(html)
+            text = email.get_by_text(re.compile(r"^\s*Watch\s")).first
+            expect(text).to_be_visible()
+            expect(text).to_contain_text("Watch")
+            anchor = text.locator("xpath=ancestor-or-self::a[1]")
+            expect(anchor).to_have_attribute("href", safe)
+            email.unroute("**/*", block_images)
+        finally:
+            email.close()
+
     def render_named_campaign(self, payload):
         from pathlib import Path
 
@@ -747,6 +814,29 @@ class WebsiteEmbeds(unittest.TestCase):
         assert v.evaluate("e => e.currentTime") > t0
         self.verify_named_media(page, v, base, h, bridge)
 
+        poster = f"{base}/email-preview/{uid}/poster"
+        edit_src = api.get(f"{base}/api/library/work/{uid}/editing", headers=h)
+        assert edit_src.ok, edit_src.text
+        media_digest = edit_src.json()["preview"]
+        tr = api.post(
+            f"{base}/api/library/work/{uid}/thumbnail",
+            headers={**h, "Content-Type": "application/json"},
+            data=json.dumps({"media": media_digest, "seconds": 0.25}),
+        )
+        assert tr.ok, tr.text
+        pr = api.get(poster)
+        assert pr.status == 200, pr.text
+        get_directives = [d.strip().lower() for d in (pr.headers.get("cache-control") or "").split(",")]
+        assert "no-store" in get_directives
+        assert (pr.headers.get("content-type") or "").startswith("image/")
+        assert pr.body()
+        hr = api.head(poster)
+        assert hr.status == 200, hr.text
+        head_directives = [d.strip().lower() for d in (hr.headers.get("cache-control") or "").split(",")]
+        assert "no-store" in head_directives
+        with browser.new_context() as email_context:
+            self.verify_email_ui(email_context, base, uid, operator, watch, poster)
+
         old_src = v.evaluate("e => e.currentSrc || e.src")
         old_media = None if old_src.startswith("blob:") else old_src
         allowed = consumer_url.split("//", 1)[-1].split("/", 1)[0]
@@ -764,6 +854,8 @@ class WebsiteEmbeds(unittest.TestCase):
         )
         assert pr.ok, pr.text
         assert api.get(durl).status == 404
+        assert api.get(poster).status == 404
+        assert api.head(poster).status == 404
         self.verify_bridge_withdrawal(page, base, h, uid, bridge)
         page.goto(watch)
         assert (

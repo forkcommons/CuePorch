@@ -206,6 +206,17 @@
               <li><strong>GoDaddy</strong><br> Add an HTML section in Websites + Marketing and paste the embed code there.</li>
             </ul>
           </details>
+          <details id="emailEmbed" hidden>
+            <summary>Embed in email</summary>
+            <p id="emailEmbedHelp">Include a visible text link and, only for public videos with an available preview image, an optional static thumbnail.</p>
+            <label for="emailDestination">Email link destination (optional HTTPS URL)</label>
+            <input id="emailDestination" type="url" inputmode="url" autocomplete="url" placeholder="https://example.com/">
+            <label><input id="emailIncludePoster" type="checkbox" disabled> Include public thumbnail (requires a public video and available preview image)</label>
+            <label for="emailEmbedHtml">Email HTML</label>
+            <textarea id="emailEmbedHtml" rows="5" readonly></textarea>
+            <button type="button" id="copyEmailEmbed" disabled>Copy email HTML</button>
+            <p id="emailEmbedStatus" aria-live="polite"></p>
+          </details>
         </div>
         <form id="customLink" hidden>
           <label>Custom link name <input name="slug" minlength="3" maxlength="70" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required></label>

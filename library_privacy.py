@@ -489,6 +489,32 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 group_protected.update_grant(con, uid, row, body, action)
             return private(group_protected.group_grants_state(con, uid, row, can_grant))
 
+    @app.route("/email-preview/<uid>/poster", methods=["GET"])
+    def email_preview_poster(uid):
+        def deny(status=404):
+            response = make_response("", status)
+            response.cache_control.no_store = True
+            return response
+        with tx() as con:
+            work = find_work(uid)
+            if not public_oembed_eligible(con, work, permits):
+                return deny()
+            if content_rating.filtered({"mode": "hide_mature"}, details_for(con, work)):
+                return deny()
+            thumbnail = selected_thumbnail(con, work)
+        if not thumbnail:
+            return deny()
+        path = root / "objects" / thumbnail
+        if not path.is_file():
+            return deny()
+        kind = thumbnail_type(path)
+        if not kind:
+            return deny()
+        response = send_file(path, mimetype=kind)
+        response.cache_control.no_store = True
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     @app.get("/api/public/oembed")
     def public_oembed():
         parsed = library_embed.parse_oembed_url(team_origin, request.args.get("url"))
