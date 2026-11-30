@@ -13,14 +13,9 @@ from browser import chromium
 
 from export_institution import export
 from institution import create_app
-from media_tools import LOCAL_FFMPEG, prepare_hdr_playback, prepare_screening, run_media, video_properties
+from hdr_fixture import assert_hevc_vui, ffmpeg, hevc_hdr_options
+from media_tools import prepare_hdr_playback, prepare_screening, video_properties
 from test_drive_import import QuietHandler, service_worker
-
-
-def ffmpeg(*options):
-    result = run_media([*LOCAL_FFMPEG, "-hide_banner", *map(str, options)], timeout=60)
-    assert result.returncode == 0, result.stderr.decode(errors="replace")
-    return result
 
 
 def test_4k_hdr_master_and_sdr_screening(tmp_path, monkeypatch):
@@ -33,10 +28,8 @@ def test_4k_hdr_master_and_sdr_screening(tmp_path, monkeypatch):
     )
     mastering = "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"
     ffmpeg("-loglevel", "error", "-filter_threads", 2, "-f", "lavfi", "-i", fixture, "-frames:v", 1,
-           "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1", "-color_range", "tv",
-           "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-           "-x265-params", "pools=none:frame-threads=2:hdr10=1:colorprim=bt2020:transfer=smpte2084:"
-           f"colormatrix=bt2020nc:master-display={mastering}:max-cll=1000,400", source)
+           *hevc_hdr_options(mastering=mastering), source)
+    assert_hevc_vui(source, "smpte2084")
     digest = sha256(source.read_bytes()).hexdigest()
 
     monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
@@ -116,9 +109,7 @@ def test_authorized_hdr_watch_and_embed_with_sdr_fallback(tmp_path, monkeypatch)
            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
            "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000",
            "-i", subtitle, "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0", "-map", "3:s:0",
-           "-t", "3", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
-           "-x265-params", "pools=none:frame-threads=2", "-color_range", "tv",
-           "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+           "-t", "3", *hevc_hdr_options(),
            "-c:a", "aac", "-c:s", "mov_text", "-metadata", "comment=PRIVATE_SOURCE_COMMENT", source)
     source_hash = sha256(source.read_bytes()).hexdigest()
 

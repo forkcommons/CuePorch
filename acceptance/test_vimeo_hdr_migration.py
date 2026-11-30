@@ -16,9 +16,9 @@ from browser import chromium
 from catalog import video_version_key
 from cueporch import dump, verify, work_id
 from demo_source import build_server
+from hdr_fixture import assert_hevc_vui, ffmpeg, hevc_hdr_options
 from institution import create_app
 from test_drive_import import QuietHandler, service_worker
-from test_hdr_media import ffmpeg
 from test_transfer_restart import wait_for
 
 
@@ -28,10 +28,8 @@ def test_vimeo_hdr_transfer_cutover_and_existing_cut(tmp_path, monkeypatch):
     source = source_dir / "meeting.mp4"
     ffmpeg("-loglevel", "error", "-filter_threads", "2", "-f", "lavfi", "-i",
            "testsrc2=s=320x180:r=6:d=2,format=yuv420p10le",
-           "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1",
-           "-x265-params", "pools=none:frame-threads=2", "-color_range", "tv",
-           "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-           "-metadata", "comment=PRIVATE_ORIGINAL_COMMENT", source)
+           *hevc_hdr_options(), "-metadata", "comment=PRIVATE_ORIGINAL_COMMENT", source)
+    assert_hevc_vui(source, "smpte2084")
     original = source.read_bytes()
     digest = sha256(original).hexdigest()
     root = tmp_path / "library"
