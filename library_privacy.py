@@ -60,6 +60,8 @@ CREATE INDEX IF NOT EXISTS library_email_gif_work_version
  ON library_email_gif(work, version);
 CREATE TABLE IF NOT EXISTS library_regional_availability(
  work TEXT PRIMARY KEY, policy TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS library_regional_availability_change(
+ work TEXT PRIMARY KEY, policy TEXT NOT NULL, approval TEXT NOT NULL);
 """
 MODES = {"private", "password", "unlisted", "public", "embed_only"}
 DEFAULTS = dict(visibility="private", embed="disabled", domains=[], download=False)
@@ -183,11 +185,61 @@ def try_password(con, operator, uid, value, password_hash):
 
 
 def manages_sharing(con, uid):
-    return con.execute(
+    return region_managed(con, uid) or con.execute(
         "SELECT 1 FROM library_privacy WHERE work=? UNION ALL "
         "SELECT 1 FROM library_privacy_change WHERE work=? UNION ALL "
         "SELECT 1 FROM library_peer_handoff WHERE work=? LIMIT 1", (uid, uid, uid),
     ).fetchone() is not None
+
+
+def region_managed(con, uid):
+    return con.execute(
+        "SELECT 1 FROM library_regional_availability WHERE work=? UNION ALL "
+        "SELECT 1 FROM library_regional_availability_change WHERE work=? LIMIT 1",
+        (uid, uid),
+    ).fetchone() is not None
+
+
+def _apply_region_pending(con):
+    regions = con.execute(
+        """SELECT c.*, a.status AS approval_status
+           FROM library_regional_availability_change c JOIN action a ON a.id=c.approval"""
+    ).fetchall()
+    for row in regions:
+        uid, approval = row["work"], row["approval"]
+        if row["approval_status"] == "rejected":
+            con.execute("DELETE FROM library_regional_availability_change WHERE work=? AND approval=?", (uid, approval))
+            continue
+        if row["approval_status"] != "eligible":
+            continue
+        try:
+            policy = regional_availability.validated(json.loads(row["policy"]))
+        except (TypeError, ValueError, KeyError):
+            con.execute("UPDATE action SET status='rejected',decision='invalid' WHERE id=? AND status='eligible'", (approval,))
+            con.execute("DELETE FROM library_regional_availability_change WHERE work=? AND approval=?", (uid, approval))
+            continue
+        if policy.get("mode") != "anywhere":
+            if con.execute(
+                "SELECT 1 FROM publication_job WHERE work=? AND want_public=1 AND status IN ('queued','waiting','processing') LIMIT 1",
+                (uid,),
+            ).fetchone():
+                continue
+            video = library_peer_handoff.managed_route(con, uid)
+            if video is False:
+                continue
+            if video:
+                library_peer_handoff.request_handoff(con, uid, video)
+            current = library_peer_handoff.get(con, uid)
+            if current and current["state"] == "pending":
+                continue
+            con.execute(
+                """INSERT INTO library_regional_availability(work,policy) VALUES(?,?)
+                   ON CONFLICT(work) DO UPDATE SET policy=excluded.policy""",
+                (uid, json.dumps(policy, sort_keys=True)),
+            )
+        else:
+            con.execute("DELETE FROM library_regional_availability WHERE work=?", (uid,))
+        con.execute("DELETE FROM library_regional_availability_change WHERE work=? AND approval=?", (uid, approval))
 
 
 def apply_pending(con):
@@ -208,6 +260,7 @@ def apply_pending(con):
         elif "rejected" not in statuses:
             continue
         cancel_pending(con, row)
+    _apply_region_pending(con)
 
 
 def save(con, uid, settings, password_hash, revision, share_key):
@@ -453,6 +506,72 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             pending=json.loads(pending["settings"]) if pending else None,
             allowed=allowed,
         )
+
+    @app.route("/api/library/work/<uid>/regions", methods=["GET", "PUT"])
+    def regions(uid):
+        body = request.get_json() if request.method == "PUT" else None
+        waiting_flag = False
+        with tx() as con:
+            team_editor = not operator_name(con)
+            if team_editor and not authorize_editor(con, uid):
+                abort(403)
+            if team_editor:
+                modes = sharing_access(con)["modes"]
+                if modes == ["private"] or current_settings(con, uid)["visibility"] not in modes:
+                    abort(403)
+            work = find_work(uid)
+            if not work or hidden(con, "work", uid):
+                abort(404)
+            managed_video = library_peer_handoff.managed_route(con, uid)
+            retained = bool(operator_name(con) and work.get("provider") == "vimeo" and playback(work) is not None)
+            if not (editable(work) or retained):
+                abort(409, "Choose a Library upload or a retained broadcast recording.")
+            if protected_route(con, uid) or managed_video is False:
+                abort(409, "This video cannot use regional sharing rules.")
+            if request.method == "PUT":
+                if not isinstance(body, dict):
+                    abort(400)
+                try:
+                    policy = regional_availability.validated(dict(mode=body.get("mode"), areas=body.get("areas", [])))
+                except (TypeError, ValueError, KeyError):
+                    abort(400)
+                if policy.get("mode") != "anywhere" and not regional_proxies:
+                    abort(400, "Regional sharing requires a configured proxy.")
+                if policy.get("mode") != "anywhere" and con.execute(
+                    "SELECT 1 FROM publication_job WHERE work=? AND want_public=1 AND status IN ('queued','waiting','processing') LIMIT 1",
+                    (uid,),
+                ).fetchone():
+                    abort(409, "Complete pending publication before changing regional rights.")
+                old = con.execute("SELECT approval FROM library_regional_availability_change WHERE work=?", (uid,)).fetchone()
+                if old:
+                    con.execute(
+                        "UPDATE action SET status='rejected',decision='superseded' WHERE id=? AND status IN ('waiting','eligible')",
+                        (old["approval"],),
+                    )
+                    con.execute("DELETE FROM library_regional_availability_change WHERE work=?", (uid,))
+                approval = f"library-regions-{secrets.token_hex(16)}"
+                action(con, approval, "publication", dict(work=uid, title=work["title"], regional=policy))
+                con.execute(
+                    "INSERT INTO library_regional_availability_change(work,policy,approval) VALUES(?,?,?)",
+                    (uid, json.dumps(policy, sort_keys=True), approval),
+                )
+                apply_pending(con)
+                waiting = con.execute("SELECT approval FROM library_regional_availability_change WHERE work=?", (uid,)).fetchone()
+                if waiting:
+                    status = con.execute("SELECT status FROM action WHERE id=?", (waiting["approval"],)).fetchone()
+                    if status and status[0] == "eligible":
+                        waiting_flag = True
+            current = con.execute("SELECT policy FROM library_regional_availability WHERE work=?", (uid,)).fetchone()
+            pending = con.execute("SELECT policy FROM library_regional_availability_change WHERE work=?", (uid,)).fetchone()
+            result = dict(
+                current=json.loads(current["policy"]) if current else regional_availability.DEFAULT,
+                pending=json.loads(pending["policy"]) if pending else None,
+            )
+            if waiting_flag:
+                result["waiting"] = "managed_handoff"
+        if waiting_flag:
+            return result, 202
+        return result
 
     def group_asset_eligible(con, work, row):
         uid = work["id"]

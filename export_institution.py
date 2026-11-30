@@ -129,6 +129,15 @@ def export(collection, database, target):
                         "size": len(content),
                     })
                 record["library_email_gif"] = email_previews
+            if has_table(db, "library_regional_availability"):
+                from regional_availability import validated
+
+                record["library_regional_availability"] = [
+                    {"work": row["work"], "policy": validated(json.loads(row["policy"]))}
+                    for row in db.execute(
+                        "SELECT work, policy FROM library_regional_availability ORDER BY work"
+                    )
+                ]
             for row in record.get("video_editor_project", []):
                 row["contents"] = json.loads(row["contents"])
             for row in record.get("library_embed_pages", []):

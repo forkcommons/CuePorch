@@ -1500,7 +1500,7 @@ def create_app(root, database, operator, institution, simulation=None):
         step = "replay" if kind == "meeting" else "publication"
         with tx() as con:
             enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
-            if library_peer_handoff.get(con, slug):
+            if library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug):
                 abort(409, "This library video uses CuePorch-managed viewer links.")
             if (
                 library_trash.hidden(con, "work", slug)
@@ -1536,7 +1536,7 @@ def create_app(root, database, operator, institution, simulation=None):
             if local is not None:
                 return local
         with tx() as con:
-            if library_peer_handoff.get(con, slug):
+            if library_peer_handoff.get(con, slug) or library_privacy.region_managed(con, slug):
                 abort(404)
             row = con.execute(
                 """SELECT * FROM route WHERE kind=? AND slug=?
