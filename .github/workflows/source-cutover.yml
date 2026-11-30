@@ -1,0 +1,57 @@
+name: Source cutover
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/source-cutover.yml
+permissions:
+  contents: read
+jobs:
+  source-cutover:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-15
+          - ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install system dependencies
+        shell: bash
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg libxmlsec1-dev libxml2-dev pkg-config
+          else
+            brew install ffmpeg-full
+            decoder=$(brew --prefix ffmpeg-full)/bin/ffmpeg
+            echo CUEPORCH_DASH_DECODER=$decoder >> $GITHUB_ENV
+            echo $(brew --prefix ffmpeg-full)/bin >> $GITHUB_PATH
+          fi
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          python -m pip install -r requirements-acceptance.txt
+          python -m playwright install --with-deps chromium
+      - name: Build UI
+        shell: bash
+        run: |
+          npm ci --prefix ui
+          npm run build --prefix ui
+      - name: Run source cutover acceptance
+        shell: bash
+        run: python acceptance/installed_package.py desktop_service.py . "$RUNNER_TEMP/source-cutover.json" --source --only fresh --cutover-only
+      - name: Upload source cutover receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-cutover-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/source-cutover.json
+          if-no-files-found: error
