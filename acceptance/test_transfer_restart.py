@@ -1,6 +1,8 @@
 """Interrupt an actual source transfer and verify its saved progress and media reuse."""
 
+import csv
 import hashlib
+import io
 import json
 import os
 import socket
@@ -212,12 +214,34 @@ def test_restart_reuses_verified_vimeo_files(tmp_path):
             expect(page.locator("#migrationSummary")).to_contain_text("1 with media errors")
             expect(page.locator("#rows tr").filter(has_text="Incomplete download")).to_have_count(1)
             browser.close()
+        csv_response = requests.get(base + '/api/migration/reconciliation.csv', headers=auth, timeout=10)
+        csv_response.raise_for_status()
+        reconciliation = list(csv.DictReader(io.StringIO(csv_response.text)))
+        assert len(reconciliation) == total
+        assert Counter((row['source_id'], row['work_id']) for row in reconciliation) == Counter(
+            (work['source_id'], work['id']) for work in preview['works']
+        )
+        incomplete = next(row for row in reconciliation if row['source_id'] == '72')
+        assert incomplete['transfer_result'] == 'owner file needed'
+        assert 'incomplete_media' in incomplete['media_issues']
+        assert incomplete['destination_media'] == 'playable'
+        unavailable = next(row for row in reconciliation if row['source_id'] == '1000')
+        assert unavailable['unavailable_source_metadata'] == '/versions: HTTP 403'
         interrupted_media.clear()
         transfer(base, dry_run=False)
         wait_for(lambda: status(base)["state"] == "transferred", "retry of only the failed video")
         assert status(base)["transfer_incomplete"] == 0
         assert requests_by_path["/media/71.mp4"] == 1
         assert requests_by_path["/media/72.mp4"] == 5
+
+        csv_response = requests.get(base + '/api/migration/reconciliation.csv', headers=auth, timeout=10)
+        csv_response.raise_for_status()
+        reconciliation = list(csv.DictReader(io.StringIO(csv_response.text)))
+        assert len(reconciliation) == total
+        assert Counter((row['source_id'], row['work_id']) for row in reconciliation) == Counter(
+            (work['source_id'], work['id']) for work in preview['works']
+        )
+        assert next(row for row in reconciliation if row['source_id'] == '72')['media_issues'] == ''
 
         work_id = completed["works"][0]["id"]
         details_url = base + f"/api/library/work/{work_id}/details"
