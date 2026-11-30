@@ -1,8 +1,10 @@
 # Vimeo feature accounting
 
-**CuePorch by ForkCommons · Version 0.1.0**
+**CuePorch by ForkCommons · Version 0.1.0 (historical snapshot)**
 
 Source snapshot taken November 18, 2026. The public API reference exposed 404 method/path entries across 25 groups at version 3.4.9. The English Help Center feed exposed 1,268 articles, including account support and billing. An article, endpoint and end-user feature are different units. The attached CSVs preserve these denominators separately. Coverage applies to this candidate and the particular workflow tested. Unknowns receive no credit.
+
+This page is a historical 0.1.0 reference, not proof of parity. The 404 API endpoints and 1,268 help articles are preserved denominators, not parity claims. Current development targets full Vimeo parity across organizations, teams, independent creators, stations and artists. No 0.3.0 installers are released; the 0.2.0 package is withdrawn with its tag and history preserved.
 
 | Vimeo workflow | CuePorch equivalent and transfer fidelity | Candidate evidence and limit |
 |---|---|---|

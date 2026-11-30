@@ -28,7 +28,7 @@
       <a class="hide-sm" href="#exhibit">Exhibition</a>
       <a class="hide-sm" href="#live">Live</a>
       <a class="hide-sm" href="#architecture">Architecture</a>
-      <a href="#start">Install</a>
+      <a href="#start">Install history</a>
       <a href="#status">Status</a>
       <a class="nav-cta" href="https://github.com/forkcommons/CuePorch">GitHub</a>
     </nav>
@@ -41,15 +41,15 @@
 <div class="hero" id="top">
   <div class="wrap hero-grid">
     <div>
-      <p class="eyebrow">By ForkCommons &middot; Version 0.2.0</p>
+      <p class="eyebrow">By ForkCommons &middot; Development version 0.3.0</p>
       <h1>Keep the master. Publish the viewing copy.</h1>
-      <p class="lede">CuePorch preserves and publishes video for public media stations and arts institutions. It keeps a hashed master of every work, delivers viewing copies through a PeerTube host you control, and lets a museum screen one film for one window without handing out the file.</p>
+      <p class="lede">CuePorch helps organizations and independent creators preserve, publish and control access to their video. It keeps a hashed master of every work, delivers viewing copies through a PeerTube host you control, and lets a museum screen one film for one window without handing out the file.</p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">Read the user manual</a>
-        <a class="btn btn-ghost" href="#start">How to install</a>
+        <a class="btn btn-ghost" href="#start">Package history</a>
       </div>
       <ul class="facts" aria-label="Key facts">
-        <li>Windows x64, macOS Apple Silicon, Ubuntu 24.04</li>
+        <li>Windows, macOS and Linux development; no 0.3.0 installers released</li>
         <li>Self-hosted</li>
         <li>AGPL-3.0-or-later</li>
       </ul>
@@ -297,8 +297,8 @@ Authorization: Bearer &lt;grant secret&gt;
   <div class="wrap">
     <div class="section-head">
       <p class="eyebrow">Install</p>
-      <h2>Install on the machine that will host it.</h2>
-      <p>These steps come from the README for the 0.2.0 release baseline. Local library and exhibition work can begin before a video host is connected.</p>
+      <h2>Historical 0.2.0 installation (withdrawn). No current installer.</h2>
+      <p>These steps describe the historical 0.2.0 package layout and are retained for reference only. The 0.2.0 package has been withdrawn, and no 0.3.0 installers are released. Local library and exhibition work can begin before a video host is connected.</p>
     </div>
     <div class="starts">
       <div class="start">
@@ -317,7 +317,7 @@ Authorization: Bearer &lt;grant secret&gt;
           <li>Install the macOS package and open CuePorch from Applications, or install the Debian package and launch it from the applications menu.</li>
           <li>Use <code>--data PATH</code> to open an existing library.</li>
         </ol>
-        <p>The Mac package carries an ad-hoc signature and is not notarized by Apple. Linux packages are tested on Ubuntu 24.04 amd64.</p>
+        <p>The historical 0.2.0 Mac package carries an ad-hoc signature and is not notarized by Apple. Linux packages were tested on Ubuntu 24.04 amd64.</p>
       </div>
       <div class="start">
         <h3>From source</h3>
@@ -327,7 +327,7 @@ Authorization: Bearer &lt;grant secret&gt;
         <p style="margin-top:.8rem">Set <code>PEERTUBE_USERNAME</code> and <code>PEERTUBE_PASSWORD</code> first. Omit <code>--existing-peer</code> to provision a host. Building packages needs Python 3.13, Rust, Node.js and PyInstaller; see the README.</p>
       </div>
     </div>
-    <p style="margin-top:1.6rem;color:var(--muted)">Upgrading an existing institution: stop the previous version, back up its complete private data directory and video host, then point Setup at the folder containing <code>operator.json</code> and <code>institution.sqlite</code>. The <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">operations guide</a> covers public deployments and recovery. Checksums for the three 0.2.0 installers are in <a href="https://github.com/forkcommons/CuePorch/blob/main/SHA256SUMS">SHA256SUMS</a>.</p>
+    <p style="margin-top:1.6rem;color:var(--muted)">Historical 0.2.0 upgrade note, retained for reference: stop the previous version, back up its complete private data directory and video host, then point Setup at the folder containing <code>operator.json</code> and <code>institution.sqlite</code>. The <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">operations guide</a> covers public deployments and recovery. Checksums for the withdrawn 0.2.0 installers remain in <a href="https://github.com/forkcommons/CuePorch/blob/main/SHA256SUMS">SHA256SUMS</a> for provenance. No upgrade testing is required for 0.3.0 development.</p>
   </div>
 </section>
 
@@ -337,11 +337,11 @@ Authorization: Bearer &lt;grant secret&gt;
     <div class="section-head">
       <p class="eyebrow">Project status</p>
       <h2>What has been tested, and what has not.</h2>
-      <p>Version 0.2.0 is the public release baseline. The main branch contains later development work that the baseline does not describe.</p>
+      <p>Development version 0.3.0 has no released installers. The 0.2.0 package has been withdrawn but its tag and history are preserved. The tested results below are historical 0.2.0 results; 0.1.0 is the earlier historical baseline. No upgrade testing is required going forward.</p>
     </div>
     <div class="status">
       <div>
-        <h3><span class="tag">Tested</span> On three platforms</h3>
+        <h3><span class="tag">Historical 0.2.0 tested</span> On three platforms</h3>
         <ul>
           <li>Fresh and upgraded libraries on Windows x64, macOS 15 Apple Silicon and Ubuntu 24.04 amd64.</li>
           <li>Restricted exhibition playback and real PeerTube publishing from the installed packages.</li>
@@ -351,7 +351,7 @@ Authorization: Bearer &lt;grant secret&gt;
       <div>
         <h3><span class="tag tag-warn">Limits</span> Of that testing</h3>
         <ul>
-          <li>The tests used short fixtures and a simulated Vimeo account.</li>
+          <li>The tests used short fixtures and a simulated Vimeo account. Simulated Vimeo and real browser+FFmpeg source rehearsals do not establish contracted commercial DRM, enterprise delivery at scale, live account export, or release installation.</li>
           <li>Full-scale migration time, production Vimeo OAuth and station cutover are unmeasured.</li>
           <li>Physical cable reception, public DNS cutover and staffed support were not observed.</li>
         </ul>
@@ -361,11 +361,11 @@ Authorization: Bearer &lt;grant secret&gt;
         <ul>
           <li>Per the acceptance record: historical analytics, commerce, showcase reconstruction and Vimeo-specific player scripting.</li>
           <li>The Vimeo comparison gives no row full-equivalence credit.</li>
-          <li>Native macOS builds are not notarized.</li>
+          <li>The historical 0.2.0 native macOS builds are not notarized.</li>
         </ul>
       </div>
     </div>
-    <p style="margin-top:2rem;color:#c9d9d5">Read the evidence yourself: the <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/ACCEPTANCE.md">acceptance record</a> and the <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/vimeo-comparison.md">Vimeo feature comparison</a>. The comparison is a 0.1.0 snapshot, so some workflows it lists as missing now have screens in the current source. The manual describes the current behavior.</p>
+    <p style="margin-top:2rem;color:#c9d9d5">Read the evidence yourself: the <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/ACCEPTANCE.md">acceptance record</a> and the <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/vimeo-comparison.md">Vimeo feature comparison</a>. The comparison and the 0.2.0 package results are historical references, not proof of parity and not an available current installer. The acceptance record includes the current 0.3.0 development evidence. The manual describes the current behavior.</p>
   </div>
 </section>
 
@@ -377,7 +377,7 @@ Authorization: Bearer &lt;grant secret&gt;
     <div class="cta-row">
       <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">User manual</a>
       <a class="btn btn-ghost" href="https://github.com/forkcommons/CuePorch/issues">Open an issue</a>
-      <a class="btn btn-ghost" href="https://github.com/forkcommons/CuePorch/tree/v0.2.0">Browse v0.2.0 source</a>
+      <a class="btn btn-ghost" href="https://github.com/forkcommons/CuePorch/tree/v0.2.0">Browse preserved v0.2.0 source</a>
     </div>
   </div>
 </section>

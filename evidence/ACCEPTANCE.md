@@ -1,4 +1,20 @@
-# CuePorch 0.2.0 package acceptance
+# CuePorch acceptance evidence
+
+## Development version 0.3.0
+
+The development suite at commit 2be7fd7 recorded 240 passes, one skip and zero failures. The following checks exercise specific workflows from source. Installer acceptance for 0.3.0 is pending. [Full suite run](https://github.com/forkcommons/CuePorch/actions/runs/46401964138)
+
+| Workflow | Observed result |
+| --- | --- |
+| Move a video library | A 121-video synthetic account resumed an interrupted transfer. The test reconciled video identities and checked retained files by digest. [Migration rehearsal](https://github.com/forkcommons/CuePorch/pull/174) |
+| Run the viewing and editing workflows | Native macOS and Linux runners exercised the same 32 groups using real browsers and FFmpeg. The receipts identify the source revision. [Cross-platform source run](https://github.com/forkcommons/CuePorch/actions/runs/46399340821) |
+| Restrict store playback | A disposable WordPress and WooCommerce installation exercised grant, playback and revocation. [Store integration](https://github.com/forkcommons/CuePorch/pull/175) |
+| Move workspace members | The operator compared a source roster and invited missing people. Accounts retained their own claim and sign-in steps. [Roster migration](https://github.com/forkcommons/CuePorch/pull/186) |
+| Undo a registration import | A browser and the registration API exercised undo, preserved existing registrants and rejected an undo token used against a different subject. [Registrant undo](https://github.com/forkcommons/CuePorch/pull/187) |
+
+Vimeo account transfers in these tests use simulated API responses. A transfer from a live customer account, commercial DRM interoperability and enterprise traffic capacity remain unverified.
+
+## Historical 0.2.0 package acceptance details
 
 Application and packaging source commit 3fc8ed7c1f68ffee015abde61dd94d6da298bfd9. Check each delivered package against SHA256SUMS. Public native CI [run 44455922753](https://github.com/forkcommons/CuePorch/actions/runs/44455922753) installed and exercised the macOS and Ubuntu packages. Windows tests used the final signed EXE in a separate per-user installation. The setup, installed launcher, service and uninstaller all passed Authenticode verification with Scott Converse as publisher and a timestamp countersignature.
 
