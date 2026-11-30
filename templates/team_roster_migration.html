@@ -1,0 +1,50 @@
+<details id="vimeo-roster" class="vimeo-roster">
+  <summary>Migrate a Vimeo roster</summary>
+
+  <div class="vimeo-roster__body">
+    <p class="vimeo-roster__intro">
+      Upload a Vimeo team export (CSV) to compare it with this team.
+      Nothing is sent until you press <em>Compare roster</em> and then create invitations.
+    </p>
+
+    <div class="vimeo-roster__field">
+      <label for="vimeo-roster-file">Roster CSV (max 2&nbsp;MiB, .csv)</label>
+      <input type="file" id="vimeo-roster-file" accept=".csv,text/csv" />
+    </div>
+
+    <div class="vimeo-roster__field" id="vimeo-roster-workspace-field" hidden>
+      <label for="vimeo-roster-workspace">Workspace</label>
+      <select id="vimeo-roster-workspace"></select>
+    </div>
+
+    <div class="vimeo-roster__actions">
+      <button type="button" id="vimeo-roster-compare" disabled>Compare roster</button>
+    </div>
+
+    {% if invitation_mail %}
+    <label class="vimeo-roster__field" id="vimeo-roster-email-field">
+      <input type="checkbox" id="vimeo-roster-email" />
+      Send migration invitations by email
+    </label>
+    {% endif %}
+
+    <p id="vimeo-roster-status" class="vimeo-roster__status" role="status" aria-live="polite"></p>
+
+    <div class="vimeo-roster__actions">
+      <button type="button" id="vimeo-roster-apply" disabled>Create missing invitations</button>
+    </div>
+
+    <table class="vimeo-roster__table" id="vimeo-roster-table" hidden>
+      <thead>
+        <tr>
+          <th scope="col">Email</th>
+          <th scope="col">Name</th>
+          <th scope="col">Role</th>
+          <th scope="col">Status</th>
+          <th scope="col">Invitation</th>
+        </tr>
+      </thead>
+      <tbody id="vimeo-roster-rows"></tbody>
+    </table>
+  </div>
+</details>

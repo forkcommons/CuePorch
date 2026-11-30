@@ -269,3 +269,129 @@ def test_gallery_csv(tmp_path, monkeypatch):
 
             after = current_count()
             assert after == before, f"malformed import must roll back: {before} -> {after}"
+            # --- Undo token: only newly added row is removed, idempotently ---
+            latest = requests.get(
+                base + f'/api/showcases/{showcase_id}/registration',
+                headers=auth,
+                timeout=25,
+            )
+            latest.raise_for_status()
+            undo_revision = latest.json().get('revision')
+
+            existing_email = 'carol@test.org'
+            new_email = 'grace@test.org'
+            undo_csv = _build_csv([
+                [existing_email, 'Carol', 'Three'],
+                [new_email, 'Grace', 'Seven'],
+            ])
+            undo_import = requests.post(
+                base + f'/api/showcases/{showcase_id}/registration/import',
+                headers=auth,
+                data={
+                    'revision': undo_revision or '',
+                    'mapping': json.dumps({'email': 0, 'first_name': 1, 'last_name': 2}),
+                },
+                files={'attendees': ('attendees.csv', undo_csv, 'text/csv')},
+                timeout=25,
+            )
+            assert undo_import.status_code == 200, undo_import.text
+            undo_payload = undo_import.json()
+            undo_token = undo_payload.get('undo_token')
+            assert isinstance(undo_token, str) and undo_token, undo_payload
+
+            def roster():
+                resp = requests.get(
+                    base + f'/api/showcases/{showcase_id}/registration/export',
+                    headers=auth,
+                    timeout=25,
+                )
+                resp.raise_for_status()
+                return {addr.strip().casefold() for addr in _emails_from_csv(resp.text)}
+
+            with_new = roster()
+            assert existing_email in with_new
+            assert new_email in with_new
+
+            anonymous_undo = requests.post(
+                base + f'/api/showcases/{showcase_id}/registration/import',
+                data={'undo_token': undo_token},
+                files={'attendees': ('attendees.csv', b'', 'text/csv')},
+                timeout=25,
+            )
+            assert anonymous_undo.status_code == 403, anonymous_undo.text
+
+            other_showcase = requests.post(base + '/api/showcases', headers=auth, json={}, timeout=25)
+            other_showcase.raise_for_status()
+            other_showcase_id = other_showcase.json()['id']
+            wrong_subject = requests.post(
+                base + f'/api/showcases/{other_showcase_id}/registration/import',
+                headers=auth,
+                data={'undo_token': undo_token},
+                files={'attendees': ('attendees.csv', b'', 'text/csv')},
+                timeout=25,
+            )
+            assert wrong_subject.status_code == 404, wrong_subject.text
+
+            undone = requests.post(
+                base + f'/api/showcases/{showcase_id}/registration/import',
+                headers=auth,
+                data={'undo_token': undo_token},
+                files={'attendees': ('attendees.csv', b'', 'text/csv')},
+                timeout=25,
+            )
+            assert undone.status_code == 200, undone.text
+            assert undone.json().get('removed') == 1, undone.text
+            after_undo = roster()
+            assert existing_email in after_undo
+            assert new_email not in after_undo
+            assert after_undo == {'carol@test.org', 'dave@test.org'}, after_undo
+
+            retried = requests.post(
+                base + f'/api/showcases/{showcase_id}/registration/import',
+                headers=auth,
+                data={'undo_token': undo_token},
+                files={'attendees': ('attendees.csv', b'', 'text/csv')},
+                timeout=25,
+            )
+            assert retried.status_code == 200, retried.text
+            assert retried.json().get('removed') == 0, retried.text
+            assert roster() == after_undo
+
+            # --- Browser Undo this import on a fresh cohort ---
+            page.goto(f"{base}/operator/showcases?select={showcase_id}")
+            page.click("#showcaseRegistration")
+            expect(page.locator("#eventCsvSettings")).to_be_visible()
+            _open_settings(page)
+
+            browser_csv = _build_csv([
+                ["iris@test.org", "Iris", "Eight"],
+                ["jack@test.org", "Jack", "Nine"],
+            ])
+            _file_input(page).set_input_files({
+                "name": "attendees.csv",
+                "mimeType": "text/csv",
+                "buffer": browser_csv.encode(),
+            })
+            _import_button(page).click()
+            expect(page.locator("body")).to_contain_text(
+                "2 added, 0 already registered"
+            )
+            with page.expect_response(
+                lambda response: response.url.endswith(
+                    f"/api/showcases/{showcase_id}/registration/import"
+                )
+                and response.request.method == "POST"
+            ) as undo_response:
+                page.get_by_role("button", name="Undo this import").click()
+            assert undo_response.value.status == 200, undo_response.value.text()
+
+            final = requests.get(
+                base + f"/api/showcases/{showcase_id}/registration/export",
+                headers=auth,
+                timeout=25,
+            )
+            final.raise_for_status()
+            final_roster = {
+                addr.strip().casefold() for addr in _emails_from_csv(final.text)
+            }
+            assert final_roster == after_undo, final_roster
