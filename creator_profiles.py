@@ -565,11 +565,9 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
                     AND collection IN (SELECT id FROM audience_collection WHERE account=?)""", (uid, account))
                 con.execute("""DELETE FROM audience_group_submission WHERE kind='work'
                     AND slug IN (SELECT work FROM team_owned_work WHERE member=?)
-                    AND (account=? OR group_id IN (SELECT id FROM audience_group WHERE owner=?))""",
-                    (uid, account, account))
-                con.execute("""DELETE FROM audience_group_video WHERE kind='work'
-                    AND slug IN (SELECT work FROM team_owned_work WHERE member=?)
-                    AND group_id IN (SELECT id FROM audience_group WHERE owner=?)""", (uid, account))
+                    AND account=?""", (uid, account))
+                for group in con.execute("SELECT id FROM audience_group WHERE owner=?", (account,)).fetchall():
+                    creator_blocks.remove_group_entries_for_account(con, group["id"], account)
                 note(con, actor, "creator_blocked", account, "")
             return private(dict(blocked=True))
 

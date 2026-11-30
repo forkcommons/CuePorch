@@ -51,14 +51,14 @@
         {% if moderator %}
           <details>
             <summary>Edit album</summary>
-            {{ album_form(album, videos) }}
+            {{ album_form(album, album_choices) }}
           </details>
         {% endif %}
       </section>
     {% endfor %}
     {% if moderator %}
       <h3>Create an album</h3>
-      {{ album_form(none, videos) }}
+      {{ album_form(none, album_choices) }}
     {% endif %}
   </section>
 {% endif %}

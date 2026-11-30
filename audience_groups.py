@@ -278,6 +278,8 @@ def register(app, tx, viewer, mutation, listing, private, watch_preferences, pub
                        and (moderator or (entry["kind"], entry["slug"]) not in restricted)
                        and (entry["kind"] != "work" or entry["slug"] not in blocked_choices)
                        and entry.get("allow_viewer_collections", True)] if contributes else []
+            album_choices = [video for video in videos
+                             if video["kind"] != "work" or video["slug"] not in blocked_choices] if moderator else []
             manage_members = con.execute("""SELECT a.id, a.name,
                 EXISTS (SELECT 1 FROM audience_group_moderator g
                     WHERE g.group_id=m.group_id AND g.account=m.account) AS is_moderator
@@ -298,6 +300,7 @@ def register(app, tx, viewer, mutation, listing, private, watch_preferences, pub
                 **settings,
                 videos=videos,
                 albums=group_albums.rendered(con, row["id"], videos),
+                album_choices=album_choices,
                 choices=choices,
                 manage_members=manage_members,
                 group_invites=group_invites,
@@ -592,10 +595,12 @@ def register(app, tx, viewer, mutation, listing, private, watch_preferences, pub
         body = mutation()
         with tx() as con:
             group = get_group(con, slug)
-            if not can_moderate(con, group, viewer(con)["id"]):
+            aid = viewer(con)["id"]
+            if not can_moderate(con, group, aid):
                 abort(404)
+            previous = set()
             if album is not None:
-                row = con.execute("SELECT revision FROM audience_group_album WHERE group_id=? AND id=?",
+                row = con.execute("SELECT revision,items FROM audience_group_album WHERE group_id=? AND id=?",
                                   (group["id"], album)).fetchone()
                 if row is None:
                     abort(404)
@@ -604,11 +609,15 @@ def register(app, tx, viewer, mutation, listing, private, watch_preferences, pub
                 if request.method == "DELETE":
                     con.execute("DELETE FROM audience_group_album WHERE group_id=? AND id=?", (group["id"], album))
                     return private("", 204)
+                previous = set(map(tuple, json.loads(row["items"])))
             available = listing(con) | protected_entries(con, group)
             allowed = {tuple(key) for key in con.execute(
                 "SELECT kind,slug FROM audience_group_video WHERE group_id=?", (group["id"],),
             ) if tuple(key) in available}
             title, sort, items = group_albums.parse(body, allowed)
+            blocked = creator_blocks.group_blocked_works(con, group["owner"], aid)
+            if any(kind == "work" and slug in blocked for kind, slug in set(map(tuple, items)) - previous):
+                abort(403, "You cannot add this video to an album.")
             revision = uuid.uuid4().hex
             if album is None:
                 album = uuid.uuid4().hex
