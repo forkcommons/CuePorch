@@ -391,6 +391,16 @@ def actor_defaults(con, actor):
     return (json.loads(row["settings"]), row["password_hash"]) if row else (DEFAULTS, None)
 
 
+def save_upload_defaults(con, actor, body, enforce_sharing):
+    current, previous_hash = actor_defaults(con, actor)
+    settings, password_hash = requested_settings(body, previous_hash)
+    enforce_sharing(con, settings=settings, prior=current)
+    con.execute("""INSERT INTO library_upload_defaults VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET
+                   settings=excluded.settings,password_hash=excluded.password_hash""",
+                (actor, json.dumps(settings), password_hash))
+    return settings, password_hash
+
+
 def apply_settings(con, action, work, settings, password_hash, *, source=None):
     uid = work["id"]
     row = get_privacy(con, uid)
@@ -456,16 +466,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     def upload_defaults():
         actor = staff()
         with tx() as con:
-            settings, password = actor_defaults(con, actor)
             if request.method == "PUT":
-                candidate, password = requested_settings(request.get_json(), password)
-                enforce_sharing(con, settings=candidate, prior=settings)
-                settings = candidate
-                con.execute(
-                    """INSERT INTO library_upload_defaults VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET
-                       settings=excluded.settings,password_hash=excluded.password_hash""",
-                    (actor, json.dumps(settings), password),
-                )
+                settings, password = save_upload_defaults(con, actor, request.get_json(), enforce_sharing)
+            else:
+                settings, password = actor_defaults(con, actor)
             allowed = sharing_access(con)
         return dict(**settings, has_password=bool(password), allowed=allowed)
 

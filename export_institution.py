@@ -14,6 +14,48 @@ from live_slide_recovery import copy_decks, has_table
 from protected_dash_recovery import FOLDER as PROTECTED_DASH
 
 
+def export_presets(db, root):
+    queries = {
+        "video_appearance_preset": "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name",
+        "viewer_form_preset": "SELECT name,settings FROM viewer_form_preset ORDER BY name",
+        "review_defaults": "SELECT settings, password_hash IS NOT NULL AS requires_new_password FROM review_defaults",
+        "library_upload_defaults": """SELECT actor,settings,password_hash IS NOT NULL AS requires_new_password
+                                      FROM library_upload_defaults ORDER BY actor""",
+    }
+    presets = {}
+    for name, query in queries.items():
+        if not has_table(db, name):
+            continue
+        presets[name] = records = []
+        for row in db.execute(query):
+            record = dict(row, settings=json.loads(row["settings"]))
+            if "requires_new_password" in record:
+                record["requires_new_password"] = bool(record["requires_new_password"])
+            records.append(record)
+
+    artwork = {}
+    styles = [row["settings"] for key in ("video_appearance_preset", "review_defaults") for row in presets.get(key, [])]
+    styles.extend(row["settings"].get("appearance", {}) for row in presets.get("viewer_form_preset", []))
+    for style in styles:
+        for digest in (style.get("logo"), style.get("background_image")):
+            if digest is None:
+                continue
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError("Malformed preset artwork digest.")
+            if digest in artwork:
+                continue
+            image = db.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
+            if image is None or hashlib.sha256(image["content"]).hexdigest() != digest:
+                raise ValueError("Preset artwork verification failed.")
+            relative = Path("preset-artwork") / digest
+            (root / relative).parent.mkdir(exist_ok=True)
+            (root / relative).write_bytes(image["content"])
+            artwork[digest] = dict(path=relative.as_posix(), mime=image["mime"])
+    if artwork:
+        presets["preset_artwork"] = artwork
+    return presets
+
+
 def export(collection, database, target):
     if target.exists():
         raise ValueError("Choose an unused export directory")
@@ -96,6 +138,7 @@ def export(collection, database, target):
                     tables[table] = "SELECT * FROM " + table
             for name, statement in tables.items():
                 record[name] = [dict(row) for row in db.execute(statement)]
+            record.update(export_presets(db, root))
             if has_table(db, "library_protected_media"):
                 protected = {}
                 rows = db.execute("""SELECT media.work,media.state,coalesce(media.active_source,media.source) AS retained,

@@ -166,6 +166,18 @@ def store(con, uid, surface, values):
     )
 
 
+def save_preset(con, surface, name, values, *, replace=True):
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
+        abort(400, "Enter a preset name of up to 80 characters.")
+    name = name.strip()
+    if not replace:
+        row = con.execute("SELECT settings FROM video_appearance_preset WHERE surface=? AND name=?", (surface, name)).fetchone()
+        if row and surface_defaults(surface) | json.loads(row["settings"]) != values:
+            abort(409, "An appearance preset already uses this name and surface.")
+    con.execute("""INSERT INTO video_appearance_preset VALUES(?,?,?) ON CONFLICT(surface,name)
+                   DO UPDATE SET settings=excluded.settings""", (surface, name, json.dumps(values)))
+
+
 def register(app, tx, staff, get_work, read_works, title_for, root):
     @app.route("/api/library/work/<uid>/appearance/<surface>", methods=["GET", "PUT", "DELETE"])
     def video_appearance(uid, surface):
@@ -190,13 +202,7 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                     abort(400, "Page theme applies to video pages.")
                 name = body.get("preset_name")
                 if name is not None:
-                    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
-                        abort(400, "Enter a preset name of up to 80 characters.")
-                    con.execute(
-                        """INSERT INTO video_appearance_preset VALUES(?,?,?) ON CONFLICT(surface,name)
-                           DO UPDATE SET settings=excluded.settings""",
-                        (surface, name.strip(), json.dumps(values)),
-                    )
+                    save_preset(con, surface, name, values)
                 store(con, uid, surface, values)
                 if target_all:
                     theme = {field: values[field] for field in PAGE_FIELDS}
