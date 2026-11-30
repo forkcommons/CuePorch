@@ -82,7 +82,7 @@ import registration_csv
 import studio_voice
 import studio_scripts
 from team_accounts import current as current_team_member
-from team_accounts import note
+from team_accounts import note, visible_folders
 
 
 SCHEMA = """
@@ -505,6 +505,22 @@ def store_access(con, uid, access):
         con.execute("DELETE FROM live_event_access WHERE event=?", (uid,))
 
 
+def selected_archive_folder(con, body, previous=None, *, reuse=False):
+    if "archive_folder" not in body:
+        if reuse and (g.get("event_api_credential") or not event_library_recordings.folder_available(con, previous)):
+            return None
+        return previous
+    if g.get("event_api_credential"):
+        abort(403, "Choose a Library recording folder from the workspace.")
+    folder = body["archive_folder"]
+    if folder is not None:
+        if not isinstance(folder, str):
+            abort(422, "Choose a Library recording folder.")
+        if not event_library_recordings.folder_available(con, folder):
+            abort(404, "The selected Library recording folder is unavailable.")
+    return folder
+
+
 def viewer_url(row, event, embed, key=None, opens=None):
     if event["visibility"] == "embed_only" and not embed:
         return None
@@ -525,8 +541,10 @@ def summary(con, row, event, first, last):
             upcoming["imported_replay"] = True
         upcoming["program"] = program["state"] if program else None
         sessions.append(upcoming)
+    folder = ({} if g.get("event_api_credential") else
+              {"archive_folder": event_library_recordings.archive_folder(con, row["id"])})
     return dict(id=row["id"], slug=row["slug"], revision=row["revision"], event=event, editable=editable(con, row["id"]),
-                vimeo_registration_archive=con.execute(
+                **folder, vimeo_registration_archive=con.execute(
                     "SELECT 1 FROM vimeo_live_event_cutover WHERE event=?", (row["id"],)
                 ).fetchone() is not None,
                 preview_encoder=encoder_preview_enabled(con, row["id"]),
@@ -746,8 +764,11 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 entries = [summary(con, row, json.loads(row["settings"]), first, last) for row in con.execute(
                     "SELECT * FROM live_event ORDER BY created DESC"
                 )]
-                return dict(events=entries, overlaps=overlapping(entries), host_ready=event_peer.host_available(),
-                            direct_rtmp=bool(rtmp_config))
+                result = dict(events=entries, overlaps=overlapping(entries), host_ready=event_peer.host_available(),
+                              direct_rtmp=bool(rtmp_config))
+                if not g.get("event_api_credential"):
+                    result["archive_folders"] = [dict(row) for row in visible_folders(con)]
+                return result
             body = request.get_json()
             event = edit(body)
             vimeo_id = body.get("vimeo_event")
@@ -790,6 +811,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     event.setdefault("regional_policy", previous["regional_policy"])
                 if "content_rating" in previous:
                     event.setdefault("content_rating", previous["content_rating"])
+            previous_folder = event_library_recordings.archive_folder(con, reference) if reference else None
+            archive_folder = selected_archive_folder(con, body, previous_folder, reuse=True)
             enforce_sharing(con, settings=sharing_settings(event))
             check_territories(event)
             access = requested_access(event, body)
@@ -811,6 +834,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             revision = uuid.uuid4().hex
             con.execute("INSERT INTO live_event VALUES(?,?,?,?,?,?)", (uid, slug, revision,
                         json.dumps(event), approval, datetime.now(timezone.utc).isoformat()))
+            if archive_folder is not None:
+                event_library_recordings.save_archive_folder(con, uid, archive_folder)
             if vimeo_id is not None:
                 con.execute("INSERT INTO vimeo_live_event_cutover VALUES(?,?,?)", (vimeo_account, vimeo_id, uid))
                 vimeo_series_ready(con, vimeo_account)
@@ -841,6 +866,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 supersede_publication(con, row["publication"])
                 con.execute("INSERT INTO live_deleted_event VALUES(?,?)", (uid, row["slug"]))
                 con.execute("DELETE FROM live_event WHERE id=?", (uid,))
+                event_library_recordings.save_archive_folder(con, uid, None)
                 con.execute("UPDATE live_attendance_link SET revoked=1 WHERE event=?", (uid,))
                 event_webhooks.enqueue(con, "live-event-deleted", uid, marker=row["revision"])
                 note(con, actor, "live_event_deleted", uid)
@@ -921,12 +947,19 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     check_territories(changed)
                 previous_access = access_settings(con, uid)
                 access = requested_access(changed, body, previous_access)
-                if changed == prior and access == previous_access:
+                prior_folder = event_library_recordings.archive_folder(con, uid)
+                archive_folder = selected_archive_folder(con, body, prior_folder)
+                content_unchanged = changed == prior and access == previous_access
+                if content_unchanged and archive_folder == prior_folder:
                     return summary(con, row, prior, first, last)
                 if not editable(con, uid):
                     abort(409, "Withdraw prepared occurrences before changing this event.")
-                supersede_publication(con, row["publication"])
-                approval = publishing_action(con, action, uid, changed)
+                approval = row["publication"]
+                if not content_unchanged:
+                    supersede_publication(con, approval)
+                    approval = publishing_action(con, action, uid, changed)
+                if archive_folder != prior_folder:
+                    event_library_recordings.save_archive_folder(con, uid, archive_folder)
                 revision = uuid.uuid4().hex
                 con.execute("UPDATE live_event SET revision=?,settings=?,publication=? WHERE id=?",
                             (revision, json.dumps(changed), approval, uid))
