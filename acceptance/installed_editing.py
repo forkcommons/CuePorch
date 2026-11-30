@@ -84,10 +84,113 @@ def check_editing(page, browser, base, auth, collection, master):
     assert all(result.stdout[index + 2] > 200 and result.stdout[index] < 40
                for index in [0, 256 * 144 * 3])
     assert read("/editing")["version"] == prior
+    assert read("/email-gifs")["gifs"] == []
+    page.get_by_role("button", name="Save GIF for email").click()
+    expect(page.locator("#editStatus")).to_have_text("GIF saved for email.", timeout=30000)
+    saved = read("/email-gifs")["gifs"]
+    assert len(saved) == 1
+    gif = saved[0]
+    gid, gif_path = gif["id"], gif["path"]
+    assert gif_path == f"/email-preview/{uid}/gif/{gid}"
+    assert requests.get(endpoint + "/email-gifs", timeout=10).status_code == 403
+    assert requests.post(edit_url + "/email-gif", timeout=10,
+                         json=dict(version=prior, start=1200, end=1700)).status_code == 403
+    assert requests.delete(endpoint + "/email-gifs/" + gid, timeout=10).status_code == 403
+
+    public_gif = requests.get(base + gif_path, timeout=20)
+    public_gif.raise_for_status()
+    assert public_gif.headers["Content-Type"].startswith("image/gif")
+    cache_control = {
+        token.strip().lower()
+        for token in public_gif.headers.get("Cache-Control", "").split(",")
+    }
+    assert {"private", "no-store"} <= cache_control
+    gif_bytes = public_gif.content
+    assert gif_bytes[:6] == b"GIF89a"
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "json", "-"],
+        input=gif_bytes, capture_output=True, check=True,
+    )
+    size = json.loads(probe.stdout)["streams"][0]
+    assert (size["width"], size["height"]) == (256, 144)
+    decoded = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "rawvideo",
+         "-pix_fmt", "rgb24", "-frames:v", "1", "-"],
+        input=gif_bytes, capture_output=True, check=True,
+    )
+    assert len(decoded.stdout) == 256 * 144 * 3
+    assert decoded.stdout[2] > 200 and decoded.stdout[0] < 40
+
+    share_context = browser.new_context()
+    token = auth["Authorization"].removeprefix("Bearer ")
+    share_context.add_init_script(
+        f"sessionStorage.setItem('cueporchOperator', {json.dumps(token)})"
+    )
+    share = share_context.new_page()
+    try:
+        share.goto(f"{base}/operator/videos/{uid}")
+        share.wait_for_selector("#emailEmbed", state="visible", timeout=10000)
+        share.locator("#emailEmbed summary").click()
+        share.wait_for_selector(f"#emailGif option[value='{gid}']", state="attached", timeout=10000)
+        share.select_option("#emailGif", gid)
+        share.wait_for_selector("#emailEmbedHtml", state="visible", timeout=10000)
+        share.wait_for_function(
+            "path => document.querySelector('#emailEmbedHtml').value.includes(path)",
+            arg=gif_path, timeout=10000,
+        )
+        assert gif_path in share.locator("#emailEmbedHtml").input_value()
+    finally:
+        share_context.close()
+
+    for start, end in [(100, 700), (2000, 2600), (3000, 3600)]:
+        requests.post(edit_url + "/email-gif", headers=auth, timeout=20,
+                      json=dict(version=prior, start=start, end=end)).raise_for_status()
+    four = read("/email-gifs")["gifs"]
+    assert len(four) == 4
+    assert requests.post(edit_url + "/email-gif", headers=auth, timeout=20,
+                         json=dict(version=prior, start=500, end=1100)).status_code == 409
+    assert [item["id"] for item in read("/email-gifs")["gifs"]] == [item["id"] for item in four]
+
+    doomed = four[1]
+    assert requests.delete(endpoint + "/email-gifs/" + doomed["id"], headers=auth,
+                           timeout=10).status_code == 204
+    assert requests.get(base + doomed["path"], timeout=10).status_code == 404
+    assert requests.get(base + gif_path, timeout=10).status_code == 200
     page.get_by_role("button", name="Save as new version").click()
     expect(page.locator("#editStatus")).to_have_text("New version saved.", timeout=30000)
     trimmed = read("/editing")
     assert trimmed["version"] != prior and 1400 <= trimmed["duration"] <= 1600
+    assert requests.get(base + gif_path, timeout=10).status_code == 404
+    assert requests.get(base + four[2]["path"], timeout=10).status_code == 404
+    assert read("/email-gifs")["gifs"] == []
+    stale = read("/email-gifs?all_versions=1")["gifs"]
+    assert len(stale) == 3
+    assert all(item["current"] is False for item in stale)
+    assert {item["id"] for item in stale} == {four[0]["id"], four[2]["id"], four[3]["id"]}
+    assert all("path" not in item for item in stale)
+    created = requests.post(edit_url + "/email-gif", headers=auth, timeout=20,
+                            json=dict(version=trimmed["version"], start=100, end=700))
+    created.raise_for_status()
+    current = read("/email-gifs")["gifs"]
+    assert len(current) == 1 and current[0]["id"] == created.json()["id"]
+    combined = read("/email-gifs?all_versions=1")["gifs"]
+    assert len(combined) == 4
+    assert sum(item["current"] is True for item in combined) == 1
+    assert requests.post(edit_url + "/email-gif", headers=auth, timeout=20,
+                         json=dict(version=trimmed["version"], start=800, end=1400)).status_code == 409
+    old = next(item for item in combined if item["current"] is False)
+    assert requests.delete(endpoint + "/email-gifs/" + old["id"], headers=auth,
+                           timeout=10).status_code == 204
+    replacement = requests.post(edit_url + "/email-gif", headers=auth, timeout=20,
+                                json=dict(version=trimmed["version"], start=800, end=1400))
+    replacement.raise_for_status()
+    after = read("/email-gifs?all_versions=1")["gifs"]
+    assert len(after) == 4
+    assert sum(item["current"] is True for item in after) == 2
+    assert len(read("/email-gifs")["gifs"]) == 2
+    assert requests.post(edit_url + "/email-gif", headers=auth, timeout=10,
+                         json=dict(version=prior, start=100, end=700)).status_code == 409
     assert requests.post(edit_url + "/trim", headers=auth, timeout=10,
                          json=dict(version=prior, start=100, end=1200)).status_code == 409
     cues = read("/languages/en")["cues"]
