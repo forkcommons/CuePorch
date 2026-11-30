@@ -1,0 +1,59 @@
+name: WooCommerce Integration
+
+on:
+  pull_request:
+    paths:
+      - 'integrations/wordpress/**'
+      - 'acceptance/test_woocommerce_playback.py'
+      - 'acceptance/prepare_woocommerce.sh'
+      - '.github/workflows/woocommerce.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/wordpress/**'
+      - 'acceptance/test_woocommerce_playback.py'
+      - 'acceptance/prepare_woocommerce.sh'
+      - '.github/workflows/woocommerce.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  woocommerce:
+    name: WooCommerce playback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install Python dependencies
+        run: python -m pip install pytest -r requirements-acceptance.txt
+
+      - name: Install Playwright browsers
+        run: python -m playwright install --with-deps chromium
+
+      - name: Prepare WooCommerce environment
+        run: bash acceptance/prepare_woocommerce.sh
+
+      - name: Run WooCommerce playback tests
+        run: python -m pytest -q acceptance/test_woocommerce_playback.py --junitxml=woocommerce.xml
+
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: woocommerce-junit-${{ github.sha }}
+          path: woocommerce.xml
+          if-no-files-found: warn
