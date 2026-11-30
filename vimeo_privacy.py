@@ -14,6 +14,7 @@ VIEW_MODES = {
     "unlisted": "unlisted", "password": "password",
     "disable": "embed_only", "embed_only": "embed_only",
 }
+CATALOG_RESTORE = "vimeo-migration-catalog"
 
 
 def target_settings(work):
@@ -78,6 +79,20 @@ def catalog_state(con, work):
     else:
         state = "ready"
     return dict(state=state, issue=issue)
+
+
+def catalog_restore_revision(con, uid):
+    """Find the active settings revision if it came from the migration catalog."""
+    row = con.execute(
+        """SELECT id, payload FROM action WHERE id='library-share-' || COALESCE(
+               (SELECT revision FROM library_privacy_change WHERE work=?),
+               (SELECT revision FROM library_privacy WHERE work=?)
+           )""",
+        (uid, uid),
+    ).fetchone()
+    if row and row["payload"] and json.loads(row["payload"]).get("source") == CATALOG_RESTORE:
+        return row["id"].removeprefix("library-share-")
+    return None
 
 
 def register(app, tx, staff, action, read_works, enforce_sharing):

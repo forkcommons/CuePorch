@@ -391,7 +391,7 @@ def actor_defaults(con, actor):
     return (json.loads(row["settings"]), row["password_hash"]) if row else (DEFAULTS, None)
 
 
-def apply_settings(con, action, work, settings, password_hash):
+def apply_settings(con, action, work, settings, password_hash, *, source=None):
     uid = work["id"]
     row = get_privacy(con, uid)
     pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
@@ -411,6 +411,8 @@ def apply_settings(con, action, work, settings, password_hash):
     approval = f"library-share-{revision}"
     listing = approval + "-catalog" if settings["visibility"] == "public" else None
     payload = dict(work=uid, title=work["title"], visibility=settings["visibility"])
+    if source:
+        payload["source"] = source
     action(con, approval, "publication", payload)
     if listing:
         action(con, listing, "catalog", payload)

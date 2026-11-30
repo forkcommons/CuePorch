@@ -32,11 +32,13 @@
         </section>
         <section id="migrationCutover" hidden aria-labelledby="migrationCutoverTitle">
           <h2 id="migrationCutoverTitle">Prepare for cutover</h2>
-          <p>Select ready listings on this page to restore public access using their Vimeo sharing settings. Your Publication and Catalog approval settings apply.</p>
+          <p>Select ready listings on this page to restore public access using their Vimeo sharing settings. Your Publication and Catalog approval settings apply. You can undo listings opened here or cancel their pending approvals.</p>
           <button type="button" id="migrationRestoreCatalog" disabled>Restore selected public listings</button>
+          <button type="button" id="migrationUndoCatalog" disabled>Undo selected listings</button>
           <p role="status" id="migrationCatalogStatus"></p>
           <p><a href="/operator/library">Review sharing in the Library</a> before downloading the map. Keep the CSV private because it can contain restricted links.</p>
           <button type="button" id="migrationExportReconciliation">Download reconciliation CSV</button>
+          <button type="button" id="migrationExportResources">Download resource reconciliation CSV</button>
           <button type="button" id="migrationExportMap">Download embed map</button>
           <p role="status" id="migrationCutoverStatus"></p>
         </section></main><script type="module" src="/static/ui/migration_screen.js"></script></body></html>
