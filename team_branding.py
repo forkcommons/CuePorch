@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS team_branding(
 """
 ACCENT = re.compile(r"#[0-9a-f]{6}")
 LOGO_BYTES = 5_000_000
+CREATION_LOGO_BYTES = 2_000_000
+DEFAULT_ACCENT = "#005b50"
 TYPES = {"PNG": "image/png", "JPEG": "image/jpeg"}
 
 
@@ -31,7 +33,7 @@ def policy_links(con):
 def read(con, institution):
     row = con.execute("SELECT label,accent,logo,revision FROM team_branding WHERE id=1").fetchone()
     if not row:
-        return dict(label=institution, accent="#005b50", logo=None, revision="", policy_links={})
+        return dict(label=institution, accent=DEFAULT_ACCENT, logo=None, revision="", policy_links={})
     settings = dict(row)
     if settings["logo"]:
         settings["logo"] = url_for("workspace_logo", digest=settings["logo"])
@@ -39,10 +41,18 @@ def read(con, institution):
     return settings
 
 
-def logo_bytes(upload):
-    content = upload.read(LOGO_BYTES + 1)
-    if len(content) > LOGO_BYTES:
-        abort(413, "Use a JPEG or PNG image up to 5 MB.")
+def identity_fields(name, accent):
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 32:
+        abort(400, "Enter a workspace name of 1 to 32 characters.")
+    if not isinstance(accent, str) or not ACCENT.fullmatch(accent.lower()):
+        abort(400, "Choose a six-digit accent color.")
+    return name.strip(), accent.lower()
+
+
+def logo_bytes(upload, limit=LOGO_BYTES):
+    content = upload.read(limit + 1)
+    if len(content) > limit:
+        abort(413, f"Use a JPEG or PNG image up to {limit // 1_000_000} MB.")
     try:
         with Image.open(BytesIO(content), formats=("PNG", "JPEG")) as image:
             mime = TYPES[image.format]
@@ -57,6 +67,16 @@ def logo_bytes(upload):
     except (OSError, ValueError, Image.DecompressionBombError):
         abort(415, "Choose a readable JPEG or PNG image.")
     return mime, target.getvalue()
+
+
+def save_identity(con, label, accent, image, logo=None):
+    if image:
+        mime, content = image
+        logo = hashlib.sha256(content).hexdigest()
+        con.execute("INSERT OR IGNORE INTO review_logo VALUES(?,?,?)", (logo, mime, content))
+    con.execute("""INSERT INTO team_branding VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        label=excluded.label,accent=excluded.accent,logo=excluded.logo,revision=excluded.revision""",
+        (label, accent, logo, uuid.uuid4().hex))
 
 
 def register(app, tx, staff, institution, origin):
@@ -88,12 +108,7 @@ def register(app, tx, staff, institution, origin):
         if request.headers.get("X-CuePorch-Team") != "1" or request.mimetype != "multipart/form-data":
             abort(403)
         request.max_content_length = LOGO_BYTES + 65_536
-        label = request.form.get("name", "").strip()
-        accent = request.form.get("accent", "").lower()
-        if not 1 <= len(label) <= 32:
-            abort(400, "Enter a workspace name of 1 to 32 characters.")
-        if not ACCENT.fullmatch(accent):
-            abort(400, "Choose a six-digit accent color.")
+        label, accent = identity_fields(request.form.get("name"), request.form.get("accent"))
         upload = request.files.get("logo")
         image = logo_bytes(upload) if upload else None
         with tx() as con:
@@ -108,13 +123,7 @@ def register(app, tx, staff, institution, origin):
                     else:
                         con.execute("DELETE FROM workspace_policy_link WHERE kind=?", (field,))
             logo = current["logo"] if current and request.form.get("remove_logo") != "yes" else None
-            if image:
-                mime, content = image
-                logo = hashlib.sha256(content).hexdigest()
-                con.execute("INSERT OR IGNORE INTO review_logo VALUES(?,?,?)", (logo, mime, content))
-            con.execute("""INSERT INTO team_branding VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                label=excluded.label,accent=excluded.accent,logo=excluded.logo,revision=excluded.revision""",
-                (label, accent, logo, uuid.uuid4().hex))
+            save_identity(con, label, accent, image, logo)
             return private(read(con, institution))
 
     def workspace_brand():

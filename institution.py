@@ -178,7 +178,7 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def create_app(root, database, operator, institution, simulation=None):
+def create_app(root, database, operator, institution, simulation=None, *, initial_branding=None):
     if len(operator) < 24:
         raise ValueError(
             "Supply a private operator credential of at least 24 characters"
@@ -267,6 +267,8 @@ def create_app(root, database, operator, institution, simulation=None):
         if existing and existing[0] != institution:
             raise ValueError("Policy database belongs to another institution")
         db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (institution,))
+        if initial_branding and not db.execute("SELECT 1 FROM team_branding WHERE id=1").fetchone():
+            team_branding.save_identity(db, institution, *initial_branding)
         team_accounts.initialize_permissions(db)
         event_registrants.initialize(db)
         event_simulcast.migrate(db)
