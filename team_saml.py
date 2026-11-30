@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS team_saml_settings(
  slot INTEGER PRIMARY KEY CHECK(slot=1), revision TEXT NOT NULL, settings TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS team_saml_request(
  state TEXT PRIMARY KEY, request TEXT NOT NULL, revision TEXT NOT NULL, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS team_saml_private_mode(
+ state TEXT PRIMARY KEY, member TEXT NOT NULL, session TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), impact TEXT NOT NULL, started REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS team_saml_assertion(
  issuer TEXT NOT NULL, assertion TEXT NOT NULL, expires REAL NOT NULL, PRIMARY KEY(issuer,assertion));
 CREATE TABLE IF NOT EXISTS team_saml_identity(
@@ -167,7 +170,7 @@ def saml_settings(settings, origin):
     })
 
 
-def assertion_for(settings, origin, encoded, expected):
+def assertion_for(settings, origin, encoded, expected, fresh_after=None):
     now = time()
     request_data = {"https": "on", "http_host": urlsplit(origin).netloc, "script_name": CALLBACK}
     try:
@@ -181,6 +184,15 @@ def assertion_for(settings, origin, encoded, expected):
         issued = response.get_assertion_issue_instant()
         if assertion is None or not now - MAX_ASSERTION_AGE < issued <= now + 60:
             return None
+        if fresh_after is not None:
+            # A new assertion can still refer to an old identity-provider login.
+            statement = assertion.find("saml:AuthnStatement", SAML.NSMAP)
+            authenticated = statement.get("AuthnInstant") if statement is not None else None
+            if not authenticated:
+                return None
+            instant = OneLogin_Saml2_Utils.parse_SAML_to_time(authenticated)
+            if not int(fresh_after) <= instant <= now + 60:
+                return None
         expiry = response.get_assertion_not_on_or_after()
         if not expiry or not now < expiry:
             return None
@@ -268,7 +280,7 @@ def sync_group_claims(con, issuer, member, names, note):
         note(con, "saml", "saml_groups_synchronized", member, str(len(incoming)))
 
 
-def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note, limit):
+def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note, limit, confirm_private_mode):
     def available():
         if not canonical_https(origin):
             return False
@@ -303,6 +315,7 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
             revision = secrets.token_hex(16)
             con.execute("INSERT OR REPLACE INTO team_saml_settings VALUES(1,?,?)", (revision, json.dumps(configuration)))
             con.execute("DELETE FROM team_saml_request")
+            con.execute("DELETE FROM team_saml_private_mode")
             con.execute("DELETE FROM team_session WHERE token_hash IN (SELECT token_hash FROM team_saml_session)")
             con.execute("DELETE FROM team_saml_session")
             if not configuration["enabled"] or configuration["entity_id"] != old["entity_id"]:
@@ -335,26 +348,34 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
     def state_cookie():
         return "__Host-cueporch-sso-" + current_app.config["WORKSPACE_COOKIE_SCOPE"]
 
-    @app.get("/team/sso")
-    def start_team_saml():
+    def start_request(con, confirmation=None):
         if not canonical_https(origin):
             abort(404)
-        same_origin(True)
-        with tx() as con:
-            revision, settings = configured(con)
-            if not settings["enabled"]:
-                abort(404)
-            limit(con, "saml-start")
-            state = secrets.token_urlsafe(32)
-            auth = OneLogin_Saml2_Auth({}, saml_settings(settings, origin))
-            target = auth.login(return_to=state, set_nameid_policy=False)
-            con.execute("DELETE FROM team_saml_request WHERE expires<=?", (time(),))
-            con.execute("INSERT INTO team_saml_request VALUES(?,?,?,?)",
-                        (token_hash(state), auth.get_last_request_id(), revision, time() + STATE_SECONDS))
-        response = private(redirect(target))
+        revision, settings = configured(con)
+        if not settings["enabled"]:
+            abort(404)
+        limit(con, "saml-start")
+        state = secrets.token_urlsafe(32)
+        auth = OneLogin_Saml2_Auth({}, saml_settings(settings, origin))
+        started = time()
+        target = auth.login(return_to=state, force_authn=confirmation is not None, set_nameid_policy=False)
+        digest = token_hash(state)
+        con.execute("DELETE FROM team_saml_request WHERE expires<=?", (started,))
+        con.execute("DELETE FROM team_saml_private_mode WHERE state NOT IN (SELECT state FROM team_saml_request)")
+        con.execute("INSERT INTO team_saml_request VALUES(?,?,?,?)",
+                    (digest, auth.get_last_request_id(), revision, started + STATE_SECONDS))
+        if confirmation is not None:
+            con.execute("INSERT INTO team_saml_private_mode VALUES(?,?,?,?,?,?)", (digest, *confirmation, started))
+        response = private(redirect(target) if confirmation is None else dict(redirect=target))
         response.set_cookie(state_cookie(), state, max_age=STATE_SECONDS, secure=True, httponly=True, samesite="None", path="/")
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.get("/team/sso")
+    def start_team_saml():
+        same_origin(True)
+        with tx() as con:
+            return start_request(con)
 
     @app.post(CALLBACK)
     def finish_team_saml():
@@ -374,11 +395,14 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
             revision, settings = configured(con)
             pending = con.execute("SELECT request FROM team_saml_request WHERE state=? AND revision=? AND expires>?",
                                   (digest, revision, time())).fetchone() if digest else None
+            confirmation = con.execute("SELECT * FROM team_saml_private_mode WHERE state=?",
+                                       (digest,)).fetchone() if pending else None
         provider_launch = (not digest and settings["idp_initiated"]
                            and request.headers.get("Origin") == source_origin(settings["login_url"]))
         if not settings["enabled"] or (not pending and not provider_launch):
             abort(403, "Start single sign-on from this workspace again.")
-        verified = assertion_for(settings, origin, encoded, pending["request"] if pending else None)
+        verified = assertion_for(settings, origin, encoded, pending["request"] if pending else None,
+                                 confirmation["started"] if confirmation else None)
         if not verified:
             abort(403, "The identity provider's sign-in could not be verified.")
         subject, address, name, groups, assertion, expires, session_expiry = verified
@@ -395,17 +419,28 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
             if not con.execute("INSERT OR IGNORE INTO team_saml_assertion VALUES(?,?,?)",
                                (settings["entity_id"], assertion, expires)).rowcount:
                 abort(403, "This sign-in has already been used.")
+            if confirmation is not None and not con.execute("""SELECT 1 FROM team_saml_identity
+                WHERE issuer=? AND subject=? AND member=?""",
+                (settings["entity_id"], subject, confirmation["member"])).fetchone():
+                abort(403, "Confirm Private Mode with the same team identity that requested the change.")
             member = team_for_assertion(con, settings, subject, address, name, note)
             if not member:
                 abort(403, "This identity is not linked to an eligible workspace member.")
             if settings["sync_groups"]:
                 sync_group_claims(con, settings["entity_id"], member["id"], groups, note)
-            token = issue(con, member["id"], True)
-            mark_session(con, token, session_expiry)
-            note(con, "team:" + member["id"], "saml_signed_in", member["id"])
-        response = cookie(private(redirect("/team", code=303)), True, token)
+            if confirmation is not None:
+                confirm_private_mode(con, confirmation, member["id"])
+                con.execute("DELETE FROM team_saml_private_mode WHERE state=?", (digest,))
+            else:
+                token = issue(con, member["id"], True)
+                mark_session(con, token, session_expiry)
+                note(con, "team:" + member["id"], "saml_signed_in", member["id"])
+        if confirmation is not None:
+            response = private(redirect("/team/profile", code=303))
+        else:
+            response = cookie(private(redirect("/team", code=303)), True, token)
         response.delete_cookie(state_cookie(), secure=True, httponly=True, samesite="None", path="/")
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
-    return available
+    return available, start_request
