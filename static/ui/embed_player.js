@@ -105,6 +105,10 @@ export class Player {
     getPlayed() { return this.invoke("getPlayed"); }
     getSeekable() { return this.invoke("getSeekable"); }
     getPaused() { return this.invoke("getPaused"); }
+    getAutopause() { return this.invoke("getAutopause"); }
+    setAutopause(autopause) { return this.invoke("setAutopause", autopause); }
+    getCameraProps() { return this.invoke("getCameraProps"); }
+    setCameraProps(properties) { return this.invoke("setCameraProps", properties); }
     getEnded() { return this.invoke("getEnded"); }
     getSeeking() { return this.invoke("getSeeking"); }
     getPlaybackRate() { return this.invoke("getPlaybackRate"); }
