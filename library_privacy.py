@@ -34,6 +34,7 @@ import library_hubspot_media_events as media_events
 from browser_account_security import json_mutation, private, same_origin, secure_site
 import library_video_questions
 import content_rating
+import creator_private_mode
 import viewer_locale
 import stock_assets
 import media_bandwidth
@@ -102,6 +103,12 @@ def playback(work):
         ),
         None,
     )
+
+
+def hdr_playback(work):
+    originals = {item["sha256"] for item in work["files"] if item["role"] == "original"}
+    return next((item for item in work["files"] if item["role"] == "hdr_playback"
+                 and item["format"] == "webm" and item["sha256"] not in originals), None)
 
 
 def normalize_domain(value):
@@ -266,6 +273,10 @@ def apply_pending(con):
 
 
 def save(con, uid, settings, password_hash, revision, share_key):
+    choices = json.loads(settings)
+    if choices["visibility"] == "public" and creator_private_mode.restricted(con, uid):
+        choices["visibility"] = "embed_only"
+        settings = json.dumps(choices)
     previous = get_privacy(con, uid)
     prior_settings = json.loads(previous["settings"]) if previous else DEFAULTS
     prior_password = previous["password_hash"] if previous else None
@@ -275,11 +286,11 @@ def save(con, uid, settings, password_hash, revision, share_key):
            revision=excluded.revision,share_key=excluded.share_key""",
         (uid, settings, password_hash, revision, share_key),
     )
-    if json.loads(settings)["visibility"] == "public":
+    if choices["visibility"] == "public":
         con.execute("INSERT OR IGNORE INTO library_publication_time VALUES(?,?)", (uid, time.time()))
     else:
         con.execute("DELETE FROM library_publication_time WHERE work=?", (uid,))
-    if prior_settings != json.loads(settings) or prior_password != password_hash:
+    if prior_settings != choices or prior_password != password_hash:
         folder_slack_queue.enqueue(con, uid, "privacy")
 
 
@@ -291,12 +302,34 @@ def cancel_pending(con, row):
     con.execute("DELETE FROM library_privacy_change WHERE work=?", (row["work"],))
 
 
-def share_paths(uid, row):
+def withdraw_creator_publication(con, member):
+    rows = con.execute("""SELECT o.work FROM team_owned_work o WHERE o.member=? AND NOT EXISTS (
+        SELECT 1 FROM route r WHERE r.slug=o.work AND r.public_record=1)""", (member,)).fetchall()
+    for (uid,) in rows:
+        routes = con.execute("""SELECT p.kind,p.action_id FROM pending_route p JOIN action a ON a.id=p.action_id
+            WHERE p.slug=? AND COALESCE(json_extract(a.payload,'$.public_record'),0)=0""", (uid,)).fetchall()
+        for kind, action_id in routes:
+            con.execute("""UPDATE action SET status='rejected',decision='superseded'
+                WHERE id=? AND status='waiting'""", (action_id,))
+            con.execute("DELETE FROM pending_route WHERE kind=? AND slug=?", (kind, uid))
+        pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
+        if pending and json.loads(pending["settings"])["visibility"] == "public":
+            cancel_pending(con, pending)
+        row = get_privacy(con, uid)
+        if row and json.loads(row["settings"])["visibility"] in ("public", "password", "unlisted"):
+            # Rotate old Watch grants and persist the public-to-embed-only transition.
+            save(con, uid, row["settings"], row["password_hash"], secrets.token_hex(16), row["share_key"])
+        elif row is None and con.execute("SELECT 1 FROM route WHERE kind='work' AND slug=?", (uid,)).fetchone():
+            # Retain the archived hosted route while preventing fallback to it.
+            save(con, uid, json.dumps(DEFAULTS), None, secrets.token_hex(16), None)
+
+
+def share_paths(uid, row, private_mode=False):
     settings = json.loads(row["settings"])
     mode = settings["visibility"]
     query = "?" + urlencode({"key": row["share_key"]}) if row["share_key"] else ""
     return {
-        "watch": f"/watch/work/{uid}{query}" if mode in {"public", "password", "unlisted"} else None,
+        "watch": f"/watch/work/{uid}{query}" if not private_mode and mode in {"public", "password", "unlisted"} else None,
         "embed_url": f"/embed/work/{uid}{query}" if settings["embed"] != "disabled" else None,
     }
 
@@ -353,7 +386,8 @@ def public_oembed_eligible(con, work, permits):
     row = get_privacy(con, uid)
     if row is None:
         return False
-    if blocked(con, uid) or protected_route(con, uid) or protected_media.managed(con, uid):
+    if (blocked(con, uid) or protected_route(con, uid) or protected_media.managed(con, uid)
+            or creator_private_mode.restricted(con, uid)):
         return False
     handoff = library_peer_handoff.get(con, uid)
     if handoff and handoff["state"] == "pending":
@@ -376,7 +410,7 @@ def operator_sharing(con, work, permits):
             or (handoff and handoff["state"] == "pending")
             or not permits(work, json.loads(row["settings"]))):
         return dict(watch=None, embed_url=None), None
-    return share_paths(uid, row), row["share_key"]
+    return share_paths(uid, row, creator_private_mode.restricted(con, uid)), row["share_key"]
 
 
 def editable(work):
@@ -403,6 +437,8 @@ def save_upload_defaults(con, actor, body, enforce_sharing):
 
 def apply_settings(con, action, work, settings, password_hash, *, source=None):
     uid = work["id"]
+    if settings["visibility"] == "public" and creator_private_mode.restricted(con, uid):
+        settings = settings | {"visibility": "embed_only"}
     row = get_privacy(con, uid)
     pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
     previous = json.loads(row["settings"]) if row else DEFAULTS
@@ -436,6 +472,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
              operator_name, authorize_editor, sharing_access, enforce_sharing, viewing_preferences, team_origin,
              questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
+    hdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-hdr-view")
     embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
     rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
     registration_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-registration")
@@ -521,12 +558,14 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 apply_pending(con)
                 row = get_privacy(con, uid)
             pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
-            paths = share_paths(uid, row) if row else dict(watch=None, embed_url=None)
+            private_mode = creator_private_mode.restricted(con, uid)
+            paths = share_paths(uid, row, private_mode) if row else dict(watch=None, embed_url=None)
         return dict(
             **(json.loads(row["settings"]) if row else DEFAULTS),
             **paths,
             has_password=bool(row and row["password_hash"]),
             pending=json.loads(pending["settings"]) if pending else None,
+            private_mode=private_mode,
             allowed=allowed,
         )
 
@@ -635,7 +674,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
 
     def group_asset_eligible(con, work, row):
         uid = work["id"]
-        if row is None or not row["password_hash"] or blocked(con, uid) or protected_route(con, uid):
+        if (row is None or not row["password_hash"] or blocked(con, uid) or protected_route(con, uid)
+                or creator_private_mode.restricted(con, uid)):
             return False
         handoff = library_peer_handoff.get(con, uid)
         if handoff and handoff["state"] == "pending":
@@ -786,6 +826,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             alias = library_share.resolve(con, alias_slug) if alias_slug is not None else None
             if alias is not None:
                 uid = alias["work"]
+            mode_state = creator_private_mode.work_state(con, uid)
+            private_mode = mode_state and mode_state["enabled"]
+            if private_mode and not embed:
+                abort(404)
             if not can_view_region(con, uid, regional_proxies):
                 abort(404)
             row = get_privacy(con, uid)
@@ -796,7 +840,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if handoff and handoff["state"] == "pending":
                 abort(404)
             if row is None or protected_route(con, uid):
-                if alias is not None or group_slug is not None:
+                if alias is not None or group_slug is not None or private_mode:
                     abort(404)
                 return None
             if blocked(con, uid):
@@ -889,6 +933,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 can_watch and not options["dnt"] and library_analytics.permitted()
             ) else None
             grant = {"group": group_scope} if group_scope is not None else {}
+            if private_mode:
+                grant["private_mode"] = mode_state["revision"]
             salesforce = app.extensions.get("salesforce_form_consent")
             salesforce_report = None
             if salesforce and context and admitted and not request.form.get("registration_action"):
@@ -913,7 +959,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                     return private(render_template("video_protected_unavailable.html", title=title_for(con, work)), 503)
                 panorama = "flat"
             remote_playback = bool(
-                token and mode == "public" and settings["embed"] == "anywhere"
+                token and not private_mode and mode == "public" and settings["embed"] == "anywhere"
                 and protection_row is None and form is None and group_scope is None and alias_slug is None
                 and (appearance is None or appearance["remote_playback"])
                 and not con.execute("""SELECT 1 FROM library_regional_availability
@@ -922,6 +968,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             # Browser receivers may load the media URL. Keep analytics download
             # context and all scoped grants out of the castable media URL.
             playback_token = serializer.dumps(payload[:3]) if remote_playback and grant else token
+            hdr = hdr_playback(work) if token and protection_row is None else None
+            hdr_token = hdr_serializer.dumps([token, hdr["sha256"]]) if hdr else None
             questions = question_session(con, work, token, surface) if token else None
             title = "Protected video" if locked else title_for(con, work)
             creator = creator_for_work(con, uid) if can_watch and mode == "public" and not embed else None
@@ -971,7 +1019,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
                             save_kind="work" if mode == "public" and not embed else None, save_slug=uid,
                             creator=creator,
-                            token=token, playback_token=playback_token, remote_playback=remote_playback,
+                            token=token, playback_token=playback_token, remote_playback=remote_playback, hdr_token=hdr_token,
                             tracks=viewer_tracks(work), download=settings["download"] and not protected_config,
                             audio_tracks=library_audio.tracks_for(work) if can_watch and not protected_config else [],
                             protected_config=protected_config,
@@ -984,7 +1032,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             panorama=panorama if panorama != "flat" else None,
                             options=options, appearance=appearance, logo=logo, title_font=title_font, chapters=chapters,
                             presentation=presentation, poster=poster, rating=rating, analytics=analytics, hubspot_origin=hubspot_origin, questions=questions,
-                            share=share_paths(uid, row)["watch"], registration=registration_view,
+                            share=share_paths(uid, row, private_mode)["watch"], registration=registration_view,
                             salesforce_report=bool(salesforce_report),
                             timed_registration=timing if prompt and timing != "before" else None,
                             registration_time=form["time_seconds"] if prompt else 0,
@@ -1024,6 +1072,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         if not row or row["revision"] != revision or blocked(con, uid):
             abort(404)
         extra = alias.pop() if alias and isinstance(alias[-1], dict) else {}
+        mode_state = creator_private_mode.work_state(con, uid)
+        mode_revision = mode_state["revision"] if mode_state and mode_state["enabled"] else None
+        if extra.get("private_mode") != mode_revision:
+            abort(404)
         if "group" in extra:
             scope = extra["group"]
             account = current_viewer(con, required=False)
@@ -1110,6 +1162,26 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             response.cache_control.private = True
             response.cache_control.no_store = True
         return media_bandwidth.measure(response, tx, work["id"]) if track is None else response
+
+    @app.get("/shared-hdr/<token>")
+    def shared_hdr(token):
+        try:
+            view_token, digest = hdr_serializer.loads(token, max_age=4 * 3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        with tx() as con:
+            work, _, _, _ = authorized_playback(con, view_token)
+            asset = hdr_playback(work)
+            if asset is None or asset["sha256"] != digest or protected_media.managed(con, work["id"]):
+                abort(404)
+            if request.args.get("download") == "1":
+                abort(403)
+            path = root / "objects" / digest
+            if not path.is_file():
+                abort(404)
+        response = private(send_file(path, mimetype="video/webm", conditional=True))
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return media_bandwidth.measure(response, tx, work["id"])
 
     @app.get("/shared-video/<token>/poster")
     def shared_poster(token):

@@ -15,6 +15,7 @@ import requests
 from werkzeug.exceptions import HTTPException
 
 from catalog import video_version_key
+import creator_private_mode
 from event_capture import BusyError, CapacityError
 from library_privacy import blocked, get_privacy, protected_route
 from library_protected_media import managed as protected_media_managed
@@ -50,6 +51,8 @@ def permitted(con, work, visibility):
         return False
     if visibility == "private":
         return True
+    if creator_private_mode.restricted(con, uid):
+        return False
     if work["provider"] == "vimeo" and work.get("source_privacy") not in ("anybody", "public"):
         return False
     policy = get_privacy(con, uid)

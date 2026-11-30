@@ -23,6 +23,7 @@ import team_sessions
 import account_recovery
 import account_totp
 import creator_profiles
+import creator_private_mode
 import event_series_team_access
 import library_analytics
 import mail_relay
@@ -32,6 +33,7 @@ import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
                                       secure_site, token_hash, workspace_session, workspace_session_cookie)
 from library_privacy import blocked, can_view_region, current_settings, editable, playback, protected_route
+from library_privacy import withdraw_creator_publication
 import library_protected_media
 
 
@@ -68,7 +70,7 @@ CREATE INDEX IF NOT EXISTS team_owned_work_member ON team_owned_work(member);
 CREATE TABLE IF NOT EXISTS team_membership_event(
  sequence INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL,
  subject TEXT NOT NULL, detail TEXT, at REAL NOT NULL);
-""" + team_analytics.SCHEMA + creator_profiles.SCHEMA + reminders.SCHEMA
+""" + team_analytics.SCHEMA + creator_profiles.SCHEMA + creator_private_mode.SCHEMA + reminders.SCHEMA
 MANAGERS = ("owner", "admin")
 CONTRIBUTORS = ("contributor", "contributor_plus")
 ROLES = ("admin", *CONTRIBUTORS, "viewer")
@@ -280,8 +282,49 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     def session_response(body, secure, token=None, status=200):
         return set_session_cookie(private(body, status), secure, token)
 
-    saml_available = team_saml.register(
+    def private_mode_account(con, actor):
+        if actor["role"] not in (*CONTRIBUTORS, *MANAGERS):
+            abort(403)
+        return dict(actor) | dict(con.execute(
+            "SELECT password_hash FROM team_member WHERE id=?", (actor["id"],)).fetchone())
+
+    def private_mode_confirmation(con, account, session):
+        if team_saml.allows_password(con, account):
+            return "password"
+        if session and team_saml.configured(con)[1]["enabled"] and con.execute(
+            "SELECT 1 FROM team_saml_session WHERE token_hash=?", (session,)
+        ).fetchone():
+            return "saml"
+        return None
+
+    def apply_private_mode(con, actor, enabled, revision):
+        uid = actor["id"]
+        impact = creator_private_mode.preview(con, uid)
+        if impact["revision"] != revision:
+            abort(409, "The Private Mode preview changed. Review it again before confirming.")
+        if impact["enabled"] != enabled:
+            con.execute("""INSERT INTO creator_private_mode VALUES(?,?,?) ON CONFLICT(member)
+                DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision""",
+                (uid, enabled, uuid.uuid4().hex))
+            if enabled:
+                con.execute("UPDATE creator_profile SET visible=0,revision=? WHERE member=? AND visible=1",
+                            (uuid.uuid4().hex, uid))
+                withdraw_creator_publication(con, uid)
+            note(con, actor_id(actor), "creator_private_mode_enabled" if enabled else "creator_private_mode_disabled", uid)
+        return creator_private_mode.preview(con, uid)
+
+    def confirm_saml_private_mode(con, confirmation, linked):
+        active = current_digest(con, confirmation["session"])
+        if not active or active["id"] != linked or linked != confirmation["member"]:
+            abort(403, "Your team session changed. Review the Private Mode change again.")
+        account = private_mode_account(con, active)
+        if private_mode_confirmation(con, account, confirmation["session"]) != "saml":
+            abort(403, "Your team sign-in policy changed. Review the Private Mode change again.")
+        apply_private_mode(con, active, bool(confirmation["enabled"]), confirmation["impact"])
+
+    saml_available, start_saml_confirmation = team_saml.register(
         app, tx, origin, operator_name, ownership, mutation, team_sessions.issue, set_session_cookie, note, limit,
+        confirm_saml_private_mode,
     )
     team_sessions.register(app, tx, origin, manager, note)
 
@@ -991,6 +1034,45 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 abort(404)
         response = private(send_file(path, mimetype="video/mp4", conditional=True))
         return media_bandwidth.measure(response, tx, str(work))
+
+    @app.route("/api/team/profile/private-mode", methods=("GET", "PUT", "POST"))
+    def private_mode():
+        secure = secure_site(origin)
+        same_origin(secure)
+        body = mutation(secure) if request.method in ("PUT", "POST") else None
+        session = workspace_session("team", secure)
+        with tx() as con:
+            actor = member(con, secure)
+            uid = actor["id"]
+            account = private_mode_account(con, actor)
+            confirmation = private_mode_confirmation(con, account, session)
+            if body is None:
+                return private(creator_private_mode.preview(con, uid) |
+                               {"available": confirmation is not None, "confirmation": confirmation})
+            enabled, revision = body.get("enabled"), body.get("revision")
+            if type(enabled) is not bool or not isinstance(revision, str):
+                abort(400, "Review the Private Mode preview before confirming.")
+            if request.method == "POST":
+                if confirmation != "saml":
+                    abort(403, "Use your team password to confirm Private Mode.")
+                impact = creator_private_mode.preview(con, uid)
+                if impact["revision"] != revision or impact["enabled"] == enabled:
+                    abort(409, "The Private Mode preview changed. Review it again before confirming.")
+                return start_saml_confirmation(con, (uid, session, enabled, revision))
+            if confirmation != "password":
+                abort(403, "Use your organization’s sign-in to confirm Private Mode.")
+            entered = password(body)
+            limit(con, "creator-private-mode", uid)
+        if not check_password_hash(account["password_hash"], entered):
+            abort(401, "The team password did not match.")
+        with tx() as con:
+            active = member(con, secure)
+            current = private_mode_account(con, active)
+            if (active["id"] != uid or not team_saml.allows_password(con, current)
+                    or current["password_hash"] != account["password_hash"]):
+                abort(403)
+            return private(apply_private_mode(con, active, enabled, revision) |
+                           {"available": True, "confirmation": "password"})
 
     team_workspaces.register(app, tx, origin, manager, note)
     creator_profiles.register(app, tx, origin, member, mutation, public_listing, entry_payload, read_works,

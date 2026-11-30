@@ -26,6 +26,7 @@ import library_mailchimp_forms
 import library_peer_handoff
 import library_protected_media
 import library_privacy as privacy
+import creator_private_mode
 import library_registration
 import library_video_questions
 import media_bandwidth
@@ -250,6 +251,8 @@ def content_policy(con, work, permits, showcase, embed, ancestor, internal, *, c
                   else dict(privacy.DEFAULTS, visibility="public", embed="anywhere"))
     if internal:
         return file, policy
+    if creator_private_mode.restricted(con, uid):
+        return None
     if not permits(work, policy):
         return None
     if (channel_password and not embed and row and row["password_hash"]

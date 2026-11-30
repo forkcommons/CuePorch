@@ -254,3 +254,13 @@ CuePorch posts the opaque CDM challenge as `application/octet-stream` with the p
 Commercial provisioning applies only to the selected current rendition. Historical review cuts are unavailable while Widevine is active. Enable or rotate fails closed while external public delivery remains unresolved. Use `{"action":"rotate","keySystem":"clear-key"}` only if you intend to switch an active Widevine work to Clear Key. Withdrawal stops future CuePorch license requests. The partner controls expiry of issued licenses. Use a browser with a provisioned Widevine CDM and a partner proxy that accepts the direct binary contract above.
 
 Source acceptance exercises this CuePorch contract with local HTTPS. A real partner license, CDM policy, hardware robustness, Widevine individualization, PlayReady and FairPlay require separate validation or integration. Google requires a Widevine partner agreement for use of its products or services. [Google Widevine architecture](https://developers.google.com/widevine/drm/overview), [W3C CENC initialization data](https://www.w3.org/html/media/format-registry/initdata/cenc.html)
+
+### Rehearse concurrent live production
+
+Build the browser assets and use the source acceptance environment described above. Point `CUEPORCH_TEST_MEDIAMTX` at a MediaMTX executable, `CUEPORCH_TEST_SPEECH` at a short WAV containing intelligible speech, and `CUEPORCH_TEXTFLOWKIT_PYTHON` at the Python interpreter for an installed TextFlowKit with a usable offline caption model. Run the combined case directly:
+
+```shell
+python -m pytest -q -o junit_family=xunit1 --junitxml=combined-production.xml acceptance/production_overlap.py::test_combined_production
+```
+
+It exercises two encrypted SRT programs, seven browser guest feeds, four concurrent registration clients, a 100-person webinar roster, and live caption generation. The JUnit properties record overlap and continuing playback after one program stops. The test uses synthetic camera feeds, a local PeerTube-compatible control and caption origin, and real media encoders, browser decoders and speech processing. Use it to check production contention on the machine under test. The separate two-hour caption receipt measures duration.

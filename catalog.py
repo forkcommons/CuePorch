@@ -51,6 +51,7 @@ class VideoReplacement:
     original_language: str | None = None
     editor_job: str | None = None
     editor_assets: list | None = None
+    hdr_playback: Path | None = None
 
 
 def update_video_version(root, uid, expected, replacement=None, restore_key=None, guard=None, *, new_work=None):
@@ -78,7 +79,10 @@ def update_video_version(root, uid, expected, replacement=None, restore_key=None
             guard(work)
         if replacement is not None:
             files = []
-            for role, source in (("original", replacement.original), ("playback", replacement.screening)):
+            sources = [("original", replacement.original), ("playback", replacement.screening)]
+            if replacement.hdr_playback:
+                sources.append(("hdr_playback", replacement.hdr_playback))
+            for role, source in sources:
                 digest = checksum(source)
                 size = source.stat().st_size
                 target = root / "objects" / digest

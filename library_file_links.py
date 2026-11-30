@@ -12,6 +12,7 @@ from flask import abort, render_template, request, send_file, url_for
 from werkzeug.exceptions import HTTPException
 
 import file_link_media
+import creator_private_mode
 import library_analytics
 import library_peer_handoff
 import library_protected_media
@@ -44,7 +45,7 @@ def active_policy(con, work, permits):
     uid = work["id"]
     row = library_privacy.get_privacy(con, uid)
     if (row is None or library_privacy.blocked(con, uid) or library_privacy.protected_route(con, uid)
-            or library_protected_media.managed(con, uid)):
+            or library_protected_media.managed(con, uid) or creator_private_mode.restricted(con, uid)):
         return None, None
     settings = json.loads(row["settings"])
     handoff = library_peer_handoff.get(con, uid)

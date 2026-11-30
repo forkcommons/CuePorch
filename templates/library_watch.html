@@ -53,6 +53,16 @@
              src="{{ url_for('shared_video', token=playback_token, track=track.index, track_key=track.key) }}">
       {% endfor %}
     </video>
+    {% if hdr_token %}
+    <div data-archive-hdr="{{ url_for('shared_hdr', token=hdr_token) }}" hidden>
+      <label>Playback quality <select>
+        <option value="sdr">Standard (SDR)</option>
+        <option value="hdr">HDR</option>
+      </select></label>
+      <span role="status"></span>
+    </div>
+    <script type="module" src="/static/ui/archive_hdr.js"></script>
+    {% endif %}
     {% if protected_config %}
     {% include "protected_player_config.html" %}
     {% endif %}
