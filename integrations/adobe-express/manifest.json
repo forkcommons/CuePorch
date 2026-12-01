@@ -1,0 +1,15 @@
+{
+  "testId": "cueporch-library",
+  "name": "CuePorch Library",
+  "version": "1.0.0",
+  "manifestVersion": 2,
+  "requirements": {"apps": [{"name": "Express", "apiVersion": 1}]},
+  "entryPoints": [
+    {
+      "type": "panel",
+      "id": "library",
+      "main": "index.html",
+      "permissions": {"sandbox": ["allow-popups", "allow-popups-to-escape-sandbox"]}
+    }
+  ]
+}

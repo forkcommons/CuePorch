@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>CuePorch Library</title>
+  <style>
+    body { margin: 16px; font: 14px system-ui, sans-serif; color-scheme: light dark; }
+    main, label { display: grid; gap: 10px; }
+    h1 { font-size: 18px; margin: 0; }
+    input, button { font: inherit; padding: 8px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>CuePorch Library</h1>
+    <label>Workspace address <input id="workspace" type="url" placeholder="https://video.example.org"></label>
+    <button id="add" disabled>Add a Library video</button>
+    <button id="export" disabled>Export current page to Library</button>
+    <p id="status" role="status"></p>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>
