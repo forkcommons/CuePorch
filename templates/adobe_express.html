@@ -11,14 +11,14 @@
   <h1>Adobe Express transfer</h1>
   <p>Add-on origin <strong>{{ source }}</strong></p>
   <form id="expressAccess">
-    <button type="button" id="expressTeam">Use my workspace session</button>
     <a href="/team" target="_blank" rel="noopener">Sign in to the workspace</a>
+    <button type="button" id="expressTeam">Reload workspace session</button>
     <label>Operator credential <input id="expressKey" type="password" autocomplete="off"></label>
     <button type="submit">Use operator credential</button>
   </form>
   <form id="expressImport" hidden>
     <label>Library video <select id="expressVideo" required></select></label>
-    <button type="submit">Send selected video to Adobe Express</button>
+    <button id="expressSend" type="submit" hidden>Send selected video to Adobe Express</button>
   </form>
   <form id="expressExport" hidden>
     <label>Library folder <select id="expressFolder"></select></label>

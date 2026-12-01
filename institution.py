@@ -149,6 +149,7 @@ STEPS = (
     "translation",
     *library_ai_drafts.FEATURES,
     studio_scripts.STEP,
+    adobe_express.STEP,
     event_hubspot_outbound.STEP,
     event_hubspot_engagement.STEP,
     "publication",

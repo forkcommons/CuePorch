@@ -11,26 +11,41 @@ const save = document.querySelector<HTMLFormElement>("#expressExport")!;
 const folder = document.querySelector<HTMLSelectElement>("#expressFolder")!;
 const title = document.querySelector<HTMLInputElement>("#expressTitle")!;
 const upload = document.querySelector<HTMLButtonElement>("#expressUpload")!;
+const send = document.querySelector<HTMLButtonElement>("#expressSend")!;
 const status = document.querySelector<HTMLElement>("#expressStatus")!;
 const result = document.querySelector<HTMLAnchorElement>("#expressResult")!;
 const prefix = "/api/integrations/adobe-express";
 let credential = "";
 let rendition: Blob | undefined;
 let busy = false;
+let confirm = false;
 
 function message(type: string, fields = {}) {
   if (opener && source) opener.postMessage({type, request, ...fields}, source);
 }
 
-async function call(path: string, body?: FormData) {
+async function call(path: string, body?: FormData, confirmed = false) {
+  const headers: Record<string, string> = {Authorization: "Bearer " + credential, "X-CuePorch-Adobe-Express": source!};
+  if (confirmed) headers["X-CuePorch-Adobe-Confirm"] = "1";
   const response = await fetch(path, {
-    method: body ? "POST" : "GET", body, cache: "no-store", redirect: "error",
-    headers: {Authorization: "Bearer " + credential, "X-CuePorch-Adobe-Express": source!},
+    method: body ? "POST" : "GET", body, cache: "no-store", redirect: "error", headers,
   });
   if (response.status === 401 || response.status === 403) {
     throw Object.assign(new Error("The workspace denied this action. Check your sign-in and permissions."), {status: response.status});
   }
+  if (response.status === 409 && !confirmed) {
+    const policy = await checked(await fetch(prefix + "/settings", {headers, cache: "no-store", redirect: "error"}));
+    if ((await policy.json()).confirm) {
+      setConfirmation(true);
+      throw new Error("The workspace now requires confirmation. Use the transfer button to continue.");
+    }
+  }
   return checked(response);
+}
+
+function setConfirmation(required: boolean) {
+  confirm = required;
+  send.hidden = upload.hidden = !confirm;
 }
 
 async function run(work: () => Promise<void>) {
@@ -54,20 +69,52 @@ async function run(work: () => Promise<void>) {
 function connect(value: string) {
   void run(async () => {
     credential = value;
+    const policy: {confirm: boolean} = await (await call(prefix + "/settings")).json();
+    setConfirmation(policy.confirm);
     if (operation === "import") {
       const videos: {id: string; title: string}[] = await (await call(prefix + "/videos")).json();
-      work.replaceChildren(...videos.map(entry => new Option(entry.title, entry.id)));
+      work.replaceChildren(new Option("Choose a video", ""), ...videos.map(entry => new Option(entry.title, entry.id)));
       exchange.hidden = !videos.length;
       status.textContent = videos.length ? "Choose the video to copy into Adobe Express." : "No eligible Library videos.";
       if (!videos.length) return;
     } else {
       const folders: UploadFolder[] = await (await call("/api/library/folders")).json();
       folderChoices(folder, folders);
+      folder.prepend(new Option("Choose a folder", "-", true, true));
       save.hidden = false;
       status.textContent = rendition ? "Choose where to save the video." : "Waiting for the Adobe Express rendition.";
       message("cueporch-express-ready");
     }
     access.hidden = true;
+  });
+}
+
+function importSelection(confirmed: boolean) {
+  const selected = work.selectedOptions[0];
+  if (!selected?.value) return;
+  void run(async () => {
+    status.textContent = "Reading the Library video…";
+    const blob = await (await call(prefix + "/videos/" + encodeURIComponent(selected.value), undefined, confirmed)).blob();
+    message("cueporch-express-video", {blob, title: selected.text});
+    status.textContent = "Video sent to Adobe Express.";
+  });
+}
+
+function exportSelection(confirmed: boolean) {
+  if (!rendition || folder.value === "-" || !title.reportValidity()) return;
+  void run(async () => {
+    const body = new FormData();
+    body.set("file", rendition!, title.value.trim() + ".mp4");
+    body.set("upload_id", request!);
+    body.set("folder", folder.value);
+    status.textContent = "Saving the video to the workspace…";
+    const receipt: {id: string} = await (await call(prefix + "/exports", body, confirmed)).json();
+    result.href = credential === sessionMarker ? `/team/video/${receipt.id}/details` : `/operator/videos/${receipt.id}`;
+    result.hidden = false;
+    status.textContent = "Video saved to the private Library.";
+    upload.disabled = true;
+    rendition = undefined;
+    message("cueporch-express-saved");
   });
 }
 
@@ -91,32 +138,17 @@ if (!opener || !source) {
     title.value = receivedTitle || "Adobe Express video";
     upload.disabled = false;
     status.textContent = "Choose where to save the video.";
+    if (!confirm && folder.options.length) exportSelection(false);
   });
+  work.onchange = () => { if (!confirm) importSelection(false); };
+  folder.onchange = () => { if (!confirm) exportSelection(false); };
   exchange.onsubmit = event => {
     event.preventDefault();
-    void run(async () => {
-      status.textContent = "Reading the Library video…";
-      const blob = await (await call(prefix + "/videos/" + encodeURIComponent(work.value))).blob();
-      message("cueporch-express-video", {blob, title: work.selectedOptions[0].text});
-      status.textContent = "Video sent to Adobe Express.";
-    });
+    if (event.isTrusted && confirm) importSelection(true);
   };
   save.onsubmit = event => {
     event.preventDefault();
-    if (!rendition) return;
-    void run(async () => {
-      const body = new FormData();
-      body.set("file", rendition!, title.value.trim() + ".mp4");
-      body.set("upload_id", request!);
-      body.set("folder", folder.value);
-      status.textContent = "Saving the video to the workspace…";
-      const receipt: {id: string} = await (await call(prefix + "/exports", body)).json();
-      result.href = credential === sessionMarker ? `/team/video/${receipt.id}/details` : `/operator/videos/${receipt.id}`;
-      result.hidden = false;
-      status.textContent = "Video saved to the private Library.";
-      upload.disabled = true;
-      rendition = undefined;
-      message("cueporch-express-saved");
-    });
+    if (event.isTrusted && confirm) exportSelection(true);
   };
+  connect(sessionMarker);
 }
