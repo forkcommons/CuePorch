@@ -327,6 +327,7 @@ async function openPicker(item: Integration) {
   driveSearch.hidden = editor || heygen;
   videos.hidden = editor || heygen;
   watch.hidden = !meeting && !editor && !heygen && active.id !== "dropbox";
+  document.querySelector<HTMLElement>("#designEditorExports")!.hidden = !editor;
   heygenOptions.hidden = !heygen;
   watchHeading.textContent = meeting ? `Automatic ${active.name} archive` : "Dropbox auto-import";
   watchDescription.textContent = meeting

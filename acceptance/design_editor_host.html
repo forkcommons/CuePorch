@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Simulated design editor host</title>
+<script>
+const calls = window.calls = [];
+window.__html__ = "development panel";
+const shape = window.shape = {resize(width, height) { Object.assign(this, {width, height}); }};
+let panel;
+window.figma = {
+  showUI() {
+    panel = document.createElement("iframe");
+    panel.title = "Figma development plugin";
+    panel.src = "/figma-ui";
+    document.body.append(panel);
+  },
+  ui: {
+    postMessage(message) {
+      panel.contentWindow.postMessage({pluginMessage: message}, location.origin);
+    },
+  },
+  async createVideoAsync(bytes) {
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+    calls.push({import: digest.map(value => value.toString(16).padStart(2, "0")).join("")});
+    return {hash: "simulated-video-fill"};
+  },
+  createRectangle() { return shape; },
+  currentPage: {selection: []},
+  viewport: {center: {x: 500, y: 400}, scrollAndZoomIntoView() {}},
+};
+window.selectAnimation = () => {
+  figma.currentPage.selection = [{
+    type: "FRAME",
+    parent: {type: "PAGE"},
+    getTopLevelFrame: () => undefined,
+    name: "Figma animation",
+    async exportAsync(options) {
+      calls.push({figmaExport: options});
+      return new Uint8Array(await (await fetch("/animation.mp4")).arrayBuffer());
+    },
+  }];
+};
+window.addEventListener("message", event => {
+  if (event.source === panel?.contentWindow) void figma.ui.onmessage(event.data.pluginMessage);
+});
+</script>
+<body>
+<script src="/figma.js"></script>
+<form>
+  <label>Download MP4 URL <input name="video"></label>
+  <button>Add CuePorch video</button>
+</form>
+<button id="canvaPrepare">Prepare Canva export</button>
+<button id="canvaDownload" hidden>Open Canva MP4</button>
+<p role="status"></p>
+<script type="module">
+import {editorHost, insertCuePorchVideo, prepareCanvaExport} from "/canva.js";
+const status = document.querySelector("[role=status]");
+const selected = document.querySelector("#canvaDownload");
+let exported = [];
+const host = editorHost({
+  async upload(data) {
+    calls.push({upload: data});
+    const payload = await fetch(data.url);
+    if (!payload.ok || !(await payload.blob()).size) throw Error("Canva could not fetch this video.");
+    return {ref: "simulated-asset"};
+  },
+  async addElementAtPoint(data) {
+    calls.push({asset: data});
+  },
+  async requestExport(data) {
+    calls.push({canvaExport: data});
+    return window.cancelCanvaExport ? {status: "aborted"} :
+      {status: "completed", exportBlobs: [{url: "https://canva-export.example/animation.mp4"}]};
+  },
+  async requestOpenExternalUrl({url}) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.click();
+    return {status: "completed"};
+  },
+});
+document.querySelector("form").onsubmit = async event => {
+  event.preventDefault();
+  try {
+    await insertCuePorchVideo(host, {video: event.target.elements.video.value,
+      thumbnail: "https://thumbnail.example/frame.jpg", description: "Shared test cut", generated: false});
+    status.textContent = "Canva video added";
+  } catch (error) {
+    status.textContent = error.message;
+  }
+};
+document.querySelector("#canvaPrepare").onclick = async () => {
+  exported = await prepareCanvaExport(host);
+  selected.hidden = !exported.length;
+  status.textContent = exported.length ? "Canva MP4 ready" : "Canva export canceled";
+};
+selected.onclick = () => void host.openUrl(exported[0]);
+</script>
+</html>
