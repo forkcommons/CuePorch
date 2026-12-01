@@ -37,7 +37,9 @@ On an empty Home, play the three-second sample to check local video playback bef
 
 Team pages use the same **Workspace navigation** disclosure and highlight the current section. Sign in to Team to see links available to your role, including creator profile editing and workspace administration where applicable.
 
-In **Library → Upload defaults**, choose a content rating, copyright license, and whether to allow public comments on new videos. In **Folder privacy**, you can also save upload metadata for a folder. Each field can inherit from the parent folder or your upload defaults. Use **Customize rating, license and comments** on an upload to override individual fields. Saving these metadata defaults applies to future uploads. You can change an existing video’s rating, license and comments in **Video details**. Public comments and private review feedback have separate controls.
+In **Library → Upload defaults**, set the content rating, license, public comments, collection permissions and public like count for new videos. Choose a saved Embed preset, Video page preset or Page theme preset, or set a language for automatic captions through the local caption workflow. Page theme changes apply to the layout and branding fields of the selected Video page preset. A caption request needs the configured local runtime and follows workspace AI and caption policies.
+
+Use **Folder privacy** to set upload defaults per field for a folder and its descendants. Use **Customize video defaults** during upload to change individual defaults for that upload. An expiring viewer link is a separate link shown under **Share link** for viewer-link visibility modes. It expires after the selected time. The video's canonical Watch access follows its privacy settings.
 
 In **Team settings**, enter the institution’s privacy policy and terms of use URLs to show them on the viewer account page, including before sign-in. Clear a URL to remove its link.
 
@@ -304,7 +306,7 @@ Workspace Owners can enable **Publish to third-party destinations** for Contribu
 
 ### Work actions
 
-To add local files, open a library folder and choose **Upload**, or drop files anywhere on the library page. Confirm the folder and choose **Upload selected files**. CuePorch preserves the original and shows when each file is uploading, preparing or ready. You can retry failed files from the same dialog. New uploads start private until you change **Upload defaults** for your operator account. Open **Customize privacy for these videos** to override your defaults for the current upload. Audio, images and documents stay private.
+To add local files, open a library folder and choose **Upload**, or drop files anywhere on the library page. Confirm the folder and choose **Upload selected files**. CuePorch preserves the original for recovery. The dialog reports transfer progress followed by video optimization progress when the duration can be measured. You can edit **Customize privacy for these videos** while optimization runs. A video stays private during preparation, then CuePorch applies the latest chosen privacy or the folder override through the normal publication workflow. Audio, images and documents stay private. You can retry a failed upload or sharing change from the same dialog.
 
 For a successfully imported 4K or HDR video, the original file is retained byte for byte and is included in a portable export. CuePorch tone-maps newly prepared screening copies of tagged PQ and HLG sources to BT.709 SDR. Library Details and the review player identify these copies separately from the original. Choose **Original** in **Playback quality** when available to use a compatible browser and display with the source MP4. Dolby Vision metadata stays in the retained original.
 

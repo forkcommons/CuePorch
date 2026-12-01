@@ -9,8 +9,9 @@ export function setupVideoLikes(toolbar, showCollection) {
     function likes(state) {
         liked = state.liked;
         button.setAttribute("aria-pressed", String(liked));
-        count.textContent = `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
-        count.hidden = button.hidden = false;
+        count.textContent = state.likes === null ? "" : `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
+        count.hidden = state.likes === null;
+        button.hidden = false;
         showCollection?.();
     }
     void viewerRequest(endpoint).then(async (response) => {

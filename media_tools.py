@@ -41,7 +41,7 @@ def run_media(args, timeout=None, stopping=None, *, cwd=None, input_bytes=None):
 
 
 def prepare_screening(source, target, input_format=None, *, interval=None, full_resolution=False, stopping=None,
-                      credit_metadata=None, strip_metadata=False):
+                      credit_metadata=None, strip_metadata=False, progress=None):
     format_option = ["-f", input_format] if input_format else []
     decoder = list(format_option)
     clip = []
@@ -52,6 +52,8 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
     width = "trunc(iw/2)*2" if full_resolution else "min(1280,iw)"
     filters = f"scale=w='{width}':h=-2"
     properties = probe_video(source, decoder=format_option, stopping=stopping)
+    if progress is not None:
+        progress["duration"] = properties.get("duration")
     output_color = []
     if properties.get("color_transfer") in HDR_TRANSFERS:
         filters += (
@@ -98,16 +100,17 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
             "-movflags",
             "+faststart",
             "-progress",
-            "pipe:1",
+            str(progress["path"]) if progress is not None else "pipe:1",
             str(target),
         ],
         stopping=stopping,
     )
     if result.returncode or not target.is_file() or not target.stat().st_size:
         raise ValueError("Unable to prepare the screening copy")
+    progress_data = progress["path"].read_bytes() if progress is not None else result.stdout
     duration = [
         int(value)
-        for line in result.stdout.splitlines()
+        for line in progress_data.splitlines()
         for key, _, value in [line.partition(b"=")]
         if key == b"out_time_us" and value.isdigit()
     ]

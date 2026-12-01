@@ -99,6 +99,10 @@ def register(app, tx, viewer, mutation, listing, private):
                 "SELECT count(*),coalesce(max(account=?),0) FROM audience_like WHERE kind=? AND slug=?",
                 (uid, *key),
             ).fetchone()
+            if kind == "work" and con.execute(
+                "SELECT 1 FROM library_video_details WHERE work=? AND json_extract(metadata,'$.hide_stats')=1", (slug,),
+            ).fetchone():
+                total = None
         return private(dict(liked=bool(liked), likes=total))
 
     @app.get("/watch/collections")

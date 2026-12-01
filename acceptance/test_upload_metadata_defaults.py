@@ -121,15 +121,19 @@ def test_metadata_defaults_and_folder_inheritance(tmp_path, monkeypatch):
         dialog.get_by_label("Upload to").select_option(child)
         expect(dialog.locator("#uploadVisibility")).to_contain_text("Folder privacy: public")
         expect(dialog.get_by_text("Customize privacy for these videos")).to_be_hidden()
-        dialog.get_by_text("Customize rating, license and comments").click()
+        dialog.get_by_text("Customize video defaults").click()
         dialog.get_by_label("Copyright license").select_option("")
         dialog.get_by_label("Public comments").select_option("false")
         dialog.get_by_label("Choose files").set_input_files({
             "name": "Explicit episode.mp4", "mimeType": "video/mp4", "buffer": original,
         })
-        with page.expect_response(lambda response: response.url == base + UPLOAD) as result:
+        with (
+            page.expect_response(lambda response: response.url == base + UPLOAD) as result,
+            page.expect_response(lambda response: response.url.endswith("/release")) as release,
+        ):
             dialog.get_by_role("button", name="Upload selected files").click()
-        assert result.value.status == 201 and result.value.json()["visibility"] == "public"
+        assert result.value.status == 201 and result.value.json()["visibility"] == "private"
+        assert release.value.ok and release.value.json()["visibility"] == "public"
         explicit_id = result.value.json()["id"]
         assert metadata(details(explicit_id)) == ("all", None, False)
 

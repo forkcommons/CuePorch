@@ -180,6 +180,8 @@ def register(app, tx, authorize_editor, root, get_work, title_for, save_title):
                 if type(comments) is not bool:
                     abort(400, "Choose whether to allow public video comments.")
                 state["allow_public_comments"] = comments
+                if "hide_stats" in stored:
+                    state["hide_stats"] = stored["hide_stats"]
                 if "embed_pages" in body:
                     embed_pages = parse_embed_pages(body["embed_pages"])
                     con.execute("""INSERT INTO library_embed_pages VALUES(?,?)

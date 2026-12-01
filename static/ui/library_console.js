@@ -858,7 +858,7 @@ async function folderPolicy(id) {
     const response = await completed(await request(`/api/library/folders/${id}/privacy`));
     return response.json();
 }
-function editMetadataDefaults(container, path, initial) {
+function editMetadataDefaults(container, path, initial, presets) {
     const form = document.createElement("form");
     const fields = uploadMetadataFields(form);
     const save = document.createElement("button");
@@ -866,13 +866,14 @@ function editMetadataDefaults(container, path, initial) {
     save.textContent = "Save upload metadata";
     form.append(save);
     container.append(form);
-    fields.populate(initial ?? {});
+    fields.populate(initial ?? {}, undefined, presets);
     form.onsubmit = async (event) => {
         event.preventDefault();
         save.disabled = true;
         try {
             const response = await completed(await request(path, "PUT", { upload_metadata: fields.values() }));
-            fields.populate((await response.json()).upload_metadata);
+            const saved = await response.json();
+            fields.populate(saved.upload_metadata, undefined, saved.appearance_presets);
             workDialogStatus.textContent = "Upload metadata saved for new videos.";
         }
         catch (error) {
@@ -899,7 +900,7 @@ async function editFolderPrivacy(folder) {
     remove.textContent = "Remove folder override";
     remove.hidden = !existing.enabled;
     body.append(remove);
-    editMetadataDefaults(body, `/api/library/folders/${folder.id}/privacy`, existing.upload_metadata);
+    editMetadataDefaults(body, `/api/library/folders/${folder.id}/privacy`, existing.upload_metadata, existing.appearance_presets);
     async function save(enabled) {
         fields.save.disabled = remove.disabled = true;
         try {
@@ -984,7 +985,7 @@ async function editUploadDefaults() {
         absolute: publicAddress,
         status: workDialogStatus,
     });
-    editMetadataDefaults(workDialogBody, path, initial.upload_metadata);
+    editMetadataDefaults(workDialogBody, path, initial.upload_metadata, initial.appearance_presets);
 }
 action(uploadDefaults, editUploadDefaults);
 action(privacySelected, async () => {
