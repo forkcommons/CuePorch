@@ -443,7 +443,7 @@ def save_upload_defaults(con, actor, body, enforce_sharing):
         settings, password_hash = requested_settings(body, previous_hash)
         enforce_sharing(con, settings=settings, prior=current)
     if library_upload_metadata.FIELD in body:
-        metadata = library_upload_metadata.validate(body[library_upload_metadata.FIELD])
+        metadata = library_upload_metadata.validate(body[library_upload_metadata.FIELD], con)
     record = settings | {library_upload_metadata.FIELD: metadata} if metadata else settings
     con.execute("""INSERT INTO library_upload_defaults VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET
                    settings=excluded.settings,password_hash=excluded.password_hash""",
@@ -524,7 +524,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             else:
                 settings, password, metadata = actor_upload_defaults(con, actor)
             allowed = sharing_access(con)
-        return dict(**settings, upload_metadata=metadata, has_password=bool(password), allowed=allowed)
+            presets = library_upload_metadata.appearance_presets(con)
+        return dict(**settings, upload_metadata=metadata, has_password=bool(password), allowed=allowed, appearance_presets=presets)
 
     @app.put("/api/library/privacy")
     def bulk_privacy():

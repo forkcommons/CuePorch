@@ -97,6 +97,7 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
                     con.execute("DELETE FROM library_folder_privacy WHERE folder=?", (folder,))
             effective = closest(con, folder)
             own_metadata, inherited_metadata = upload_metadata.folder_defaults(con, folder)
+            appearance_presets = upload_metadata.appearance_presets(con)
             allowed = sharing_access(con)
         return dict(
             enabled=bool(effective and effective["folder"] == folder),
@@ -105,6 +106,7 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
             has_password=bool(effective and effective["password_hash"]),
             upload_metadata=own_metadata,
             effective_upload_metadata=inherited_metadata,
+            appearance_presets=appearance_presets,
             affected=affected,
             allowed=allowed,
         )

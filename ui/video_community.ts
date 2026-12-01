@@ -1,6 +1,6 @@
 import {viewerRequest, viewerVideo} from "./audience_api.js";
 
-interface Likes {liked: boolean; likes: number;}
+interface Likes {liked: boolean; likes: number | null;}
 interface Collection {id: string; title: string; included: boolean;}
 
 export function setupVideoLikes(toolbar: HTMLElement, showCollection?: () => void) {
@@ -14,8 +14,9 @@ export function setupVideoLikes(toolbar: HTMLElement, showCollection?: () => voi
   function likes(state: Likes) {
     liked = state.liked;
     button.setAttribute("aria-pressed", String(liked));
-    count.textContent = `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
-    count.hidden = button.hidden = false;
+    count.textContent = state.likes === null ? "" : `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
+    count.hidden = state.likes === null;
+    button.hidden = false;
     showCollection?.();
   }
 

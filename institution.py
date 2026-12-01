@@ -204,6 +204,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + library_folders.SCHEMA
             + library_file_links.SCHEMA
             + library_folder_privacy.SCHEMA
+            + library_upload.SCHEMA
             + library_peer_handoff.SCHEMA
             + library_privacy.SCHEMA
             + library_protected_media.SCHEMA
