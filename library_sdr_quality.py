@@ -39,7 +39,7 @@ def source_for(root, work, standard):
     ratio = min(3840 / long_side, 2160 / short_side, 1)
     if long_side * ratio < lower_long + 2 or short_side * ratio < lower_short + 2:
         return None
-    return source
+    return source, int(short_side * ratio / 2) * 2
 
 
 def cache_path(root, source):
