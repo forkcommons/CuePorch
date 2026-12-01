@@ -24,6 +24,7 @@ import library_embed
 import library_appearance
 import library_audio
 import library_sdr_quality
+import projected_media
 from library_languages import original_language, track_key, track_kind, tracks_for, viewer_tracks
 import library_interactivity
 import library_ratings
@@ -981,8 +982,15 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             surface = "embed" if embed else "watch"
             details = details_for(con, work) if can_watch else None
             panorama = details["panorama"] if details else "flat"
+            projection_notice = None
             if panorama == "source":
-                panorama = "360-mono" if work.get("source_projection") == "equirectangular" else "flat"
+                source_apmp = work.get("source_apmp")
+                if isinstance(source_apmp, str) and source_apmp in projected_media.PREVIEWS:
+                    panorama = source_apmp
+                elif isinstance(source_apmp, str) and source_apmp in projected_media.FALLBACKS:
+                    panorama, projection_notice = "flat", projected_media.FALLBACKS[source_apmp]
+                else:
+                    panorama = "360-mono" if work.get("source_projection") == "equirectangular" else "flat"
             appearance = library_appearance.resolve_settings(con, work, surface) if can_watch else None
             if panorama != "flat" and appearance is None:
                 appearance = library_appearance.surface_defaults(surface)
@@ -1026,7 +1034,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 protected_config = protection.config(protection_row, video["sha256"], token, protected_cookie)
                 if protected_config is None:
                     return private(render_template("video_protected_unavailable.html", title=title_for(con, work)), 503)
-                panorama = "flat"
+                panorama, projection_notice = "flat", None
             remote_eligible = bool(
                 token and not private_mode and mode == "public" and settings["embed"] == "anywhere"
                 and protection_row is None and form is None and group_scope is None and alias_slug is None
@@ -1134,6 +1142,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             content_labels=content_rating.viewer_labels(details) if details else [],
                             descriptor_labels=content_rating.DESCRIPTORS,
                             panorama=panorama if panorama != "flat" else None,
+                            projection_notice=projection_notice,
                             options=options, appearance=appearance, logo=logo, title_font=title_font, chapters=chapters,
                             presentation=presentation, poster=poster, rating=rating, analytics=analytics, hubspot_origin=hubspot_origin, questions=questions,
                             share=share_paths(uid, row, private_mode)["watch"], registration=registration_view,
