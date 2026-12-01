@@ -38,11 +38,11 @@ export function playbackObservation(endpoint: string, anonymous = false, hubspot
       return visible.readyState === HTMLTrackElement.LOADED ? visible.dataset.analyticsTrack || "unknown" : "unknown";
     }
 
-    function sample() {
+    function sample(force = false) {
       const now = performance.now();
       const delta = video.currentTime - position;
       const expected = (now - last) / 1000 * Math.abs(video.playbackRate) + .25;
-      if (started && !switching && !video.seeking && delta > 0 && delta <= expected) {
+      if (started && !switching && !video.seeking && delta > 0 && (force || delta <= expected)) {
         watched += delta;
         if (hubspot) {
           const begin = Math.round(position * 1000);
@@ -130,8 +130,8 @@ export function playbackObservation(endpoint: string, anonymous = false, hubspot
       sample();
       switching = false;
     }, listeners);
-    video.textTracks.addEventListener("change", sample, listeners);
-    for (const track of textTracks) track.addEventListener("load", sample, listeners);
+    video.textTracks.addEventListener("change", () => sample(), listeners);
+    for (const track of textTracks) track.addEventListener("load", () => sample(), listeners);
     video.addEventListener("timeupdate", () => {
       sample();
       if (started && performance.now() - lastSent >= 5000) send();
@@ -142,7 +142,7 @@ export function playbackObservation(endpoint: string, anonymous = false, hubspot
       last = performance.now();
     }, listeners);
     video.addEventListener("pause", () => { sample(); if (started) send(); }, listeners);
-    video.addEventListener("ended", () => { completed = true; sample(); send(); }, listeners);
+    video.addEventListener("ended", () => { completed = true; sample(true); send(); }, listeners);
     window.addEventListener("pagehide", () => { sample(); if (started) send(); }, listeners);
     send();
 
