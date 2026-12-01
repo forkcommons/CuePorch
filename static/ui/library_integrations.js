@@ -98,7 +98,7 @@ async function run(action) {
     busy = true;
     status.textContent = "";
     const controls = [...list.querySelectorAll("button"),
-        ...picker.querySelectorAll("button,input[type=checkbox]")];
+        ...picker.querySelectorAll("button,input[type=checkbox],select")];
     for (const control of controls)
         control.disabled = true;
     try {

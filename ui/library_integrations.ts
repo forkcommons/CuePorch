@@ -131,7 +131,7 @@ async function run(action: () => Promise<void>) {
   busy = true;
   status.textContent = "";
   const controls = [...list.querySelectorAll("button"),
-    ...picker.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button,input[type=checkbox]")];
+    ...picker.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>("button,input[type=checkbox],select")];
   for (const control of controls) control.disabled = true;
   try {
     await action();
