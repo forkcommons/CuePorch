@@ -1,4 +1,4 @@
-const panel = document.querySelector("[data-archive-hdr]");
+const panel = document.querySelector("[data-archive-quality]");
 const choice = panel.querySelector("select");
 const notice = panel.querySelector("[role=status]");
 const video = document.querySelector("video");
@@ -28,26 +28,52 @@ function load(url, position) {
     });
 }
 async function switchQuality() {
-    const hdr = choice.value === "hdr";
-    const resume = !video.paused && !video.ended;
-    const position = video.currentTime;
-    const rate = video.playbackRate;
-    const modes = Array.from(video.textTracks, track => track.mode);
+    const mode = choice.value;
+    const high = mode === "high";
+    const hdr = mode === "hdr";
+    const label = hdr ? "HDR" : "Higher resolution";
+    const next = hdr ? panel.dataset.archiveHdr : high ? panel.dataset.archiveSdr : standard.href;
     switching = true;
     choice.disabled = true;
     if (audioChoice)
         audioChoice.disabled = true;
+    notice.textContent = "";
+    if (high) {
+        notice.textContent = "Preparing higher resolution…";
+        try {
+            const response = await fetch(next, {
+                method: "POST", headers: { "Content-Type": "application/json", "X-CuePorch-Quality": "1" },
+                body: "{}", signal: AbortSignal.timeout(100_000),
+            });
+            if (!response.ok)
+                throw new Error("Higher resolution is unavailable.");
+        }
+        catch {
+            choice.value = "sdr";
+            notice.textContent = "Higher resolution is unavailable. Standard playback is still available.";
+            choice.disabled = false;
+            if (audioChoice)
+                audioChoice.disabled = false;
+            switching = false;
+            return;
+        }
+    }
+    const resume = !video.paused && !video.ended;
+    const position = video.currentTime;
+    const rate = video.playbackRate;
+    const modes = Array.from(video.textTracks, track => track.mode);
     const preload = video.preload;
     video.preload = "auto";
     video.autoplay = false;
     video.pause();
     notice.textContent = "";
     try {
-        await load(hdr ? panel.dataset.archiveHdr : standard.href, position);
+        await load(next, position);
     }
     catch {
-        notice.textContent = hdr ? "HDR could not load. Returning to standard playback." : "Standard playback could not load.";
-        if (hdr) {
+        notice.textContent = mode === "sdr" ? "Standard playback could not load."
+            : `${label} could not load. Returning to standard playback.`;
+        if (mode !== "sdr") {
             choice.value = "sdr";
             await load(standard.href, position).catch(() => { notice.textContent = "The video could not load."; });
         }
@@ -74,12 +100,14 @@ video.addEventListener("cueporch-audio-change", () => {
     choice.value = "sdr";
     const alternate = Boolean(audioChoice && audioChoice.selectedIndex > 0);
     choice.disabled = alternate;
-    notice.textContent = alternate ? "HDR is available with the original audio track." : "";
+    const label = panel.dataset.archiveHdr ? "HDR is" : "Higher resolution is";
+    notice.textContent = alternate ? `${label} available with the original audio track.` : "";
 });
 video.addEventListener("error", () => {
-    if (!switching && choice.value === "hdr") {
+    if (!switching && choice.value !== "sdr") {
+        const label = choice.value === "hdr" ? "HDR" : "Higher resolution";
         choice.value = "sdr";
-        void switchQuality().then(() => { notice.textContent ||= "HDR stopped. Switched to standard playback."; });
+        void switchQuality().then(() => { notice.textContent ||= `${label} stopped. Switched to standard playback.`; });
     }
 });
 panel.hidden = false;
