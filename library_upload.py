@@ -1,5 +1,6 @@
 """Ingest local assets into the existing private institutional catalog."""
 
+import errno
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import uuid
 from pathlib import Path, PureWindowsPath
 
 from flask import abort, request
+from werkzeug.exceptions import HTTPException
 
 from catalog import build_intake, merge_collection
 from cueporch import checksum, work_id
@@ -29,6 +31,11 @@ IMAGE_INPUT = {"png": "png_pipe", "jpg": "jpeg_pipe", "jpeg": "jpeg_pipe", "webp
 AUDIO_INPUT = {"mp3": "mp3", "wav": "wav", "flac": "flac", "ogg": "ogg", "m4a": "mov"}
 VIDEO_INPUT = {"mp4": "mov", "mov": "mov", "webm": "matroska", "mkv": "matroska"}
 DOCUMENTS = {"pdf", "docx", "txt"}
+
+
+class UploadStorageFull(HTTPException):
+    code = 507
+    description = "Storage is full. Ask the workspace operator to free space or increase available storage, then retry."
 
 
 def max_upload_bytes():
@@ -85,6 +92,14 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         return upload_request(actor_id(member), member["id"])
 
     def upload_request(actor, member=None):
+        try:
+            return receive_upload(actor, member)
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            raise UploadStorageFull() from error
+
+    def receive_upload(actor, member):
         request.max_content_length = max_upload_bytes()
         incoming = request.files.get("file")
         if not incoming or not incoming.filename:
