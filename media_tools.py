@@ -41,7 +41,7 @@ def run_media(args, timeout=None, stopping=None, *, cwd=None, input_bytes=None):
 
 
 def prepare_screening(source, target, input_format=None, *, interval=None, full_resolution=False, stopping=None,
-                      credit_metadata=None, strip_metadata=False, progress=None):
+                      credit_metadata=None, strip_metadata=False, progress=None, high_quality_limit=None):
     format_option = ["-f", input_format] if input_format else []
     decoder = list(format_option)
     clip = []
@@ -51,6 +51,10 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
         clip = ["-t", f"{end - start:.3f}"]
     width = "trunc(iw/2)*2" if full_resolution else "min(1280,iw)"
     filters = f"scale=w='{width}':h=-2"
+    if high_quality_limit:
+        filters = ("scale=w='min(iw,if(gte(iw,ih),3840,2160))':"
+                   "h='min(ih,if(gte(iw,ih),2160,3840))':"
+                   "force_original_aspect_ratio=decrease:force_divisible_by=2")
     properties = probe_video(source, decoder=format_option, stopping=stopping)
     if progress is not None:
         progress["duration"] = properties.get("duration")
@@ -96,14 +100,15 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
             "23",
             "-c:a",
             "aac",
-            *(["-pix_fmt", "yuv420p"] if interval is not None else []),
+            *(["-pix_fmt", "yuv420p"] if interval is not None or high_quality_limit else []),
+            *(["-preset", "veryfast", "-fs", str(high_quality_limit)] if high_quality_limit else []),
             "-movflags",
             "+faststart",
             "-progress",
             str(progress["path"]) if progress is not None else "pipe:1",
             str(target),
         ],
-        stopping=stopping,
+        stopping=stopping, timeout=90 if high_quality_limit else None,
     )
     if result.returncode or not target.is_file() or not target.stat().st_size:
         raise ValueError("Unable to prepare the screening copy")
@@ -258,6 +263,7 @@ def probe_video(path, *, decoder=(), stopping=None):
             "color_space": matrix,
             "color_primaries": primaries,
             "color_transfer": transfer,
+            "dolby_vision": bool(re.search(r"DOVI configuration record|Dolby Vision", description, re.I)),
             "dynamic_range": dynamic_range,
             "duration": (int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])) if duration else None,
         }

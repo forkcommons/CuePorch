@@ -23,6 +23,7 @@ import library_share
 import library_embed
 import library_appearance
 import library_audio
+import library_sdr_quality
 from library_languages import original_language, track_key, track_kind, tracks_for, viewer_tracks
 import library_interactivity
 import library_ratings
@@ -497,6 +498,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
              questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
     hdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-hdr-view")
+    sdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-sdr-view")
     embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
     embed_switch = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-switch")
     rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
@@ -1093,6 +1095,12 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             registration_view = library_registration.presentation(con, form, sign_on, mailchimp_target=("video", uid, enrollment_scope)) if form_token else None
             if registration_view and salesforce and not options["dnt"] and library_analytics.permitted():
                 registration_view["salesforce_video_engagement_consent"] = salesforce.engagement_offer(con, work, form, enrollment_scope)
+        high_sdr_source = (
+            library_sdr_quality.source_for(root, work, video)
+            if token and protection_row is None and not hdr and (appearance is None or appearance["quality"])
+            else None
+        )
+        high_sdr_token = sdr_serializer.dumps([playback_token, surface, high_sdr_source.name]) if high_sdr_source else None
         oembed_discovery = (
             library_embed.oembed_url(team_origin, uid)
             if not embed and mode == "public" and settings["embed"] == "anywhere"
@@ -1107,7 +1115,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             switch_grant=switch_grant,
                             creator=creator,
                             token=token, playback_token=playback_token, remote_playback=remote_playback,
-                            airplay=airplay, cast=cast, hdr_token=hdr_token,
+                            airplay=airplay, cast=cast, hdr_token=hdr_token, high_sdr_token=high_sdr_token,
                             tracks=viewer_tracks(work),
                             download=settings["download"] and not protected_config and engagement
                             and (appearance is None or appearance["show_download"]),
@@ -1288,6 +1296,45 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     @app.get("/shared-video/<token>/poster")
     def shared_poster(token):
         return shared_video(token, poster=True)
+
+    @app.route("/shared-sdr/<token>", methods=["GET", "POST"])
+    def shared_sdr(token):
+        try:
+            view_token, surface, digest = sdr_serializer.loads(token, max_age=4 * 3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        if request.args.get("download") == "1":
+            abort(403)
+
+        def authorized_source(con):
+            work, standard, _, _ = authorized_playback(con, view_token)
+            appearance = library_appearance.resolve_settings(con, work, surface)
+            if protected_media.managed(con, work["id"]) or (appearance and not appearance["quality"]):
+                abort(404)
+            source = library_sdr_quality.retained_source(root, work, standard)
+            if source is None or source.name != digest:
+                abort(404)
+            return work, source
+
+        if request.method == "POST":
+            request.max_content_length = 256
+            json_mutation(secure_site(team_origin, required=False) or request.is_secure, "X-CuePorch-Quality")
+            with tx() as con:
+                _, source = authorized_source(con)
+            if not library_sdr_quality.prepare(root, source):
+                return private("Higher resolution is unavailable right now.", 503)
+            with tx() as con:
+                authorized_source(con)
+            return private("", 204)
+        with tx() as con:
+            work, source = authorized_source(con)
+            path = library_sdr_quality.cache_path(root, source)
+        try:
+            response = private(send_file(path, mimetype="video/mp4", conditional=True))
+        except FileNotFoundError:
+            abort(404)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return media_bandwidth.measure(response, tx, work["id"])
 
     @app.get('/shared-video/<token>/chapter-picture/<digest>')
     def shared_chapter_picture(token, digest):
