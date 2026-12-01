@@ -21,6 +21,7 @@ import library_caption_jobs
 import library_details
 import library_share
 import library_upload_metadata
+import projected_media
 from library_folder_privacy import closest as folder_privacy
 from library_privacy import DEFAULTS, actor_upload_defaults, apply_pending, apply_settings, get_privacy, requested_settings
 from library_trash import hidden
@@ -281,6 +282,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                         upload_privacy(con, actor, folder, overrides)
 
             files = [dict(role="original", path=source.name, format=fmt, name=name[:255])]
+            apmp = projected_media.inspect(source) if kind == "video" and decoder == "mov" else None
             duration = None
             if decoder:
                 progress = None
@@ -307,6 +309,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 dict(asset_type=kind, source_creator=actor, source_privacy="private",
                      source_embed_policy="private", duration_seconds=duration,
                      source_upload_sha256=digest,
+                     **({"source_apmp": apmp} if apmp else {}),
                      **({"stock_asset": stock_asset,
                          "source_upload_stock": stock_digest} if stock_asset else {})),
                 provider=provider,

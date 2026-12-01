@@ -12,11 +12,12 @@ from pathlib import Path
 from filelock import FileLock
 from cueporch import checksum, dump, import_collection, work_id
 from media_tools import hdr_compatible, prepare_hdr_playback, prepare_screening, probe_video
+import projected_media
 
 
 VERSION_FIELDS = (
     "duration_seconds", "disposition", "chapters", "editor_job", "editor_assets", "stock_asset",
-    "source_version", "source_version_number", "hdr_status",
+    "source_version", "source_version_number", "hdr_status", "source_apmp",
 )
 HDR_RENDITION_ROLES = {"hdr_playback", "sdr_playback"}
 HDR_PREPARATION_FAILED = "HDR preparation failed"
@@ -139,6 +140,8 @@ def update_video_version(root, uid, expected, replacement=None, restore_key=None
         if guard is not None:
             guard(work)
         if replacement is not None:
+            apmp = (projected_media.inspect(replacement.original)
+                    if replacement.original.suffix.lower() in (".mov", ".mp4") else None)
             sources = [("original", replacement.original), ("playback", replacement.screening)]
             if replacement.hdr_playback:
                 sources.append(("hdr_playback", replacement.hdr_playback))
@@ -153,6 +156,8 @@ def update_video_version(root, uid, expected, replacement=None, restore_key=None
             }
             if replacement.chapters is not None:
                 version["chapters"] = replacement.chapters
+            if apmp:
+                version["source_apmp"] = apmp
             if replacement.editor_job is not None:
                 version["editor_job"] = replacement.editor_job
             if replacement.editor_assets is not None:
@@ -403,6 +408,7 @@ def copy_work(collection, uid, title):
                 "credits",
                 "stock_asset",
                 "editor_assets",
+                "source_apmp",
             )
             if field in source
         }
