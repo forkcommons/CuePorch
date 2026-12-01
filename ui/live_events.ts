@@ -43,10 +43,14 @@ interface Occurrence {
 interface LiveEvent {
   id: string; slug: string; revision: string; editable: boolean; event: EventSettings; publication: string;
   occurrences: Occurrence[]; watch: string | null; embed: string | null;
+  archive_folder?: string | null;
   preview_encoder: boolean;
   vimeo_registration_archive: boolean;
 }
-interface Calendar {events: LiveEvent[]; overlaps: string[]; host_ready: boolean; direct_rtmp: boolean;}
+interface Calendar {
+  events: LiveEvent[]; overlaps: string[]; host_ready: boolean; direct_rtmp: boolean;
+  archive_folders?: Array<{id: string; title: string}>;
+}
 interface Encoder {
   server: string; secure_server?: string; key: string; public: boolean; preview: boolean;
   backup_key?: string; output_height?: number;
@@ -66,6 +70,7 @@ interface AudienceMetrics {
   finishes: number | null; average_watched_fraction: number | null;
 }
 interface ProductionCaptions {enabled: boolean; language: string; status: string; cue_count: number; vocabulary: CaptionTerm[];}
+interface CaptionContributor {active: boolean; language: string; endpoint: string; approval: string | null; token?: string;}
 interface ReplayCaptions {state: string; language: string; revision: string; has_track: boolean; published: boolean; archived: boolean;}
 interface LibraryRecording {state: string; work: string | null; error: string | null;}
 interface ImportedReplayChoice {work: string; digest: string; title: string;}
@@ -105,6 +110,7 @@ const form = element<HTMLFormElement>("newEventForm");
 const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
 const mode = element<HTMLSelectElement>("eventMode");
 const preset = element<HTMLSelectElement>("eventPreset");
+const archiveFolder = element<HTMLSelectElement>("eventArchiveFolder");
 const startingOptions: StartingOptions = {method: "browser", registration: false, preview_encoder: false,
   chat: {enabled: false, interval: 0}, captions: {enabled: false, language: "en"},
   qa: {enabled: false, anonymous: false, review: false}};
@@ -127,6 +133,13 @@ const captionEnabled = captionForm.elements.namedItem("enabled") as HTMLInputEle
 const captionLanguage = captionForm.elements.namedItem("language") as HTMLSelectElement;
 const captionVocabulary = captionForm.elements.namedItem("vocabulary") as HTMLTextAreaElement;
 const captionStatus = element("productionCaptionStatus");
+const captionContributor = element<HTMLFormElement>("eventCaptionContributor");
+const contributorLanguage = captionContributor.elements.namedItem("language") as HTMLInputElement;
+const contributorUrl = element<HTMLInputElement>("captionContributionUrl");
+const contributorKey = element<HTMLInputElement>("captionContributionKey");
+const contributorKeyField = element("captionKeyField");
+const contributorStatus = element("captionContributorStatus");
+const revokeCaptionContributor = button("revokeCaptionContributor");
 const replayCaptions = element<HTMLDetailsElement>("eventReplayCaptions");
 const replayCaptionForm = element<HTMLFormElement>("replaceReplayCaptions");
 const replayCaptionStatus = element("replayCaptionStatus");
@@ -458,6 +471,9 @@ function choose(event: LiveEvent, instance: Occurrence) {
   captionSettings.open = false;
   captionForm.reset();
   captionStatus.textContent = "";
+  captionContributor.reset();
+  contributorUrl.value = contributorKey.value = contributorStatus.textContent = "";
+  contributorKeyField.hidden = revokeCaptionContributor.disabled = true;
   replayCaptions.open = false;
   replayCaptionForm.reset();
   replayCaptionStatus.textContent = replayCaptionRevision = "";
@@ -795,6 +811,7 @@ function openEditor(current?: LiveEvent) {
   showClassification(values?.content_rating);
   syncViewingPassword();
   recurrence();
+  showArchiveFolder(current?.archive_folder);
   syncArchiveOption();
   form.hidden = false;
   field("title").focus();
@@ -805,8 +822,18 @@ function recurrence() {
   element("eventWeekdays").hidden = field("repeat").value !== "weeks";
 }
 
+function showArchiveFolder(saved?: string | null) {
+  const folders = calendar.archive_folders ?? [];
+  const available = folders.some(({id}) => id === saved);
+  archiveFolder.replaceChildren(new Option("Library root", ""),
+    ...folders.map(({id, title}) => new Option(title, id)));
+  archiveFolder.value = available ? saved! : "";
+  element("eventArchiveFolderNote").hidden = !saved || available;
+}
+
 function syncArchiveOption() {
   field("archive_replay").disabled = !field("save_replay").checked;
+  archiveFolder.disabled = field("archive_replay").disabled || !field("archive_replay").checked;
 }
 
 function syncEmbedPolicy() {
@@ -868,6 +895,8 @@ button("configureEventRegistration").onclick = () => void action(async () => {
 button("closeEventEditor").onclick = () => { form.hidden = true; };
 field("repeat").onchange = recurrence;
 field("save_replay").onchange = syncArchiveOption;
+field("archive_replay").onchange = syncArchiveOption;
+archiveFolder.onchange = () => { element("eventArchiveFolderNote").hidden = true; };
 field("embed_mode").onchange = syncEmbedPolicy;
 field("visibility").onchange = syncViewingPassword;
 field("region_mode").onchange = syncRegionalPolicy;
@@ -943,6 +972,7 @@ mode.onchange = () => {
   element("eventReuse").hidden = !reuse;
   preset.required = reuse;
   preset.value = "";
+  showArchiveFolder();
   if (mode.value === "type") showTypeDefaults();
   else {
     field("latency").value = "standard";
@@ -960,6 +990,7 @@ preset.onchange = () => void action(async () => {
   syncViewingPassword();
   field("save_replay").checked = value.save_replay;
   field("archive_replay").checked = value.archive_replay ?? true;
+  showArchiveFolder(prior.archive_folder);
   syncArchiveOption();
   field("dvr_seconds").value = value.dvr_seconds?.toString() ?? "";
   field("timezone").value = value.schedule.timezone;
@@ -1004,6 +1035,7 @@ form.onsubmit = (event) => {
         advertisement: field("advertisement").checked, realistic_ai: field("realistic_ai").checked},
       save_replay: field("save_replay").checked,
       archive_replay: field("archive_replay").checked,
+      archive_folder: archiveFolder.value || null,
       dvr_seconds: field("dvr_seconds").value === "" ? null : field("dvr_seconds").valueAsNumber, schedule,
     });
     form.hidden = true;
@@ -1901,9 +1933,33 @@ async function updateCaptionSettings(update = false) {
   captionStatus.textContent = result.enabled ? `${detail[result.status] || result.status} · ${result.cue_count} lines generated`
     : "Automatic captions are off.";
 }
-captionSettings.ontoggle = () => { if (captionSettings.open) void action(() => updateCaptionSettings()); };
+async function updateCaptionContributor(method = "GET") {
+  const path = mediaPath("caption-contributor");
+  if (method === "DELETE") await request(path, method);
+  const result = await request<CaptionContributor>(path, method === "POST" ? method : "GET",
+    method === "POST" ? {language: contributorLanguage.value} : undefined);
+  contributorLanguage.value = result.language;
+  contributorUrl.value = new URL(result.endpoint, location.href).href;
+  if (method !== "GET" || !result.active) contributorKey.value = result.token || "";
+  contributorKeyField.hidden = !contributorKey.value;
+  revokeCaptionContributor.disabled = !result.active;
+  const approval = result.approval === "waiting" ? " Caption publication awaits approval."
+    : result.approval === "rejected" ? " Caption publication was rejected." : "";
+  contributorStatus.textContent = (result.active ? "A key is active for this occurrence." : "No active caption key.") + approval;
+}
+captionSettings.ontoggle = () => {
+  if (captionSettings.open) void action(async () => {
+    await updateCaptionSettings();
+    await updateCaptionContributor();
+  });
+};
 captionForm.onsubmit = event => { event.preventDefault(); void action(() => updateCaptionSettings(true)); };
-button("refreshLiveCaptions").onclick = () => void action(() => updateCaptionSettings());
+button("refreshLiveCaptions").onclick = () => void action(async () => {
+  await updateCaptionSettings();
+  await updateCaptionContributor();
+});
+captionContributor.onsubmit = event => { event.preventDefault(); void action(() => updateCaptionContributor("POST")); };
+revokeCaptionContributor.onclick = () => void action(() => updateCaptionContributor("DELETE"));
 
 async function updateReplayCaptions(data?: FormData) {
   if (data) data.set("revision", replayCaptionRevision);

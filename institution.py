@@ -459,12 +459,16 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             _, picks = library_discovery.picks(con)
             entries = public_listing(con) if picks else {}
             featured = [library_discovery.entry_payload(entries[item]) for item in picks if item in entries]
-        return render_template("console.html", brand=brand, featured=featured[:6])
+            public_search = team_sharing_policy.public_search_allowed(con, team_origin)
+        return render_template("console.html", brand=brand, featured=featured[:6], public_search=public_search)
 
     @app.get("/operator/search")
     def operator_search():
         query = request.args.get("q", "").strip()[:120]
         if request.args.get("scope") == "watch":
+            with tx() as con:
+                if not team_sharing_policy.public_search_allowed(con, team_origin):
+                    abort(403, "This workspace prohibits public search for signed-in team members.")
             return redirect(url_for("catalog", q=query))
         return redirect(url_for("library_console", q=query))
 
@@ -1920,7 +1924,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         app, tx, os.environ.get("CUEPORCH_PUBLIC_URL", ""), operator, public_listing, action, staff,
         team_accounts.current,
     )
-    library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences)
+    library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences,
+                               lambda con: team_sharing_policy.public_search_allowed(con, team_origin))
     protection = library_protected_media.ProtectedMedia(tx, root, database, operator, team_origin)
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,

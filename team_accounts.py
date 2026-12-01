@@ -453,12 +453,15 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     @app.get("/team")
     def team_sign_in_page():
         secure_site(origin)
+        from team_sharing_policy import search_prohibited
+        with tx() as con:
+            public_search = not search_prohibited(con)
         series_continue = event_series_team_access.continuation()
         return private(
             render_template(
                 "team_sign_in.html",
                 brand=workspace_brand(),
-                joining=False,
+                joining=False, public_search=public_search,
                 can_recover=bool(email_security.config),
                 saml_available=saml_available(),
                 series_continue=series_continue,

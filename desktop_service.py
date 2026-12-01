@@ -86,7 +86,25 @@ def main():
         raise SystemExit(dash_transmitter.main(sys.argv[2:]))
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True, type=Path)
-    home = parser.parse_args().data.resolve()
+    archive = parser.add_mutually_exclusive_group()
+    archive.add_argument("--export-archive", type=Path)
+    archive.add_argument("--restore-live-bindings", type=Path)
+    args = parser.parse_args()
+    home = args.data.resolve()
+    if args.export_archive is not None or args.restore_live_bindings is not None:
+        if not (home / "institution.sqlite").is_file():
+            parser.error("Choose an initialized CuePorch workspace with --data.")
+        try:
+            with FileLock(home / LOCK_FILE, timeout=0):
+                if args.export_archive is not None:
+                    from export_institution import export
+                    export(home / "collection", home / "institution.sqlite", args.export_archive)
+                else:
+                    from portable_live_bindings import restore
+                    print(json.dumps(restore(args.restore_live_bindings, home / "institution.sqlite")))
+        except Timeout:
+            parser.error("Shut down CuePorch before exporting or restoring the workspace.")
+        return
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle = home / "desktop-session.json"
     lock = FileLock(home / LOCK_FILE)

@@ -61,17 +61,39 @@ fn run() -> io::Result<()> {
     }
     let mut home = profile()?;
     let mut browser = true;
+    let mut maintenance = None;
     while let Some(arg) = args.next() {
         if arg == "--data" {
             home = PathBuf::from(
                 args.next()
                     .ok_or_else(|| io::Error::other("Missing data folder"))?,
             );
+        } else if arg == "--export-archive" || arg == "--restore-live-bindings" {
+            if maintenance.is_some() {
+                return Err(io::Error::other("Choose one archive action"));
+            }
+            let path = args
+                .next()
+                .ok_or_else(|| io::Error::other("Missing archive directory"))?;
+            maintenance = Some((arg, path));
         } else if arg == "--headless" {
             browser = false;
         } else {
             return Err(io::Error::other("Unknown launcher option"));
         }
+    }
+    if let Some((action, path)) = maintenance {
+        let status = backend(root)
+            .arg("--data")
+            .arg(home)
+            .arg(action)
+            .arg(path)
+            .status()?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other("Workspace archive operation failed"))
+        };
     }
     fs::create_dir_all(&home)?;
     let log = fs::OpenOptions::new()
@@ -123,7 +145,12 @@ fn main() {
                 fn MessageBoxW(hwnd: usize, text: *const u16, title: *const u16, flags: u32)
                     -> i32;
             }
-            if !env::args_os().any(|a| a == "--headless" || a == "--dash-transmitter") {
+            if !env::args_os().any(|a| {
+                a == "--headless"
+                    || a == "--dash-transmitter"
+                    || a == "--export-archive"
+                    || a == "--restore-live-bindings"
+            }) {
                 let msg: Vec<u16> = error.to_string().encode_utf16().chain(Some(0)).collect();
                 let title: Vec<u16> = "CuePorch".encode_utf16().chain(Some(0)).collect();
                 unsafe {

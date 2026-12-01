@@ -6,8 +6,10 @@ import sqlite3
 
 import pytest
 
-from cueporch import dump
+from filelock import FileLock
+import desktop_service
 from export_institution import export
+from cueporch import dump
 from institution import create_app
 from library_events import edit
 from portable_live_bindings import restore
@@ -18,8 +20,10 @@ def test_migrated_live_series_portable_roundtrip(tmp_path, monkeypatch):
     operator = secrets.token_urlsafe(32)
     auth = {"Authorization": "Bearer " + operator}
     conflict = tmp_path / "conflict.sqlite"
-    original, destination = tmp_path / "original.sqlite", tmp_path / "destination.sqlite"
-    root = tmp_path / "collection"
+    source_home, destination_home = tmp_path / "source", tmp_path / "destination"
+    destination_home.mkdir()
+    original, destination = source_home / "institution.sqlite", destination_home / "institution.sqlite"
+    root = source_home / "collection"
     (root / "objects").mkdir(parents=True)
     dump(root / "manifest.json", dict(schema=1, institution="station", works=[]))
     account, event, series = "/users/10", "a" * 32, "b" * 32
@@ -48,7 +52,11 @@ def test_migrated_live_series_portable_roundtrip(tmp_path, monkeypatch):
                 db.execute("INSERT INTO vimeo_event_series_cutover VALUES(?,?,?,?)",
                            (account, source, json.dumps(definition), uid))
         archive = tmp_path / "portable"
-        export(root, original, archive)
+        monkeypatch.setattr("sys.argv", ["cueporch-service", "--data", str(source_home), "--export-archive", str(archive)])
+        with FileLock(source_home / desktop_service.LOCK_FILE), pytest.raises(SystemExit):
+            desktop_service.main()
+        assert not archive.exists()
+        desktop_service.main()
         rights = archive / "rights-and-routes.json"
         raw = rights.read_text(encoding="utf8")
         assert "secret-marker" not in raw and "old-approval" not in raw
@@ -74,7 +82,9 @@ def test_migrated_live_series_portable_roundtrip(tmp_path, monkeypatch):
             restore(archive, conflict)
         assert not collided.get("/api/live-events", headers=auth).json["events"]
 
-        assert restore(archive, destination) == dict(events=1, series=1, pending_or_removed=1, omitted_local_events=0)
+        monkeypatch.setattr("sys.argv", ["cueporch-service", "--data", str(destination_home),
+                                          "--restore-live-bindings", str(archive)])
+        desktop_service.main()
         saved = client.get(f"/api/live-events/{event}", headers=auth).json["event"]
         assert saved["title"] == "Edited event"
         assert saved["schedule"] == settings["schedule"]

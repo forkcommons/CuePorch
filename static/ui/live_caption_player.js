@@ -18,6 +18,7 @@ export function setupLiveCaptions(grant, embed, access) {
     let since = -1;
     let delivered = false;
     let captionLanguage = null;
+    let captionKind = "captions_ai";
     function label() { return replay ? "Replay captions" : "Live captions"; }
     function updateLabel() {
         transcript.textContent = replay ? "Replay transcript" : "Live transcript";
@@ -58,7 +59,7 @@ export function setupLiveCaptions(grant, embed, access) {
             return "none";
         if (!delivered)
             return "none";
-        return captionLanguage ? `captions_ai:${captionLanguage}` : "unknown";
+        return captionLanguage ? `${captionKind}:${captionLanguage}` : "unknown";
     }
     function emit() {
         if (!source)
@@ -112,8 +113,10 @@ export function setupLiveCaptions(grant, embed, access) {
             isEnabled = received.enabled;
             region.hidden = !isEnabled;
             const nextLanguage = received.language ?? null;
-            const languageChanged = captionLanguage !== nextLanguage;
+            const nextKind = received.source === "external" ? "captions" : "captions_ai";
+            const languageChanged = captionLanguage !== nextLanguage || captionKind !== nextKind;
             captionLanguage = nextLanguage;
+            captionKind = nextKind;
             if (!isEnabled) {
                 clear();
                 if (enabledChanged || languageChanged)

@@ -5,7 +5,7 @@
 {% set workspace_heading = brand.label ~ ' · CuePorch' %}{% include "workspace_mark.html" %}
 <form class="workspace-search" method="get" action="{{ url_for('operator_search') }}" role="search" aria-label="Find videos">
   <label>Search videos <input type="search" maxlength="120" name="q" required></label>
-  <label>Search in <select name="scope"><option value="library">Library</option><option value="watch">Public Watch</option></select></label>
+  <label>Search in <select name="scope"><option value="library">Library</option>{% if public_search %}<option value="watch">Public Watch</option>{% endif %}</select></label>
   <button type="submit">Search</button>
 </form>
 <form class="workspace-search" id="workspaceHomeIdentity">
