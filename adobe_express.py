@@ -15,6 +15,9 @@ from library_upload import max_upload_bytes
 import media_bandwidth
 
 
+STEP = "adobe_express_transfer"
+
+
 def exact_origin(value):
     try:
         url = urlsplit(value)
@@ -44,10 +47,20 @@ def register(app, tx, origin, staff, operator_name, read_works, root, import_vid
         return response
 
     def access():
-        same_origin(site())
-        if request.headers.get("X-CuePorch-Adobe-Express") not in allowed:
+        secure = site()
+        same_origin(secure)
+        source = request.headers.get("X-CuePorch-Adobe-Express")
+        if source not in allowed or source == ("https://" if secure else "http://") + request.host:
             abort(403)
         return staff()
+
+    def confirmation_required(con):
+        row = con.execute("SELECT required FROM policy WHERE step=?", (STEP,)).fetchone()
+        return bool(row and row["required"])
+
+    def require_confirmation(con):
+        if confirmation_required(con) and request.headers.get("X-CuePorch-Adobe-Confirm") != "1":
+            abort(409, "The workspace requires confirmation for this transfer.")
 
     def select_media(con, work):
         if (work.get("asset_type", "video") != "video" or library_privacy.blocked(con, work["id"])
@@ -59,11 +72,18 @@ def register(app, tx, origin, staff, operator_name, read_works, root, import_vid
 
     @app.get("/operator/adobe-express")
     def adobe_express_picker():
-        site()
+        secure = site()
         source, transfer, operation = (request.args.get(key, "") for key in ("origin", "request", "operation"))
-        if source not in allowed or not re.fullmatch(r"[0-9a-f]{32}", transfer) or operation not in ("import", "export"):
+        if (source not in allowed or source == ("https://" if secure else "http://") + request.host
+                or not re.fullmatch(r"[0-9a-f]{32}", transfer) or operation not in ("import", "export")):
             abort(404)
         return protect(render_template("adobe_express.html", source=source, transfer=transfer, operation=operation))
+
+    @app.get("/api/integrations/adobe-express/settings")
+    def adobe_express_settings():
+        access()
+        with tx() as con:
+            return protect(dict(confirm=confirmation_required(con)))
 
     @app.get("/api/integrations/adobe-express/videos")
     def adobe_express_videos():
@@ -82,6 +102,7 @@ def register(app, tx, origin, staff, operator_name, read_works, root, import_vid
             media = select_media(con, work) if work else None
             if not media:
                 abort(404)
+            require_confirmation(con)
         response = protect(send_file(root / "objects" / media["sha256"], mimetype="video/mp4", conditional=True))
         response.headers["X-Content-Type-Options"] = "nosniff"
         return media_bandwidth.measure(response, tx, str(uid))
@@ -89,6 +110,8 @@ def register(app, tx, origin, staff, operator_name, read_works, root, import_vid
     @app.post("/api/integrations/adobe-express/exports")
     def adobe_express_export():
         actor = access()
+        with tx() as con:
+            require_confirmation(con)
         request.max_content_length = max_upload_bytes()
         incoming = request.files.get("file")
         folder = request.form.get("folder") or None
@@ -102,6 +125,7 @@ def register(app, tx, origin, staff, operator_name, read_works, root, import_vid
         def authorize(con):
             if operator_name(con) != actor:
                 abort(403)
+            require_confirmation(con)
 
         uid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"cueporch/adobe-express/{actor}/{identity}"))
         receipt, status = import_video(actor, uid, incoming.filename, folder, incoming.save, authorize)

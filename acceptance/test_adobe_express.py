@@ -104,6 +104,7 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
         assert requests.get(api + "/videos", headers={"X-CuePorch-Adobe-Express": panel_origin}, timeout=10).status_code == 403
         assert requests.get(api + "/videos", headers=staff, timeout=10).status_code == 403
         assert requests.get(api + "/videos", headers=bridge | {"Origin": panel_origin}, timeout=10).status_code == 403
+        assert requests.get(api + "/settings", headers=bridge, timeout=10).json() == {"confirm": False}
         denied = requests.get(base + "/operator/adobe-express", params={
             "operation": "import", "request": uuid.uuid4().hex, "origin": "https://untrusted.example",
         }, timeout=10)
@@ -132,13 +133,14 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
 
             chooser = popup("Add a Library video")
             authorize(chooser)
-            expect(chooser.get_by_label("Library video")).to_have_value(work)
+            expect(chooser.get_by_label("Library video")).to_have_value("")
+            expect(chooser.get_by_role("button", name="Send selected video to Adobe Express")).to_be_hidden()
             # The page ignores a forged transfer even when the nonce is visible to the popup's own page.
             frame.evaluate("""nonce => window.postMessage({request: nonce, type: 'cueporch-express-video',
                           title: 'Forged', blob: new Blob(['x'], {type: 'video/mp4'})}, location.origin)""",
                            arg=chooser.locator("body").get_attribute("data-request"))
             assert frame.evaluate("window.simulatedExpress.video") is None
-            chooser.get_by_role("button", name="Send selected video to Adobe Express").click()
+            chooser.get_by_label("Library video").select_option(work)
             expect(locator.get_by_role("status")).to_have_text("The Library video was added to the current page.")
             assert frame.evaluate("window.simulatedExpress.video") == {"title": original.stem, "width": 160}
 
@@ -149,9 +151,9 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
             frame.evaluate("window.simulatedExpress.allow = true")
             saver = popup("Export current page to Library")
             authorize(saver)
-            saver.get_by_label("Library folder").select_option(folder)
             expect(saver.get_by_label("Video title")).to_have_value("Finished page")
-            saver.get_by_role("button", name="Save private video").click()
+            expect(saver.get_by_role("button", name="Save private video")).to_be_hidden()
+            saver.get_by_label("Library folder").select_option(folder)
             expect(locator.get_by_role("status")).to_have_text("The current page was saved to CuePorch Library.")
             outcome = saver.get_by_role("link", name="Open saved video").get_attribute("href").rsplit("/", 1)[1]
             saved = requests.get(base + f"/api/library/work/{outcome}/privacy", headers=staff, timeout=10).json()
@@ -163,6 +165,38 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
             manifest = json.loads((tmp_path / "manifest.json").read_text())["works"]
             assert any(item["id"] == outcome and any(f["sha256"] == expected_sha for f in item["files"]) for item in manifest)
 
+            console = context.new_page()
+            console.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+            console.goto(base + "/operator")
+            console.get_by_role("button", name="Load settings and review queue").click()
+            approval = console.get_by_label("Require approval for Adobe Express transfers")
+            expect(approval).not_to_be_checked()
+            with console.expect_response(lambda response: response.url.endswith("/api/policy/adobe_express_transfer")
+                                         and response.request.method == "PUT") as changed:
+                approval.check()
+            assert changed.value.ok
+            console.close()
+            assert requests.get(api + "/settings", headers=bridge, timeout=10).json() == {"confirm": True}
+            assert requests.get(api + "/videos/" + work, headers=bridge, timeout=10).status_code == 409
+            assert requests.post(api + "/exports", headers=bridge, timeout=10).status_code == 409
+            confirm_header = {"X-CuePorch-Adobe-Confirm": "1", "Origin": panel_origin}
+            assert requests.get(api + "/videos/" + work, headers=bridge | confirm_header, timeout=10).status_code == 403
+            chooser = popup("Add a Library video")
+            authorize(chooser)
+            chooser.get_by_label("Library video").select_option(work)
+            expect(chooser.get_by_role("button", name="Send selected video to Adobe Express")).to_be_visible()
+            expect(chooser.get_by_role("status")).to_have_text("Choose the video to copy into Adobe Express.")
+            chooser.get_by_role("button", name="Send selected video to Adobe Express").click()
+            expect(locator.get_by_role("status")).to_have_text("The Library video was added to the current page.")
+            saver = popup("Export current page to Library")
+            authorize(saver)
+            expect(saver.get_by_label("Video title")).to_have_value("Finished page")
+            saver.get_by_label("Library folder").select_option(folder)
+            expect(saver.get_by_role("button", name="Save private video")).to_be_enabled()
+            expect(saver.get_by_role("link", name="Open saved video")).to_be_hidden()
+            saver.get_by_role("button", name="Save private video").click()
+            expect(locator.get_by_role("status")).to_have_text("The current page was saved to CuePorch Library.")
+
             team = {"X-CuePorch-Team": "1"}
             invitation = requests.post(base + "/api/team/invitations", headers=staff | team, timeout=10,
                                        json={"email": "editor@example.invalid", "role": "admin"})
@@ -173,7 +207,6 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
             })
             assert joined.status == 201, joined.text()
             chooser = popup("Add a Library video")
-            chooser.get_by_role("button", name="Use my workspace session").click()
             chooser.get_by_label("Library video").select_option(work)
             demoted = requests.put(base + f"/api/team/members/{joined.json()['id']}", headers=staff | team,
                                    json={"role": "viewer"}, timeout=10)
@@ -195,3 +228,4 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
             chooser.close()
         record_property("express_simulated_host", "cross-origin iframe, SDK add video and current-page MP4 export with real binary media")
         record_property("workspace_permissions", "workspace auth, exact origin, private placement, denied SDK export, role and deletion revocation")
+        record_property("operator_confirmation", "both transfer directions automatic by default and gated after enabling the operator toggle")
