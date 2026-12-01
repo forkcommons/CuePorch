@@ -250,6 +250,7 @@ def test_archive_capacity_rehearsal(tmp_path, monkeypatch):
         [removed] = wait_for_trash(lambda records: len(records) == 1 and records[0]["state"] == "deleted")
         hidden = {work["id"] for work in get("/api/library")}
         assert len(hidden) == count + 1 and a not in hidden and b in hidden
+        assert client.get(f"/api/library/page?work={a}", headers=auth).status_code == 404
         assert storage() == (1, len(team_doc))
         restore = client.post(f"{trash}/{removed['id']}/restore", headers=auth)
         assert restore.status_code == 202
@@ -258,34 +259,100 @@ def test_archive_capacity_rehearsal(tmp_path, monkeypatch):
         assert storage() == (1, len(team_doc))
         assert (root / "objects" / digest).read_bytes() == team_doc
         assert hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest() == manifest_digest
+        assert client.get("/api/library/page").status_code == 403
+        assert get(f"/api/library/page?work={a}")["title"] == "Bounded archive series A"
+        assert client.put(f"/api/library/star/work/{a}", headers=auth, json={"starred": True}).status_code == 204
+        assert client.put(f"/api/library/work/{b}/watch-later", headers=auth, json={"saved": True}).status_code == 204
+        assert [work["id"] for work in get("/api/library/page?scope=starred")["items"]] == [a]
+        assert [work["id"] for work in get("/api/library/page?scope=watch-later")["items"]] == [b]
+        assert get("/api/library/page?sort=long")["items"][0]["id"] == _work(count - 1)["id"]
+
+        created = client.post("/api/library/folders", headers=auth,
+                              json={"name": "Capacity folder", "parent": None, "color": "#135462"})
+        assert created.status_code == 201
+        folder = created.get_json()["id"]
 
         server = make_server("127.0.0.1", 0, client.application, threaded=True, request_handler=QuietHandler)
         base = f"http://127.0.0.1:{server.server_port}"
         with service_worker(server), sync_playwright() as pw, chromium(pw) as browser:
             page = browser.new_page()
+            unpaged = []
+            page.on("request", lambda request: unpaged.append(request.url) if request.url == base + "/api/library" else None)
+
+            def is_listing(response):
+                return response.url.startswith(base + "/api/library/page?")
+
             page.goto(base + "/operator/library")
             page.fill("#key", operator)
             rows = page.locator("#items tr")
             started = time.perf_counter()
-            with page.expect_response(lambda response: response.url == base + "/api/library") as listing:
+            with page.expect_response(is_listing) as listing:
                 page.click("#load")
             expect(rows).to_have_count(100)
             initial_ms = (time.perf_counter() - started) * 1_000
             result = listing.value
             assert result.ok
             response_bytes = len(result.body())
-            search = page.locator("#search")
+            data = result.json()
+            assert data["page"] == 1 and data["total"] == count + 2 and len(data["items"]) == 100
+            assert response_bytes < 100_000
+
+            expect(rows.first.locator(".work-title")).to_have_text("Bounded archive series A")
+            rows.first.get_by_role("checkbox").check()
+            page.locator("#workNext").click()
+            expect(page.locator("#workRange")).to_have_text(f"Showing 101–200 of {count + 2}")
+            expect(rows.first.locator(".work-title")).to_have_text(_work(98)["title"])
+            rows.first.get_by_role("checkbox").check()
+
             last_title = _work(count - 1)["title"]
+            with page.expect_response(is_listing) as last_listing:
+                page.get_by_role("button", name="Last page", exact=True).click()
+            expect(rows).to_have_count(2)
+            expect(rows.last.locator(".work-title")).to_have_text(last_title)
+            expect(page.locator("#workNext")).to_be_disabled()
+            last_bytes = len(last_listing.value.body())
+            assert last_bytes < 2_000
+
+            page.get_by_role("button", name="First page", exact=True).click()
+            expect(rows.first.get_by_role("checkbox")).to_be_checked()
+            page.locator("#destination").select_option(folder)
+            page.get_by_role("button", name="Move selected", exact=True).click()
+            expect(page.get_by_text("Moved 2 works.", exact=True)).to_be_visible()
+            page.locator("#folderTree").get_by_role("button", name="Capacity folder", exact=True).click()
+            expect(rows).to_have_count(2)
+            expect(rows.first.locator(".work-title")).to_have_text("Bounded archive series A")
+            expect(rows.last.locator(".work-title")).to_have_text(_work(98)["title"])
+            page.locator("#assetType").select_option("files")
+            expect(rows).to_have_count(1)
+            expect(rows.first.locator(".work-title")).to_have_text("Bounded archive series A")
+            page.locator("#privacy").select_option("private")
+            expect(rows).to_have_count(1)
+            page.locator("#assetType").select_option("")
+            page.locator("#privacy").select_option("")
+
+            page.locator("#folderTree").get_by_role("button", name="Library", exact=True).click()
+            search = page.locator("#search")
+            search.fill("Bounded archive series A")
+            expect(page.locator("#empty")).to_be_visible()
             started = time.perf_counter()
-            search.fill(last_title)
+            with page.expect_response(lambda response: is_listing(response) and "Reel+24999" in response.url) as filtered:
+                search.fill(last_title)
             expect(rows).to_have_count(1)
             expect(rows.first.locator(".work-title")).to_have_text(last_title)
             search_ms = (time.perf_counter() - started) * 1_000
+            search_bytes = len(filtered.value.body())
+            assert search_bytes < 2_000
+
+            page.goto(base + "/operator/library?q=Bounded+archive+series+A")
+            expect(rows).to_have_count(1)
+            expect(rows.first.locator(".work-title")).to_have_text("Bounded archive series A")
+            assert not unpaged
 
         fixture_bytes = sum(path.stat().st_size for path in tmp_path.rglob("*") if path.is_file())
         assert fixture_bytes < 100_000_000
         print(f"archive rehearsal: works={count + 2}, objects=1, object_bytes={len(team_doc)}, "
-              f"fixture_bytes={fixture_bytes}, library_response_bytes={response_bytes}, "
+              f"fixture_bytes={fixture_bytes}, initial_page_bytes={response_bytes}, "
+              f"last_page_bytes={last_bytes}, search_response_bytes={search_bytes}, "
               f"browser_initial_ms={initial_ms:.1f}, browser_search_ms={search_ms:.1f}, "
               f"upload_limit_bytes={limit}, rejected_status={blocked.status_code}, "
               f"injected_archive_full_status={full.status_code}")
