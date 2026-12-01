@@ -207,7 +207,17 @@
             <button id="timelineTemplateApply" type="button" disabled>Use both scenes</button>
             <button id="timelineTemplateInsertOpening" type="button" disabled>Insert opening scene</button>
             <button id="timelineTemplateInsertClosing" type="button" disabled>Insert closing scene</button>
+            <button id="timelineTemplateDelete" type="button" hidden>Delete team template</button>
           </div>
+          <form id="timelineTeamTemplate">
+            <h3>Save a team template</h3>
+            <p>Choose title cards without extra layers. They are shared with this workspace’s timeline editors.</p>
+            <label>Template name <input name="title" maxlength="128" required></label>
+            <label>Opening card <select name="opening" required></select></label>
+            <label>Closing card <select name="closing" required></select></label>
+            <button id="timelineTeamTemplateSave" type="submit" disabled>Save team template</button>
+          </form>
+          <p id="timelineTeamTemplateStatus" role="status"></p>
         </fieldset>
         <fieldset>
           <legend>Library media</legend>

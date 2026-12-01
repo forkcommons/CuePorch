@@ -32,7 +32,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS video_editor_project(
  work TEXT NOT NULL, actor TEXT NOT NULL, revision TEXT NOT NULL, base TEXT NOT NULL,
  contents TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(work,actor));
-""" + timeline_projects.SCHEMA
+""" + timeline_projects.SCHEMA + timeline_templates.SCHEMA
 SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720), "4:3": (960, 720)}
 DEFAULT = {"ratio": "16:9", "color": "182629", "clips": [], "music": None, "brand": None}
 VIDEO_FORMATS = ("mp4", "mov", "webm", "mkv")
@@ -168,7 +168,7 @@ def project(con, root, work, actor, standalone=None):
 
 def register(app, tx, staff, get_work, root, signing_key):
     signer = URLSafeTimedSerializer(signing_key, salt="cueporch-timeline-preview")
-    timeline_templates.register_templates(app, staff)
+    timeline_templates.register_templates(app, tx, staff, SIZES)
     timeline_graphics.register_graphics(app, staff, SIZES)
     timeline_projects.register(app, tx, staff)
 

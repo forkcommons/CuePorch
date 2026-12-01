@@ -1,5 +1,5 @@
 import { archiveAudio } from "./archive_audio.js";
-import { PLAYER_CHANNEL, type PlayerEvent, type TextTrackInfo, type TimeRange } from "./embed_player.js";
+import { PLAYER_CHANNEL, type CuePoint, type PlayerEvent, type TextTrackInfo, type TimeRange } from "./embed_player.js";
 
 const video = document.querySelector<HTMLVideoElement>("video")!;
 const player = video.closest<HTMLElement>(".archive-player");
@@ -49,6 +49,55 @@ function metadata() {
 
 function ranges(value: TimeRanges): TimeRange[] {
   return Array.from({length: value.length}, (_, index) => [value.start(index), value.end(index)]);
+}
+
+const chapterOptions = document.querySelectorAll<HTMLOptionElement>("[data-chapter-menu] option:not([value=''])");
+const chapters = Array.from(chapterOptions, (option, i) => ({
+  startTime: Number(option.value), title: option.text, index: i + 1,
+}));
+
+function currentChapter() {
+  if (video.ended || video.currentTime >= video.duration) return null;
+  return [...chapters].reverse().find(chapter => chapter.startTime <= video.currentTime) ?? null;
+}
+
+let timingTrack: TextTrack | undefined;
+const points = new Map<string, {point: CuePoint; cue: VTTCue}>();
+let pointId = 0;
+
+function emitCuePoint(point: CuePoint) {
+  if (parentOrigin) window.parent.postMessage({channel: PLAYER_CHANNEL, event: "cuepoint", value: point}, parentOrigin);
+}
+
+async function addCuePoint(input: unknown) {
+  if (!input || typeof input !== "object" || !("time" in input) || !("data" in input) ||
+      !input.data || typeof input.data !== "object") throw new TypeError("Supply a time and cue data.");
+  await metadata();
+  const time = bounded(input.time, video.duration);
+  if (typeof VTTCue === "undefined") throw namedError("UnsupportedError", "Timed cues are unavailable.");
+  if (!timingTrack) {
+    timingTrack = video.addTextTrack("metadata");
+    timingTrack.mode = "hidden";
+    video.addEventListener("ended", () => {
+      for (const {point} of points.values()) {
+        if (point.time === video.duration) emitCuePoint(point);
+      }
+    });
+  }
+  const point = {id: "cue-" + (++pointId), time, data: input.data};
+  const cue = new VTTCue(time, time + 0.1, "");
+  if (time < video.duration) cue.onenter = () => emitCuePoint(point);
+  timingTrack.addCue(cue);
+  points.set(point.id, {point, cue});
+  return point.id;
+}
+
+function removeCuePoint(id: unknown) {
+  const entry = typeof id === "string" ? points.get(id) : undefined;
+  if (!entry || !timingTrack) throw namedError("InvalidCuePoint", "Unknown cue point.");
+  timingTrack.removeCue(entry.cue);
+  points.delete(entry.point.id);
+  return entry.point.id;
 }
 
 function allowedTextTracks() {
@@ -112,6 +161,11 @@ const commands: Record<string, (value: unknown) => unknown> = {
     video.playbackRate = bounded(value, 2, .5);
     return video.playbackRate;
   },
+  addCuePoint,
+  removeCuePoint,
+  getCuePoints: () => Array.from(points.values(), item => item.point).sort((a, b) => a.time - b.time),
+  getChapters: () => chapters,
+  getCurrentChapter: currentChapter,
   getVideoTitle: () => video.getAttribute("aria-label") || "",
   getVideoWidth: async () => { await metadata(); return video.videoWidth; },
   getVideoHeight: async () => { await metadata(); return video.videoHeight; },
@@ -200,6 +254,15 @@ if (window.parent !== window) {
       });
     });
   }
+  let previousChapter: number | undefined;
+  const chapterChanged = () => {
+    if (!parentOrigin || !chapters.length) return;
+    const chapter = currentChapter();
+    if (chapter && chapter.index !== previousChapter) emit("chapterchange", chapter);
+    previousChapter = chapter?.index;
+  };
+  video.addEventListener("timeupdate", chapterChanged);
+  video.addEventListener("seeked", chapterChanged);
   video.addEventListener("progress", () => {
     const duration = Number.isFinite(video.duration) ? video.duration : null;
     const seconds = video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0;

@@ -362,6 +362,21 @@ async function poll(page = currentPage) {
                     item.append(data.state !== "transferred" && recording.work ?
                         "In source inventory" : "Owner file or video access needed");
                 }
+                if (recording.replays?.length) {
+                    const replays = document.createElement("ul");
+                    for (const replay of recording.replays) {
+                        const entry = document.createElement("li");
+                        const time = document.createElement("time");
+                        time.dateTime = replay.opens;
+                        time.textContent = new Date(replay.opens).toLocaleString(undefined, { timeZoneName: "short" });
+                        entry.append("Occurrence ", time, " · ", replay.state);
+                        replays.append(entry);
+                    }
+                    item.append(replays);
+                }
+                else if (recording.replays && recording.target) {
+                    item.append(" · Choose an occurrence in Live Events to attach the replay");
+                }
                 list.append(item);
             }
             details.append(list);

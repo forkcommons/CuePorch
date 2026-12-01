@@ -29,6 +29,11 @@ export function setupRegistration(call, download, credential, saved, registratio
             ? [[provider, setupLibraryListDelivery(panel, credential, (endpoint) => endpoint === registrationEndpoint() + "/" + provider + "/outbound", provider)]]
             : [];
     });
+    const vimeoDefinition = form.querySelector("#vimeoFormDefinition");
+    const vimeoTemplate = form.querySelector("#vimeoFormTemplate");
+    const vimeoFile = form.querySelector("#vimeoFormFile");
+    const vimeoLoad = form.querySelector("#vimeoFormLoad");
+    const vimeoStatus = form.querySelector("#vimeoFormStatus");
     const listing = form.querySelector("#registrantRows");
     const protectedNotice = form.querySelector("#registrationProtected");
     const fields = form.querySelector("#registrationFields");
@@ -57,6 +62,15 @@ export function setupRegistration(call, download, credential, saved, registratio
     let images = { logo: null, background_image: null };
     let translations = {};
     let busy = false;
+    let draftChanges = 0;
+    form.addEventListener("input", event => {
+        if (event.target instanceof Node && !vimeoDefinition.contains(event.target))
+            draftChanges++;
+    });
+    form.addEventListener("click", event => {
+        if (event.target instanceof Element && event.target.closest("#addRegistrationField, [data-remove-field], [data-clear-image]"))
+            draftChanges++;
+    });
     const clearImage = (name) => form.querySelector(`[data-clear-image="${name}"]`);
     async function request(path, body) {
         const headers = { Authorization: "Bearer " + credential() };
@@ -90,6 +104,8 @@ export function setupRegistration(call, download, credential, saved, registratio
             parameter.required = kind.value === "hidden";
             row.querySelector("[data-field-link]").hidden = kind.value !== "checkbox";
             terms.disabled = kind.value !== "checkbox";
+            if (attendeeAnalytics)
+                label.maxLength = ["text", "checkbox", "description"].includes(kind.value) ? 1000 : 240;
         }
         kind.onchange = controls;
         controls();
@@ -201,6 +217,18 @@ export function setupRegistration(call, download, credential, saved, registratio
     }
     function render(state, endpoint) {
         current = state;
+        draftChanges = 0;
+        vimeoDefinition.hidden = !state.vimeo_source;
+        vimeoDefinition.open = false;
+        vimeoFile.value = "";
+        vimeoStatus.textContent = "";
+        if (state.vimeo_source) {
+            const template = { version: 1, source: state.vimeo_source, form: { email: "required", fields: [] } };
+            vimeoTemplate.href = "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(template, null, 2));
+        }
+        else {
+            vimeoTemplate.removeAttribute("href");
+        }
         renderFields(state.settings);
         field(form, "preset_name").value = "";
         presets.replaceChildren(new Option("Choose a preset", ""));
@@ -331,6 +359,42 @@ export function setupRegistration(call, download, credential, saved, registratio
         });
     };
     form.querySelector("#registrationExport").onclick = () => void action(download);
+    vimeoLoad.onclick = () => void action(async () => {
+        const file = vimeoFile.files?.[0];
+        if (!file)
+            throw new Error("Choose a Vimeo form definition.");
+        if (file.size > 128 * 1024)
+            throw new Error("A form definition can be up to 128 KB.");
+        const context = current;
+        const changes = draftChanges;
+        if (busy || !context?.vimeo_source)
+            return;
+        if (changes && !window.confirm("Replace the unsaved changes in this registration editor?"))
+            return;
+        busy = showPreview.disabled = save.disabled = vimeoLoad.disabled = true;
+        try {
+            const definition = JSON.parse(await file.text());
+            if (!definition || typeof definition !== "object")
+                throw new Error("Choose a Vimeo form definition.");
+            if (context !== current || form.hidden)
+                return;
+            const result = await call("/registration", "POST", definition);
+            if (context !== current || form.hidden || changes !== draftChanges)
+                return;
+            renderFields({ ...result.settings, enabled: context.settings.enabled });
+            draftChanges++;
+            presets.value = "";
+            vimeoFile.value = "";
+            const sourceSetting = result.source_enabled === null
+                ? "The definition leaves Vimeo's registration setting unspecified."
+                : "The definition marks Vimeo registration " + (result.source_enabled ? "enabled." : "disabled.");
+            vimeoStatus.textContent = "Draft loaded. " + sourceSetting +
+                " Review the fields and choose whether to enable registration before saving.";
+        }
+        finally {
+            busy = showPreview.disabled = save.disabled = vimeoLoad.disabled = false;
+        }
+    });
     const vimeoHistoryPanel = form.querySelector("#registrationVimeoHistory");
     const vimeoHistoryFile = form.querySelector("#vimeoHistoryFile");
     const vimeoHistoryUpload = form.querySelector("#vimeoHistoryUpload");

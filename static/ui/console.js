@@ -19,6 +19,7 @@ const moderationMore = moderation.querySelector("[data-more-comments]");
 let moderationPage = 1;
 let moderationQuery = "";
 let moderationVersion = 0;
+let queueVersion = 0;
 const call = (url, opt = {}) => fetch(url, {
     ...opt,
     headers: {
@@ -98,6 +99,7 @@ load.onclick = async () => {
         queue.replaceChildren();
         moderation.hidden = true;
         ++moderationVersion;
+        ++queueVersion;
         return;
     }
     settings.replaceChildren();
@@ -106,21 +108,54 @@ load.onclick = async () => {
         input.type = "checkbox";
         input.checked = required === true;
         input.onchange = async () => {
-            let r = await call("/api/policy/" + step, {
-                method: "PUT",
-                body: JSON.stringify({ required: input.checked }),
-            });
-            result.textContent = r.ok ? "Saved" : "Unable to save";
-            if (!r.ok)
-                input.checked = !input.checked;
-            else if (step === "public_comments" && !input.checked)
-                load.click();
+            const required = input.checked;
+            input.disabled = true;
+            try {
+                const response = await call("/api/policy/" + step, {
+                    method: "PUT",
+                    body: JSON.stringify({ required }),
+                });
+                if (!response.ok)
+                    throw new Error();
+            }
+            catch {
+                input.checked = !required;
+                result.textContent = "Unable to save";
+                return;
+            }
+            finally {
+                input.disabled = false;
+            }
+            result.textContent = "Saved";
+            await refreshQueue();
+            if (step === "public_comments" && !required)
+                await publishedComments();
         };
         label.append(input, document.createTextNode("Require approval for " + (policyLabels[step] || step)));
         settings.append(label, document.createElement("br"));
     }
+    await refreshQueue();
+    moderation.hidden = false;
+    await publishedComments();
+};
+async function refreshQueue() {
+    const version = ++queueVersion;
+    let jobs;
+    try {
+        const response = await call("/api/actions");
+        if (!response.ok)
+            throw new Error();
+        jobs = await response.json();
+    }
+    catch {
+        if (version === queueVersion)
+            result.textContent = "Could not load the review queue.";
+        return;
+    }
+    if (version !== queueVersion)
+        return;
     queue.replaceChildren();
-    for (const job of await (await call("/api/actions")).json()) {
+    for (const job of jobs) {
         const line = document.createElement("p");
         if (job.comment_body !== undefined) {
             const message = document.createElement("span");
@@ -147,7 +182,5 @@ load.onclick = async () => {
         }
         queue.append(line);
     }
-    moderation.hidden = false;
-    await publishedComments();
-};
+}
 export {};
