@@ -39,27 +39,22 @@ WATCH = "/events/private-rehearsal"
 
 
 def audio_fixture(directory):
-    def run(cmd):
-        subprocess.run(
-            ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *cmd],
-            check=True, timeout=60,
-        )
-
-    hls = ["-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
-           "-hls_segment_type", "mpegts"]
-
-    run([
-        "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-t", "14",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-sc_threshold", "0",
-        "-an", *hls, "-hls_segment_filename", str(directory / "0-%d.ts"), str(directory / "0.m3u8"),
-    ])
-    for idx, freq in ((1, 440), (2, 880)):
-        run([
-            "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=44100",
-            "-t", "14", "-c:a", "aac", "-ac", "1", "-b:a", "64k", "-vn",
-            *hls, "-hls_segment_filename", str(directory / f"{idx}-%d.ts"),
-            str(directory / f"{idx}.m3u8"),
-        ])
+    # One muxer gives all renditions the same clock. At 25 fps and 48 kHz,
+    # 1.28 s contains exactly 32 video frames and 60 AAC frames.
+    # Keep enough media past the switch for recovery and the analytics sample.
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+        "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+        "-t", "38.4", "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-g", "32", "-bf", "0", "-sc_threshold", "0", "-threads:v", "2",
+        "-c:a", "aac", "-ac", "1", "-b:a", "64k",
+        "-f", "hls", "-hls_time", "1.28", "-hls_playlist_type", "vod",
+        "-hls_segment_type", "mpegts", "-var_stream_map", "v:0 a:0 a:1",
+        "-hls_segment_filename", str(directory / "%v-%d.ts"), str(directory / "%v.m3u8"),
+    ], check=True, timeout=60)
 
     (directory / "master.m3u8").write_text("\n".join([
         "#EXTM3U",
@@ -79,22 +74,26 @@ def hear_frequency(page, frequency):
     video.evaluate("video => { video.muted = false; }")
     deadline = monotonic() + 8
     no_signal_error = "No decoded audio signal reached the browser analyser."
+    measure = f"""video => Promise.race([
+        ({SAMPLE_AUDIO})(video),
+        new Promise((_, reject) => setTimeout(() => reject(new Error({json.dumps(no_signal_error)})), 2000))
+    ])"""
     measured = None
-    last_no_signal = None
     while monotonic() < deadline:
         try:
-            measured = video.evaluate(SAMPLE_AUDIO)
+            measured = video.evaluate(measure)
         except PlaywrightError as error:
             if no_signal_error not in str(error).partition("\n")[0]:
                 raise
-            last_no_signal = error
             continue
-        last_no_signal = None
         if abs(measured - frequency) <= 24:
             return
-    if last_no_signal is not None:
-        raise last_no_signal
-    raise AssertionError((measured, frequency))
+    state = video.evaluate("""video => ({position: video.currentTime, duration: video.duration,
+        ended: video.ended, paused: video.paused, readyState: video.readyState,
+        audioContext: video.audioFixture?.context.state,
+        buffered: Array.from({length: video.buffered.length},
+            (_, i) => [video.buffered.start(i), video.buffered.end(i)])})""")
+    raise AssertionError(f"Expected {frequency} Hz, last tone was {measured!r}. Media state: {state}")
 
 
 class PrivateLiveEventTest(unittest.TestCase):
@@ -1227,10 +1226,16 @@ class PrivateLiveEventTest(unittest.TestCase):
                 expect(track).to_be_visible(timeout=2500)
                 expect(track.locator("option:checked")).to_have_text("English")
                 hear_frequency(page, 440)
-                before = page.evaluate("() => document.querySelector('#eventPlayer video').currentTime")
+                # Switch after playback has crossed the first full fragment.
+                video = page.locator("#eventPlayer video")
+                page.wait_for_function(
+                    "() => document.querySelector('#eventPlayer video')?.currentTime >= 2",
+                    timeout=8000,
+                )
+                before = video.evaluate("video => video.currentTime")
                 track.select_option(label="Spanish")
                 hear_frequency(page, 880)
-                after = page.evaluate("() => document.querySelector('#eventPlayer video').currentTime")
+                after = video.evaluate("video => video.currentTime")
                 self.assertGreater(after, before)
                 self.assertTrue(page.evaluate("() => window.__eventVideo === document.querySelector('#eventPlayer video')"))
                 response = self.flush_event_playback(page, after, "none")
