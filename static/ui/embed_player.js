@@ -8,6 +8,7 @@ export class Player {
     pending = new Map();
     events = new Map();
     readiness;
+    loading;
     readySrc = "";
     closed = false;
     constructor(frame) {
@@ -80,13 +81,16 @@ export class Player {
         });
     }
     ready() {
+        if (this.loading)
+            return this.loading.then(() => { });
         if (this.closed)
             return this.request("ready");
         if (this.readySrc !== this.frame.src)
             this.resetReady();
         if (!this.readiness) {
             this.readySrc = this.frame.src;
-            const attempt = this.request("ready", undefined, true).catch(error => {
+            const marker = new URL(this.frame.src, document.baseURI).searchParams.get("player_load");
+            const attempt = this.request("ready", marker, true).catch(error => {
                 if (this.readiness === attempt)
                     this.resetReady();
                 throw error;
@@ -94,6 +98,55 @@ export class Player {
             this.readiness = attempt;
         }
         return this.readiness;
+    }
+    async loadVideo(options) {
+        if (this.loading) {
+            throw new DOMException("The player is already loading a video.", "InvalidStateError");
+        }
+        const id = typeof options === "object" && options !== null ? options.id : options;
+        const valid = typeof id === "number" ? Number.isSafeInteger(id) && id > 0 :
+            typeof id === "string" && /^(?:[1-9][0-9]{0,19}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(id);
+        if (!valid)
+            throw new TypeError("Choose a CuePorch video ID or a Vimeo numeric ID.");
+        const old = new URL(this.frame.src, document.baseURI);
+        const ready = this.ready();
+        const switching = this.switchVideo(id, old, ready);
+        this.loading = switching;
+        try {
+            await switching;
+        }
+        finally {
+            this.loading = undefined;
+        }
+        this.emit("loaded", { id });
+        return id;
+    }
+    async switchVideo(id, old, ready) {
+        await ready;
+        const path = await this.request("resolveLoadVideo", String(id).toLowerCase());
+        if (this.closed || this.frame.src !== old.href) {
+            throw new DOMException("The embed changed before the video loaded.", "AbortError");
+        }
+        if (typeof path !== "string" || !/^\/embed\/work\/[0-9a-f-]{36}$/.test(path)) {
+            throw new Error("The player returned an invalid video path.");
+        }
+        const destination = new URL(path, this.origin);
+        const marker = crypto.getRandomValues(new Uint32Array(4)).join("-");
+        destination.searchParams.set("api", "1");
+        for (const option of ["autoplay", "muted", "loop", "autopause", "dnt"]) {
+            const value = old.searchParams.get(option);
+            if (value !== null)
+                destination.searchParams.set(option, value);
+        }
+        destination.searchParams.set("player_load", marker);
+        this.resetReady();
+        this.frame.src = destination.href;
+        await this.request("ready", marker, true);
+        await this.request("loadVideoMetadata");
+        if (this.closed || this.frame.src !== destination.href) {
+            throw new DOMException("The embed changed before the video loaded.", "AbortError");
+        }
+        return id;
     }
     getVersion() { return this.invoke("getVersion"); }
     play() { return this.invoke("play"); }

@@ -36,7 +36,7 @@ def peertube_address(destination, args):
     return urlunsplit(url._replace(query=urlencode(query + list(overrides.items()))))
 
 
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+WORK_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _START = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,3})?")
 
 
@@ -66,7 +66,7 @@ def parse_oembed_url(origin, value):
     if p.scheme != o.scheme or p.netloc != o.netloc:
         return None
     pre = "/watch/work/"
-    if not p.path.startswith(pre) or not _UUID.fullmatch(p.path[len(pre) :]):
+    if not p.path.startswith(pre) or not WORK_ID.fullmatch(p.path[len(pre) :]):
         return None
     uid = p.path[len(pre) :]
     q = parse_qsl(p.query, keep_blank_values=True)

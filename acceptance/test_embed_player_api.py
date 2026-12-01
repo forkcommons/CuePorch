@@ -4,15 +4,19 @@ from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
 import json
 from secrets import token_hex, token_urlsafe
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from browser import chromium
+from cueporch import work_id
+from demo_source import build_server
 from installed_audio_tracks import SAMPLE_AUDIO, make_media
 from installed_embed_builder import PublisherPage
 from installed_panorama import detect_color, painted_master
+from installed_versions import generate_replacement
 from institution import create_app
 from test_drive_import import QuietHandler, service_worker
 
@@ -502,3 +506,131 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         with page.expect_response(lambda reply: reply.url == embed) as reply:
             page.reload()
         assert reply.value.status == 404
+
+
+def test_load_video_switches_public_works_and_enforces_current_grants(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+    monkeypatch.setenv("CUEPORCH_PEERTUBE_ORIGIN", "")
+    monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
+    collection = tmp_path / "collection"
+    (collection / "objects").mkdir(parents=True)
+    (collection / "manifest.json").write_text('{"institution":"station","schema":1,"works":[]}')
+    operator = token_urlsafe(32)
+    auth = {"Authorization": "Bearer " + operator}
+    with ExitStack() as stack:
+        source = stack.enter_context(build_server(tmp_path / "vimeo"))
+        stack.enter_context(service_worker(source))
+        origin = f"http://127.0.0.1:{source.server_port}"
+        app = create_app(collection, tmp_path / "workspace.sqlite", operator, "station", simulation=origin)
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                stack.callback(stop)
+        service = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
+        publisher = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), PublisherPage))
+        different = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), PublisherPage))
+        for server in (service, publisher, different):
+            stack.enter_context(service_worker(server))
+        base, site, foreign = [f"http://127.0.0.1:{server.server_port}" for server in (service, publisher, different)]
+        client = app.test_client()
+        public = {"visibility": "public", "embed": "anywhere", "domains": [], "download": False}
+        scoped = public | {"embed": "domains", "domains": [urlsplit(site).netloc]}
+
+        def upload(title, width, privacy):
+            media = generate_replacement(tmp_path / f"{title}.mp4", width=width, seconds=4)
+            with media.open("rb") as stream:
+                receipt = client.post("/api/library/uploads", headers=auth, data={
+                    "file": (stream, f"{title}.mp4"), "upload_id": token_hex(16), "privacy": json.dumps(privacy),
+                })
+            assert receipt.status_code == 201, receipt.get_data(as_text=True)
+            return receipt.json["id"]
+
+        initial = upload("Domain scoped", 256, scoped)
+        next_work = upload("Open program", 288, public)
+        transfer = client.post("/api/migration", headers=auth, json={"dry_run": True})
+        assert transfer.status_code == 202, transfer.get_data(as_text=True)
+
+        def wait_transfer(expected):
+            deadline = monotonic() + 25
+            while monotonic() < deadline:
+                status = client.get("/api/migration", headers=auth).json
+                if status["state"] in (expected, "failed"):
+                    assert status["state"] == expected, status
+                    return
+                sleep(0.1)
+            raise AssertionError(f"Vimeo transfer did not become {expected}")
+
+        wait_transfer("inventoried")
+        assert client.post("/api/migration", headers=auth, json={"dry_run": False}).status_code == 202
+        wait_transfer("transferred")
+        migrated = work_id("station", "vimeo", "71")
+        restored = client.put(f"/api/library/work/{migrated}/source-privacy", headers=auth, json={})
+        assert restored.status_code == 200, restored.get_data(as_text=True)
+        publisher.code = (
+            f'<iframe id="player" src="{base}/embed/work/{initial}?api=1&muted=1&autopause=0" '
+            f'referrerpolicy="origin" allow="autoplay"></iframe><iframe id="sibling" src="{foreign}"></iframe>'
+        )
+        different.code = (f'<iframe id="player" src="{base}/embed/work/{next_work}?api=1&muted=1" '
+                          'referrerpolicy="origin" allow="autoplay"></iframe>')
+        playwright = stack.enter_context(sync_playwright())
+        browser = stack.enter_context(chromium(playwright, args=["--autoplay-policy=no-user-gesture-required"]))
+        context = stack.enter_context(browser.new_context())
+        page = context.new_page()
+        page.goto(site)
+
+        def connect(target):
+            target.evaluate("""async base => {
+                const {Player} = await import(base + '/player.js');
+                window.sdk = new Player(document.querySelector('#player'));
+                window.switches = [];
+                sdk.on('loaded', event => switches.push(event.id));
+                await sdk.ready();
+            }""", base)
+
+        def call(target, method, *arguments):
+            return target.evaluate("([method, ...args]) => sdk[method](...args)", [method, *arguments])
+
+        def rejection(target, value):
+            return target.evaluate("id => sdk.loadVideo(id).catch(error => [error.name, error.message])", value)
+
+        connect(page)
+        video = page.frame_locator("#player").locator("video")
+        playable = "async v => { await v.play(); await new Promise(done => v.requestVideoFrameCallback(done)); return v.videoWidth; }"
+        assert video.evaluate(playable) == 256
+        assert call(page, "loadVideo", next_work) == next_work
+        assert call(page, "getVideoTitle") == "Open program"
+        assert video.evaluate(playable) == 288
+        assert call(page, "loadVideo", {"id": 71}) == 71
+        assert call(page, "getVideoTitle") == "Station meeting"
+        assert call(page, "getAutopause") is False
+        assert video.evaluate(playable) == 320
+        assert page.evaluate("switches") == [next_work, 71]
+
+        other = context.new_page()
+        other.goto(foreign)
+        connect(other)
+        missing = rejection(other, 555999)
+        assert missing[0] == "PrivacyError"
+        assert rejection(other, initial) == rejection(other, 72) == missing
+        assert call(other, "getVideoTitle") == "Open program"
+        assert rejection(page, "https://vimeo.com/71")[0] == "TypeError"
+
+        # A sibling cannot use the first frame's authorization or initiate navigation.
+        interloper = page.frame_locator("#sibling").locator("body")
+        interloper.evaluate("""(_, data) => {
+            window.responses = [];
+            window.addEventListener('message', ({data}) => { if (data?.id === 'foreign') responses.push(data); });
+            parent.frames[0].postMessage({channel: 'cueporch-player-v1', id: 'foreign',
+                                        method: 'resolveLoadVideo', value: data.work}, data.origin);
+        }""", {"work": next_work, "origin": base})
+        assert call(page, "getVideoTitle") == "Station meeting"
+        assert interloper.evaluate("() => responses") == []
+
+        assert call(page, "loadVideo", initial) == initial
+        active_media = video.evaluate("v => v.currentSrc || v.src")
+        assert client.put(f"/api/library/work/{initial}/privacy", headers=auth, json={
+            "visibility": "private", "embed": "disabled", "domains": [],
+        }).status_code == 200
+        assert page.request.get(active_media).status == 404
+        assert rejection(page, next_work) == missing
+        assert rejection(other, initial) == missing
+        assert page.evaluate("switches") == [next_work, 71, initial]
