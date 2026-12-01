@@ -82,7 +82,8 @@ def source_details(work):
 def details_for(con, work):
     row = con.execute("SELECT metadata FROM library_video_details WHERE work=?", (work["id"],)).fetchone()
     state = json.loads(row["metadata"]) if row else source_details(work)
-    return {"panorama": "flat", "allow_viewer_collections": True, "allow_public_comments": True} | state
+    return {"panorama": "source" if work.get("source_apmp") else "flat", "allow_viewer_collections": True,
+            "allow_public_comments": True} | state
 
 
 def save_details(con, uid, state):
@@ -221,6 +222,7 @@ def register(app, tx, authorize_editor, root, get_work, title_for, save_title):
             media=dict(**measured, format=media["format"], bytes=media["bytes"]) if media else None,
             playback_dynamic_range=rendered.get("dynamic_range"),
             duration_seconds=work.get("duration_seconds"),
-            projection=work.get("source_projection"),
+            projection=f"Apple Projected Media Profile ({work['source_apmp']})" if work.get("source_apmp") else
+            work.get("source_projection"),
             added_at=work.get("source_created_time") or work.get("library_added_at"),
         ))

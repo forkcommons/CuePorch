@@ -1,6 +1,6 @@
 """Retain closed TS segments for one private interpreted event replay."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from contextlib import suppress
 import hashlib
 import json
@@ -17,6 +17,7 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 
 from event_audio import Fragment
+from event_dash_format import INIT_FILE, MEDIA_FILE, TRACK_ID, master_playlist, media_playlist
 from event_interpreter_timing import (
     aligned_pcm, audio_master, decode_pcm, discontinuities, encode_audio_segment, first_video_pts, number, read_timeline,
 )
@@ -27,6 +28,7 @@ CAPTURE_LIMIT = 8 * 1024**3
 ARCHIVE_MANIFESTS = ("master.m3u8", "1.m3u8", "2.m3u8")
 SEGMENT = re.compile(r"[01]-\d{9}\.ts")
 HLS_INPUT = ("-protocol_whitelist", "file,pipe", "-allowed_extensions", "ts,m3u8", "-f", "hls", "-i")
+DASH_VARIANT = re.compile(TRACK_ID.pattern + r"\.m3u8")
 
 
 def key(uid, opens, remote):
@@ -43,8 +45,12 @@ def cleanup_flat(directory):
     for path in directory.iterdir():
         if SEGMENT.fullmatch(path.name) or path.name in (
             *ARCHIVE_MANIFESTS, "capture.json", "ready.json", "capture.tmp", "ready.tmp",
-            "master.tmp", "1.tmp", "2.tmp",
-        ) or SEGMENT.fullmatch(path.stem + ".ts") and path.suffix == ".tmp":
+            "master.tmp", "1.tmp", "2.tmp", "dash.pending",
+        ) or SEGMENT.fullmatch(path.stem + ".ts") and path.suffix == ".tmp" or (
+            INIT_FILE.fullmatch(path.name) or MEDIA_FILE.fullmatch(path.name)
+            or DASH_VARIANT.fullmatch(path.name) or DASH_VARIANT.fullmatch(path.stem + ".m3u8")
+            and path.suffix == ".tmp"
+        ):
             path.unlink(missing_ok=True)
     directory.rmdir()
 
@@ -60,31 +66,26 @@ def available(root, uid, opens, remote):
         identity, duration = data["identity"], float(data["duration"])
         if (re.fullmatch(r"[a-f0-9]{32}", identity) and math.isfinite(duration) and duration > 0
                 and (directory / "master.m3u8").is_file()):
-            return SimpleNamespace(identity=identity, directory=directory, duration=duration)
+            return SimpleNamespace(identity=identity, directory=directory, duration=duration, dash=data.get("dash") is True)
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
 
 
-class ProgramSpool:
-    def __init__(self, directory, byte_limit, scope, lease, *, allow_discontinuity=False):
+class Spool:
+    def __init__(self, directory, byte_limit, scope, lease):
         self.directory = directory
         self.byte_limit = byte_limit
         self.scope = scope
         self.lease = lease
         self.lock = Lock()
         self.identity = uuid4().hex
-        self.fragments = []
-        self.epochs = []
-        self.allow_discontinuity = allow_discontinuity
-        self.latest = -1
         self.size = 0
         self.failed = self.sealed = False
-        self.language = self.name = None
 
     def keep(self, source):
         original = source.stat(follow_symlinks=False)
-        if not (SEGMENT.fullmatch(source.name) and stat.S_ISREG(original.st_mode) and original.st_size):
+        if not (stat.S_ISREG(original.st_mode) and original.st_size):
             raise ValueError("Invalid archive segment.")
         if self.size + original.st_size > self.byte_limit or shutil.disk_usage(self.directory).free < FREE_RESERVE:
             raise OSError("The local event recording reached its storage budget.")
@@ -95,6 +96,16 @@ class ProgramSpool:
             target.unlink()
             raise ValueError("The program segment changed during capture.")
         self.size += linked.st_size
+
+
+class ProgramSpool(Spool):
+    def __init__(self, directory, byte_limit, scope, lease, *, allow_discontinuity=False):
+        super().__init__(directory, byte_limit, scope, lease)
+        self.fragments = []
+        self.epochs = []
+        self.allow_discontinuity = allow_discontinuity
+        self.latest = -1
+        self.language = self.name = None
 
     def collect(self, primary):
         with self.lock:
@@ -132,6 +143,8 @@ class ProgramSpool:
             if self.language is not None and self.language != item.language:
                 return
             try:
+                if not SEGMENT.fullmatch(source.name):
+                    raise ValueError("Invalid archive audio segment.")
                 self.keep(source)
                 if self.language is None:
                     self.language, self.name = item.language, item.name
@@ -160,7 +173,58 @@ class ProgramSpool:
                 self.lease.release()
 
 
-def reserve(root, uid, opens, remote, *, allow_discontinuity=False):
+class DashSpool(Spool):
+    def __init__(self, directory, byte_limit, scope, lease):
+        super().__init__(directory, byte_limit, scope, lease)
+        self.tracks = {}
+        self.timeline = {}
+
+    def collect(self, source, outputs, first_sequences):
+        if self.failed or self.sealed:
+            return
+        try:
+            for identity, (track, segments) in outputs.items():
+                if identity not in self.tracks:
+                    self.keep(source / track.init_file)
+                    self.timeline[identity] = []
+                self.tracks[identity] = track
+                saved = self.timeline[identity]
+                for segment in segments:
+                    if saved and segment.sequence <= saved[-1].sequence:
+                        continue
+                    if segment.sequence != (saved[-1].sequence + 1 if saved else first_sequences[identity]):
+                        raise ValueError("The delayed contribution lost an archive fragment.")
+                    self.keep(source / track.filename(segment.sequence))
+                    saved.append(segment)
+        except (OSError, ValueError):
+            self.failed = True
+
+    def finish(self, complete=False):
+        if self.sealed:
+            return
+        self.sealed = True
+        try:
+            if self.failed or not complete or not any(track.resolution for track in self.tracks.values()):
+                cleanup_flat(self.directory)
+                return
+            atomic_text(self.directory / "master.m3u8", master_playlist(self.tracks))
+            duration = 0
+            for identity, track in self.tracks.items():
+                segments = self.timeline[identity]
+                duration = max(duration, segments[-1].ends)
+                archive = replace(track, segments=tuple(segments))
+                atomic_text(self.directory / f"{identity}.m3u8", media_playlist(archive, segments, ended=True))
+            atomic_text(self.directory / "ready.json", json.dumps({
+                "identity": self.identity, "duration": duration, "dash": True,
+            }))
+            (self.directory / "dash.pending").unlink(missing_ok=True)
+        except (OSError, ValueError):
+            cleanup_flat(self.directory)
+        finally:
+            self.lease.release()
+
+
+def reserve(root, uid, opens, remote, *, allow_discontinuity=False, dash=False):
     scope = uid, opens, remote
     directory = root / key(*scope)
     lease = FileLock(str(directory.with_suffix(".lock")), timeout=0, thread_local=False)
@@ -169,12 +233,31 @@ def reserve(root, uid, opens, remote, *, allow_discontinuity=False):
         lease.acquire()
         try:
             directory.mkdir()
+            if dash:
+                (directory / "dash.pending").touch()
         except OSError:
             lease.release()
             raise
     except (OSError, Timeout):
         return None
+    if dash:
+        return DashSpool(directory, CAPTURE_LIMIT, scope, lease)
     return ProgramSpool(directory, CAPTURE_LIMIT, scope, lease, allow_discontinuity=allow_discontinuity)
+
+
+def dash_pending(root, uid, opens, remote):
+    return (root / key(uid, opens, remote) / "dash.pending").is_file()
+
+
+def dash_resource(archive, filename):
+    if filename == "master.m3u8" or DASH_VARIANT.fullmatch(filename):
+        with (archive.directory / filename).open("r", encoding="ascii") as stream:
+            playlist = stream.read(8 * 1024**2 + 1)
+        if len(playlist) <= 8 * 1024**2:
+            return playlist
+    elif INIT_FILE.fullmatch(filename) or MEDIA_FILE.fullmatch(filename):
+        return archive.directory / filename
+    raise FileNotFoundError("The resource is outside this event replay.")
 
 
 def replay_manifests(programme, name, language, epochs=None):

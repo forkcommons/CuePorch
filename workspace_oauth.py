@@ -66,11 +66,12 @@ class Config:
     nonexpiring_access: bool = False
     token_basic_query: bool = False
     refresh_client_fields: bool = True
+    analytics_scope: str = ""
 
 
-def provider_request(method, url, **kwargs):
+def provider_request(method, url, *, timeout=(8, 45), **kwargs):
     try:
-        return requests.request(method, url, timeout=(8, 45), allow_redirects=False, **kwargs)
+        return requests.request(method, url, timeout=timeout, allow_redirects=False, **kwargs)
     except requests.RequestException:
         abort(502, "The storage provider is unavailable. Try again.")
 
@@ -220,6 +221,9 @@ class Connection:
         )
         if self.config.scope and self.config.authorize_scope:
             params["scope"] = self.config.scope
+            env = "CUEPORCH_" + self.config.key.replace("-", "_").upper() + "_ANALYTICS"
+            if self.config.analytics_scope and os.environ.get(env) == "1":
+                params["scope"] += " " + self.config.analytics_scope
         if verifier:
             challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
             params.update(code_challenge=challenge, code_challenge_method="S256")

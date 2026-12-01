@@ -602,7 +602,7 @@ SRT_ROOMS = (SrtRelay, RedundantSrtRelay)
 class DashRelay:
     """Feed the delayed DASH contribution to the connected host through local HLS."""
 
-    def __init__(self, encoder, lease, staging, end_at):
+    def __init__(self, encoder, lease, staging, end_at, recording=None):
         self.lease = lease
         self.staging = staging
         self.playback = DashBuffer(staging.path, staging.identity, staging.window)
@@ -612,6 +612,7 @@ class DashRelay:
         self.progress = None
         self.accept_until = time.monotonic() + 300
         self.end_at = end_at
+        self.recording = recording
         self.arguments = ["-re", "-live_start_index", "0", "-protocol_whitelist", "file,crypto",
                           "-i", "relay-master.m3u8", *output_arguments(encoder)]
         Thread(target=self.run, name="CuePorch DASH contribution", daemon=True).start()
@@ -629,6 +630,11 @@ class DashRelay:
             while not self.stop.is_set() and time.time() < self.end_at:
                 if self.playback.origin is None and time.monotonic() >= self.accept_until:
                     break
+                if self.recording and not self.recording.sealed:
+                    outputs, first, drained, complete = self.playback.archive_ready()
+                    self.recording.collect(self.staging.path, outputs, first)
+                    if drained:
+                        self.recording.finish(complete)
                 playlists = self.playback.relay_playlists()
                 for name, document in playlists.items():
                     if saved.get(name) != document:
@@ -648,6 +654,9 @@ class DashRelay:
         finally:
             self.stop.set()
             self.playback.close()
+            if self.recording:
+                with suppress(OSError):
+                    self.recording.finish()
             if self.process and self.process.poll() is None:
                 with suppress(ProcessLookupError):
                     self.process.terminate()
@@ -768,8 +777,8 @@ class Studio:
             if isinstance(room, RTMP_ROOMS):
                 room.stop.set()
 
-    def dash(self, uid, opens, slot, encoder, window, end_at):
-        return self.prepare(uid, opens, slot, lambda lease, playback: DashRelay(encoder, lease, playback, end_at),
+    def dash(self, uid, opens, slot, encoder, window, end_at, recording=None):
+        return self.prepare(uid, opens, slot, lambda lease, playback: DashRelay(encoder, lease, playback, end_at, recording),
                             playback_window=window).credentials()
 
     def dash_contribution(self, uid, opens):

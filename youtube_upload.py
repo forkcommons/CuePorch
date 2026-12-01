@@ -13,6 +13,7 @@ OAUTH = Config(
     "youtube", "YouTube", "https://accounts.google.com/o/oauth2/v2/auth",
     "https://oauth2.googleapis.com/token", "https://oauth2.googleapis.com/revoke",
     "https://www.googleapis.com/auth/youtube.upload", dict(access_type="offline", prompt="consent"),
+    analytics_scope="https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly",
 )
 UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
 CHUNK = 8 * 1024 * 1024

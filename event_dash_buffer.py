@@ -31,6 +31,7 @@ class Buffer:
         self.clock = clock
         self.lock = Lock()
         self.tracks = {}
+        self.first_sequences = {}
         self.objects = {}
         self.bytes = 0
         self.origin = None
@@ -65,6 +66,7 @@ class Buffer:
             if not self.tracks:
                 self.origin = self.clock() - edge
                 self.starts_at = time() + TARGET_DELAY - edge
+                self.first_sequences = {identity: track.segments[0].sequence for identity, track in incoming.items()}
             elif incoming.keys() != self.tracks.keys():
                 raise ConflictingFragment("The active contribution cannot change representation IDs.")
             tracks = {}
@@ -174,6 +176,14 @@ class Buffer:
     def audience_finished(self):
         with self.lock:
             return not self.stopped and self.drained()
+
+    def archive_ready(self):
+        with self.lock:
+            outputs = self.ready_tracks(keep_grace=True)
+            drained = self.drained()
+            complete = drained and outputs.keys() == self.tracks.keys() and all(
+                window[-1] == self.tracks[identity].segments[-1] for identity, (_, window) in outputs.items())
+            return outputs, self.first_sequences, drained, complete
 
     def relay_playlists(self):
         with self.lock:
