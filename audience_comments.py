@@ -155,8 +155,12 @@ def payload(row, account):
 
 
 def register(app, tx, viewer, mutation, listing, private, limit, action, staff):
+    from library_details import public_comments_allowed
+
     def eligible(con, kind, slug):
         if not VIDEO_KEY.fullmatch(slug) or (kind, slug) not in listing(con, (kind, slug)):
+            abort(404)
+        if kind == "work" and not public_comments_allowed(con, slug):
             abort(404)
 
     @app.route("/api/viewer/comments/<any(work,meeting):kind>/<slug>", methods=("GET", "POST"))

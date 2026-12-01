@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import secrets
+import sqlite3
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -1120,6 +1121,90 @@ class VimeoFolderMigration(unittest.TestCase):
             video.evaluate("async v => { v.muted = true; await v.play(); }")
             expect(video).to_have_js_property("paused", False)
 
+    def test_collection_membership_recovers_after_denial_and_reconciles_local_edits(self):
+        self.source.channel_fixture = True
+        self.source.collection_member_ids = ["72", "71", "73"]
+        denied = {"/users/10/albums/805/videos", "/channels/901/videos"}
+        self.source.denied_collection_members = denied
+        csv_path = "/api/migration/resources.csv"
+        works = {vid: work_id("station", "vimeo", vid) for vid in ("71", "72", "73")}
+
+        def report():
+            response = self.client.get(csv_path, headers=self.auth)
+            self.assertEqual(200, response.status_code)
+            return {(row["resource"], row["source_id"]): row for row in csv.DictReader(io.StringIO(response.text))}
+
+        def media_hashes():
+            return {path.name: checksum(path) for path in (self.collection / "objects").iterdir() if path.is_file()}
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(self.base + "/operator/migration")
+
+            def transfer():
+                page.locator("#inventory").click()
+                expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+                page.locator("#transfer").click()
+                expect(page.locator("#status")).to_have_text("transferred", timeout=15000)
+
+            transfer()
+            before = report()
+            album, channel = before[("showcase", "805")], before[("channel", "901")]
+            for item in (album, channel):
+                self.assertEqual("inventory incomplete", item["state"])
+                self.assertIn("HTTP 403", item["detail"])
+            self.assertEqual(403, self.client.get(csv_path).status_code)
+            album_path, channel_path = ("/api/showcases/" + item["destination_id"] for item in (album, channel))
+            empty = self.client.get(album_path, headers=self.auth).json
+            self.assertEqual([], empty["settings"]["videos"])
+            original = self.client.get(channel_path, headers=self.auth).json
+            edited = self.client.put(channel_path, headers=self.auth, json=dict(
+                slug=original["slug"], revision=original["revision"],
+                settings=original["settings"] | {"title": "Locally curated channel", "videos": [works["71"]]},
+            ))
+            self.assertEqual(200, edited.status_code, edited.text)
+            hashes = media_hashes()
+            denied.clear()
+            transfer()
+
+            recovered = self.client.get(album_path, headers=self.auth).json
+            self.assertEqual([works[vid] for vid in ("72", "71", "73")], recovered["settings"]["videos"])
+            self.assertNotEqual(empty["revision"], recovered["revision"])
+            self.assertEqual(empty["id"], recovered["id"])
+            self.assertEqual("private", recovered["settings"]["visibility"])
+            self.assertEqual(404, self.client.get(f"/showcases/{recovered['slug']}").status_code)
+            self.assertEqual(edited.json, self.client.get(channel_path, headers=self.auth).json)
+            self.assertEqual(hashes, media_hashes())
+            records = report()
+            self.assertEqual(("mapped", works["72"]), tuple(records[("showcase video", "72")][key]
+                                                            for key in ("state", "destination_id")))
+            self.assertIn("Source position 1. Destination position 1.", records[("showcase video", "72")]["detail"])
+            self.assertEqual("destination media unavailable", records[("showcase video", "73")]["state"])
+            self.assertEqual("unmapped", records[("showcase video", "999")]["state"])
+            self.assertEqual("missing from destination collection", records[("channel video", "72")]["state"])
+            self.assertIn("Source position 2. Destination position 1.", records[("channel video", "71")]["detail"])
+            member = records[("channel video", "71")]
+            self.assertEqual(("901", channel["destination_id"], "2", "1"),
+                             tuple(member[key] for key in ("source_collection_id", "destination_collection_id",
+                                                           "source_position", "destination_position")))
+            rows = page.locator("#showcaseInventoryRows")
+            expect(rows).to_contain_text("3 of 4 source videos in destination")
+            expect(rows).to_contain_text("1 of 3 source videos in destination")
+            rows.get_by_role("link", name="Open showcase", exact=True).click()
+            page.get_by_role("button", name="Preview saved showcase").click()
+            video = page.frame_locator("#showcaseFrame").locator("video")
+            self.assertEqual(320, video.evaluate("async v => { v.muted = true; await v.play(); return v.videoWidth; }"))
+
+            page.goto(self.base + "/operator/migration")
+            transfer()
+            self.assertEqual(recovered, self.client.get(album_path, headers=self.auth).json)
+            denied.add("/users/10/albums/805/videos")
+            transfer()
+            self.assertEqual("inventory incomplete", report()[("showcase", "805")]["state"])
+            self.assertEqual(recovered, self.client.get(album_path, headers=self.auth).json)
+            self.assertEqual(hashes, media_hashes())
+
     def test_showcase_style_migration_roundtrip(self):
         self.source.channel_fixture = True
         self.source.showcase_logo_fixture = "valid"
@@ -1450,6 +1535,102 @@ class VimeoFolderMigration(unittest.TestCase):
         self.assertEqual("private", rollback.json["items"][0]["state"])
         self.assertEqual(404, arts.get(f"/watch/work/{arts_work}").status_code)
         self.assertEqual(200, self.client.get(f"/watch/work/{station_work}").status_code)
+
+    def test_archive_vimeo_registrants_without_granting_access_or_contacting_them(self):
+        self.source.live_event_fixture = True
+        csv_data = (
+            "Address,Registered,Given name,Attendance,Unsubscribed,Consent,Personal join link\n"
+            "guest@example.test,2030-01-06T10:00:00-07:00,=1+1,Attended Live,yes,no,https://vimeo.invalid/private-token\n"
+            "guest@example.test,2030-01-06T17:00:00Z,=1+1,Attended Live,no,yes,https://vimeo.invalid/private-token\n"
+            "quiet@example.test,,Quiet,Did not attend,,,\n"
+        ).encode()
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            operator = browser.new_page()
+            operator.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            operator.goto(self.base + "/operator/migration")
+            operator.get_by_role("button", name="Preview transfer").click()
+            expect(operator.locator("#status")).to_have_text("inventoried", timeout=15000)
+            operator.get_by_role("button", name="Transfer privately").click()
+            expect(operator.locator("#status")).to_have_text("transferred", timeout=15000)
+            origin = self.client.get("/api/migration", headers=self.auth).json["live_event_archives"][0]
+            query = "?from=2030-01-07&to=2030-01-26"
+            saved = self.client.post("/api/live-events" + query, headers=self.auth, json=dict(
+                title=origin["title"], visibility="private", type="live", latency="standard",
+                schedule=origin["schedule"], vimeo_event=origin["source_id"],
+            ))
+            self.assertEqual(201, saved.status_code, saved.text)
+            event = saved.json
+            first, second = (slot["id"] for slot in event["occurrences"][:2])
+            prefix = f"/api/live-events/{event['id']}"
+            history = f"{prefix}/{first}/registration/vimeo-history"
+            operator.goto(self.base + "/operator/live-events")
+            operator.locator("#calendarFirst").fill("2030-01-07")
+            operator.locator("#calendarLast").fill("2030-01-26")
+            operator.get_by_role("button", name="Apply dates").click()
+            operator.get_by_role("button", name="Open production for Council replay archive at 2030-01-07", exact=False).click()
+            panel = operator.locator("#vimeoEventCsvSettings")
+            panel.locator("summary").click()
+            with operator.expect_response(lambda response: response.url.endswith(history)) as preview:
+                panel.get_by_label("Attendee CSV").set_input_files(
+                    {"name": "owner-export.csv", "mimeType": "text/csv", "buffer": csv_data}
+                )
+            self.assertEqual(200, preview.value.status, preview.value.text())
+            mapping = {"email": "Address", "registered_at": "Registered", "first_name": "Given name",
+                       "attendee_status": "Attendance", "email_opt_out": "Unsubscribed", "marketing_consent": "Consent"}
+            for field, label in mapping.items():
+                panel.locator(f'select[name="{field}"]').select_option(label=label)
+            self.assertEqual(0, self.client.get(history, headers=self.auth).text.count("@example.test"))
+            panel.get_by_role("button", name="Archive Vimeo registrants").click()
+            expect(panel.get_by_role("status")).to_have_text("2 archived, 0 updated, 0 unchanged, 1 duplicate row combined.")
+            with operator.expect_download() as exported:
+                panel.get_by_role("button", name="Download occurrence history").click()
+            self.assertEqual(f"vimeo-event-registration-history-{first}.csv", exported.value.suggested_filename)
+            operator.goto(self.base + "/operator/migration")
+            operator.get_by_role("button", name="Preview transfer").click()
+            expect(operator.locator("#status")).to_have_text("inventoried", timeout=15000)
+            operator.get_by_role("button", name="Transfer privately").click()
+            expect(operator.locator("#status")).to_have_text("transferred", timeout=15000)
+
+        def archive_csv(contents, revision=event["revision"]):
+            return self.client.post(history, headers=self.auth, data={
+                "attendees": (io.BytesIO(contents), "owner.csv"), "revision": revision,
+                "mapping": json.dumps(dict(email=0, registered_at=1, first_name=2, attendee_status=3,
+                                           email_opt_out=4, marketing_consent=5)),
+            })
+
+        self.assertEqual(409, archive_csv(csv_data, revision="stale").status_code)
+        self.assertEqual(422, archive_csv(csv_data + b"new@example.test,invalid,New,,yes,no,\n").status_code)
+        retry = archive_csv(csv_data)
+        self.assertEqual(dict(added=0, updated=0, existing=2, duplicates=1), retry.json)
+        header, _, permissive, _ = csv_data.splitlines()
+        corrected = archive_csv(header + b"\n" + permissive.replace(b"Attended Live", b"Attended Replay") + b"\n")
+        self.assertEqual(dict(added=0, updated=1, existing=0, duplicates=0), corrected.json)
+        archive_response = self.client.get(history, headers=self.auth)
+        self.assertEqual("private, no-store", archive_response.headers["Cache-Control"])
+        registered = {row["Email"]: row for row in csv.DictReader(io.StringIO(archive_response.text))}
+        guest = registered["guest@example.test"]
+        self.assertEqual("'=1+1", guest["First name"])
+        self.assertEqual("2030-01-06T17:00:00+00:00", guest["Registration Date (UTC)"])
+        self.assertEqual(("Attended Replay", "yes", "no"),
+                         (guest["Attendee status"], guest["Email opt-out"], guest["Marketing consent"]))
+        self.assertEqual("", registered["quiet@example.test"]["Registration Date (UTC)"])
+        self.assertEqual("Did not attend", registered["quiet@example.test"]["Attendee status"])
+        self.assertNotIn("private-token", archive_response.text)
+        other = self.client.get(f"{prefix}/{second}/registration/vimeo-history", headers=self.auth)
+        self.assertEqual([], list(csv.DictReader(io.StringIO(other.text))))
+        self.assertEqual(403, self.client.get(history).status_code)
+        self.assertEqual(403, self.client.post(history, headers=self.auth | {"Origin": "https://unrelated.example"}).status_code)
+        self.assertEqual(404, self.client.get(event["watch"]).status_code)
+        self.assertEqual(0, self.client.get(f"{prefix}/{first}/registrants", headers=self.auth).json["total"])
+        reconciliation = self.client.get("/api/migration/resources.csv", headers=self.auth).text
+        archived = next(row for row in csv.DictReader(io.StringIO(reconciliation)) if row["resource"] == "event registrants")
+        self.assertEqual(("archived", event["id"]), (archived["state"], archived["destination_id"]))
+        self.assertIn("2 historical rows", archived["detail"])
+        self.assertNotIn("@example.test", reconciliation)
+        database = self.collection.parent / "workspace.sqlite"
+        with sqlite3.connect(database) as con:
+            for table in ("viewer_registrant", "live_attendance_link", "live_event_registrant", "live_event_mail_job"):
+                self.assertEqual(0, con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], table)
 
     def test_vimeo_event_cutover_reopens_saved_recurring_event(self):
         self.source.live_event_fixture = True

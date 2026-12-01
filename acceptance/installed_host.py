@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser import chromium
 from demo_source import build_server
 from operator_walkthrough import walkthrough
-from installed_trash import check_hosted
+from installed_trash import check_hosted, designate_public_record
 from installed_cards import check_hosted_cards
 from installed_versions import check_hosted_versions, generate_replacement
 from installed_migrated_privacy import check_hosted_handoff
@@ -44,6 +44,7 @@ p.add_argument("--setup-timeout", type=int, default=45000, help="Browser setup r
 p.add_argument("--ffmpeg-report-directory", type=Path, help="Capture FFmpeg diagnostics for local synthetic fixtures")
 p.add_argument("--station-package", type=Path, help="Use an actual CivicCast cable package for review defaults acceptance")
 modes = p.add_mutually_exclusive_group()
+modes.add_argument("--privacy-handoff-only", action="store_true", help="Exercise public-to-private PeerTube handoff with a corrected subtitle")
 modes.add_argument("--station-only", action="store_true", help="Exercise station review intake on the installed application")
 modes.add_argument("--live-rtmp-port", type=int, help="Exercise event production on an isolated local RTMP listener")
 live_modes = p.add_mutually_exclusive_group()
@@ -272,6 +273,16 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                     evidence["event_delivery"] = check_registered_live(base, a.origin, keys, home, ffmpeg, a.live_rtmp_port)
                 else:
                     evidence["event_delivery"] = check_live_delivery(base, a.origin, keys, home, ffmpeg, a.live_rtmp_port)
+            elif a.privacy_handoff_only:
+                transfer, first = walkthrough(base, keys, started)
+                auth = {"Authorization": "Bearer " + keys["operator"]}
+                jobs = requests.get(base + "/api/delivery", headers=auth, timeout=10)
+                jobs.raise_for_status()
+                public = next(job for job in jobs.json() if job["want_public"] and job["status"] == "playable")
+                designate_public_record(base, a.origin, auth, public)
+                evidence.update(transfer_seconds=round(transfer, 2), first_embed_seconds=round(first, 2))
+                evidence["hosted_languages"] = check_hosted_languages(base, a.origin, keys)
+                evidence["hosted_privacy_handoff"] = check_hosted_handoff(base, a.origin, keys)
             elif not a.station_only:
                 transfer, first = walkthrough(base, keys, started)
                 evidence.update(

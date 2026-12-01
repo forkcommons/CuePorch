@@ -8,13 +8,14 @@ interface CsvPreview {
   revision: string;
 }
 
-export function setupAttendeeCsv(request: Request) {
-  const panel = document.querySelector<HTMLDetailsElement>("#eventCsvSettings")!;
-  const form = document.querySelector<HTMLFormElement>("#eventCsvForm")!;
+export function setupAttendeeCsv(request: Request, history = false) {
+  const prefix = history ? "#vimeoEventCsv" : "#eventCsv";
+  const panel = document.querySelector<HTMLDetailsElement>(prefix + "Settings")!;
+  const form = document.querySelector<HTMLFormElement>(prefix + "Form")!;
   const input = form.elements.namedItem("attendees") as HTMLInputElement;
-  const fields = document.querySelector<HTMLFieldSetElement>("#eventCsvColumns")!;
-  const mapping = document.querySelector("#eventCsvMapping")!;
-  const status = document.querySelector("#eventCsvStatus")!;
+  const fields = document.querySelector<HTMLFieldSetElement>(prefix + "Columns")!;
+  const mapping = document.querySelector(prefix + "Mapping")!;
+  const status = document.querySelector(prefix + "Status")!;
   let destination = "";
   let generation = 0;
   let revision = "";
@@ -121,13 +122,15 @@ export function setupAttendeeCsv(request: Request) {
       .filter(column => column.value !== "").map(column => [column.name, Number(column.value)]))));
     fields.disabled = true;
     input.disabled = true;
-    status.textContent = "Importing attendees…";
+    status.textContent = history ? "Archiving Vimeo registrations…" : "Importing attendees…";
     try {
-      const result = await request<{added: number; existing: number; duplicates: number; undo_token?: string}>(destination, "POST", body);
+      const result = await request<{added: number; updated?: number; existing: number; duplicates: number; undo_token?: string}>(destination, "POST", body);
       if (ticket === generation) {
         const noun = result.duplicates === 1 ? "row" : "rows";
         const repeats = result.duplicates ? `, ${result.duplicates} duplicate ${noun} combined` : "";
-        status.textContent = `${result.added} added, ${result.existing} already registered${repeats}.`;
+        status.textContent = history
+          ? `${result.added} archived, ${result.updated ?? 0} updated, ${result.existing} unchanged${repeats}.`
+          : `${result.added} added, ${result.existing} already registered${repeats}.`;
         if (result.undo_token) {
           undoToken = result.undo_token;
           showUndoButton();
@@ -146,6 +149,7 @@ export function setupAttendeeCsv(request: Request) {
   return (path: string) => {
     if (destination === path) return;
     destination = path;
+    if (history) panel.hidden = !path;
     generation++;
     panel.open = false;
     form.reset();

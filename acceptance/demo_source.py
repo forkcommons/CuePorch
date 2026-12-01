@@ -262,10 +262,13 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                         values[0].update(web_custom_logo=True, embed_custom_logo=True,
                                          custom_logo=dict(sizes=[dict(width=100, height=100, link=origin + suffix)]))
                 elif path == "/users/10/albums/805/videos":
+                    if path in getattr(self.server, "denied_collection_members", ()):
+                        return self.send_error(403)
                     page = parse_qs(urlsplit(self.path).query).get("page", ["1"])[0]
-                    subset = ["72", "71"] if page == "1" else ["999"]
+                    member_ids = getattr(self.server, "collection_member_ids", ["72", "71"])
+                    subset = member_ids if page == "1" else ["999"]
                     following = path + "?per_page=100&page=2" if page == "1" else None
-                    total = 3
+                    total = len(member_ids) + 1
                     values = [{"uri": "/videos/" + uid} for uid in subset]
                 elif path == "/users/10/channels" and getattr(self.server, "channel_fixture", False):
                     if parse_qs(urlsplit(self.path).query).get("filter") != ["moderated"]:
@@ -284,6 +287,8 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                         following = path + "?page=2"
                     total = 2
                 elif path == "/channels/901/videos" and getattr(self.server, "channel_fixture", False):
+                    if path in getattr(self.server, "denied_collection_members", ()):
+                        return self.send_error(403)
                     page = parse_qs(urlsplit(self.path).query).get("page", ["1"])[0]
                     subset = ["72", "71"] if page == "1" else ["999"]
                     following = path + "?per_page=100&page=2" if page == "1" else None

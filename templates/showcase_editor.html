@@ -27,13 +27,26 @@
         <button type="button" id="showcaseRegistration" data-showcase-action>Registration</button>
         <button type="button" id="showcaseAnalytics" data-showcase-action>Analytics</button>
         <button type="button" id="showcasePreview" data-showcase-action>Preview saved showcase</button>
+        <a href="/operator/live-events?create=1">Create event</a>
       </div>
       <div id="showcaseSharing" class="library-tools" hidden>
-        <label>Share link <input id="showcaseLink" readonly></label>
-        <label>Embed code <input id="showcaseCode" readonly></label>
+        <span><label>Share link <input id="showcaseLink" readonly></label>
+          <button type="button" id="showcaseCopyLink" data-showcase-action>Copy link</button></span>
+        <span><label>Embed code <input id="showcaseCode" readonly></label>
+          <button type="button" id="showcaseCopyEmbed" data-showcase-action>Copy embed code</button></span>
         <label>Roku catalog feed <input id="showcaseRokuFeed" readonly></label>
-        <label>Channel link <input id="showcaseChannelLink" readonly></label>
+        <span><label>Channel link <input id="showcaseChannelLink" readonly></label>
+          <button type="button" id="showcaseCopyChannel" data-showcase-action>Copy channel link</button></span>
+        <button type="button" id="showcaseShareWithPeople" aria-controls="showcaseInvitations" aria-expanded="false"
+          data-showcase-action hidden>Share with people</button>
       </div>
+      <form id="showcaseInvitations" aria-labelledby="showcaseInvitationsTitle" hidden>
+        <h2 id="showcaseInvitationsTitle">Invited viewers</h2>
+        <p>Enter one verified viewer account email address per line. Send the channel link to the people you add so they can sign in and watch. Remove an address to revoke access.</p>
+        <label>Verified viewer email addresses <textarea name="emails" rows="4"></textarea></label>
+        <button type="submit" data-showcase-action>Save invited viewers</button>
+        <button type="button" id="showcaseReloadInvitations" data-showcase-action>Reload invited viewers</button>
+      </form>
       {% include 'registration_editor.html' %}
       <section id="showcaseReportPanel" aria-labelledby="showcaseReportTitle" hidden>
         <h2 id="showcaseReportTitle">Showcase analytics</h2>

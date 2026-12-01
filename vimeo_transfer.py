@@ -1209,12 +1209,14 @@ def showcase_inventory(institution, source, account, video_ids, *, root, dry_run
         seen.add(identifier)
         canonical = path + "/" + identifier
         issues = []
+        membership_complete = True
         try:
             members = list(source.pages(canonical + "/videos"))
         except SourceFailure as exc:
             if exc.status not in (403, 404):
                 raise
             members = []
+            membership_complete = False
             issues.append(f"Video list returned HTTP {exc.status}.")
         ids = []
         for member in members:
@@ -1240,6 +1242,7 @@ def showcase_inventory(institution, source, account, video_ids, *, root, dry_run
                            description=description.strip()[:5000] if isinstance(description, str) else "",
                            source_visibility=visibility, source_style=showcase_style(item),
                            members=list(dict.fromkeys(recovered)),
+                           source_members=list(dict.fromkeys(ids)), membership_complete=membership_complete,
                            missing=list(dict.fromkeys(missing)), issues=issues, **logo))
     return result, None
 
@@ -1264,12 +1267,14 @@ def channel_inventory(institution, source, account, video_ids, *, root, dry_run)
         seen.add(identifier)
         uri = "/channels/" + identifier
         issues = []
+        membership_complete = True
         try:
             videos = list(source.pages(uri + "/videos"))
         except SourceFailure as exc:
             if exc.status not in (403, 404):
                 raise
             videos = []
+            membership_complete = False
             issues.append(f"Video list returned HTTP {exc.status}.")
         ids = []
         for member in videos:
@@ -1326,6 +1331,7 @@ def channel_inventory(institution, source, account, video_ids, *, root, dry_run)
             source_category=source_category,
             kind="channel",
             members=list(dict.fromkeys(recovered)),
+            source_members=list(dict.fromkeys(ids)), membership_complete=membership_complete,
             missing=missing,
             issues=issues,
             **art,

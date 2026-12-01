@@ -1,7 +1,7 @@
 import { editFolderSlack as showFolderSlack } from "./folder_slack.js";
 import { editFolderReviews } from "./folder_reviews.js";
 import { renderCommentText } from "./review_comment_text.js";
-import { folderChoices, libraryUploader, readUploadPrivacy } from "./library_upload.js";
+import { folderChoices, libraryUploader, readUploadPrivacy, uploadMetadataFields } from "./library_upload.js";
 import { saveEmbedMap } from "./embed_map.js";
 import { openPrivacy, privateSettings, sharingFields } from "./library_privacy.js";
 const key = document.querySelector("#key");
@@ -895,6 +895,31 @@ async function folderPolicy(id) {
     const response = await completed(await request(`/api/library/folders/${id}/privacy`));
     return response.json();
 }
+function editMetadataDefaults(container, path, initial) {
+    const form = document.createElement("form");
+    const fields = uploadMetadataFields(form);
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.textContent = "Save upload metadata";
+    form.append(save);
+    container.append(form);
+    fields.populate(initial ?? {});
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        try {
+            const response = await completed(await request(path, "PUT", { upload_metadata: fields.values() }));
+            fields.populate((await response.json()).upload_metadata);
+            workDialogStatus.textContent = "Upload metadata saved for new videos.";
+        }
+        catch (error) {
+            workDialogStatus.textContent = error instanceof Error ? error.message : String(error);
+        }
+        finally {
+            save.disabled = false;
+        }
+    };
+}
 async function editFolderPrivacy(folder) {
     const existing = await folderPolicy(folder.id);
     const body = openWorkDialog("Folder privacy");
@@ -911,6 +936,7 @@ async function editFolderPrivacy(folder) {
     remove.textContent = "Remove folder override";
     remove.hidden = !existing.enabled;
     body.append(remove);
+    editMetadataDefaults(body, `/api/library/folders/${folder.id}/privacy`, existing.upload_metadata);
     async function save(enabled) {
         fields.save.disabled = remove.disabled = true;
         try {
@@ -979,19 +1005,24 @@ async function editFolderHubSpot(folder) {
 const editFolderSlack = (folder) => showFolderSlack(folder, {
     request, checked: completed, openDialog: openWorkDialog, status: workDialogStatus,
 });
-const editUploadDefaults = () => openPrivacy({
-    title: "Your upload defaults",
-    success: "Upload defaults saved.",
-    open: openWorkDialog,
-    read: defaultPrivacy,
-    save: async (settings) => {
-        const response = await completed(await request("/api/library/upload-defaults", "PUT", settings));
-        return { ...privateSettings, ...await response.json() };
-    },
-    reload: async () => { },
-    absolute: publicAddress,
-    status: workDialogStatus,
-});
+async function editUploadDefaults() {
+    const initial = await defaultPrivacy();
+    const path = "/api/library/upload-defaults";
+    await openPrivacy({
+        title: "Your upload defaults",
+        success: "Upload defaults saved.",
+        open: openWorkDialog,
+        read: async () => initial,
+        save: async (settings) => {
+            const response = await completed(await request(path, "PUT", settings));
+            return { ...privateSettings, ...await response.json() };
+        },
+        reload: async () => { },
+        absolute: publicAddress,
+        status: workDialogStatus,
+    });
+    editMetadataDefaults(workDialogBody, path, initial.upload_metadata);
+}
 action(uploadDefaults, editUploadDefaults);
 action(privacySelected, async () => {
     const selection = [...selected];
