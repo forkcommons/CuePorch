@@ -13,10 +13,20 @@ export interface UploadMetadata {
   rating?: "unrated" | "all" | "mature";
   license?: string | null;
   allow_public_comments?: boolean;
+  allow_viewer_collections?: boolean;
+  hide_stats?: boolean;
+  link_expiry_days?: number;
+  auto_caption_language?: string | null;
+  embed_preset?: string | null;
+  page_preset?: string | null;
+  theme_preset?: string | null;
 }
+
+export interface AppearancePresets {watch: string[]; embed: string[]}
 
 interface UploadDefaults extends Sharing {
   upload_metadata?: UploadMetadata;
+  appearance_presets?: AppearancePresets;
 }
 
 export function uploadMetadataFields(container: HTMLElement) {
@@ -25,17 +35,54 @@ export function uploadMetadataFields(container: HTMLElement) {
   const rating = container.querySelector<HTMLSelectElement>("[name=rating]")!;
   const license = container.querySelector<HTMLSelectElement>("[name=license]")!;
   const comments = container.querySelector<HTMLSelectElement>("[name=allow_public_comments]")!;
+  const select = (name: string) => container.querySelector<HTMLSelectElement>(`[name=${name}]`)!;
+  const collections = select("allow_viewer_collections");
+  const stats = select("hide_stats");
+  const expiry = select("link_expiry_days");
+  const caption = select("caption_mode");
+  const language = container.querySelector<HTMLInputElement>("[name=auto_caption_language]")!;
+  const presetFields = {embed_preset: "embed", page_preset: "watch", theme_preset: "watch"} as const;
   const inherit = "inherit";
-  function populate(choices: UploadMetadata, defaults?: UploadMetadata) {
+  const presetValue = (name: string) => "preset:" + name;
+  const presetEntries = () => Object.entries(presetFields) as [keyof typeof presetFields, "embed" | "watch"][];
+  function captionMode() {
+    const enabled = caption.value === "language";
+    language.closest("label")!.hidden = !enabled;
+    language.required = enabled;
+  }
+  caption.onchange = captionMode;
+
+  function populate(choices: UploadMetadata, defaults?: UploadMetadata, presets?: AppearancePresets) {
     rating.value = choices.rating ?? inherit;
     license.value = choices.license === null ? "" : choices.license ?? inherit;
     comments.value = choices.allow_public_comments === undefined ? inherit : String(choices.allow_public_comments);
+    collections.value = choices.allow_viewer_collections === undefined ? inherit : String(choices.allow_viewer_collections);
+    stats.value = choices.hide_stats === undefined ? inherit : String(choices.hide_stats);
+    expiry.value = choices.link_expiry_days === undefined ? inherit : String(choices.link_expiry_days);
+    caption.value = choices.auto_caption_language === undefined ? inherit : choices.auto_caption_language ? "language" : "off";
+    language.value = choices.auto_caption_language ?? "";
+    captionMode();
+    for (const [key, surface] of presetEntries()) {
+      const field = select(key);
+      if (presets || !field.options.length) {
+        field.replaceChildren(new Option("Use default", inherit), new Option("None", ""),
+          ...(presets?.[surface] ?? []).map(name => new Option(name, presetValue(name))));
+      }
+      if (choices[key] && !Array.from(field.options).some(option => option.value === presetValue(choices[key]!))) {
+        field.add(new Option(`${choices[key]} (unavailable)`, presetValue(choices[key]!)));
+      }
+      field.value = choices[key] === null ? "" : choices[key] ? presetValue(choices[key]!) : inherit;
+      field.options[0].textContent = defaults?.[key] ? `Use default (${defaults[key]})` : "Use default";
+    }
     if (defaults) {
       for (const [field, defaultValue] of [[rating, defaults.rating ?? "unrated"],
-        [license, defaults.license ?? ""], [comments, String(defaults.allow_public_comments ?? true)]] as const) {
+        [license, defaults.license ?? ""], [comments, String(defaults.allow_public_comments ?? true)],
+        [collections, String(defaults.allow_viewer_collections ?? true)], [stats, String(defaults.hide_stats ?? false)],
+        [expiry, String(defaults.link_expiry_days ?? 0)]] as const) {
         const label = Array.from(field.options).find(option => option.value === defaultValue)?.textContent;
         field.options[0].textContent = `Use default (${label})`;
       }
+      caption.options[0].textContent = `Use default (${defaults.auto_caption_language ?? "off"})`;
     }
   }
   function values(): UploadMetadata {
@@ -43,6 +90,14 @@ export function uploadMetadataFields(container: HTMLElement) {
     if (rating.value !== inherit) result.rating = rating.value as UploadMetadata["rating"];
     if (license.value !== inherit) result.license = license.value || null;
     if (comments.value !== inherit) result.allow_public_comments = comments.value === "true";
+    if (collections.value !== inherit) result.allow_viewer_collections = collections.value === "true";
+    if (stats.value !== inherit) result.hide_stats = stats.value === "true";
+    if (expiry.value !== inherit) result.link_expiry_days = Number(expiry.value);
+    if (caption.value !== inherit) result.auto_caption_language = caption.value === "off" ? null : language.value.trim();
+    for (const [key] of presetEntries()) {
+      const field = select(key);
+      if (field.value !== inherit) result[key] = field.value ? field.value.slice("preset:".length) : null;
+    }
     return result;
   }
   return {populate, values};
@@ -54,11 +109,13 @@ interface UploadEntry {
   progress: HTMLProgressElement;
   status: HTMLSpanElement;
   saved: boolean;
+  receipt?: UploadReceipt;
 }
 
 interface UploadReceipt {
   id: string;
   pending: boolean;
+  prepared?: boolean;
   visibility: Sharing["visibility"];
 }
 
@@ -89,7 +146,8 @@ export async function readUploadPrivacy(folder: string, load: (path: string) => 
   ]);
   const {settings, has_password, allowed, effective_upload_metadata} = policy;
   const sharing = settings ? {...settings, has_password, allowed, folder_override: true} : actor;
-  return {...privateSettings, ...sharing, upload_metadata: {...actor.upload_metadata, ...effective_upload_metadata}};
+  return {...privateSettings, ...sharing, upload_metadata: {...actor.upload_metadata, ...effective_upload_metadata},
+    appearance_presets: actor.appearance_presets};
 }
 
 export function uploadLibraryFile(
@@ -98,11 +156,13 @@ export function uploadLibraryFile(
   endpoint = "/api/library/uploads",
   stockAsset?: object,
   metadata?: UploadMetadata,
+  prepareOnly = false,
 ) {
   const data = new FormData();
   data.set("file", file);
   data.set("upload_id", id);
   data.set("folder", folder);
+  if (prepareOnly) data.set("prepare_only", "1");
   if (options) data.set("privacy", JSON.stringify(options));
   if (stockAsset) data.set("stock_asset", JSON.stringify(stockAsset));
   if (metadata && Object.keys(metadata).length) data.set("upload_metadata", JSON.stringify(metadata));
@@ -172,7 +232,7 @@ export function libraryUploader(context: UploadContext) {
       if (invocation !== opening) return;
       defaults = settings;
       fields.populate(settings);
-      metadataFields.populate({}, settings.upload_metadata ?? {});
+      metadataFields.populate({}, settings.upload_metadata ?? {}, settings.appearance_presets);
       metadata.hidden = false;
       overrides.hidden = Boolean(settings.folder_override);
       const label = settings.folder_override ? "Folder privacy" : "Video default";
@@ -201,9 +261,11 @@ export function libraryUploader(context: UploadContext) {
 
   function enqueue(files: FileList) {
     for (const file of files) {
-      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join("");
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = bytes[6] & 0x0f | 0x40;
+      bytes[8] = bytes[8] & 0x3f | 0x80;
+      const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+      const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
       const row = document.createElement("li");
       const note = document.createElement("span");
       note.textContent = "Ready";
@@ -218,17 +280,66 @@ export function libraryUploader(context: UploadContext) {
     updateSend();
   }
 
-  function upload(entry: UploadEntry, folder: string, options: object | null, choices?: UploadMetadata) {
-    entry.status.textContent = "Uploading…";
+  async function upload(entry: UploadEntry, folder: string, choices?: UploadMetadata) {
+    entry.status.textContent = "Uploading...";
     entry.progress.value = 0;
-    return uploadLibraryFile(entry.file, entry.id, folder, context.credential(), options, (progress) => {
-      if (progress === null) {
-        entry.progress.removeAttribute("value");
-        entry.status.textContent = "Preparing for the library…";
-      } else {
-        entry.progress.value = progress;
+    const path = "/api/library/uploads/" + entry.id;
+    const authorization = {Authorization: "Bearer " + context.credential()};
+    let poll: number | undefined;
+    let active = true;
+    async function preparing() {
+      try {
+        const response = await fetch(path + "/preparation", {headers: authorization});
+        if (!active || !response.ok) return;
+        const stage = await response.json();
+        if (!active) return;
+        const messages: Record<string, string> = {
+          receiving: "Verifying transfer...", validating: "Checking file...",
+          optimizing: "Optimizing media...", finishing: "Finishing playback copies...",
+        };
+        entry.status.textContent = messages[stage.phase] || "Preparing for the library...";
+        if (typeof stage.percent === "number") {
+          entry.progress.value = stage.percent;
+          entry.status.textContent += ` ${stage.percent}%`;
+        } else {
+          entry.progress.removeAttribute("value");
+        }
+      } catch {
+        // The upload request reports its own errors.
+      } finally {
+        if (active) poll = window.setTimeout(preparing, 500);
       }
-    }, undefined, undefined, choices);
+    }
+    let receipt: UploadReceipt;
+    try {
+      receipt = entry.receipt ?? await uploadLibraryFile(entry.file, entry.id, folder, context.credential(), null, progress => {
+        if (progress === null) {
+          entry.progress.removeAttribute("value");
+          entry.status.textContent = "Checking file...";
+          void preparing();
+        } else {
+          entry.progress.value = progress;
+        }
+      }, undefined, undefined, choices, true);
+    } finally {
+      active = false;
+      window.clearTimeout(poll);
+    }
+    if (!receipt.prepared) return receipt;
+    entry.receipt = receipt;
+    entry.status.textContent = "Applying sharing settings...";
+    if (overrides.open && !fields.form.reportValidity()) {
+      throw new Error("Saved privately. Correct the sharing fields, then retry.");
+    }
+    const privacy = !defaults?.folder_override && overrides.open ? fields.values() : null;
+    const released = await fetch(path + "/release", {
+      method: "PUT", headers: {...authorization, "Content-Type": "application/json"}, body: JSON.stringify({privacy}),
+    });
+    if (!released.ok) {
+      const body = new DOMParser().parseFromString(await released.text(), "text/html");
+      throw new Error("Saved privately. " + (body.querySelector("p")?.textContent || "Review the sharing settings and retry."));
+    }
+    return released.json() as Promise<UploadReceipt>;
   }
 
   open.onclick = openUpload;
@@ -274,9 +385,8 @@ export function libraryUploader(context: UploadContext) {
   send.onclick = async () => {
     if (!defaults) return;
     if (overrides.open && !fields.form.reportValidity()) return;
-    const settings = defaults.folder_override ? null
-      : overrides.open ? fields.values() : { ...defaults, password: "" };
     const folder = destination.value;
+    if (metadata.open && !Array.from(metadata.querySelectorAll<HTMLInputElement>("input")).every(input => input.reportValidity())) return;
     const choices = metadata.open ? metadataFields.values() : undefined;
     let added = 0;
     running = true;
@@ -285,7 +395,7 @@ export function libraryUploader(context: UploadContext) {
     try {
       for (const entry of entries.filter((item) => !item.saved)) {
         try {
-          const receipt = await upload(entry, folder, settings, choices);
+          const receipt = await upload(entry, folder, choices);
           entry.saved = true;
           entry.progress.value = 100;
           entry.status.textContent = receipt.pending ? "Added · sharing awaits approval"
@@ -296,7 +406,7 @@ export function libraryUploader(context: UploadContext) {
           entry.status.textContent = error instanceof Error ? error.message : String(error);
         }
       }
-      if (added) await context.reload();
+      if (added || entries.some(entry => entry.receipt)) await context.reload();
       const remaining = entries.filter((entry) => !entry.saved).length;
       status.textContent = remaining ? `${remaining} file(s) need attention.` : "All files added.";
       send.textContent = remaining ? "Retry failed files" : "Upload selected files";

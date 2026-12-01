@@ -1,6 +1,6 @@
 import {viewerRequest, viewerVideo} from "./audience_api.js";
 
-interface Likes {liked: boolean; likes: number;}
+interface Likes {liked: boolean; likes: number | null;}
 interface Collection {id: string; title: string; included: boolean;}
 
 export function setupVideoLikes(toolbar: HTMLElement, showCollection?: () => void) {
@@ -14,8 +14,9 @@ export function setupVideoLikes(toolbar: HTMLElement, showCollection?: () => voi
   function likes(state: Likes) {
     liked = state.liked;
     button.setAttribute("aria-pressed", String(liked));
-    count.textContent = `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
-    count.hidden = button.hidden = false;
+    count.textContent = state.likes === null ? "" : `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
+    count.hidden = state.likes === null;
+    button.hidden = false;
     showCollection?.();
   }
 
@@ -46,8 +47,13 @@ export function setupVideoLikes(toolbar: HTMLElement, showCollection?: () => voi
 for (const toolbar of document.querySelectorAll<HTMLElement>("[data-save-video]")) {
   const video = viewerVideo(toolbar);
   const notice = toolbar.querySelector<HTMLElement>("[data-like-status]")!;
-  const open = toolbar.querySelector<HTMLButtonElement>("[data-collect-open]")!;
-  setupVideoLikes(toolbar, () => { open.hidden = false; });
+  const open = toolbar.querySelector<HTMLButtonElement>("[data-collect-open]");
+  if (toolbar.querySelector("[data-like-toggle]")) {
+    setupVideoLikes(toolbar, open ? () => { open.hidden = false; } : undefined);
+  } else if (open) {
+    open.hidden = false;
+  }
+  if (!open) continue;
   const dialog = toolbar.querySelector<HTMLDialogElement>("[data-collect-dialog]")!;
   const choices = dialog.querySelector<HTMLSelectElement>("[data-collect-options]")!;
   const change = dialog.querySelector<HTMLButtonElement>("[data-collect-change]")!;

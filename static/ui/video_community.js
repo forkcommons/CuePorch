@@ -9,8 +9,9 @@ export function setupVideoLikes(toolbar, showCollection) {
     function likes(state) {
         liked = state.liked;
         button.setAttribute("aria-pressed", String(liked));
-        count.textContent = `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
-        count.hidden = button.hidden = false;
+        count.textContent = state.likes === null ? "" : `${state.likes} ${state.likes === 1 ? "like" : "likes"}`;
+        count.hidden = state.likes === null;
+        button.hidden = false;
         showCollection?.();
     }
     void viewerRequest(endpoint).then(async (response) => {
@@ -45,7 +46,14 @@ for (const toolbar of document.querySelectorAll("[data-save-video]")) {
     const video = viewerVideo(toolbar);
     const notice = toolbar.querySelector("[data-like-status]");
     const open = toolbar.querySelector("[data-collect-open]");
-    setupVideoLikes(toolbar, () => { open.hidden = false; });
+    if (toolbar.querySelector("[data-like-toggle]")) {
+        setupVideoLikes(toolbar, open ? () => { open.hidden = false; } : undefined);
+    }
+    else if (open) {
+        open.hidden = false;
+    }
+    if (!open)
+        continue;
     const dialog = toolbar.querySelector("[data-collect-dialog]");
     const choices = dialog.querySelector("[data-collect-options]");
     const change = dialog.querySelector("[data-collect-change]");

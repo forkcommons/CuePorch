@@ -10,6 +10,8 @@ const position = control("position");
 const clock = control("clock");
 const speed = control("speed");
 const captions = control("captions");
+const captionLabel = controls.querySelector("[data-caption-label]");
+const defaultCaptionLabel = captionLabel?.textContent ?? "";
 const fullscreen = control("fullscreen");
 const pip = control("pip");
 let furthest = Number(player.dataset.start || 0);
@@ -77,11 +79,26 @@ if (captions)
         for (const [index, textTrack] of Array.from(video.textTracks).entries()) {
             textTrack.mode = String(index) === captions.value ? "showing" : "disabled";
         }
+        updateCaptionLabel();
     };
+function updateCaptionLabel() {
+    if (captions?.hasAttribute("data-show-caption-language") && captionLabel) {
+        const selected = captions.value ? captions.selectedOptions[0].textContent.trim() : "";
+        let language = selected;
+        if (selected) {
+            try {
+                language = new Intl.DisplayNames([controls.lang], { type: "language" }).of(selected) ?? selected;
+            }
+            catch { /* Retain the provided label for browser-unsupported language tags. */ }
+        }
+        captionLabel.textContent = language ? `${defaultCaptionLabel} · ${language}` : defaultCaptionLabel;
+    }
+}
 if (captions)
     video.textTracks.addEventListener("change", () => {
         const index = Array.from(video.textTracks).findIndex(track => track.mode === "showing");
         captions.value = index < 0 ? "" : String(index);
+        updateCaptionLabel();
     });
 if (fullscreen && document.fullscreenEnabled) {
     fullscreen.hidden = false;

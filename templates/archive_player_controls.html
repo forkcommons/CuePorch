@@ -12,8 +12,8 @@
   <label>{{ pl.get('volume', 'Volume') }} <input type="range" data-control="volume" min="0" max="1" step=".05" value="1"></label>
   {% endif %}
   {% if appearance.captions and tracks %}
-  <label>{{ pl.get('captions', 'Captions') }}
-    <select data-control="captions">
+  <label><span data-caption-label>{{ pl.get('captions', 'Captions') }}</span>
+    <select data-control="captions" {% if appearance.caption_language %}data-show-caption-language{% endif %}>
       <option value="">{{ pl.get('off', 'Off') }}</option>
       {% for track in tracks %}<option value="{{ loop.index0 }}">{{ track.language or pl.get('captions', 'Captions') }}</option>{% endfor %}
     </select>
@@ -29,5 +29,6 @@
   {% if appearance.pip %}<button type="button" data-control="pip" hidden>{{ pl.get('pip', 'Picture in picture') }}</button>{% endif %}
   {% if appearance.fullscreen %}<button type="button" data-control="fullscreen" hidden>{{ pl.get('fullscreen', 'Fullscreen') }}</button>{% endif %}
   {% if remote_playback %}{% include "archive_remote_playback.html" %}{% endif %}
+  {% if appearance.platform_brand %}<span>CuePorch</span>{% endif %}
   <p data-control="status" aria-live="polite"></p>
 </div>

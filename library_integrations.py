@@ -38,6 +38,7 @@ import mail_relay
 import social_publication
 from team_accounts import CONTRIBUTORS, MANAGERS, SESSION_MARKER, current as signed_in_member
 import shopify_product_media
+import tumblr_publication
 import tiktok_business
 import webex_recordings
 import x_upload
@@ -319,8 +320,9 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
     facebook = facebook_upload.PageConnection(tx, operator)
     x_account = x_upload.AccountConnection(tx, operator)
     tiktok = tiktok_business.AdvertiserConnection(tx, operator)
+    tumblr = tumblr_publication.BlogConnection(tx, operator)
     shopify = shopify_product_media.StoreConnection(tx, operator)
-    publishing = {item.config.key: item for item in (youtube, linkedin, facebook, x_account, tiktok)}
+    publishing = {item.config.key: item for item in (youtube, linkedin, facebook, x_account, tiktok, tumblr)}
     outbound = publishing | {"shopify": shopify}
     live_connections = {item.config.key: item for item in (
         youtube_live_connection, facebook_live_connection, facebook_profile_live_connection, linkedin_live_connection,

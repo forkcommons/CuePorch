@@ -30,6 +30,12 @@ def current(con, uid, revision):
     ).fetchone() is not None
 
 
+def apply_upload_default(con, uid, settings, days):
+    if days and settings["visibility"] in {"public", "password", "unlisted"}:
+        con.execute("""INSERT OR IGNORE INTO library_share_alias(work,slug,revision,expires,days) VALUES(?,?,?,?,?)""",
+                    (uid, "video-" + uid, secrets.token_urlsafe(18), time.time() + days * 86400, days))
+
+
 def register(app, tx, staff, get_work, sharing_for):
     @app.route("/api/library/work/<uid>/share-link", methods=["GET", "PUT", "DELETE"])
     def share_link(uid):

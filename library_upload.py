@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 import uuid
+from threading import Lock
 from pathlib import Path, PureWindowsPath
 
 from flask import abort, request
@@ -16,7 +17,9 @@ from werkzeug.exceptions import HTTPException
 from catalog import build_intake, merge_collection
 from cueporch import checksum, work_id
 import folder_slack_queue
+import library_caption_jobs
 import library_details
+import library_share
 import library_upload_metadata
 from library_folder_privacy import closest as folder_privacy
 from library_privacy import DEFAULTS, actor_upload_defaults, apply_pending, apply_settings, get_privacy, requested_settings
@@ -31,6 +34,10 @@ IMAGE_INPUT = {"png": "png_pipe", "jpg": "jpeg_pipe", "jpeg": "jpeg_pipe", "webp
 AUDIO_INPUT = {"mp3": "mp3", "wav": "wav", "flac": "flac", "ogg": "ogg", "m4a": "mov"}
 VIDEO_INPUT = {"mp4": "mov", "mov": "mov", "webm": "matroska", "mkv": "matroska"}
 DOCUMENTS = {"pdf", "docx", "txt"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS library_upload_prepared(
+ work TEXT PRIMARY KEY, actor TEXT NOT NULL, folder TEXT, expiry_days INTEGER NOT NULL, released INTEGER NOT NULL DEFAULT 0);
+"""
 
 
 class UploadStorageFull(HTTPException):
@@ -42,9 +49,9 @@ def max_upload_bytes():
     return int(os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3)))
 
 
-def prepare_asset(source, scratch, kind, decoder):
+def prepare_asset(source, scratch, kind, decoder, progress=None):
     if kind == "video":
-        return "screening.mp4", prepare_screening(source, scratch / "screening.mp4", decoder)
+        return "screening.mp4", prepare_screening(source, scratch / "screening.mp4", decoder, progress=progress)
     image = kind == "image"
     name = "preview.png" if image else "preview.mp3"
     options = (
@@ -67,6 +74,9 @@ def prepare_asset(source, scratch, kind, decoder):
 
 
 def register(app, tx, staff, team_contributor, action, root, database, institution, remember_work, enforce_sharing, *, signing_key):
+    preparations = {}
+    preparation_lock = Lock()
+
     def check_folder(con, folder):
         if folder and (
             hidden(con, "folder", folder)
@@ -79,8 +89,59 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         pending = kind == "video" and con.execute(
             "SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)
         ).fetchone() is not None
-        return dict(id=uid, asset_type=kind, pending=pending,
+        held = con.execute("SELECT 1 FROM library_upload_prepared WHERE work=? AND released=0", (uid,)).fetchone()
+        return dict(id=uid, asset_type=kind, pending=pending, **({"prepared": True} if held else {}),
                     visibility=json.loads(policy["settings"])["visibility"] if policy else "private")
+
+    @app.get("/api/library/uploads/<uuid:upload>/preparation")
+    def upload_preparation(upload):
+        actor = staff()
+        with preparation_lock:
+            stage = preparations.get((actor, str(upload)))
+            if stage is None:
+                return {"phase": "receiving"}
+            phase, duration, path = stage["phase"], stage.get("duration"), stage.get("path")
+        processed = None
+        if phase == "optimizing" and duration and path:
+            try:
+                matches = re.findall(rb"(?m)^out_time_us=(\d+)$", path.read_bytes())
+            except FileNotFoundError:
+                matches = []
+            if matches:
+                processed = min(99, round(int(matches[-1]) / (duration * 10_000)))
+        return {"phase": phase, "percent": processed}
+
+    @app.put("/api/library/uploads/<uuid:upload>/release")
+    def release_upload(upload):
+        actor = staff()
+        body = request.get_json()
+        if not isinstance(body, dict) or "privacy" not in body:
+            abort(400, "Confirm the video's sharing settings.")
+        privacy = body["privacy"]
+        if privacy is not None and not isinstance(privacy, dict):
+            abort(400, "Use valid upload privacy settings.")
+        with tx() as con:
+            uid = work_id(institution, "cueporch-upload", str(upload))
+            prepared = con.execute("SELECT * FROM library_upload_prepared WHERE work=? AND actor=?", (uid, actor)).fetchone()
+            if prepared is None or hidden(con, "work", uid):
+                abort(404)
+            if not prepared["released"]:
+                placement = con.execute("SELECT folder FROM library_placement WHERE work=?", (uid,)).fetchone()
+                if not placement or placement["folder"] != prepared["folder"]:
+                    abort(409, "The video's folder changed. Open its details to finish sharing.")
+                check_folder(con, prepared["folder"])
+                if get_privacy(con, uid) or con.execute("SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)).fetchone():
+                    abort(409, "Sharing was changed after preparation. Open the video's details to review it.")
+                manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))
+                work = next((item for item in manifest["works"] if item["id"] == uid), None)
+                if work is None:
+                    abort(404)
+                settings, password, _ = upload_privacy(con, actor, prepared["folder"], privacy)
+                apply_settings(con, action, work, settings, password)
+                apply_pending(con)
+                library_share.apply_upload_default(con, uid, settings, prepared["expiry_days"])
+                con.execute("UPDATE library_upload_prepared SET released=1 WHERE work=?", (uid,))
+            return upload_receipt(con, uid, "video")
 
     @app.post("/api/library/uploads")
     def upload():
@@ -115,12 +176,26 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             abort(403, "Team workspace uploads cannot carry stock metadata.")
         if stock_asset:
             stock_asset = normalize_upload(stock_asset)
-        return ingest(actor, identity, incoming.filename, request.form.get("folder") or None,
-                      incoming.save, request.form.get("privacy"), member, stock_asset=stock_asset,
-                      metadata_override=request.form.get(library_upload_metadata.FIELD))
+        prepare_only = request.form.get("prepare_only") == "1" and not member and not stock_asset
+        args = (actor, identity, incoming.filename, request.form.get("folder") or None,
+                incoming.save, request.form.get("privacy"), member)
+        kwargs = dict(stock_asset=stock_asset, metadata_override=request.form.get(library_upload_metadata.FIELD))
+        if not prepare_only:
+            return ingest(*args, **kwargs)
+        key = actor, identity
+        stage = {"phase": "validating"}
+        with preparation_lock:
+            if key in preparations:
+                abort(409, "This upload is already preparing.")
+            preparations[key] = stage
+        try:
+            return ingest(*args, **kwargs, preparation=stage)
+        finally:
+            with preparation_lock:
+                preparations.pop(key)
 
     def ingest(actor, identity, filename, folder, save, overrides=None, member=None, authorize_import=None,
-               stock_asset=None, metadata_override=None, import_settings=None):
+               stock_asset=None, metadata_override=None, import_settings=None, preparation=None):
         name = PureWindowsPath(filename).name
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
         name_path = Path(name)
@@ -193,19 +268,28 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     return upload_receipt(con, uid, prior["asset_type"]), 200
                 check_folder(con, folder)
                 if kind == "video":
+                    library_upload_metadata.validate(metadata, con)
                     if stock_asset:
                         enforce_sharing(con, settings=DEFAULTS)
-                    elif not member and not authorize_import:
+                    elif not member and not authorize_import and preparation is None:
                         upload_privacy(con, actor, folder, overrides)
 
             files = [dict(role="original", path=source.name, format=fmt, name=name[:255])]
             duration = None
             if decoder:
+                progress = None
+                if preparation is not None:
+                    with preparation_lock:
+                        preparation.update(phase="optimizing", path=scratch / "optimization.log")
+                    if kind == "video":
+                        progress = preparation
                 try:
-                    rendition, duration = prepare_asset(source, scratch, kind, decoder)
+                    rendition, duration = prepare_asset(source, scratch, kind, decoder, progress)
                 except ValueError:
                     abort(422, "CuePorch could not decode the media. Check the file or export another copy.")
                 files.append(dict(role="playback", path=rendition, format=Path(rendition).suffix[1:]))
+                if kind == "video" and preparation is not None:
+                    preparation["phase"] = "finishing"
                 if kind == "video" and (hdr := prepare_hdr_playback(source, scratch / "hdr.webm", decoder)):
                     files.append(dict(role="hdr_playback", path=hdr.name, format="webm"))
             staged = build_intake(
@@ -235,7 +319,10 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     if member or (authorize_import and not import_settings) or stock_asset:
                         choices, password = DEFAULTS, None
                     else:
-                        choices, password, defaults = upload_privacy(con, actor, folder, import_settings or overrides)
+                        if preparation is None:
+                            choices, password, defaults = upload_privacy(con, actor, folder, import_settings or overrides)
+                        else:
+                            _, _, defaults = actor_upload_defaults(con, actor)
                         _, folder_metadata = library_upload_metadata.folder_defaults(con, folder)
                         metadata = defaults | folder_metadata | metadata
                 work = prior or merge_collection(staged, root)[uid]
@@ -245,11 +332,23 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 if member:
                     con.execute("INSERT INTO team_owned_work VALUES(?,?)", (uid, member))
                 if kind == "video":
-                    if metadata:
-                        library_details.save_details(con, uid, library_details.details_for(con, work) | metadata)
+                    details = {key: value for key, value in metadata.items() if key in library_upload_metadata.DETAIL_FIELDS}
+                    if details:
+                        library_details.save_details(con, uid, library_details.details_for(con, work) | details)
+                    library_upload_metadata.apply_appearance(con, uid, metadata)
+                    if language := metadata.get("auto_caption_language"):
+                        requested_member = actor.removeprefix("team:") if actor.startswith("team:") else None
+                        library_caption_jobs.queue(con, action, work, (actor, requested_member), require_missing=True,
+                                                   target_language=language)
                     new_upload(con, work)
-                    apply_settings(con, action, work, choices, password)
-                    apply_pending(con)
+                    expiry_days = metadata.get("link_expiry_days", 0)
+                    if preparation is not None:
+                        con.execute("INSERT INTO library_upload_prepared(work,actor,folder,expiry_days) VALUES(?,?,?,?)",
+                                    (uid, actor, folder, expiry_days))
+                    else:
+                        apply_settings(con, action, work, choices, password)
+                        apply_pending(con)
+                        library_share.apply_upload_default(con, uid, choices, expiry_days)
                     if folder:
                         folder_slack_queue.enqueue(con, uid, "upload")
                 receipt = upload_receipt(con, uid, kind)

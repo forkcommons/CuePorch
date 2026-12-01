@@ -103,8 +103,11 @@ def avatar_response(con, digest):
 
 def for_work(con, uid):
     return con.execute(f"""
-        SELECT p.handle,p.name FROM creator_profile p JOIN team_member m ON m.id=p.member
-        JOIN team_owned_work o ON o.member=p.member WHERE o.work=? AND {VISIBLE}
+        SELECT p.handle,p.name,d.avatar,d.show_upload_dates
+        FROM creator_profile p JOIN team_member m ON m.id=p.member
+        JOIN team_owned_work o ON o.member=p.member
+        LEFT JOIN creator_profile_display d ON d.member=p.member
+        WHERE o.work=? AND {VISIBLE}
     """, (uid,)).fetchone()
 
 

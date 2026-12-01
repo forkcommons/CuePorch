@@ -1,0 +1,16 @@
+<details data-archive-transcript data-seek="{{ 'yes' if not appearance or appearance.allow_seek else 'no' }}">
+  <summary>Transcript</summary>
+  <label>Transcript language
+    <select>
+      {% for track in tracks %}
+      <option value="{{ url_for('shared_video', token=playback_token, track=track.index, track_key=track.key, transcript=1) }}">
+        {{ track.language or 'Captions' }}
+      </option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Search transcript <input type="search"></label>
+  <p role="status"></p>
+  <ol></ol>
+</details>
+<script type="module" src="/static/ui/archive_transcript.js"></script>

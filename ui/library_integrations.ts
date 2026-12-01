@@ -572,6 +572,9 @@ disableWatch.onclick = () => void run(async () => {
   renderWatch(await api<WatchReceipt>(pathFor(active, "watch"), {enabled: false}));
 });
 async function syncHeygen(mode: "new" | "all") {
+  watchState.textContent = mode === "all"
+    ? "Syncing all finished HeyGen videos."
+    : "Syncing newly finished HeyGen videos.";
   renderWatch(await api<WatchReceipt>(pathFor(active, "watch"), {
     enabled: true, mode, destination: destination.value || null,
     visibility: heygenVisibility.value, comments: heygenComments.checked,

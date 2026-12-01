@@ -5,28 +5,78 @@ import json
 from flask import abort
 
 import content_rating
+import subtitles
 
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_folder_upload_metadata(
  folder TEXT PRIMARY KEY, settings TEXT NOT NULL);
 """
-DEFAULTS = dict(rating="unrated", license=None, allow_public_comments=True)
+DETAIL_FIELDS = {"rating", "license", "allow_public_comments", "allow_viewer_collections", "hide_stats"}
+SWITCHES = ("allow_public_comments", "allow_viewer_collections", "hide_stats")
+PRESETS = {"embed_preset": "embed", "page_preset": "watch", "theme_preset": "watch"}
+FIELDS = DETAIL_FIELDS | PRESETS.keys() | {"link_expiry_days", "auto_caption_language"}
 FIELD = "upload_metadata"
 
 
-def validate(body):
+def validate(body, con=None):
     from library_details import validate_license
 
-    if not isinstance(body, dict) or body.keys() - DEFAULTS.keys():
+    if not isinstance(body, dict) or body.keys() - FIELDS:
         abort(400, "Choose valid upload metadata defaults.")
     if "rating" in body:
         content_rating.validate({"rating": body["rating"]})
     if "license" in body:
         validate_license(body["license"])
-    if "allow_public_comments" in body and type(body["allow_public_comments"]) is not bool:
-        abort(400, "Choose whether to allow public video comments.")
+    if any(key in body and type(body[key]) is not bool for key in SWITCHES):
+        abort(400, "Choose valid viewer and privacy preferences.")
+    if "link_expiry_days" in body:
+        days = body["link_expiry_days"]
+        if type(days) is not int or days not in (0, 1, 7, 30):
+            abort(400, "Choose a supported viewer link expiration.")
+    if (language := body.get("auto_caption_language")) is not None:
+        if not isinstance(language, str) or not subtitles.LANGUAGE.fullmatch(language):
+            abort(400, "Enter a caption language tag such as en or es.")
+        body = body | {"auto_caption_language": language.lower()}
+    for field, surface in PRESETS.items():
+        if (name := body.get(field)) is None:
+            continue
+        if not isinstance(name, str) or not 1 <= len(name) <= 80:
+            abort(400, "Choose an available appearance preset.")
+        if con is not None and not preset(con, surface, name):
+            abort(400, "Choose an available appearance preset.")
     return body
+
+
+def preset(con, surface, name):
+    return con.execute("SELECT settings FROM video_appearance_preset WHERE surface=? AND name=?",
+                       (surface, name)).fetchone()
+
+
+def appearance_presets(con):
+    result = {"watch": [], "embed": []}
+    for row in con.execute("SELECT surface,name FROM video_appearance_preset ORDER BY name COLLATE NOCASE"):
+        result[row["surface"]].append(row["name"])
+    return result
+
+
+def apply_appearance(con, uid, metadata):
+    import library_appearance as appearance
+
+    embed = preset(con, "embed", metadata.get("embed_preset"))
+    if embed:
+        appearance.store(con, uid, "embed", json.loads(embed["settings"]))
+    page = preset(con, "watch", metadata.get("page_preset"))
+    theme = preset(con, "watch", metadata.get("theme_preset"))
+    if page or theme:
+        values = appearance.surface_defaults("watch")
+        if page:
+            values.update(json.loads(page["settings"]))
+        if theme:
+            settings = json.loads(theme["settings"])
+            values.pop("custom_font", None)
+            values.update({key: settings[key] for key in appearance.PAGE_FIELDS | {"custom_font"} if key in settings})
+        appearance.store(con, uid, "watch", values)
 
 
 def folder_defaults(con, folder):
@@ -49,7 +99,7 @@ def folder_defaults(con, folder):
 
 
 def save_folder_defaults(con, folder, values):
-    values = validate(values)
+    values = validate(values, con)
     if values:
         con.execute("""INSERT INTO library_folder_upload_metadata VALUES(?,?)
                        ON CONFLICT(folder) DO UPDATE SET settings=excluded.settings""", (folder, json.dumps(values)))

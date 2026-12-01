@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS team_ai_policy(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, settings TEXT NOT NULL);
 """ + ai_usage.SCHEMA
 FEATURES = {"caption": "Generate captions", "translation": "Translate subtitles",
+            "form_localization": "Translate registration forms",
             "ai_details": "Generate video details", "ai_chapters": "Generate chapters",
             "ai_script": "Generate scripts", "ai_highlights": "Generate highlights", "ai_dubbing": "Generate dubbed audio",
             "live_caption": "Generate live and replay captions"}
@@ -55,8 +56,10 @@ def validate(settings, previous, member_ids):
     if type(settings["viewer_questions"]) is not bool:
         abort(400, "Choose whether viewers can ask video questions.")
     features = settings["features"]
-    if isinstance(features, dict) and features.keys() == FEATURES.keys() - {"ai_dubbing"}:
-        features = features | {"ai_dubbing": previous["features"]["ai_dubbing"]}
+    if isinstance(features, dict):
+        for added in ("ai_dubbing", "form_localization"):
+            if added not in features:
+                features = features | {added: previous["features"][added]}
     if not isinstance(features, dict) or features.keys() != FEATURES.keys():
         abort(400, "Choose settings for the listed generation workflows.")
     for rule in features.values():
@@ -144,8 +147,11 @@ def usage_report(con):
         FROM caption_job j
         UNION ALL SELECT id,work,source_language,created,requested_by,state,NULL,NULL,NULL FROM library_ai_draft
         UNION ALL SELECT id,NULL,NULL,created,requested_by,state,NULL,event,NULL FROM studio_script_job
-        UNION ALL SELECT id,NULL,language,created,member,state,NULL,replace(series,'event:',''),
-            CASE WHEN series LIKE 'event:%' THEN 'event_landing_translation' ELSE 'event_series_translation' END
+        UNION ALL SELECT id,CASE WHEN series LIKE 'form:video:%' THEN substr(series,12) END,
+            language,created,member,state,NULL,CASE WHEN series LIKE 'form:event:%' THEN substr(series,12)
+            WHEN series NOT LIKE 'form:%' THEN replace(series,'event:','') END,
+            CASE WHEN series LIKE 'form:%' THEN 'form_localization'
+                 WHEN series LIKE 'event:%' THEN 'event_landing_translation' ELSE 'event_series_translation' END
             FROM live_series_translation
         ), history AS (
         SELECT j.*,COALESCE(j.workflow,a.step) AS step,CASE

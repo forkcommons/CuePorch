@@ -9,7 +9,7 @@
     <div id="uploadSharingFields"></div>
   </details>
   <details id="uploadMetadata">
-    <summary>Customize rating, license and comments</summary>
+    <summary>Customize video defaults</summary>
     <div id="uploadMetadataFields"></div>
   </details>
   <ul id="uploadFiles"></ul>
@@ -42,5 +42,32 @@
         <option value="false">Disable</option>
       </select>
     </label>
+    <label>Viewer collections
+      <select name="allow_viewer_collections">
+        <option value="inherit">Use default</option><option value="true">Allow</option><option value="false">Disable</option>
+      </select>
+    </label>
+    <label>Public like count
+      <select name="hide_stats">
+        <option value="inherit">Use default</option><option value="false">Show</option><option value="true">Hide</option>
+      </select>
+    </label>
+    <label>Expiring viewer link
+      <select name="link_expiry_days">
+        <option value="inherit">Use default</option><option value="0">Do not create</option>
+        <option value="1">1 day</option><option value="7">1 week</option><option value="30">30 days</option>
+      </select>
+    </label>
+    <label>Automatic captions
+      <select name="caption_mode">
+        <option value="inherit">Use default</option>
+        <option value="off">Off</option>
+        <option value="language">Generate in a specified language</option>
+      </select>
+    </label>
+    <label data-caption-language hidden>Speech language <input name="auto_caption_language" placeholder="en or fr-CA" maxlength="53"></label>
+    <label>Embed preset <select name="embed_preset"></select></label>
+    <label>Video page preset <select name="page_preset"></select></label>
+    <label>Page theme preset <select name="theme_preset"></select></label>
   </fieldset>
 </template>

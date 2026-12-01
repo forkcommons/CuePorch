@@ -40,6 +40,10 @@
     {% if provider == "linkedin" %}
     <p>Company Page <output id="socialCompany"></output></p>
     <label><input type="checkbox" name="publicPost" required> Publish a public post on this Company Page</label>
+    {% elif provider == "tumblr" %}
+    <label for="socialPage">Tumblr blog</label>
+    <select name="company" id="socialPage" required></select>
+    <label><input type="checkbox" name="publicPost" required> Publish this video on the selected Tumblr blog</label>
     {% elif provider == "facebook" %}
     <label for="socialPage">Facebook Page</label>
     <select name="company" id="socialPage" required></select>
@@ -48,7 +52,7 @@
     <p>Posting as <output id="socialCompany"></output></p>
     <label><input type="checkbox" name="publicPost" required> Publish a public video on X</label>
     {% endif %}
-    <button>Post to {{ {"linkedin": "LinkedIn", "facebook": "Facebook", "x": "X"}[provider] }}</button>
+    <button>Post to {{ provider_name }}</button>
     {% else %}
     <label>Description <textarea name="description" maxlength="5000" rows="4"></textarea></label>
     <label>Visibility on YouTube

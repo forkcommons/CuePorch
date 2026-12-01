@@ -391,6 +391,29 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
       preview.hidden = false;
     });
   };
+  const generateTranslation = form.querySelector<HTMLButtonElement>("#generateFormTranslation")!;
+  generateTranslation.onclick = () => void action(async () => {
+    const context = current;
+    const code = language.value;
+    const changes = draftChanges;
+    if (!context?.revision) throw new Error("Save the form before translating it.");
+    generateTranslation.disabled = true;
+    try {
+      const job = await call<{state: string; result: Translation | null; error?: string}>(
+        "/registration/translation", "POST", {revision: context.revision, language: code});
+      if (context !== current || language.value !== code || changes !== draftChanges || form.hidden) return;
+      if (job.state === "draft" && job.result) {
+        translations[code] = job.result;
+        draftChanges++;
+        renderTranslation();
+        message.textContent = "Translated the saved form. Choose Save registration to publish these labels.";
+      } else {
+        message.textContent = job.error || (job.state === "waiting" ? "Translation is awaiting approval." :
+          ["queued", "running"].includes(job.state) ? "Translation is processing. Choose Translate saved form to check." :
+          "Translation " + job.state + ".");
+      }
+    } finally { generateTranslation.disabled = false; }
+  });
   form.onsubmit = event => {
     event.preventDefault();
     const endpoint = registrationEndpoint?.();

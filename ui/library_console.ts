@@ -1,7 +1,7 @@
 import {editFolderSlack as showFolderSlack} from "./folder_slack.js";
 import {editFolderReviews} from "./folder_reviews.js";
 import { renderCommentText } from "./review_comment_text.js";
-import { folderChoices, libraryUploader, readUploadPrivacy, uploadMetadataFields, type UploadMetadata } from "./library_upload.js";
+import { folderChoices, libraryUploader, readUploadPrivacy, uploadMetadataFields, type UploadMetadata, type AppearancePresets } from "./library_upload.js";
 import { saveEmbedMap } from "./embed_map.js";
 import { openPrivacy, privateSettings, sharingFields, type Sharing, type SharingSettings } from "./library_privacy.js";
 
@@ -137,6 +137,7 @@ interface FolderPrivacy {
   allowed?: Sharing["allowed"];
   affected: number;
   upload_metadata: UploadMetadata;
+  appearance_presets: AppearancePresets;
 }
 
 interface SourceSharing {
@@ -1023,7 +1024,7 @@ async function restoreVimeoPrivacy(work: Work) {
   };
 }
 
-async function defaultPrivacy(): Promise<Sharing & {upload_metadata: UploadMetadata}> {
+async function defaultPrivacy(): Promise<Sharing & {upload_metadata: UploadMetadata; appearance_presets: AppearancePresets}> {
   const response = await completed(await request("/api/library/upload-defaults"));
   return { ...privateSettings, ...await response.json() };
 }
@@ -1033,7 +1034,7 @@ async function folderPolicy(id: string): Promise<FolderPrivacy> {
   return response.json();
 }
 
-function editMetadataDefaults(container: HTMLElement, path: string, initial: UploadMetadata) {
+function editMetadataDefaults(container: HTMLElement, path: string, initial: UploadMetadata, presets?: AppearancePresets) {
   const form = document.createElement("form");
   const fields = uploadMetadataFields(form);
   const save = document.createElement("button");
@@ -1041,13 +1042,14 @@ function editMetadataDefaults(container: HTMLElement, path: string, initial: Upl
   save.textContent = "Save upload metadata";
   form.append(save);
   container.append(form);
-  fields.populate(initial ?? {});
+  fields.populate(initial ?? {}, undefined, presets);
   form.onsubmit = async event => {
     event.preventDefault();
     save.disabled = true;
     try {
       const response = await completed(await request(path, "PUT", {upload_metadata: fields.values()}));
-      fields.populate((await response.json()).upload_metadata);
+      const saved = await response.json();
+      fields.populate(saved.upload_metadata, undefined, saved.appearance_presets);
       workDialogStatus.textContent = "Upload metadata saved for new videos.";
     } catch (error) {
       workDialogStatus.textContent = error instanceof Error ? error.message : String(error);
@@ -1073,7 +1075,7 @@ async function editFolderPrivacy(folder: Folder) {
   remove.textContent = "Remove folder override";
   remove.hidden = !existing.enabled;
   body.append(remove);
-  editMetadataDefaults(body, `/api/library/folders/${folder.id}/privacy`, existing.upload_metadata);
+  editMetadataDefaults(body, `/api/library/folders/${folder.id}/privacy`, existing.upload_metadata, existing.appearance_presets);
 
   async function save(enabled: boolean) {
     fields.save.disabled = remove.disabled = true;
@@ -1163,7 +1165,7 @@ async function editUploadDefaults() {
     absolute: publicAddress,
     status: workDialogStatus,
   });
-  editMetadataDefaults(workDialogBody, path, initial.upload_metadata);
+  editMetadataDefaults(workDialogBody, path, initial.upload_metadata, initial.appearance_presets);
 }
 action(uploadDefaults, editUploadDefaults);
 

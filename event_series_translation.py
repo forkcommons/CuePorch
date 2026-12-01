@@ -12,6 +12,7 @@ import caption_adapter
 import event_landing_translation
 import event_series_locale
 import local_model
+import registration_locale
 import team_ai_policy
 from browser_account_security import private
 from library_interactivity import text_field
@@ -124,6 +125,19 @@ def checked_landing(con, job):
     return source
 
 
+def checked_form(con, job):
+    reason = team_ai_policy.restriction(con, "form_localization", job["member"])
+    if reason:
+        update_job(con, job, "blocked", error=reason)
+        return None
+    _, kind, uid = job["series"].split(":", 2)
+    source = registration_locale.translation_source(con, kind, uid)
+    if source is None or source["revision"] != job["revision"]:
+        update_job(con, job, "superseded", error="Registration form changed.")
+        return None
+    return source
+
+
 def process(tx, save_translation, stopping):
     with tx() as con:
         job = con.execute(
@@ -138,6 +152,9 @@ def process(tx, save_translation, stopping):
             return
         is_landing = job['series'].startswith('event:')
         checker = checked_landing if is_landing else checked_series
+        is_form = job["series"].startswith("form:")
+        if is_form:
+            checker = checked_form
         source = checker(con, job)
         if source is None:
             return
@@ -145,7 +162,9 @@ def process(tx, save_translation, stopping):
 
     try:
         backend = ai_usage.translation_backend()
-        if is_landing:
+        if is_form:
+            translated = registration_locale.generate_translation(source["settings"], job["language"], stopping)
+        elif is_landing:
             translated = event_landing_translation.translation_fields(
                 source, job['language'], stopping
             )
@@ -175,12 +194,57 @@ def process(tx, save_translation, stopping):
             update_job(con, job, 'saved')
         else:
             update_job(con, job, 'draft', result=translated)
+        if is_form:
+            _, kind, uid = job["series"].split(":", 2)
+            ai_usage.record(con, job["id"], "form_localization", backend, language=job["language"],
+                            event=uid if kind == "event" else None, work=uid if kind == "video" else None)
+            return
         workflow = "event_landing_translation" if is_landing else "event_series_translation"
         ai_usage.record(con, job["id"], workflow, backend, event=job["series"].removeprefix("event:"),
                         language=job["language"])
 
 
 def register(app, tx, ai_actor, action):
+    @app.post("/api/library/work/<uid>/registration/translation", defaults={"kind": "video"})
+    @app.post("/api/showcases/<uid>/registration/translation", defaults={"kind": "showcase"})
+    @app.post("/api/live-events/<uid>/registration/translation", defaults={"kind": "event"})
+    def translate_registration(uid, kind):
+        request.max_content_length = 4096
+        body = request.get_json(silent=True)
+        with tx() as con:
+            _, member = ai_actor(con)
+            if not isinstance(body, dict):
+                abort(400)
+            denial = team_ai_policy.restriction(con, "form_localization", member, check_capacity=False)
+            if denial:
+                abort(403, denial)
+            source = registration_locale.translation_source(con, kind, uid)
+            if not source or body.get("revision") != source["revision"]:
+                abort(409, "Save the current form before translating it.")
+            language = body.get("language")
+            if not isinstance(language, str) or language == "en" or language not in registration_locale.LANGUAGES:
+                abort(422, "Choose a supported target language.")
+            scope = f"form:{kind}:{uid}"
+            def lookup():
+                return con.execute("""SELECT t.*, a.status AS gate FROM live_series_translation t
+                    JOIN action a ON a.id=t.id WHERE t.series=? AND t.revision=? AND t.language=?""",
+                    (scope, source["revision"], language)).fetchone()
+            job = lookup()
+            if job is None:
+                denial = team_ai_policy.restriction(con, "form_localization", member)
+                if denial:
+                    abort(403, denial)
+                if not caption_adapter.translation_runtime():
+                    abort(409, "Configure TextFlowKit and a local translation model first.")
+                job_id = uuid.uuid4().hex
+                action(con, job_id, "translation", {"form": kind, "title": source["settings"]["heading"],
+                                                    "language": language})
+                con.execute("""INSERT INTO live_series_translation
+                    (id,series,revision,language,member,apply_now,state,created) VALUES(?,?,?,?,?,0,'queued',?)""",
+                    (job_id, scope, source["revision"], language, member, time.time()))
+                job = lookup()
+            return private(public_job(job), 200 if job["state"] == "draft" else 202)
+
     @app.route('/api/event-series/<uid>/translation-jobs', methods=['GET', 'POST'])
     @app.route('/api/live-events/<uid>/landing/translation-jobs',
                methods=['GET', 'POST'], defaults={'landing': True})

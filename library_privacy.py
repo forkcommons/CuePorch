@@ -23,7 +23,7 @@ import library_share
 import library_embed
 import library_appearance
 import library_audio
-from library_languages import original_language, track_key, tracks_for, viewer_tracks
+from library_languages import original_language, track_key, track_kind, tracks_for, viewer_tracks
 import library_interactivity
 import library_ratings
 import library_upload_metadata
@@ -38,6 +38,7 @@ import content_rating
 import creator_private_mode
 import viewer_locale
 import stock_assets
+import subtitles
 import media_bandwidth
 from catalog import HDR_PREPARATION_FAILED, video_version_key
 from library_thumbnail import selected_thumbnail, thumbnail_type
@@ -443,7 +444,7 @@ def save_upload_defaults(con, actor, body, enforce_sharing):
         settings, password_hash = requested_settings(body, previous_hash)
         enforce_sharing(con, settings=settings, prior=current)
     if library_upload_metadata.FIELD in body:
-        metadata = library_upload_metadata.validate(body[library_upload_metadata.FIELD])
+        metadata = library_upload_metadata.validate(body[library_upload_metadata.FIELD], con)
     record = settings | {library_upload_metadata.FIELD: metadata} if metadata else settings
     con.execute("""INSERT INTO library_upload_defaults VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET
                    settings=excluded.settings,password_hash=excluded.password_hash""",
@@ -524,7 +525,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             else:
                 settings, password, metadata = actor_upload_defaults(con, actor)
             allowed = sharing_access(con)
-        return dict(**settings, upload_metadata=metadata, has_password=bool(password), allowed=allowed)
+            presets = library_upload_metadata.appearance_presets(con)
+        return dict(**settings, upload_metadata=metadata, has_password=bool(password), allowed=allowed, appearance_presets=presets)
 
     @app.put("/api/library/privacy")
     def bulk_privacy():
@@ -974,21 +976,34 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 if protected_config is None:
                     return private(render_template("video_protected_unavailable.html", title=title_for(con, work)), 503)
                 panorama = "flat"
-            remote_playback = bool(
+            remote_eligible = bool(
                 token and not private_mode and mode == "public" and settings["embed"] == "anywhere"
                 and protection_row is None and form is None and group_scope is None and alias_slug is None
                 and (appearance is None or appearance["remote_playback"])
                 and not con.execute("""SELECT 1 FROM library_regional_availability
                     WHERE work=? AND json_extract(policy, '$.mode') != 'anywhere'""", (uid,)).fetchone()
             )
+            airplay = remote_eligible and (appearance is None or appearance["airplay"])
+            cast = remote_eligible and (appearance is None or appearance["chromecast"])
+            remote_playback = airplay or cast
             # Browser receivers may load the media URL. Keep analytics download
             # context and all scoped grants out of the castable media URL.
             playback_token = serializer.dumps(payload[:3]) if remote_playback and grant else token
             hdr = hdr_playback(work) if token and protection_row is None else None
             hdr_token = hdr_serializer.dumps([token, hdr["sha256"]]) if hdr else None
-            questions = question_session(con, work, token, surface) if token else None
+            engagement = appearance is None or not appearance["hide_engagement"]
+            questions = question_session(con, work, token, surface) if token and engagement else None
             title = "Protected video" if locked else title_for(con, work)
-            creator = creator_for_work(con, uid) if can_watch and mode == "public" and not embed else None
+            creator = creator_for_work(con, uid) if can_watch and mode == "public" and (
+                not embed or (appearance and (appearance["profile_picture"] or appearance["byline"]))
+            ) else None
+            viewer_share = bool(token and mode == "public" and not group_scope and alias_slug is None
+                                and (not embed or settings["embed"] == "anywhere"))
+            upload_date = str(work.get("source_created_time") or work.get("library_added_at") or "")[:10]
+            views = None
+            if viewer_share and not embed and appearance and appearance["views"]:
+                views = con.execute("SELECT coalesce(sum(played),0) FROM video_analytics_session WHERE work=?",
+                                    (uid,)).fetchone()[0]
             logo = library_appearance.brand_image(con, appearance["logo"], root=root, work=work, surface=surface) if appearance else None
             title_font = library_appearance.brand_font(con, appearance.get("custom_font")) if appearance else None
             chapters = library_interactivity.readable_chapters(work) if can_watch and (
@@ -1001,7 +1016,11 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                           and selected_thumbnail(con, work))
             if presentation and presentation["ending"]["mode"] == "loop":
                 options["loop"] = True
-            rating = library_ratings.available(con, work) if can_watch else None
+            if presentation and presentation["ending"]["mode"] == "share" and (
+                not engagement or (appearance and not appearance["share"])
+            ):
+                presentation = presentation | {"ending": {"mode": "default"}}
+            rating = library_ratings.available(con, work) if can_watch and engagement else None
             if rating:
                 rating["session"] = rating_serializer.dumps(
                     [token, video_version_key(work), rating["mode"], secrets.token_urlsafe(18)]
@@ -1033,11 +1052,17 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         )
         response = make_response(
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
-                            save_kind="work" if mode == "public" and not embed else None, save_slug=uid,
+                            save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,
                             allow_public_comments=details.get("allow_public_comments", True) if details else True,
+                            allow_viewer_collections=details.get("allow_viewer_collections", True) if details else False,
                             creator=creator,
-                            token=token, playback_token=playback_token, remote_playback=remote_playback, hdr_token=hdr_token,
-                            tracks=viewer_tracks(work), download=settings["download"] and not protected_config,
+                            token=token, playback_token=playback_token, remote_playback=remote_playback,
+                            airplay=airplay, cast=cast, hdr_token=hdr_token,
+                            tracks=viewer_tracks(work),
+                            download=settings["download"] and not protected_config and engagement
+                            and (appearance is None or appearance["show_download"]),
+                            engagement=engagement, viewer_share=viewer_share, upload_date=upload_date, views=views,
+                            viewer_embed=viewer_share and settings["embed"] == "anywhere",
                             audio_tracks=library_audio.tracks_for(work) if can_watch and not protected_config else [],
                             protected_config=protected_config,
                             stock_credits=stock_assets.public_credits(work) if can_watch else [],
@@ -1171,6 +1196,16 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         path = root / "objects" / item["sha256"]
         if not path.is_file():
             abort(404)
+        if track is not None and request.args.get("transcript") == "1":
+            if track_kind(item) not in ("captions", "subtitles"):
+                abort(404)
+            try:
+                cues = subtitles.parse(path.read_bytes(), "vtt")
+            except OSError:
+                abort(404)
+            except ValueError:
+                abort(422, "The transcript could not be read.")
+            return private(make_response({"cues": cues}))
         response = send_file(path, mimetype=media_type, conditional=True,
                              as_attachment=download, download_name="video.mp4" if download else None)
         if download and (origin := grant.get("download")):

@@ -1,7 +1,9 @@
 import {viewerRequest, viewerVideo} from "./audience_api.js";
 
 for (const toolbar of document.querySelectorAll<HTMLElement>("[data-save-video]")) {
-  const button = toolbar.querySelector<HTMLButtonElement>("[data-save-toggle]")!;
+  const toggle = toolbar.querySelector<HTMLButtonElement>("[data-save-toggle]");
+  if (!toggle) continue;
+  const button = toggle;
   const status = toolbar.querySelector<HTMLElement>("[data-save-status]")!;
   const video = viewerVideo(toolbar);
   const endpoint = "watch-later/" + video.path;
