@@ -230,7 +230,10 @@ def check_event_setup(page, base, auth):
     expect(vocabulary).to_have_value("Conseil de la Ville")
     page.get_by_label("Spoken language").select_option("es")
     vocabulary.fill("consejo infantil => Concejo Municipal")
-    page.get_by_role("button", name="Save live caption settings").click()
+    with page.expect_response(lambda response: response.url == production + "/captions"
+                              and response.request.method == "PUT") as saved_captions:
+        page.get_by_role("button", name="Save live caption settings").click()
+    assert saved_captions.value.ok
     expect(vocabulary).to_have_value("consejo infantil => Concejo Municipal")
     source_vocabulary = [{"source": "consejo infantil", "preferred": "Concejo Municipal"}]
     assert read(production + "/captions")["vocabulary"] == source_vocabulary
