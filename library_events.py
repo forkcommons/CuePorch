@@ -326,7 +326,10 @@ def publish_replays(tx, database, origin, connect, action):
                                                     publication(con, row, event) != "eligible"):
                         continue
                     managed = private_delivery(con, event, uid, opens)
-                    local = managed and event_replay_spool.available(replay_root, uid, opens, remote)
+                    archive = event_replay_spool.available(replay_root, uid, opens, remote)
+                    local = archive is not None and (managed or archive.dash)
+                    if not local and event_replay_spool.dash_pending(replay_root, uid, opens, remote):
+                        continue
                     if local_only and not local:
                         continue
                     if saved["delivery"] == "replay":
@@ -2334,7 +2337,17 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     with reserve_local_input(uid, opens) as slot:
                         encoder = provision_event(uid, opens, browser=True, preview=False)
                         end_at = datetime.fromisoformat(shift["end"]).timestamp() + event_dash_buffer.TARGET_DELAY + 300
-                        settings = studio.dash(uid, opens, slot, encoder, window, end_at)
+                        recording = None
+                        if event["save_replay"]:
+                            with tx() as con:
+                                target = occurrence(con, uid, opens)
+                            recording = event_replay_spool.reserve(recordings.replay_root, uid, opens, target["remote"], dash=True)
+                        try:
+                            settings = studio.dash(uid, opens, slot, encoder, window, end_at, recording)
+                        except (OSError, ValueError):
+                            if recording is not None:
+                                recording.finish()
+                            raise
                 origin = mail_origin if secure and mail_origin.startswith("https://") else (
                     f"https://{request.host}" if secure else request.host_url.rstrip("/"))
                 upload = url_for("dash_ingest", uid=uid, opens=opens, receiver=settings.pop("receiver"), filename="feed.mpd")
@@ -2410,8 +2423,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         if target is None or target["delivery"] not in DELIVERED:
             return dict(state=target["delivery"] if target else "scheduled", encoder=local)
         archive = (event_replay_spool.available(recordings.replay_root, uid, opens, target["remote"])
-                   if managed and event["save_replay"] else None)
-        if archive is not None:
+                   if event["save_replay"] else None)
+        if archive is not None and (managed or archive.dash):
             released = target["delivery"] == "replay"
             with tx() as con:
                 viewers = event_analytics.current(con, uid, opens, "replay") if released else 0
@@ -3341,11 +3354,15 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     response = local_hls(source.path, filename)
             elif isinstance(gateway, str) and gateway.startswith("interpreted:"):
                 archive = event_replay_spool.available(recordings.replay_root, uid, opens, remote)
-                manifests = event_replay_spool.ARCHIVE_MANIFESTS
-                if (not replay or archive is None or gateway != f"interpreted:{archive.identity}"
-                        or (filename not in manifests and not event_replay_spool.SEGMENT.fullmatch(filename))):
+                if not replay or archive is None or gateway != f"interpreted:{archive.identity}":
                     abort(404)
-                response = local_hls(archive.directory, filename, manifests, playlist_limit=8 * 1024**2)
+                if archive.dash:
+                    response = dash_hls(event_replay_spool.dash_resource(archive, filename))
+                else:
+                    manifests = event_replay_spool.ARCHIVE_MANIFESTS
+                    if filename not in manifests and not event_replay_spool.SEGMENT.fullmatch(filename):
+                        abort(404)
+                    response = local_hls(archive.directory, filename, manifests, playlist_limit=8 * 1024**2)
             elif (not replay and gateway in (0, 1) and filename.endswith(".ts")
                   and request.method == "GET" and not request.headers.get("Range")):
                 origin = delivery["origin"]

@@ -181,7 +181,8 @@ class Recordings:
                 size = 3 * sum(size for _, size in files)
             else:
                 size = 2 * sum(path.stat().st_size for path in archive.directory.iterdir()
-                               if event_replay_spool.SEGMENT.fullmatch(path.name))
+                               if (path.suffix == ".m4s" if archive.dash else
+                                   event_replay_spool.SEGMENT.fullmatch(path.name)))
             if shutil.disk_usage(self.directory).free < size + event_replay_spool.FREE_RESERVE:
                 raise ValueError("The Library has insufficient space to retain this recording.")
             self.update(selected, "preparing", retry=30)
@@ -190,7 +191,7 @@ class Recordings:
                 if archive is None:
                     duration = self.retain(selected, files, folder)
                 else:
-                    remux_archive(archive.directory, folder / "recording.mp4", self.stopping)
+                    remux_archive(archive.directory, folder / "recording.mp4", self.stopping, dash=archive.dash)
                     duration = archive.duration
                 if self.stopping.is_set():
                     return
@@ -256,20 +257,23 @@ def _archive_is_discontinuous(*manifests):
     return False
 
 
-def remux_archive(directory, destination, stopping):
+def remux_archive(directory, destination, stopping, *, dash=False):
     # Rebase timestamps when the redundant encoder switched clock domains.
     timing = (["-dts_delta_threshold", "0.25"]
               if _archive_is_discontinuous(directory / "2.m3u8", directory / "1.m3u8")
               else ["-copyts", "-start_at_zero"])
+    inputs = (["-protocol_whitelist", "file,pipe", "-allowed_extensions", "m4s,m3u8",
+               "-f", "hls", "-i", str(directory / "master.m3u8"), "-map", "0:V:0", "-map", "0:a:0?"] if dash else [
+        *event_replay_spool.HLS_INPUT, str(directory / "2.m3u8"),
+        *event_replay_spool.HLS_INPUT, str(directory / "1.m3u8"), "-map", "0:V:0", "-map", "0:a:0?", "-map", "1:a:0",
+    ])
     result = run_media([
         "ffmpeg", "-nostdin", "-v", "error", *timing,
-        *event_replay_spool.HLS_INPUT, str(directory / "2.m3u8"),
-        *event_replay_spool.HLS_INPUT, str(directory / "1.m3u8"),
-        "-map", "0:V:0", "-map", "0:a:0?", "-map", "1:a:0", "-c", "copy",
+        *inputs, "-c", "copy",
         "-map_metadata", "-1", "-movflags", "+faststart", str(destination),
     ], stopping=stopping, timeout=3600)
     if result.returncode or not destination.is_file():
-        raise ValueError("The interpreted replay could not be prepared for Library playback.")
+        raise ValueError("The local replay could not be prepared for Library playback.")
 
 
 def register(app, tx, staff, access):
