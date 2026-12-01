@@ -136,22 +136,68 @@ def save_settings(con, uid, body):
     )
 
 
+def get_comments(con, uid, version, show_resolved):
+    return [
+        dict(row)
+        for row in con.execute(
+            """SELECT c.id,c.parent,c.author,c.body,c.seconds,c.created,c.resolved
+               FROM review_comment c LEFT JOIN review_comment p ON p.id=c.parent
+               WHERE c.link=? AND c.version=? AND (? OR (c.resolved=0 AND coalesce(p.resolved,0)=0))
+               ORDER BY c.seconds,c.created,c.id""",
+            (uid, version, show_resolved),
+        )
+    ]
+
+
+def comment_text(body):
+    text = body.get("body")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 3000:
+        abort(400, "Enter a comment of up to 3000 characters.")
+    return text.strip()
+
+
+def comment_location(con, uid, version, cut, body):
+    parent = body.get("parent")
+    if parent is not None:
+        thread = (
+            con.execute(
+                """SELECT seconds,resolved FROM review_comment
+               WHERE id=? AND link=? AND version=? AND parent IS NULL""",
+                (parent, uid, version),
+            ).fetchone()
+            if isinstance(parent, str)
+            else None
+        )
+        if not thread:
+            abort(404)
+        if thread["resolved"]:
+            abort(409, "This comment thread is resolved.")
+        seconds = thread["seconds"]
+    else:
+        seconds = body.get("seconds")
+        duration = cut.get("duration_seconds")
+        if (
+            type(seconds) not in (int, float)
+            or not 0 <= seconds <= 30 * 86400
+            or not math.isfinite(seconds)
+            or (duration is not None and seconds > duration + 1)
+        ):
+            abort(400, "Choose a time within the video.")
+    return parent, seconds
+
+
+def insert_comment(con, comment, uid, version, parent, author, text, seconds):
+    con.execute(
+        """INSERT INTO review_comment (id,link,version,parent,author,body,seconds,created)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (comment, uid, version, parent, author.strip(), text, seconds, time.time()),
+    )
+
+
 def register(app, tx, scoped_access, export_access, confidential, session_digest):
     def reviewer_actor():
         token = reviewer_token()
         return session_digest(token) if token else None
-
-    def get_comments(con, uid, version, show_resolved):
-        return [
-            dict(row)
-            for row in con.execute(
-                """SELECT c.id,c.parent,c.author,c.body,c.seconds,c.created,c.resolved
-                   FROM review_comment c LEFT JOIN review_comment p ON p.id=c.parent
-                   WHERE c.link=? AND c.version=? AND (? OR (c.resolved=0 AND coalesce(p.resolved,0)=0))
-                   ORDER BY c.seconds,c.created,c.id""",
-                (uid, version, show_resolved),
-            )
-        ]
 
     def with_reactions(con, uid, version, comments):
         actor = reviewer_actor()
@@ -213,44 +259,14 @@ def register(app, tx, scoped_access, export_access, confidential, session_digest
         if not isinstance(body, dict):
             abort(400)
         author = body.get("author")
-        text = body.get("body")
-        if (
-            not isinstance(author, str)
-            or not 1 <= len(author.strip()) <= 80
-            or not isinstance(text, str)
-            or not 1 <= len(text.strip()) <= 3000
-        ):
+        if not isinstance(author, str) or not 1 <= len(author.strip()) <= 80:
             abort(400, "Enter a name and a comment.")
+        text = comment_text(body)
         with tx() as con:
             cut, rights = scoped_access(con, uid, version)
             if not rights["allow_comment"]:
                 abort(403)
-            parent = body.get("parent")
-            if parent is not None:
-                thread = (
-                    con.execute(
-                        """SELECT seconds,resolved FROM review_comment
-                       WHERE id=? AND link=? AND version=? AND parent IS NULL""",
-                        (parent, uid, version),
-                    ).fetchone()
-                    if isinstance(parent, str)
-                    else None
-                )
-                if not thread:
-                    abort(404)
-                if thread["resolved"]:
-                    abort(409, "This comment thread is resolved.")
-                seconds = thread["seconds"]
-            else:
-                seconds = body.get("seconds")
-                duration = cut.get("duration_seconds")
-                if (
-                    type(seconds) not in (int, float)
-                    or not 0 <= seconds <= 30 * 86400
-                    or not math.isfinite(seconds)
-                    or (duration is not None and seconds > duration + 1)
-                ):
-                    abort(400, "Choose a time within the video.")
+            parent, seconds = comment_location(con, uid, version, cut, body)
             comment = uuid.uuid4().hex
             mentions = body.get("mentions", [])
             targets = review_notifications.targets(
@@ -263,20 +279,7 @@ def register(app, tx, scoped_access, export_access, confidential, session_digest
                 text,
                 mentions,
             )
-            con.execute(
-                """INSERT INTO review_comment (id,link,version,parent,author,body,seconds,created)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (
-                    comment,
-                    uid,
-                    version,
-                    parent,
-                    author.strip(),
-                    text.strip(),
-                    seconds,
-                    time.time(),
-                ),
-            )
+            insert_comment(con, comment, uid, version, parent, author, text, seconds)
             review_notifications.record(
                 con, uid, version, comment, reviewer_actor(), parent, targets
             )

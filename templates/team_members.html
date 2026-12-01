@@ -52,11 +52,12 @@
     </section>
     <section id="teamShares" hidden>
       <h3 id="teamSharesTitle"></h3>
-      <p>Contributors can edit video metadata and editorial status with a Can edit share. Viewers can play shared videos.</p>
+      <p>Can comment lets a member post and reply to private team comments. Can edit lets contributors also edit video details.</p>
       <label for="teamShareWork">Video</label>
       <select id="teamShareWork"></select>
       <label>Video permission <select id="teamWorkPermission">
-        <option value="view">Can view</option><option value="edit">Can edit</option>
+        <option value="view">Can view</option><option value="comment">Can comment</option>
+        <option value="edit">Can edit</option>
       </select></label>
       <button id="shareTeamVideo" type="button">Share video</button>
       <ul id="teamSharedVideos"></ul>
@@ -65,7 +66,8 @@
       <label for="teamShareFolder">Folder</label>
       <select id="teamShareFolder"></select>
       <label>Folder permission <select id="teamFolderPermission">
-        <option value="view">Can view</option><option value="edit">Can edit</option>
+        <option value="view">Can view</option><option value="comment">Can comment</option>
+        <option value="edit">Can edit</option>
         <option value="manage">Can manage</option>
       </select></label>
       <button id="shareTeamFolder" type="button">Share folder</button>
@@ -73,7 +75,7 @@
     </section>
     <section aria-labelledby="teamGroupsTitle">
       <h2 id="teamGroupsTitle">Groups</h2>
-      <p>Share folders and their subfolders with a group. Can edit gives contributors permission to edit video metadata and editorial status.</p>
+      <p>Share folders and their subfolders with a group. Set a permission for each folder.</p>
       <label>Group <select id="teamGroup"></select></label>
       <form id="teamGroupForm">
         <label>Group name <input name="name" required maxlength="64"></label>

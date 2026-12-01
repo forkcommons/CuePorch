@@ -14,6 +14,21 @@
     {% if protected_config %}data-protected-start="0"{% else %}src="{{ media }}"{% endif %}
     {% if telemetry %}data-analytics="{{ telemetry }}" data-team-view{% endif %}></video>
   {% if protected_config %}{% include "protected_player_config.html" %}{% endif %}
+  {% if comments %}
+  <section id="teamComments" aria-labelledby="teamCommentsTitle" data-comments="{{ comments }}">
+    <h2 id="teamCommentsTitle">Team comments</h2>
+    <p role="status" id="teamCommentsStatus">Loading comments...</p>
+    <ol id="teamCommentThreads"></ol>
+    <form id="teamCommentForm" hidden>
+      <p id="teamCommentReply" hidden></p>
+      <label for="teamCommentBody">Comment</label>
+      <textarea id="teamCommentBody" required maxlength="3000"></textarea>
+      <button type="submit">Post comment</button>
+      <button id="teamCommentCancel" type="button" hidden>Cancel reply</button>
+    </form>
+  </section>
+  {% endif %}
 </main>
 {% if telemetry %}<script type="module" src="/static/ui/playback_analytics.js"></script>{% endif %}
+{% if comments %}<script type="module" src="/static/ui/team_comments.js"></script>{% endif %}
 </html>
