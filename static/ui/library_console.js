@@ -29,11 +29,16 @@ const tree = document.querySelector("#folderTree");
 const heading = document.querySelector("#folderTitle");
 const workPagination = document.querySelector("#workPagination");
 const workRange = document.querySelector("#workRange");
+const workFirst = document.querySelector("#workFirst");
 const workPrev = document.querySelector("#workPrev");
 const workNext = document.querySelector("#workNext");
-const PAGE_SIZE = 100;
+const workLast = document.querySelector("#workLast");
 let workPage = 1;
-let lastWorkView = "";
+let workPageSize = 100;
+let workTotal = 0;
+let workPageRevision = 0;
+let libraryRevision = 0;
+let workSearchTimer;
 const folderBrowse = document.querySelector("#folderBrowse");
 const folderResults = document.querySelector("#folderResults");
 const items = document.querySelector("#items");
@@ -68,7 +73,7 @@ let section = "Library";
 let deletions = [];
 let trashTimer;
 let translationTimer;
-const selected = new Set();
+const selected = new Map();
 let closeCardPreview;
 function request(path, method = "GET", body, headers = {}) {
     return fetch(path, {
@@ -149,11 +154,11 @@ function folderOptions(select) {
 function updateMove() {
     destination.disabled = !selected.size;
     deleteWorks.disabled = move.disabled = !selected.size;
-    privacySelected.disabled = !selected.size || ![...selected].every((uid) => works.some((work) => work.id === uid && work.editable_privacy));
+    privacySelected.disabled = !selected.size || ![...selected.values()].every(work => work.editable_privacy);
     showcaseSelected.disabled = ratingSelected.disabled = !selected.size || selected.size > 50 ||
-        ![...selected].every(uid => works.some(work => work.id === uid && work.asset_type === "video"));
+        ![...selected.values()].every(work => work.asset_type === "video");
     translateSelected.disabled = !selected.size || selected.size > 500 ||
-        ![...selected].some(uid => works.some(work => work.id === uid && work.asset_type === "video"));
+        ![...selected.values()].some(work => work.asset_type === "video");
 }
 function renderTree() {
     function branch(parent) {
@@ -220,13 +225,20 @@ async function navigate(next, folder = null) {
     section = next;
     current = folder;
     selected.clear();
+    workPage = 1;
     renderTree();
-    renderWorks();
     tree.querySelector('[aria-current="true"]')?.focus();
-    if (section === "Recently deleted")
+    if (section === "Recently deleted") {
+        ++workPageRevision;
+        window.clearTimeout(workSearchTimer);
         await loadTrash();
-    else if (leavingTrash)
+    }
+    else if (leavingTrash) {
         await load();
+    }
+    else {
+        await loadWorkPage();
+    }
 }
 function sectionButton(label) {
     const button = document.createElement("button");
@@ -255,13 +267,6 @@ async function setStar(kind, id, starred) {
     await completed(await request("/api/library/star/" + kind + "/" + encodeURIComponent(id), "PUT", { starred }));
     await load();
     result.textContent = starred ? "Added to Starred." : "Removed from Starred.";
-}
-function numericValue(work, order) {
-    if (order === "long" || order === "short")
-        return work.duration_seconds;
-    const field = order.startsWith("added") ? work.added_at : work.modified_at;
-    const date = field === null ? NaN : Date.parse(field);
-    return Number.isFinite(date) ? date : null;
 }
 function libraryDate(value) {
     return value && Number.isFinite(Date.parse(value))
@@ -384,55 +389,13 @@ function renderWorks() {
     closeCardPreview?.();
     const query = search.value.trim().toLocaleLowerCase();
     const author = creator.value.trim().toLocaleLowerCase();
-    const viewKey = JSON.stringify([
-        current,
-        section,
-        sort.value,
-        search.value.trim(),
-        creator.value.trim(),
-        assetType.value,
-        privacy.value,
-    ]);
-    if (viewKey !== lastWorkView) {
-        workPage = 1;
-        lastWorkView = viewKey;
-    }
     renderFolderResults(query, author);
-    const visible = assetType.value === "folders" ? [] : works.filter((work) => (section === "Starred"
-        ? work.starred
-        : section === "Watch later"
-            ? work.watch_later
-            : (workspaceSearch && Boolean(query) && current === null) || work.folder === current) &&
-        (!author || work.creator?.toLocaleLowerCase().includes(author)) &&
-        work.title.toLocaleLowerCase().includes(query) &&
-        (!assetType.value || (assetType.value === "video") === (work.asset_type === "video")) &&
-        (!privacy.value || workPrivacy(work) === privacy.value));
-    visible.sort((a, b) => {
-        const title = a.title.localeCompare(b.title);
-        const stable = title || a.id.localeCompare(b.id);
-        const order = sort.value;
-        if (order === "title")
-            return stable;
-        if (order === "title-desc")
-            return -title || a.id.localeCompare(b.id);
-        const first = numericValue(a, order);
-        const second = numericValue(b, order);
-        if (first === null)
-            return second === null ? stable : 1;
-        if (second === null)
-            return -1;
-        const direction = order === "long" || order.endsWith("-desc") ? -1 : 1;
-        return (first - second) * direction || stable;
-    });
-    const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
-    workPage = Math.min(Math.max(1, workPage), pageCount);
-    const pageStart = (workPage - 1) * PAGE_SIZE;
-    const pageItems = visible.slice(pageStart, pageStart + PAGE_SIZE);
+    const pageStart = (workPage - 1) * workPageSize;
     items.replaceChildren();
-    table.hidden = !visible.length;
+    table.hidden = !workTotal;
     table.dataset.view = view.value;
-    empty.hidden = Boolean(visible.length) || !folderBrowse.hidden;
-    for (const work of pageItems) {
+    empty.hidden = Boolean(workTotal) || !folderBrowse.hidden;
+    for (const work of works) {
         const row = items.insertRow();
         row.dataset.workId = work.id;
         const checkbox = document.createElement("input");
@@ -441,7 +404,7 @@ function renderWorks() {
         checkbox.setAttribute("aria-label", "Select " + work.title);
         checkbox.onchange = () => {
             if (checkbox.checked)
-                selected.add(work.id);
+                selected.set(work.id, work);
             else
                 selected.delete(work.id);
             updateMove();
@@ -520,18 +483,20 @@ function renderWorks() {
             actions.append(link);
         }
     }
-    const showPagination = visible.length > PAGE_SIZE;
+    const showPagination = workTotal > workPageSize;
     workPagination.hidden = !showPagination;
     if (showPagination) {
         workRange.textContent =
-            `Showing ${pageStart + 1}–${Math.min(pageStart + PAGE_SIZE, visible.length)} of ${visible.length}`;
-        workPrev.disabled = workPage <= 1;
-        workNext.disabled = workPage >= pageCount;
+            `Showing ${pageStart + 1}–${Math.min(pageStart + workPageSize, workTotal)} of ${workTotal}`;
     }
     else {
         workRange.textContent = "";
     }
     updateMove();
+}
+function updatePageControls(loading) {
+    workFirst.disabled = workPrev.disabled = loading || workPage <= 1;
+    workNext.disabled = workLast.disabled = loading || workPage * workPageSize >= workTotal;
 }
 const workDialog = document.querySelector("#workDialog");
 const workDialogTitle = document.querySelector("#workDialogTitle");
@@ -780,9 +745,9 @@ async function recentTranslations() {
         body.append(row);
     }
 }
-action(showcaseSelected, () => addShowcaseMembers([...selected]));
-action(ratingSelected, async () => editRatings([...selected]));
-action(translateSelected, async () => requestTranslations([...selected]));
+action(showcaseSelected, () => addShowcaseMembers([...selected.keys()]));
+action(ratingSelected, async () => editRatings([...selected.keys()]));
+action(translateSelected, async () => requestTranslations([...selected.keys()]));
 action(translationBatches, recentTranslations);
 function publicAddress(path) {
     return new URL(path, document.body.dataset.publicUrl || location.origin).href;
@@ -888,9 +853,6 @@ async function restoreVimeoPrivacy(work) {
 async function defaultPrivacy() {
     const response = await completed(await request("/api/library/upload-defaults"));
     return { ...privateSettings, ...await response.json() };
-}
-function workPrivacy(work) {
-    return work.visibility || work.source_privacy || "Unknown";
 }
 async function folderPolicy(id) {
     const response = await completed(await request(`/api/library/folders/${id}/privacy`));
@@ -1026,7 +988,7 @@ async function editUploadDefaults() {
 }
 action(uploadDefaults, editUploadDefaults);
 action(privacySelected, async () => {
-    const selection = [...selected];
+    const selection = [...selected.keys()];
     await openPrivacy({
         title: "Apply privacy to selected videos",
         open: openWorkDialog,
@@ -1991,7 +1953,7 @@ async function removeItems(kind, ids) {
         "Items moved to Recently deleted. Hosted withdrawal may still be in progress.";
     await load();
 }
-action(deleteWorks, () => removeItems("work", [...selected]));
+action(deleteWorks, () => removeItems("work", [...selected.keys()]));
 action(document.querySelector("#refreshTrash"), loadTrash);
 trashType.onchange = trashActor.oninput = renderTrash;
 let headerEpoch = 0;
@@ -2101,29 +2063,66 @@ async function load(refreshTrash = true) {
         throw error;
     }
 }
+async function loadWorkPage(facets = false, requestedPage = workPage) {
+    window.clearTimeout(workSearchTimer);
+    const revision = ++workPageRevision;
+    const access = key.value;
+    const query = search.value.trim();
+    const scope = section === "Starred" ? "starred" : section === "Watch later" ? "watch-later" :
+        workspaceSearch && query && current === null ? "workspace" : "library";
+    const params = new URLSearchParams({
+        scope, page: String(requestedPage), q: query, creator: creator.value.trim(), privacy: privacy.value,
+        kind: assetType.value, sort: sort.value,
+    });
+    if (current)
+        params.set("folder", current);
+    if (facets)
+        params.set("facets", "1");
+    table.setAttribute("aria-busy", "true");
+    updatePageControls(true);
+    try {
+        const response = await request("/api/library/page?" + params).then(completed);
+        const data = await response.json();
+        if (revision !== workPageRevision || access !== key.value)
+            return;
+        if (data.creators && data.privacy_modes) {
+            const previous = privacy.value;
+            creators.replaceChildren(...data.creators.map(name => new Option(name, name)));
+            privacy.replaceChildren(new Option("All", ""), ...data.privacy_modes.map(mode => new Option(mode, mode)));
+            privacy.value = data.privacy_modes.includes(previous) ? previous : "";
+        }
+        works = data.items;
+        workTotal = data.total;
+        workPage = data.page;
+        workPageSize = data.page_size;
+        renderWorks();
+    }
+    catch (error) {
+        if (revision === workPageRevision && access === key.value)
+            throw error;
+    }
+    finally {
+        if (revision === workPageRevision && access === key.value) {
+            table.removeAttribute("aria-busy");
+            updatePageControls(false);
+        }
+    }
+}
 async function loadInner(refreshTrash = true) {
-    const [libraryResponse, folderResponse] = await Promise.all([
-        request("/api/library").then(completed),
-        request("/api/library/folders").then(completed),
-    ]);
-    works = await libraryResponse.json();
-    folders = await folderResponse.json();
-    const names = [
-        ...new Set(works.flatMap((work) => (work.creator ? [work.creator] : []))),
-    ].sort();
-    creators.replaceChildren(...names.map((name) => new Option(name, name)));
+    const revision = ++libraryRevision;
+    const access = key.value;
+    const folderResponse = await request("/api/library/folders").then(completed);
+    const data = await folderResponse.json();
+    if (revision !== libraryRevision || access !== key.value)
+        return;
+    folders = data;
     if (!folders.some((entry) => entry.id === current))
         current = null;
     selected.clear();
-    const previous = privacy.value;
-    const modes = [
-        ...new Set(works.map(workPrivacy)),
-    ].sort();
-    privacy.replaceChildren(new Option("All", ""), ...modes.map((mode) => new Option(mode, mode)));
-    privacy.value = modes.includes(previous) ? previous : "";
     library.hidden = false;
     renderTree();
-    renderWorks();
+    if (section !== "Recently deleted")
+        await loadWorkPage(true);
     if (focusNewProject) {
         focusNewProject = false;
         timelineProjectTitle.focus();
@@ -2173,7 +2172,7 @@ form.onsubmit = async (event) => {
 action(move, async () => {
     const count = selected.size;
     await completed(await request("/api/library/placement", "PUT", {
-        works: [...selected],
+        works: [...selected.keys()],
         folder: destination.value || null,
     }));
     await load();
@@ -2183,24 +2182,31 @@ action(move, async () => {
 document.querySelector("#newFolder").onclick = () => openEditor();
 editFolder.onclick = () => openEditor(folders.find((folder) => folder.id === current));
 document.querySelector("#cancelFolder").onclick = () => editor.close();
-workPrev.onclick = () => {
-    workPage -= 1;
+function showPageError(error) {
+    result.textContent = String(error);
+}
+workFirst.onclick = () => void loadWorkPage(false, 1).catch(showPageError);
+workPrev.onclick = () => void loadWorkPage(false, workPage - 1).catch(showPageError);
+workNext.onclick = () => void loadWorkPage(false, workPage + 1).catch(showPageError);
+workLast.onclick = () => void loadWorkPage(false, Math.ceil(workTotal / workPageSize)).catch(showPageError);
+function changeFilters(delay = 0) {
+    selected.clear();
+    updateMove();
+    ++workPageRevision;
+    window.clearTimeout(workSearchTimer);
+    workPage = 1;
+    updatePageControls(true);
+    if (delay)
+        workSearchTimer = window.setTimeout(() => void loadWorkPage().catch(showPageError), delay);
+    else
+        void loadWorkPage().catch(showPageError);
+}
+search.oninput = creator.oninput = () => changeFilters(120);
+assetType.onchange = privacy.onchange = sort.onchange = () => changeFilters();
+view.onchange = () => {
+    selected.clear();
     renderWorks();
 };
-workNext.onclick = () => {
-    workPage += 1;
-    renderWorks();
-};
-search.oninput =
-    creator.oninput =
-        assetType.onchange =
-            privacy.onchange =
-                sort.onchange =
-                    view.onchange =
-                        () => {
-                            selected.clear();
-                            renderWorks();
-                        };
 libraryUploader({
     available: () => !library.hidden && section === "Library",
     folder: () => current,
@@ -2210,7 +2216,10 @@ libraryUploader({
     reload: () => load(),
 });
 key.addEventListener("input", () => {
-    headerEpoch++;
+    ++headerEpoch;
+    ++workPageRevision;
+    ++libraryRevision;
+    window.clearTimeout(workSearchTimer);
     loadedHeaderKey = null;
     clearLibraryHeader();
 });
@@ -2240,9 +2249,8 @@ action(loadButton, async () => {
     }
     const uid = linked.get("work");
     if (uid && workspaceAction) {
-        const work = works.find((item) => item.id === uid);
-        if (!work)
-            throw new Error("This work is no longer in the library.");
+        const response = await request("/api/library/page?" + new URLSearchParams({ work: uid })).then(completed);
+        const work = await response.json();
         const next = workspaceAction;
         workspaceAction = null;
         await fromWorkspace(work, next);
@@ -2261,18 +2269,18 @@ async function fromWorkspace(work, next) {
         download: () => infoDialog(work, true),
         copy: () => editTitle(work, true),
         thumbnail: () => thumbnailDialog(work),
-        move: () => {
-            current = work.folder;
-            selected.add(work.id);
+        move: async () => {
+            await navigate("Library", work.folder);
+            selected.set(work.id, work);
             renderTree();
             renderWorks();
             const outcome = document.getElementById("destination");
             outcome.focus();
             result.textContent = "Choose a folder and move the selected video.";
         },
-        delete: () => {
-            current = work.folder;
-            selected.add(work.id);
+        delete: async () => {
+            await navigate("Library", work.folder);
+            selected.set(work.id, work);
             renderTree();
             renderWorks();
             document.getElementById("deleteWorks")?.focus();
