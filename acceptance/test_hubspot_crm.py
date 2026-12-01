@@ -5,11 +5,13 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep, time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from flask import Flask
+from itsdangerous import TimestampSigner
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
@@ -483,7 +485,22 @@ class HubSpotCRM(unittest.TestCase):
             )
             import event_hubspot_outbound
             import event_hubspot_sync
-            from time import time
+
+            # Worker deadlines and signed tickets must agree with the viewer clock.
+            # WSL can resynchronize wall time while the browser is submitting a form.
+            wall_start, steady_start = time(), monotonic()
+
+            def clock():
+                return wall_start + (monotonic() - steady_start)
+
+            class EventDateTime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.fromtimestamp(clock(), tz)
+
+            self.clock = clock
+            cleanup.enter_context(patch("library_events.datetime", EventDateTime))
+            cleanup.enter_context(patch.object(TimestampSigner, "get_timestamp", lambda _: int(clock())))
 
             actual_start = event_hubspot_sync.start
             clock_offset = 0
@@ -496,7 +513,7 @@ class HubSpotCRM(unittest.TestCase):
                     event_hubspot_sync,
                     "start",
                     lambda *args: actual_start(
-                        *args, clock=lambda: time() + clock_offset
+                        *args, clock=lambda: clock() + clock_offset
                     ),
                 )
             )
@@ -505,7 +522,7 @@ class HubSpotCRM(unittest.TestCase):
                     event_hubspot_outbound,
                     "start",
                     lambda *args, **kwargs: actual_engagement_start(
-                        *args, clock=lambda: time() + engagement_clock_offset, **kwargs
+                        *args, clock=lambda: clock() + engagement_clock_offset, **kwargs
                     ),
                 )
             )
@@ -531,7 +548,7 @@ class HubSpotCRM(unittest.TestCase):
             def restart(at):
                 nonlocal clock_offset
                 stop_app()
-                clock_offset = at - time()
+                clock_offset = at - clock()
                 start_app()
 
             self.restart = restart
@@ -540,7 +557,7 @@ class HubSpotCRM(unittest.TestCase):
                 nonlocal engagement_clock_offset
                 if restart:
                     stop_app()
-                engagement_clock_offset = at - time()
+                engagement_clock_offset = at - clock()
                 if restart:
                     start_app()
 
@@ -583,7 +600,7 @@ class HubSpotCRM(unittest.TestCase):
         expect(page.get_by_role("link", name="Open webinar attendees")).to_be_visible()
 
         auth = {"Authorization": f"Bearer {operator}"}
-        start = datetime.now(timezone.utc) + timedelta(minutes=6)
+        start = datetime.fromtimestamp(self.clock(), timezone.utc) + timedelta(minutes=6)
         payload = {
             "title": "CRM rehearsal",
             "slug": "crm-rehearsal",
@@ -717,8 +734,6 @@ class HubSpotCRM(unittest.TestCase):
         assert response.status == 409
 
     def verify_outbound(self, page, base, auth, created, fixture):
-        import time
-
         event_id = created["id"]
         opens = created["occurrences"][1]["id"]
         outbound_url = (
@@ -726,16 +741,16 @@ class HubSpotCRM(unittest.TestCase):
         )
 
         def wait_for(**counts):
-            deadline = time.time() + 10
+            deadline = monotonic() + 10
             receipt = None
-            while time.time() < deadline:
+            while monotonic() < deadline:
                 response = page.request.get(outbound_url, headers=auth)
                 assert response.ok
                 receipt = response.json()
                 states = receipt.get("states") or {}
                 if all(states.get(key, 0) == value for key, value in counts.items()):
                     return receipt
-                time.sleep(0.2)
+                sleep(0.2)
             raise AssertionError(
                 f"Timed out waiting for outbound states {counts}; last receipt: {receipt!r}"
             )
@@ -756,7 +771,9 @@ class HubSpotCRM(unittest.TestCase):
                     and urlsplit(response.url).path == "/events/crm-rehearsal"
                 ) as registration:
                     visitor.locator("form button[type=submit]").first.click()
-                assert registration.value.ok, f"Registration returned HTTP {registration.value.status}"
+                assert registration.value.ok, (
+                    f"Registration returned HTTP {registration.value.status}: {registration.value.text()}"
+                )
                 expect(box).to_have_count(0)
             finally:
                 visitor.close()
@@ -811,11 +828,12 @@ class HubSpotCRM(unittest.TestCase):
         assert len(updates) == 1
         assert updates == ["conflict@example.invalid"]
 
-        expected_members = {
+        expected_members = [
             fixture.outbound_contacts["agreed@example.invalid"]["id"],
             fixture.outbound_contacts["conflict@example.invalid"]["id"],
-        }
-        assert fixture.outbound_members == expected_members
+        ]
+        assert [value for op, value in fixture.outbound_writes if op == "add"] == expected_members
+        assert fixture.outbound_members == set(expected_members)
 
         response = page.request.put(
             f"{base}/api/policy/event_contact_sync",
@@ -853,8 +871,6 @@ class HubSpotCRM(unittest.TestCase):
             visitor.close()
 
     def verify_automatic(self, page, base, auth, created, database, fixture):
-        from time import monotonic, sleep
-
         fixture.corrupt = False
 
         page.goto(f"{base}/operator/live-events")
