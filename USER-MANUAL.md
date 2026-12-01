@@ -415,7 +415,7 @@ Under **Registration appearance**, choose the form alignment, organizer logo, ba
 
 Use a **Hidden** field to record a value such as a campaign code alongside a registration. For example, set the URL parameter to `campaign` and share a link with `?reg_campaign=fall-screenings`. Direct visitors produce the configured default answer.
 
-Under **Form translations**, enable each audience language and enter translations for the heading, description, questions and choices. **Preview language** shows the selected version before you save. The form matches enabled languages against the viewer’s browser preferences. Viewers can choose a language and keep their answers while switching.
+Under **Form translations**, enable each audience language and enter translations for the heading, description, questions and choices. With TextFlowKit configured, **Translate saved form** generates labels and choices in the selected language. Use the same button to retrieve the result, then save your form. The Owner controls form translation separately in workspace AI settings. The workspace translation approval policy applies. **Preview language** shows the selected version before you save. The form matches enabled languages against the viewer’s browser preferences. Viewers can choose a language and keep their answers while switching.
 
 Add a checkbox with a **Terms link** to present screening terms. Use **Required field** when viewers need to agree before playback, and **Privacy policy URL** for the form’s separate privacy link.
 

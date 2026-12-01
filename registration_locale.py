@@ -1,5 +1,8 @@
 """Built-in registration labels and organizer-authored translations."""
 
+import json
+
+import caption_adapter
 from flask import abort, request
 
 from library_interactivity import text_field
@@ -142,3 +145,32 @@ def choices(form, preview=None):
                     selected = match
                     break
     return selected, catalogue
+
+def translation_source(con, kind, uid):
+    row = con.execute("SELECT revision,settings FROM viewer_form WHERE kind=? AND subject=?",
+                      (kind, uid)).fetchone()
+    if row:
+        return {"revision": row["revision"], "settings": json.loads(row["settings"])}
+
+
+def generate_translation(form, language, stopping):
+    # Only author-written public labels go to the translator. Hidden defaults,
+    # URLs, form submissions and contact information never enter the model input.
+    result = {"heading": "", "description": "", "fields": {}}
+    records = [(result, key, form.get(key, "")) for key in ("heading", "description")]
+    for field in form["fields"]:
+        if field["type"] == "hidden":
+            continue
+        entry = {"label": "", "options": {}}
+        result["fields"][field["id"]] = entry
+        records.append((entry, "label", field["label"]))
+        records.extend((entry["options"], option, option) for option in field["options"])
+    records = [entry for entry in records if entry[2]]
+    if records:
+        values = caption_adapter.translate_cues([{"text": text} for _, _, text in records], language, stopping)
+        for (target, key, _), candidate in zip(records, values, strict=True):
+            text = candidate.get("text") if isinstance(candidate, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                raise caption_adapter.CaptionError("The form translation is incomplete.")
+            target[key] = text
+    return validate({language: result}, form["fields"])[language]

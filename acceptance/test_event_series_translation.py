@@ -126,6 +126,46 @@ class EventSeriesTranslation(unittest.TestCase):
 
         return event, landing, speaker
 
+    def test_registration_translation_uses_saved_labels_and_approval(self):
+        event, _, _ = self.create_translation_event()
+        path = "/api/live-events/" + event["id"] + "/registration"
+        settings = self.client.get(path, headers=self.auth).json["settings"]
+        settings.update(heading="Reserve your seat", fields=[
+            {"id": "field_place", "type": "select", "label": "Location", "options": ["Gallery", "Online"]},
+            {"id": "field_code", "type": "hidden", "label": "Internal code", "parameter": "code",
+             "default_value": "private-internal-value"}])
+        saved = self.client.put(path, headers=self.auth, json={"settings": settings, "revision": None})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        payload = {"language": "es", "revision": saved.json["revision"]}
+        endpoint = path + "/translation"
+        gate = "/api/policy/translation"
+        self.assertEqual(self.client.post(endpoint, json=payload).status_code, 403)
+        self.assertTrue(self.client.put(gate, headers=self.auth, json={"required": True}).status_code < 300)
+        def submit():
+            return self.client.post(endpoint, headers=self.auth, json=payload)
+        job = submit()
+        self.assertEqual(job.json["state"], "waiting", job.text)
+        self.model.assert_not_called()
+        self.assertTrue(self.client.put(gate, headers=self.auth, json={"required": False}).status_code < 300)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            done = submit()
+            if done.json["state"] == "draft":
+                break
+            time.sleep(.1)
+        self.assertEqual(done.json["state"], "draft", done.text)
+        self.assertEqual(done.json["id"], job.json["id"])
+        translated = done.json["result"]
+        self.assertEqual(translated["heading"], "es: Reserve your seat")
+        self.assertEqual(translated["fields"]["field_place"]["options"]["Gallery"], "es: Gallery")
+        self.assertNotIn("field_code", translated["fields"])
+        self.assertNotIn("private-internal-value", str(self.model.call_args))
+        settings["translations"] = {"es": translated}
+        published = self.client.put(path, headers=self.auth, json={"settings": settings, "revision": payload["revision"]})
+        self.assertEqual(published.status_code, 200, published.text)
+        self.assertEqual(submit().status_code, 409)
+        self.assertIn("form_localization", self.client.get("/api/team/ai/usage", headers=self.auth).text)
+
     def test_landing_translation_job_flow(self):
         event, landing, speaker = self.create_translation_event()
         uid = event["id"]
