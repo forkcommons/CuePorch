@@ -45,7 +45,14 @@ for (const toolbar of document.querySelectorAll("[data-save-video]")) {
     const video = viewerVideo(toolbar);
     const notice = toolbar.querySelector("[data-like-status]");
     const open = toolbar.querySelector("[data-collect-open]");
-    setupVideoLikes(toolbar, () => { open.hidden = false; });
+    if (toolbar.querySelector("[data-like-toggle]")) {
+        setupVideoLikes(toolbar, open ? () => { open.hidden = false; } : undefined);
+    }
+    else if (open) {
+        open.hidden = false;
+    }
+    if (!open)
+        continue;
     const dialog = toolbar.querySelector("[data-collect-dialog]");
     const choices = dialog.querySelector("[data-collect-options]");
     const change = dialog.querySelector("[data-collect-change]");

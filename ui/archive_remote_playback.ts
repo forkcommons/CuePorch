@@ -43,6 +43,10 @@ function setup() {
   if (video.disableRemotePlayback) return;
   const airPlay = video.webkitShowPlaybackTargetPicker;
   if (typeof airPlay === "function") {
+    if (button.dataset.airplay !== "yes") {
+      video.disableRemotePlayback = true;
+      return;
+    }
     button.textContent = "AirPlay";
     const updateWireless = () => {
       connected = Boolean(video.webkitCurrentPlaybackTargetIsWireless);
@@ -55,6 +59,10 @@ function setup() {
     video.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", updateWireless);
     updateWireless();
     devicePicker(() => airPlay.call(video));
+    return;
+  }
+  if (button.dataset.cast !== "yes") {
+    video.disableRemotePlayback = true;
     return;
   }
   const remote = video.remote;

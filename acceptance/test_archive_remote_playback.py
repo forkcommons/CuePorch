@@ -194,6 +194,25 @@ def test_archive_casting_controls_and_rights(tmp_path, monkeypatch):
         expect(plain.locator("[data-remote-playback]")).to_be_hidden()
         no_api.close()
 
+        assert client.put(appearance, headers=auth, json=settings | {"chromecast": False}).status_code == 200
+        page.reload()
+        expect(frame.locator("[data-remote-playback]")).to_be_hidden()
+        assert video.evaluate("() => receiverFixture.watches") == 0
+        airplay_only, same_embed, apple_video = simulated("webkit", site)
+        apple_video.evaluate("() => receiverFixture.available(true)")
+        expect(same_embed.get_by_role("button", name="AirPlay")).to_be_visible()
+        airplay_only.close()
+
+        assert client.put(appearance, headers=auth, json=settings | {"airplay": False}).status_code == 200
+        page.reload()
+        video.evaluate("() => receiverFixture.available(true)")
+        expect(frame.get_by_role("button", name="Cast")).to_be_visible()
+        cast_only, same_embed, apple_video = simulated("webkit", site)
+        apple_video.evaluate("() => receiverFixture.available(true)")
+        expect(apple_video).to_have_attribute("x-webkit-airplay", "deny")
+        expect(same_embed.locator("[data-remote-playback]")).to_be_hidden()
+        cast_only.close()
+
         def blocked_cast():
             expect(video).to_have_attribute("x-webkit-airplay", "deny")
             assert video.evaluate("video => video.hasAttribute('disableremoteplayback')")

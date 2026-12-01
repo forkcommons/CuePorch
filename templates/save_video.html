@@ -1,14 +1,25 @@
 <div class="save-video" data-save-video data-kind="{{ save_kind }}" data-slug="{{ save_slug }}">
   {% if creator %}
-    <a href="{{ url_for('creator_page', handle=creator.handle) }}">{{ creator.name }}</a>
-    {% set follow_handle = creator.handle %}{% include "follow_creator.html" %}
+    {% if show_avatar | default(false) and creator.avatar %}
+      <img src="{{ url_for('creator_public_avatar', handle=creator.handle, digest=creator.avatar) }}"
+           width="40" height="40" alt="{{ creator.name }}">
+    {% endif %}
+    {% if show_byline | default(true) %}
+      <a href="{{ url_for('creator_page', handle=creator.handle) }}">{{ creator.name }}</a>
+      {% set follow_handle = creator.handle %}{% include "follow_creator.html" %}
+    {% endif %}
   {% endif %}
+  {% if save_later | default(true) %}
   <button type="button" data-save-toggle hidden>Save to Watch Later</button>
+  <span role="status" data-save-status></span>
+  {% endif %}
+  {% if save_like | default(true) %}
   <button type="button" data-like-toggle hidden aria-pressed="false">Like video</button>
   <span data-like-count hidden></span>
-  <button type="button" data-collect-open hidden>Add to collection</button>
-  <span role="status" data-save-status></span>
+  {% endif %}
   <span role="status" data-like-status></span>
+  {% if save_collection | default(true) %}
+  <button type="button" data-collect-open hidden>Add to collection</button>
   <dialog data-collect-dialog aria-labelledby="videoCollectionHeading">
     <h2 id="videoCollectionHeading">Add to collection</h2>
     <label>Collection <select data-collect-options></select></label>
@@ -20,6 +31,7 @@
     <p role="status" data-collect-status></p>
     <form method="dialog"><button type="submit">Close</button></form>
   </dialog>
+  {% endif %}
 </div>
 {% if allow_public_comments | default(true) %}
 {% include "watch_comments.html" %}

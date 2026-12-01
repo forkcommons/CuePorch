@@ -46,6 +46,15 @@
         <fieldset>
           <legend>Theme</legend>
           <label>Color theme <select name="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
+          <label data-watch-only>Background swatch
+            <select name="background_swatch">
+              <option value="">Choose a color</option>
+              <option value="#f5f5ee">Warm white</option>
+              <option value="#e5efef">Pale blue</option>
+              <option value="#112024">Deep teal</option>
+              <option value="#182331">Slate</option>
+            </select>
+          </label>
           <label>Title font <select name="font"><option value="serif">Serif</option><option value="sans">Sans-serif</option><option value="mono">Monospace</option></select></label>
           <button type="button" id="clearAppearanceFont" hidden>Remove custom title font</button>
           <label><input type="checkbox" name="show_title"> Show video title</label>
@@ -60,6 +69,22 @@
           <label><input type="checkbox" name="tags"> Tags</label>
           <label><input type="checkbox" name="categories"> Categories</label>
           <label><input type="checkbox" name="license"> Copyright license</label>
+          <label><input type="checkbox" name="views"> View count</label>
+          <label><input type="checkbox" name="date_added"> Upload date when the creator shares it</label>
+          <label><input type="checkbox" name="uploaded_by"> Uploaded by</label>
+        </fieldset>
+        <fieldset>
+          <legend>Public viewer actions</legend>
+          <label><input type="checkbox" name="hide_engagement"> Hide all engagement actions</label>
+          <label><input type="checkbox" name="share"> Share link</label>
+          <label><input type="checkbox" name="embed_code"> Copy embed code</label>
+          <label data-watch-only><input type="checkbox" name="like"> Like</label>
+          <label data-watch-only><input type="checkbox" name="watch_later"> Watch later</label>
+          <label data-watch-only><input type="checkbox" name="collections"> Add to collections</label>
+          <label data-watch-only><input type="checkbox" name="show_download"> Download</label>
+          <label data-watch-only><input type="checkbox" name="comments"> Comments</label>
+          <label><input type="checkbox" name="byline"> Creator byline</label>
+          <label><input type="checkbox" name="profile_picture"> Creator profile picture</label>
         </fieldset>
         <fieldset>
           <legend>Controls and playback</legend>
@@ -67,6 +92,9 @@
           <label><input type="checkbox" name="progress"> Progress</label>
           <label><input type="checkbox" name="volume"> Volume</label>
           <label><input type="checkbox" name="captions"> Captions</label>
+          <label><input type="checkbox" name="caption_language"> Show the selected language in the captions label</label>
+          <label><input type="checkbox" name="transcript"> Transcript</label>
+          <label><input type="checkbox" name="quality"> Playback quality</label>
           <label><input type="checkbox" name="audio_tracks"> Audio tracks</label>
           <label><input type="checkbox" name="chapters"> Chapters</label>
           <label><input type="checkbox" name="viewer_questions"> Video questions</label>
@@ -74,6 +102,9 @@
           <label><input type="checkbox" name="fullscreen"> Fullscreen</label>
           <label><input type="checkbox" name="pip"> Picture in picture</label>
           <label><input type="checkbox" name="remote_playback"> Allow casting to a playback device</label>
+          <label><input type="checkbox" name="airplay"> AirPlay on compatible browsers</label>
+          <label><input type="checkbox" name="chromecast"> Cast on compatible browsers</label>
+          <label><input type="checkbox" name="platform_brand"> Show CuePorch player branding</label>
           <label><input type="checkbox" name="allow_seek"> Allow viewers to skip ahead</label>
           <label><input type="checkbox" name="right_click"> Allow the browser’s context menu</label>
           <label><input type="checkbox" name="autoplay"> Autoplay</label>

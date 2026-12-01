@@ -26,10 +26,16 @@
            data-start="{{ start }}"
            data-crop="{{ 'yes' if appearance.crop else 'no' }}" data-ambient="{{ 'yes' if appearance.ambient else 'no' }}"
            data-seek="{{ 'yes' if appearance.allow_seek else 'no' }}" data-context="{{ 'yes' if appearance.right_click else 'no' }}">
-        {% if logo or (embed and appearance.show_title) %}
+        {% if logo or (embed and (appearance.show_title or creator)) %}
         <p class="player-brand">
           {% if logo %}<img alt="Publisher logo" src="{{ logo }}">{% endif %}
           {% if embed and appearance.show_title %}<span>{{ title }}</span>{% endif %}
+          {% if embed and creator %}
+            {% if appearance.profile_picture and creator.avatar %}
+              <img alt="{{ creator.name }}" src="{{ url_for('creator_public_avatar', handle=creator.handle, digest=creator.avatar) }}">
+            {% endif %}
+            {% if appearance.byline %}<span>{{ creator.name }}</span>{% endif %}
+          {% endif %}
         </p>
         {% endif %}
     {% endif %}
@@ -39,6 +45,7 @@
     <video controls playsinline preload="metadata" aria-label="{{ title }}"
            {% if options.api %}data-player-api{% endif %}{% if not options.autopause %} data-autopause="off"{% endif %}
            {% if not remote_playback %}disableremoteplayback x-webkit-airplay="deny"{% endif %}
+           {% if remote_playback and not airplay %}x-webkit-airplay="deny"{% endif %}
            {% if analytics %}data-analytics="{{ url_for('viewer_analytics', session=analytics) }}"{% endif %}
 {% if hubspot_origin %}data-hubspot-origin="{{ hubspot_origin }}"{% endif %}
            {% if options.autoplay %}autoplay{% endif %}{% if options.muted %} muted{% endif %}{% if options.loop %} loop{% endif %}
@@ -54,7 +61,7 @@
              src="{{ url_for('shared_video', token=playback_token, track=track.index, track_key=track.key) }}">
       {% endfor %}
     </video>
-    {% if hdr_token %}
+    {% if hdr_token and (not appearance or appearance.quality) %}
     <div data-archive-hdr="{{ url_for('shared_hdr', token=hdr_token) }}" hidden>
       <label>Playback quality <select>
         <option value="sdr">Standard (SDR)</option>
@@ -96,7 +103,7 @@
     </div>
     <script type="module" src="/static/ui/panorama_playback.js"></script>
     {% endif %}
-    {% if chapters %}
+    {% if chapters and engagement %}
       <label data-chapter-menu hidden>Chapters <select aria-label="Chapters">
         <option value="">Choose a chapter</option>
         {% for chapter in chapters %}
@@ -109,6 +116,28 @@
     {% if appearance %}
       </div>
       <script type="module" src="/static/ui/archive_playback.js"></script>
+    {% endif %}
+    {% if tracks and engagement and (not appearance or appearance.transcript) %}
+      {% include "archive_transcript.html" %}
+    {% endif %}
+    {% if viewer_share and engagement %}
+      {% if not appearance or appearance.share %}
+        <details data-archive-copy><summary>Share video</summary>
+          <label>Video link <input type="url" readonly value="{{ request.host_url.rstrip('/') }}/watch/work/{{ work }}"></label>
+          <button type="button">Copy link</button>
+          <span role="status"></span>
+        </details>
+      {% endif %}
+      {% if viewer_embed and (not appearance or appearance.embed_code) %}
+        <details data-archive-copy><summary>Embed video</summary>
+          <label>Embed code <textarea readonly rows="2"><iframe title="{{ title | e | forceescape }}" src="{{ request.host_url.rstrip('/') }}/embed/work/{{ work }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></textarea></label>
+          <button type="button">Copy embed code</button>
+          <span role="status"></span>
+        </details>
+      {% endif %}
+      {% if not appearance or appearance.share or (viewer_embed and appearance.embed_code) %}
+        <script type="module" src="/static/ui/archive_sharing.js"></script>
+      {% endif %}
     {% endif %}
     {% if timed_registration %}
       <div data-timed-registration="{{ timed_registration }}" data-registration-time="{{ registration_time }}"
@@ -139,6 +168,11 @@
       {% if details.tags and (not appearance or appearance.tags) %}<p>{{ details.tags | join(' · ') }}</p>{% endif %}
       {% if details.categories and (not appearance or appearance.categories) %}<p>{{ details.categories | join(' · ') }}</p>{% endif %}
       {% if details.license and (not appearance or appearance.license) %}<p>{{ 'CC0 Public Domain Dedication' if details.license == 'cc0' else 'Creative Commons ' ~ details.license | upper }}</p>{% endif %}
+      {% if views is not none %}<p>{{ views }} {{ 'view' if views == 1 else 'views' }}</p>{% endif %}
+      {% if creator and appearance %}
+        {% if appearance.uploaded_by %}<p>Uploaded by <a href="{{ url_for('creator_page', handle=creator.handle) }}">{{ creator.name }}</a></p>{% endif %}
+        {% if appearance.date_added and creator.show_upload_dates and upload_date %}<p>Uploaded <time datetime="{{ upload_date }}">{{ upload_date }}</time></p>{% endif %}
+      {% endif %}
     {% endif %}
     {% if questions %}
       {% with question_id="videoQuestions", question_path=url_for("viewer_video_questions"), question_label="Ask about this video" %}
@@ -156,7 +190,16 @@
       <button type="submit">Watch video</button>
     </form>
   {% endif %}
-  {% if save_kind %}{% include "save_video.html" %}{% endif %}
+  {% if save_kind %}
+    {% with save_later=engagement and (not appearance or appearance.watch_later),
+             save_like=engagement and (not appearance or appearance.like),
+             save_collection=engagement and allow_viewer_collections and (not appearance or appearance.collections),
+             show_byline=not appearance or appearance.byline,
+             show_avatar=appearance and appearance.profile_picture,
+             allow_public_comments=allow_public_comments and engagement and (not appearance or appearance.comments) %}
+      {% include "save_video.html" %}
+    {% endwith %}
+  {% endif %}
   {% if not embed %}<p><a href="{{ url_for('support', work=work) }}">Report an issue or appeal</a></p>{% endif %}
 </body>
 </html>

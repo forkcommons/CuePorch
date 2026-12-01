@@ -210,6 +210,21 @@ def test_authorized_hdr_watch_and_embed_with_sdr_fallback(tmp_path, monkeypatch)
             expect(viewer.locator("[data-archive-hdr] [role=status]")).to_contain_text("Returning to standard playback.")
             expect(video).to_have_attribute("src", re.compile("/shared-video/"))
 
+            assert client.put(prefix + "/appearance/watch", headers=auth, json={"quality": False}).status_code == 200
+            viewer.reload()
+            expect(viewer.get_by_label("Playback quality")).to_have_count(0)
+            assert video.evaluate("async v => {v.muted = true; await v.play(); return v.videoWidth;}") == 320
+            assert "/shared-video/" in video.evaluate("v => v.currentSrc")
+            host.reload()
+            host.evaluate("""url => {
+              const iframe = document.createElement("iframe");
+              iframe.title = "HDR embedded view";
+              iframe.src = url;
+              document.body.append(iframe);
+            }""", base + embed)
+            expect(embed_quality).to_be_visible()
+            assert client.delete(prefix + "/appearance/watch", headers=auth).status_code == 200
+
         withdrawn = client.put(prefix + "/privacy", headers=auth,
                                json={"visibility": "private", "embed": "disabled"})
         assert withdrawn.status_code == 200
