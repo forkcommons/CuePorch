@@ -98,7 +98,7 @@ async function run(action) {
     busy = true;
     status.textContent = "";
     const controls = [...list.querySelectorAll("button"),
-        ...picker.querySelectorAll("button,input[type=checkbox]")];
+        ...picker.querySelectorAll("button,input[type=checkbox],select")];
     for (const control of controls)
         control.disabled = true;
     try {
@@ -564,6 +564,9 @@ disableWatch.onclick = () => void run(async () => {
     renderWatch(await api(pathFor(active, "watch"), { enabled: false }));
 });
 async function syncHeygen(mode) {
+    watchState.textContent = mode === "all"
+        ? "Syncing all finished HeyGen videos."
+        : "Syncing newly finished HeyGen videos.";
     renderWatch(await api(pathFor(active, "watch"), {
         enabled: true, mode, destination: destination.value || null,
         visibility: heygenVisibility.value, comments: heygenComments.checked,
