@@ -66,6 +66,12 @@ def title_for(con, work):
     return row[0] if row else work["title"]
 
 
+def downloadable_files(con, work):
+    if library_protected_media.managed(con, work["id"]):
+        return ()
+    return tuple(item for item in work["files"] if item["role"] in ("original", "playback"))
+
+
 def save_title(con, work, name):
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 128:
         abort(400, "Enter a title of 1 to 128 characters.")
@@ -258,18 +264,10 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
                 "SELECT work,object FROM library_download WHERE ticket=? AND expires>?",
                 (hashlib.sha256(token.encode()).hexdigest(), time.time()),
             ).fetchone()
-            if not row or library_protected_media.managed(con, row["work"]):
+            if not row:
                 abort(404)
             work = get_work(con, row["work"])
-            item = next(
-                (
-                    f
-                    for f in work["files"]
-                    if f["sha256"] == row["object"]
-                    and f["role"] in ("original", "playback")
-                ),
-                None,
-            )
+            item = next((f for f in downloadable_files(con, work) if f["sha256"] == row["object"]), None)
             if not item:
                 abort(404)
             name = title_for(con, work)

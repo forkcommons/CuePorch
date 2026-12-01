@@ -114,6 +114,7 @@ import event_hubspot_engagement
 import event_marketo_engagement
 import library_integrations
 import intake_watch
+import adobe_express
 import social_publication
 import library_worker
 import media_bandwidth
@@ -2030,6 +2031,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         app, tx, staff, team_contributor, action, root, database, institution, remember_work, enforce_sharing,
         signing_key=operator,
     )
+    adobe_express.register(app, tx, team_origin, staff, operator_name, read_library_works, root, import_video, enforce_sharing)
     publishing = library_integrations.register(app, tx, staff, operator, team_origin, import_video, database,
                                                sharing_access, hubspot, mailchimp,
                                                constant_contact=constant_contact, campaign_monitor=campaign_monitor, keap=keap, salesforce=salesforce,
