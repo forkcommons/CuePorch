@@ -443,6 +443,21 @@ class StudioScripts(unittest.TestCase):
                 for row in event_scripts:
                     self.assertEqual((row["backend"], row["model"]), ("Ollama", "studio-script-fixture"))
                     self.assertTrue(row["completed_at_utc"])
+                page.get_by_text("Scenes and graphics", exact=True).click()
+                scenes.get_by_role("button", name="Opening title", exact=True).click()
+                scenes.get_by_label("Title subtitle").fill("Rehearsal notes")
+                scenes.get_by_label("Graphic color", exact=True).fill("#ab2424")
+                page.reload()
+                page.get_by_text("Scenes and graphics", exact=True).click()
+                expect(scenes.get_by_label("Title subtitle")).to_have_value("Rehearsal notes")
+                expect(scenes.get_by_label("Graphic color", exact=True)).to_have_value("#ab2424")
+                deck_api = origin + f"/api/live-events/{suffix}/scenes"
+                published = page.request.get(deck_api, headers=headers).json()
+                self.assertNotEqual(published["scenes"][0]["subtitle"], "Rehearsal notes")
+                self.assertNotEqual(published["brand"]["primary"], "#ab2424")
+                with page.expect_response(lambda r: r.url == deck_api and r.request.method == "PUT"):
+                    scenes.get_by_role("button", name="Save scene", exact=True).click()
+                expect(scenes.get_by_label("Graphic color", exact=True)).to_have_value("#ab2424")
         print("Script templates, tone, duration, optional approval, revisions, event isolation and decoded Record and Live takes passed.")
 
     def record_with_prompter(self, page, first_line, camera=True):
