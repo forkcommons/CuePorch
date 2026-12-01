@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from cueporch import checksum, dump, verify
 from live_slide_recovery import copy_decks, has_table
+from portable_live_bindings import export_bindings
 from protected_dash_recovery import FOLDER as PROTECTED_DASH
 
 
@@ -154,6 +155,7 @@ def export(collection, database, target):
             for name, statement in tables.items():
                 record[name] = [dict(row) for row in db.execute(statement)]
             record.update(export_presets(db, root))
+            record.update(export_bindings(db))
             if has_table(db, "library_protected_media"):
                 protected = {}
                 rows = db.execute("""SELECT media.work,media.state,coalesce(media.active_source,media.source) AS retained,

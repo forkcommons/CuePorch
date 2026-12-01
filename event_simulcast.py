@@ -117,6 +117,16 @@ def destination_scope(body, server, opens):
     abort(422, "Choose a supported destination preset or use the custom option.")
 
 
+def copy_saved_destinations(con, source, event):
+    # Only event-wide, operator-supplied keys may be reused. Provider-issued broadcasts belong to their date.
+    rows = con.execute("""SELECT name,server,secret,preset FROM live_simulcast_destination
+                          WHERE event=? AND provider IS NULL AND opens IS NULL""", (source,)).fetchall()
+    for row in rows:
+        con.execute("""INSERT INTO live_simulcast_destination(id,event,name,server,secret,preset,enabled)
+                       VALUES(?,?,?,?,?,?,0)""",
+                    (uuid.uuid4().hex, event, row["name"], row["server"], row["secret"], row["preset"]))
+
+
 def highest_variant(master):
     selected = selected_variant(master, audio=False)
     lines = master.splitlines()

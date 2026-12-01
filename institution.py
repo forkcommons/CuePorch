@@ -274,6 +274,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         if initial_branding and not db.execute("SELECT 1 FROM team_branding WHERE id=1").fetchone():
             team_branding.save_identity(db, institution, *initial_branding)
         team_accounts.initialize_permissions(db)
+        team_saml.initialize(db)
         library_protected_media.initialize(db)
         event_registrants.initialize(db)
         event_simulcast.migrate(db)
@@ -1924,7 +1925,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,
         library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access,
-        social_publication.remove_member, protection,
+        social_publication.remove_member, protection, viewing_preferences,
     )
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)

@@ -10,6 +10,7 @@ type Settings = {
   jit: boolean;
   force: boolean;
   idp_initiated: boolean;
+  signed_logout: boolean;
   sync_groups: boolean;
   groups_attribute: string;
   default_role: string;
@@ -38,7 +39,7 @@ function field(name: keyof Settings) {
 function render(result: {revision: string; settings: Settings}) {
   revision = result.revision;
   if (field("enabled")) {
-    for (const key of ["enabled", "jit", "force", "idp_initiated", "sync_groups", "scim_adopt_members"] as const) {
+    for (const key of ["enabled", "jit", "force", "idp_initiated", "signed_logout", "sync_groups", "scim_adopt_members"] as const) {
       (field(key) as HTMLInputElement).checked = result.settings[key];
     }
     for (const key of ["entity_id", "login_url", "signing_certificate", "email_attribute", "groups_attribute", "default_role"] as const) {
@@ -114,6 +115,7 @@ settings.onsubmit = event => {
     jit: (field("jit") as HTMLInputElement).checked,
     force: (field("force") as HTMLInputElement).checked,
     idp_initiated: (field("idp_initiated") as HTMLInputElement).checked,
+    signed_logout: (field("signed_logout") as HTMLInputElement).checked,
     sync_groups: (field("sync_groups") as HTMLInputElement).checked,
     scim_adopt_members: (field("scim_adopt_members") as HTMLInputElement).checked,
     groups_attribute: field("groups_attribute").value,

@@ -68,7 +68,7 @@ async function call(resource = "", method = "GET", body) {
     }
     return response.status === 204 ? undefined : response.json();
 }
-const loadAIDrafts = videoAIDrafts(call, ({ title, description, tags }) => {
+const loadAIDrafts = videoAIDrafts(call, () => preview.getAttribute("src"), ({ title, description, tags }) => {
     heading.textContent = title;
     input("title").value = title;
     input("description").value = description;

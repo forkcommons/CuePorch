@@ -3,11 +3,13 @@
 import json
 from subprocess import TimeoutExpired
 
+from flask import abort
+
 from catalog import build_intake, merge_collection
 from cueporch import work_id
 import library_details
 from library_languages import track_kind, track_language, tracks_for
-from library_timeline import DEFAULT, SIZES, video_source
+from library_timeline import DEFAULT, SIZES, valid_range, video_source
 import local_model
 from media_tools import prepare_screening
 from timeline_jobs import combined_attachments
@@ -40,16 +42,39 @@ def intervals(result, cues, duration):
         if end - start < 100:
             raise local_model.ModelError("A generated highlight is too short or outside the video.")
         ranges.append((start, end))
-    ordered = sorted(ranges)
-    if any(left[1] > right[0] for left, right in zip(ordered, ordered[1:])):
+    overlap, too_long = range_conflicts(ranges)
+    if overlap:
         raise local_model.ModelError("The local model returned overlapping highlights. Try a more specific request.")
-    if sum(end - start for start, end in ranges) > 180_000:
+    if too_long:
         raise local_model.ModelError("Choose highlights totaling three minutes or less.")
     return ranges
 
 
+def range_conflicts(ranges):
+    ordered = sorted(ranges)
+    return (any(left[1] > right[0] for left, right in zip(ordered, ordered[1:])),
+            sum(end - start for start, end in ranges) > 180_000)
+
+
+def review(root, work, candidate):
+    clips = candidate.get("clips") if isinstance(candidate, dict) else None
+    if not isinstance(clips, list) or not 1 <= len(clips) <= 12 or any(not isinstance(clip, dict) for clip in clips):
+        abort(422, "Choose between one and twelve highlight ranges.")
+    _, info = video_source(root, work)
+    duration = round(info["duration"] * 1000)
+    ranges = [valid_range(clip, duration) for clip in clips]
+    overlap, too_long = range_conflicts(ranges)
+    if overlap or too_long:
+        abort(422, "Use non-overlapping highlights totaling three minutes or less.")
+    return selection(ranges, duration)
+
+
+def selection(ranges, duration):
+    return dict(clips=[dict(start=start, end=end) for start, end in ranges], duration=duration)
+
+
 def generate(root, work, job, cues, transcript):
-    media, info = video_source(root, work)
+    _, info = video_source(root, work)
     prompt = (
         "Select up to twelve non-overlapping highlights totaling at most 180 seconds from this timed transcript. "
         "Return only the first and last cue number for each clip in the order for the reel. "
@@ -57,16 +82,17 @@ def generate(root, work, job, cues, transcript):
         "\nHighlight request:\n" + json.dumps(job["prompt"], ensure_ascii=False) + "\nTranscript:\n" + transcript
     )
     outcome = local_model.generate(prompt, OUTPUT)
-    picks = intervals(outcome, cues, round(info["duration"] * 1000))
-    ratio = info["width"] / info["height"]
-    size = min(SIZES.values(), key=lambda dimensions: abs(ratio - dimensions[0] / dimensions[1]))
-    return media, bool(info["audio"]), size, picks
+    duration = round(info["duration"] * 1000)
+    return selection(intervals(outcome, cues, duration), duration)
 
 
 def stage(root, work, job, selected, stopping, scratch, title):
-    media, audio, size, picks = selected
+    media, info = video_source(root, work)
+    ratio = info["width"] / info["height"]
+    size = min(SIZES.values(), key=lambda dimensions: abs(ratio - dimensions[0] / dimensions[1]))
+    picks = [(clip["start"], clip["end"]) for clip in selected["clips"]]
     original, screening = scratch / "highlights.mp4", scratch / "playback.mp4"
-    clips = [Clip(media, start, end, audio) for start, end in picks]
+    clips = [Clip(media, start, end, bool(info["audio"])) for start, end in picks]
     segments = [(dict(start=start, end=end), work, work) for start, end in picks]
     try:
         duration = render(original, clips, size, DEFAULT["color"], stopping=stopping)

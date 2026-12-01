@@ -172,6 +172,32 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(approval.call_args.args[2], "replay")
         host.set_public.assert_not_called()
 
+    def test_reuse_destinations_is_explicit_private_and_independent(self):
+        source = self.create_event("original-production", "public", recurring=True)
+        uid, date = source["id"], source["occurrences"][0]["id"]
+        dest = f"/api/live-events/{uid}/{date}/destinations"
+        key = secrets.token_urlsafe(30)
+        for name, preset, reusable in [("Station", "custom", False), ("Syndication", "x", True), ("Date only", "x", False)]:
+            saved = self.client.post(dest, headers=self.auth, json=dict(
+                name=name, server="rtmps://uplink.example.org/live", key=key, preset=preset, reusable=reusable))
+            self.assertEqual(200, saved.status_code, saved.get_data(as_text=True))
+        body = {**source["event"], "reuse_event": uid, "reuse_destinations": True, "visibility": "private"}
+        scheduler = self.issue_event_token("Scheduler", "schedule")
+        self.assertEqual(403, self.client.post("/api/v1/live-events", headers=scheduler, json=body).status_code)
+        reused = self.client.post("/api/live-events", headers=self.auth, json=body)
+        self.assertEqual(201, reused.status_code, reused.get_data(as_text=True))
+        result = reused.json
+        url = f"/api/live-events/{result['id']}/{result['occurrences'][0]['id']}/destinations"
+        options = self.client.get(url, headers=self.auth)
+        self.assertNotIn(key, options.get_data(as_text=True))
+        self.assertEqual(["Station", "Syndication"], [d["name"] for d in options.json["destinations"]])
+        for d in options.json["destinations"]:
+            self.assertFalse(d["enabled"])
+            self.assertEqual(409, self.client.put(url + "/" + d["id"], headers=self.auth, json={"enabled": True}).status_code)
+        original = self.client.get(dest, headers=self.auth).json["destinations"]
+        self.assertTrue(all(d["enabled"] for d in original))
+        self.assertFalse({d["id"] for d in original} & {d["id"] for d in options.json["destinations"]})
+
     def test_delete_calendar_event_emits_one_scoped_callback(self):
         created = self.create_event("deleted-calendar", "private")
         uid = created["id"]
