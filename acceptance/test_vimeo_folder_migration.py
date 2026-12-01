@@ -8,10 +8,14 @@ import sqlite3
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urljoin
+from urllib.request import urlopen
 
+from flask import Flask, render_template_string
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
@@ -1483,58 +1487,148 @@ class VimeoFolderMigration(unittest.TestCase):
             for name, stop in app.extensions.items():
                 if name.startswith("stop_") and callable(stop):
                     self.addCleanup(stop)
-            return app.test_client()
-
-        def migrate_here(client, auth, dry, expected):
-            endpoint = "/api/migration"
-            started = client.post(endpoint, headers=auth, json={"dry_run": dry})
-            self.assertEqual(202, started.status_code)
-            until = time.monotonic() + 20
-            while time.monotonic() < until:
-                status = client.get(endpoint, headers=auth).json
-                if status["state"] not in ("running", "waiting"):
-                    self.assertEqual(expected, status["state"], status)
-                    return
-                time.sleep(0.05)
-            self.fail(f"Migration did not reach {expected}.")
-
-        arts = open_arts()
-        for client, auth in ((self.client, self.auth), (arts, arts_auth)):
-            migrate_here(client, auth, True, "inventoried")
-            self.assertEqual([], client.get("/api/library", headers=auth).json)
-            migrate_here(client, auth, False, "transferred")
-        self.assertEqual(403, arts.get("/api/migration", headers=self.auth).status_code)
-        self.assertEqual(403, self.client.get("/api/migration/resources.csv", headers=arts_auth).status_code)
+            return app
 
         def placements(client, auth):
             folders = {row["id"]: row["name"] for row in client.get("/api/library/folders", headers=auth).json}
             return {row["id"]: folders.get(row["folder"])
                     for row in client.get("/api/library", headers=auth).json}
 
-        station_work = work_id("station", "vimeo", "71")
-        arts_work = work_id("arts", "vimeo", "71")
-        self.assertEqual("Gallery edits", placements(self.client, self.auth)[station_work])
-        self.assertEqual("Gallery edits", placements(arts, arts_auth)[arts_work])
-        self.assertNotIn(station_work, placements(arts, arts_auth))
-        response = arts.put("/api/library/placement", headers=arts_auth, json={"works": [arts_work], "folder": None})
-        self.assertEqual(204, response.status_code)
+        def csv_by_source(page, button):
+            with page.expect_download() as downloaded:
+                page.get_by_role("button", name=button, exact=True).click()
+            with downloaded.value.path().open(encoding="utf-8", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(["71", "72", "73"], sorted(row["source_id"] for row in rows))
+            return {row["source_id"]: row for row in rows}
 
-        catalog = "/api/migration/public-catalog"
-        for client, auth, work in ((self.client, self.auth, station_work), (arts, arts_auth, arts_work)):
-            result = client.post(catalog, headers=auth, json={"works": [work]})
-            self.assertEqual("existing", result.json["items"][0]["state"])
-            self.assertEqual(200, client.get(f"/watch/work/{work}").status_code)
+        expected_transfers = {"71": "original recovered", "72": "playback copy only", "73": "owner file needed"}
+        source_sha = {}
+        for source_id in ("71", "72"):
+            with urlopen(f"{source}/media/{source_id}.mp4", timeout=5) as response:
+                source_sha[source_id] = sha256(response.read()).hexdigest()
+        old_player = source + "/fixture/legacy-player"
+        player_source = {"station": old_player, "arts": old_player}
+        site = Flask("organization-cutover")
+        site.add_url_rule("/<name>", view_func=lambda name: render_template_string(
+            '<iframe name="screen" src="{{ src }}"></iframe>', src=player_source[name]))
+        publisher = make_server("127.0.0.1", 0, site, threaded=True, request_handler=QuietHandler)
+        self.enterContext(service_worker(publisher))
 
-        arts = open_arts()
-        self.assertIsNone(placements(arts, arts_auth)[arts_work])
-        self.assertEqual("Gallery edits", placements(self.client, self.auth)[station_work])
-        state = arts.get("/api/migration?page=1", headers=arts_auth).json
-        receipt = next(row for row in state["works"] if row["id"] == arts_work)
-        selection = {"revisions": {arts_work: receipt["catalog_restore_revision"]}}
-        rollback = arts.delete(catalog, headers=arts_auth, json=selection)
-        self.assertEqual("private", rollback.json["items"][0]["state"])
-        self.assertEqual(404, arts.get(f"/watch/work/{arts_work}").status_code)
-        self.assertEqual(200, self.client.get(f"/watch/work/{station_work}").status_code)
+        def verify_site(page, workspace, expected):
+            page.goto(f"http://localhost:{publisher.server_port}/{workspace}")
+            frame = page.frame_locator("iframe")
+            video = frame.locator("video")
+            expect(video).to_be_visible()
+            video.evaluate("async v => {v.muted = true; await v.play();}")
+            page.frame(name="screen").wait_for_function("""() => {
+                const video = document.querySelector('video');
+                return video.videoWidth === 320 && video.currentTime > 0;
+            }""")
+            self.assertEqual(expected, page.frame(name="screen").url)
+
+        art_app = open_arts()
+        art_server = make_server("127.0.0.1", 0, art_app, threaded=True, request_handler=QuietHandler)
+        self.enterContext(service_worker(art_server))
+        arts_base = f"http://127.0.0.1:{art_server.server_port}"
+        arts = art_app.test_client()
+
+        receipt = {}
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            viewer = browser.new_page()
+            operators = {}
+            destinations = (
+                ("station", self.base, self.client, self.auth, self.operator, self.collection),
+                ("arts", arts_base, arts, arts_auth, credential, home),
+            )
+            for workspace, origin, client, auth, operator_key, collection in destinations:
+                verify_site(viewer, workspace, old_player)
+                operator = operators[workspace] = browser.new_page()
+                operator.goto(origin + "/operator/migration")
+                operator.get_by_label("Operator credential").fill(operator_key)
+                started = time.monotonic()
+                operator.get_by_role("button", name="Preview transfer").click()
+                expect(operator.locator("#status")).to_have_text("inventoried", timeout=15000)
+                preview_seconds = time.monotonic() - started
+                expect(operator.locator("#migrationSummary")).to_contain_text("3 videos")
+                self.assertEqual([], client.get("/api/library", headers=auth).json)
+                started = time.monotonic()
+                operator.get_by_role("button", name="Transfer privately").click()
+                expect(operator.locator("#status")).to_have_text("transferred", timeout=30000)
+                transfer_seconds = time.monotonic() - started
+
+                audit = csv_by_source(operator, "Download reconciliation CSV")
+                self.assertEqual(expected_transfers, {key: row["transfer_result"] for key, row in audit.items()})
+                identities = {key: work_id(workspace, "vimeo", key) for key in expected_transfers}
+                self.assertEqual(identities, {key: row["work_id"] for key, row in audit.items()})
+                manifest = json.loads((collection / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(identities, {work["source_id"]: work["id"] for work in manifest["works"]})
+                retained = {work["source_id"]: work["files"] for work in manifest["works"]}
+                for source_id, role in (("71", "original"), ("72", "playback")):
+                    media, = [item for item in retained[source_id] if item["role"] == role]
+                    self.assertEqual(source_sha[source_id], checksum(collection / "objects" / media["sha256"]))
+                private_map = csv_by_source(operator, "Download embed map")
+                self.assertTrue(all(not row["embed_url"] and not row["watch_url"] for row in private_map.values()))
+                self.assertEqual(404, client.get("/watch/work/" + identities["71"]).status_code)
+
+                started = time.monotonic()
+                operator.get_by_label("Restore public listing for Station meeting").check()
+                operator.get_by_role("button", name="Restore selected public listings").click()
+                expect(operator.locator("#migrationCatalogStatus")).to_contain_text("1 public")
+                mapping = csv_by_source(operator, "Download embed map")
+                embed = urljoin(origin, mapping["71"]["embed_url"])
+                watch = urljoin(origin, mapping["71"]["watch_url"])
+                self.assertEqual(origin + "/embed/work/" + identities["71"], embed)
+                self.assertEqual(origin + "/watch/work/" + identities["71"], watch)
+                self.assertEqual(private_map["71"]["old_url"], mapping["71"]["old_url"])
+                self.assertTrue(all(not mapping[key]["embed_url"] and not mapping[key]["watch_url"]
+                                    for key in ("72", "73")))
+                self.assertEqual(404, client.get("/watch/work/" + identities["72"]).status_code)
+                player_source[workspace] = embed
+                verify_site(viewer, workspace, player_source[workspace])
+                receipt[workspace] = dict(identities=identities, source_results=expected_transfers,
+                                          source_sha256=source_sha, decoded_width=320,
+                                          preview_seconds=round(preview_seconds, 3),
+                                          transfer_seconds=round(transfer_seconds, 3),
+                                          cutover_seconds=round(time.monotonic() - started, 3))
+
+            station_work = receipt["station"]["identities"]["71"]
+            arts_work = receipt["arts"]["identities"]["71"]
+            self.assertEqual(403, arts.get("/api/migration", headers=self.auth).status_code)
+            self.assertEqual(403, self.client.get("/api/migration/resources.csv", headers=arts_auth).status_code)
+            self.assertEqual(404, self.client.get(f"/watch/work/{arts_work}").status_code)
+            self.assertEqual(404, arts.get(f"/watch/work/{station_work}").status_code)
+            self.assertEqual("Gallery edits", placements(self.client, self.auth)[station_work])
+            self.assertEqual("Gallery edits", placements(arts, arts_auth)[arts_work])
+            response = arts.put("/api/library/placement", headers=arts_auth, json={"works": [arts_work], "folder": None})
+            self.assertEqual(204, response.status_code)
+
+            # Replace the Arts application and reopen its database on the same viewer origin.
+            art_server.app = open_arts()
+            arts = art_server.app.test_client()
+            self.assertIsNone(placements(arts, arts_auth)[arts_work])
+            self.assertEqual("Gallery edits", placements(self.client, self.auth)[station_work])
+            verify_site(viewer, "arts", player_source["arts"])
+            operator = operators["arts"]
+            operator.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(credential)})")
+            operator.reload()
+            expect(operator.locator("#status")).to_have_text("transferred", timeout=15000)
+            started = time.monotonic()
+            operator.get_by_label("Undo public listing for Station meeting").check()
+            operator.get_by_role("button", name="Undo selected listings").click()
+            expect(operator.locator("#migrationCatalogStatus")).to_contain_text("1 now private")
+            self.assertEqual(404, arts.get(f"/watch/work/{arts_work}").status_code)
+            withdrawn = viewer.request.get(player_source["arts"], headers={"Sec-Fetch-Dest": "iframe"})
+            self.assertEqual(404, withdrawn.status)
+            self.assertEqual("", csv_by_source(operator, "Download embed map")["71"]["embed_url"])
+            self.assertEqual(source_sha["71"], checksum(home / "objects" / source_sha["71"]))
+            player_source["arts"] = old_player
+            verify_site(viewer, "arts", old_player)
+            verify_site(viewer, "station", player_source["station"])
+            receipt["arts"]["rollback_seconds"] = round(time.monotonic() - started, 3)
+            receipt["arts"]["rollback_restored_legacy_player"] = True
+            receipt["station"]["survived_arts_rollback"] = True
+        print(json.dumps(receipt, sort_keys=True))
 
     def test_archive_vimeo_registrants_without_granting_access_or_contacting_them(self):
         self.source.live_event_fixture = True

@@ -192,7 +192,7 @@ For an actual account, start a separate installation without `--simulate`. Use t
 
 When CuePorch restarts, **Move from Vimeo** shows the saved inventory or result to an authorized operator. If the service stopped during a transfer, re-enter the same Vimeo account token and choose **Transfer privately**. CuePorch reuses verified files from that job. The token stays in process memory.
 
-Each transfer places videos and folders in the current CuePorch workspace. To transfer into another workspace, open **Move from Vimeo** there with that workspace’s operator credential and preview again. Each workspace maintains its own inventory, transfer progress, sharing decisions, and embed map.
+Each transfer places videos and folders in the current CuePorch workspace. To transfer into another workspace, open **Move from Vimeo** there with that workspace’s operator credential and preview again. Each workspace maintains its own inventory, transfer progress, sharing decisions, and embed map. When the map gives a path beginning with `/watch/` or `/embed/`, prefix it with that workspace’s viewer origin before updating an external site.
 
 The transfer shows how many videos have been processed. After a preview or transfer, use the inventory pages and **Source issues** column to find missing media, incomplete downloads, checksum mismatches and metadata Vimeo did not return. The summary counts cover the entire inventory. CuePorch checks the source checksum when Vimeo provides one, and stores a SHA-256 checksum for each recovered file. Retry **Transfer privately** after correcting source access or a network problem. When a transfer returns incomplete media for a previously imported video, CuePorch keeps the earlier playable cut in the Library.
 
