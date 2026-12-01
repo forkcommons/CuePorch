@@ -42,6 +42,7 @@ from cueporch import dump, verify
 from catalog import video_version_key
 import analytics_reports
 import account_email
+import account_notices
 import account_recovery
 import account_totp
 import account_email_factor
@@ -222,6 +223,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + audience_accounts.SCHEMA
             + account_totp.SCHEMA
             + account_email.SCHEMA
+            + account_notices.SCHEMA
             + account_email_factor.SCHEMA
             + account_recovery.SCHEMA
             + team_accounts.SCHEMA
@@ -2422,6 +2424,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
 
     library_worker.start(app, root, database, tx, action, apply_routes)
     app.extensions["stop_caption_jobs"] = library_caption_jobs.start(app, root, tx, remember_work)
+    app.extensions["stop_account_notices"] = account_notices.start(app, tx, team_origin, public_listing)
     app.extensions["stop_event_series_translation"] = event_series_translation.start(
         app, root, tx,
         lambda con, row, settings, language, translated: event_series_pages.save_translation(

@@ -23,6 +23,7 @@ from library_privacy import DEFAULTS, actor_upload_defaults, apply_pending, appl
 from library_trash import hidden
 from media_tools import prepare_hdr_playback, prepare_screening
 from review_settings import new_upload
+import account_notices
 from stock_assets import normalize_upload
 import stock_catalog
 from team_accounts import actor_id
@@ -244,6 +245,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 con.execute("INSERT INTO library_placement(work,folder) VALUES(?,?)", (uid, folder))
                 if member:
                     con.execute("INSERT INTO team_owned_work VALUES(?,?)", (uid, member))
+                    account_notices.enqueue(con, "uploads", uid, uid, member=member)
                 if kind == "video":
                     if metadata:
                         library_details.save_details(con, uid, library_details.details_for(con, work) | metadata)
