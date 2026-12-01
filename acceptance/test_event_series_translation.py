@@ -149,7 +149,7 @@ class EventSeriesTranslation(unittest.TestCase):
         self.assertTrue(self.client.put(gate, headers=self.auth, json={"required": False}).status_code < 300)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            done = submit()
+            done = self.client.get(endpoint, headers=self.auth, query_string=payload | {"job": job.json["id"]})
             if done.json["state"] == "draft":
                 break
             time.sleep(.1)

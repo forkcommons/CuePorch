@@ -401,18 +401,26 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
     if (!context?.revision) throw new Error("Save the form before translating it.");
     generateTranslation.disabled = true;
     try {
-      const job = await call<{state: string; result: Translation | null; error?: string}>(
-        "/registration/translation", "POST", {revision: context.revision, language: code});
-      if (context !== current || language.value !== code || changes !== draftChanges || form.hidden) return;
+      type FormJob = {id: string; state: string; result: Translation | null; error?: string};
+      let job = await call<FormJob>("/registration/translation", "POST", {revision: context.revision, language: code});
+      const query = new URLSearchParams({job: job.id, revision: context.revision, language: code});
+      const editingSameForm = () => current === context && language.value === code && changes === draftChanges && !form.hidden;
+      let delay = 750;
+      while (editingSameForm() && ["queued", "running", "waiting"].includes(job.state)) {
+        message.textContent = job.state === "waiting" ? "Translation is awaiting approval." : "Translating saved form…";
+        await new Promise(resolve => window.setTimeout(resolve, delay));
+        if (!editingSameForm()) return;
+        job = await call<FormJob>("/registration/translation?" + query);
+        delay = Math.min(10000, delay * 2);
+      }
+      if (!editingSameForm()) return;
       if (job.state === "draft" && job.result) {
         translations[code] = job.result;
         draftChanges++;
         renderTranslation();
         message.textContent = "Translated the saved form. Choose Save registration to publish these labels.";
       } else {
-        message.textContent = job.error || (job.state === "waiting" ? "Translation is awaiting approval." :
-          ["queued", "running"].includes(job.state) ? "Translation is processing. Choose Translate saved form to check." :
-          "Translation " + job.state + ".");
+        message.textContent = job.error || "Translation " + job.state + ".";
       }
     } finally { generateTranslation.disabled = false; }
   });

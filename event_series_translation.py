@@ -205,12 +205,12 @@ def process(tx, save_translation, stopping):
 
 
 def register(app, tx, ai_actor, action):
-    @app.post("/api/library/work/<uid>/registration/translation", defaults={"kind": "video"})
-    @app.post("/api/showcases/<uid>/registration/translation", defaults={"kind": "showcase"})
-    @app.post("/api/live-events/<uid>/registration/translation", defaults={"kind": "event"})
+    @app.route("/api/library/work/<uid>/registration/translation", methods=["GET", "POST"], defaults={"kind": "video"})
+    @app.route("/api/showcases/<uid>/registration/translation", methods=["GET", "POST"], defaults={"kind": "showcase"})
+    @app.route("/api/live-events/<uid>/registration/translation", methods=["GET", "POST"], defaults={"kind": "event"})
     def translate_registration(uid, kind):
         request.max_content_length = 4096
-        body = request.get_json(silent=True)
+        body = request.args if request.method == "GET" else request.get_json(silent=True)
         with tx() as con:
             _, member = ai_actor(con)
             if not isinstance(body, dict):
@@ -230,6 +230,10 @@ def register(app, tx, ai_actor, action):
                     JOIN action a ON a.id=t.id WHERE t.series=? AND t.revision=? AND t.language=?""",
                     (scope, source["revision"], language)).fetchone()
             job = lookup()
+            if request.method == "GET":
+                if job is None or job["id"] != body.get("job"):
+                    abort(404)
+                return private(public_job(job))
             if job is None:
                 denial = team_ai_policy.restriction(con, "form_localization", member)
                 if denial:
