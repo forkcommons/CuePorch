@@ -4,7 +4,7 @@ import {checked, type Member, type Role, roleLabels, sessionMarker, teamRequest}
 
 interface Invitation {id: string; email: string; role: Role; expires: number}
 interface CreatedInvitation {id: string; path: string; url: string | null; delivery: "accepted" | "failed" | null}
-type Permission = "view" | "edit" | "manage";
+type Permission = "view" | "comment" | "edit" | "manage";
 interface Share {id: string; title: string; shared: boolean; permission: Permission | null}
 interface Roster {
   members: (Member & {removed: number | null; effective_role?: Role; role_override?: boolean})[];
@@ -14,7 +14,7 @@ interface Roster {
 interface Audit {actor: string; action: string; subject: string; detail: string | null; at: number}
 interface GroupFolder {id: string; title: string}
 interface Group {
-  id: string; name: string; revision: string; members: string[]; folders: string[]; edit_folders: string[]; manage_folders: string[];
+  id: string; name: string; revision: string; members: string[]; folders: string[]; comment_folders: string[]; edit_folders: string[]; manage_folders: string[];
   managed?: boolean;
   default_role?: Role | null;
   unavailable_folders?: GroupFolder[];
@@ -132,6 +132,7 @@ function permissionSelect(value: Permission | "", group = false, folder = false)
   const select = document.createElement("select");
   if (group) select.add(new Option("No access", ""));
   select.add(new Option("Can view", "view"));
+  select.add(new Option("Can comment", "comment"));
   select.add(new Option("Can edit", "edit"));
   if (group || folder) select.add(new Option("Can manage", "manage"));
   select.value = value;
@@ -219,7 +220,11 @@ function showGroup() {
   groupMembers.replaceChildren(...groupOptions.members.map(member =>
     checkbox("members", member.id, `${member.name} · ${member.email}`, group?.members.includes(member.id) ?? false, group?.managed)));
   groupFolders.replaceChildren(...[...groupOptions.folders, ...(group?.unavailable_folders ?? [])].map(folder => {
-    const value = group?.manage_folders.includes(folder.id) ? "manage" : group?.edit_folders.includes(folder.id) ? "edit" : group?.folders.includes(folder.id) ? "view" : "";
+    let value: Permission | "" = "";
+    if (group?.manage_folders.includes(folder.id)) value = "manage";
+    else if (group?.edit_folders.includes(folder.id)) value = "edit";
+    else if (group?.comment_folders.includes(folder.id)) value = "comment";
+    else if (group?.folders.includes(folder.id)) value = "view";
     const select = permissionSelect(value, true);
     select.name = folder.id;
     select.setAttribute("aria-label", folder.title);
@@ -248,6 +253,7 @@ groupForm.onsubmit = event => {
     const body = {
       name: groupName.value, members: form.getAll("members"),
       folders: folders.filter(folder => folder.value).map(folder => folder.name),
+      comment_folders: folders.filter(folder => folder.value === "comment").map(folder => folder.name),
       edit_folders: folders.filter(folder => folder.value === "edit").map(folder => folder.name),
       manage_folders: folders.filter(folder => folder.value === "manage").map(folder => folder.name),
       revision: group?.revision,

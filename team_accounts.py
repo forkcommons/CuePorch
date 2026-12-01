@@ -31,11 +31,13 @@ import library_folders
 import library_trash
 import mail_relay
 import media_bandwidth
+import review_feedback
 import team_analytics
 import weekly_analytics_email
 import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
                                       secure_site, token_hash, workspace_session, workspace_session_cookie)
+from catalog import video_version_key
 from library_privacy import blocked, can_view_region, current_settings, editable, playback, protected_route
 from library_privacy import withdraw_creator_publication
 import library_protected_media
@@ -94,10 +96,13 @@ def email_invitation(config, address, url, note):
 def initialize_permissions(con):
     reminders.initialize(con)
     for table in ("team_work_grant", "team_folder_grant", "team_group_folder"):
-        if "permission" not in {row[1] for row in con.execute(f"PRAGMA table_info({table})")}:
+        columns = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+        if "permission" not in columns:
             con.execute(f"""ALTER TABLE {table} ADD COLUMN permission TEXT NOT NULL
                 DEFAULT 'view' CHECK(permission IN ('view','edit'))""")
-
+        if "can_comment" not in columns:
+            con.execute(f"""ALTER TABLE {table} ADD COLUMN can_comment INTEGER NOT NULL
+                DEFAULT 0 CHECK(can_comment IN (0,1))""")
 
     for table in ("team_folder_grant", "team_group_folder"):
         if "can_manage" not in {row[1] for row in con.execute(f"PRAGMA table_info({table})")}:
@@ -107,7 +112,7 @@ def initialize_permissions(con):
 
 def permission_from(body, *, folder=False):
     permission = body.get("permission", "view")
-    if permission not in (("view", "edit", "manage") if folder else ("view", "edit")):
+    if permission not in (("view", "comment", "edit", "manage") if folder else ("view", "comment", "edit")):
         abort(400, "Choose an available permission.")
     return permission
 
@@ -204,11 +209,13 @@ def visible_folders(con):
 
 _GRANTED_FOLDERS = """roots(id) AS (
         SELECT folder FROM team_folder_grant WHERE member=:member
-        AND (:permission='view' OR (:permission='edit' AND permission='edit') OR can_manage=1)
+        AND (:permission='view' OR (:permission='edit' AND permission='edit')
+             OR (:permission='comment' AND can_comment=1) OR (:permission IN ('edit','manage') AND can_manage=1))
         UNION
         SELECT f.folder FROM team_group_folder f JOIN team_group_member m ON m.team_group=f.team_group
         JOIN team_group g ON g.id=m.team_group WHERE m.member=:member
-        AND (:permission='view' OR (:permission='edit' AND f.permission='edit') OR f.can_manage=1)
+        AND (:permission='view' OR (:permission='edit' AND f.permission='edit')
+             OR (:permission='comment' AND f.can_comment=1) OR (:permission IN ('edit','manage') AND f.can_manage=1))
     ), granted(id) AS (
         SELECT f.id FROM roots r JOIN library_folder f ON f.id=r.id
         WHERE NOT EXISTS (
@@ -448,6 +455,15 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             UNION ALL SELECT 1 FROM team_work_grant WHERE member=? AND work=? AND permission='edit'""",
             (row["id"], uid, row["id"], uid)).fetchone()
         return direct is not None or uid in inherited_works(con, row["id"], "edit")
+
+    def can_comment(con, row, uid):
+        if can_edit(con, row, uid):
+            return True
+        direct = con.execute(
+            "SELECT 1 FROM team_work_grant WHERE member=? AND work=? AND can_comment=1",
+            (row["id"], uid),
+        ).fetchone()
+        return direct is not None or uid in inherited_works(con, row["id"], "comment")
 
     def authorize_editor(con, uid, *, advanced=False):
         if operator_name(con):
@@ -884,7 +900,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             members = [dict(row) for row in con.execute("""SELECT id,name,email FROM team_member
                 WHERE removed IS NULL ORDER BY name COLLATE NOCASE,email""")]
             folders = [dict(row) for row in visible_folders(con)]
-            groups = {row["id"]: dict(row, managed=bool(row["managed"]), members=[], folders=[], edit_folders=[], manage_folders=[]) for row in con.execute(
+            groups = {row["id"]: dict(row, managed=bool(row["managed"]), members=[], folders=[], comment_folders=[], edit_folders=[], manage_folders=[]) for row in con.execute(
                 """SELECT g.id,g.name,g.revision,defaults.role AS default_role,
                            (scim.team_group IS NOT NULL OR saml.team_group IS NOT NULL) AS managed
                     FROM team_group g LEFT JOIN team_scim_group scim ON scim.team_group=g.id
@@ -894,7 +910,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 if group_id in groups:
                     groups[group_id]["members"].append(member_id)
             available = {folder["id"] for folder in folders}
-            for group_id, folder_id, name, permission, can_manage in con.execute("""SELECT g.team_group,g.folder,f.name,g.permission,g.can_manage
+            for group_id, folder_id, name, permission, can_manage, can_comment in con.execute("""SELECT g.team_group,g.folder,f.name,g.permission,g.can_manage,g.can_comment
                 FROM team_group_folder g JOIN library_folder f ON f.id=g.folder"""):
                 if group_id in groups:
                     groups[group_id]["folders"].append(folder_id)
@@ -902,6 +918,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                         groups[group_id]["manage_folders"].append(folder_id)
                     elif permission == "edit":
                         groups[group_id]["edit_folders"].append(folder_id)
+                    elif can_comment:
+                        groups[group_id]["comment_folders"].append(folder_id)
                     if folder_id not in available:
                         groups[group_id].setdefault("unavailable_folders", []).append(
                             dict(id=folder_id, title=f"{name} (unavailable)"))
@@ -943,6 +961,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             existing = {row[0] for row in con.execute("""SELECT g.folder FROM team_group_folder g
                 JOIN library_folder f ON f.id=g.folder WHERE g.team_group=?""", (uid,))}
             folders = group_selection(body.get("folders"), available | existing, "folders")
+            commenters = group_selection(body.get("comment_folders", []), folders, "folders with comment access")
             editors = group_selection(body.get("edit_folders", []), folders, "folders with edit access")
             managers = group_selection(body.get("manage_folders", []), folders, "folders with manage access")
             default_role = body.get("default_role")
@@ -954,9 +973,12 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             if not managed:
                 con.execute("DELETE FROM team_group_member WHERE team_group=?", (uid,))
                 con.executemany("INSERT INTO team_group_member VALUES(?,?)", [(uid, member) for member in members])
+            commenters -= editors | managers
             con.execute("DELETE FROM team_group_folder WHERE team_group=?", (uid,))
-            con.executemany("INSERT INTO team_group_folder(team_group,folder,permission,can_manage) VALUES(?,?,?,?)", [
-                (uid, folder, "edit" if folder in editors or folder in managers else "view", folder in managers)
+            con.executemany("""INSERT INTO team_group_folder(team_group,folder,permission,can_manage,can_comment)
+                VALUES(?,?,?,?,?)""", [
+                (uid, folder, "edit" if folder in editors or folder in managers else "view",
+                 folder in managers, folder in commenters)
                 for folder in folders
             ])
             if "default_role" in body:
@@ -976,11 +998,13 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         with tx() as con:
             manager(con)
             member_role(con, uid)
-            shared = dict(con.execute("SELECT work,permission FROM team_work_grant WHERE member=?", (uid,)))
+            shared = dict(con.execute("""SELECT work,CASE WHEN can_comment THEN 'comment' ELSE permission END
+                FROM team_work_grant WHERE member=?""", (uid,)))
             rows = [dict(id=work_id, title=title_for(con, work), shared=work_id in shared,
                          permission=shared.get(work_id))
                     for work_id, work in eligible_works(con).items()]
-            folders_shared = dict(con.execute("SELECT folder,CASE WHEN can_manage THEN 'manage' ELSE permission END FROM team_folder_grant WHERE member=?", (uid,)))
+            folders_shared = dict(con.execute("""SELECT folder,CASE WHEN can_manage THEN 'manage'
+                WHEN can_comment THEN 'comment' ELSE permission END FROM team_folder_grant WHERE member=?""", (uid,)))
             folders = [dict(row, shared=row["id"] in folders_shared, permission=folders_shared.get(row["id"]))
                        for row in visible_folders(con)]
         return private(dict(works=sorted(rows, key=lambda row: row["title"].casefold()), folders=folders))
@@ -998,11 +1022,13 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 permission = permission_from(body, folder=True)
                 if permission == "manage" and role not in (*CONTRIBUTORS, *MANAGERS):
                     abort(400, "Only contributors or administrators can manage folders.")
-                result = con.execute("""INSERT INTO team_folder_grant(member,folder,permission,can_manage)
-                    VALUES(?,?,?,?) ON CONFLICT(member,folder) DO UPDATE SET
-                    permission=excluded.permission,can_manage=excluded.can_manage
-                    WHERE permission<>excluded.permission OR can_manage<>excluded.can_manage""",
-                    (uid, folder, "edit" if permission == "manage" else permission, permission == "manage"))
+                result = con.execute("""INSERT INTO team_folder_grant(member,folder,permission,can_manage,can_comment)
+                    VALUES(?,?,?,?,?) ON CONFLICT(member,folder) DO UPDATE SET
+                    permission=excluded.permission,can_manage=excluded.can_manage,can_comment=excluded.can_comment
+                    WHERE permission<>excluded.permission OR can_manage<>excluded.can_manage
+                       OR can_comment<>excluded.can_comment""",
+                    (uid, folder, "edit" if permission in ("edit", "manage") else "view",
+                     permission == "manage", permission == "comment"))
                 event = "folder_shared"
             else:
                 result = con.execute("DELETE FROM team_folder_grant WHERE member=? AND folder=?", (uid, folder))
@@ -1021,9 +1047,12 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             if request.method == "PUT":
                 if work_id not in eligible_works(con, {work_id}):
                     abort(404, "This video is unavailable for team viewing.")
-                result = con.execute("""INSERT INTO team_work_grant VALUES(?,?,?)
-                    ON CONFLICT(member,work) DO UPDATE SET permission=excluded.permission
-                    WHERE permission<>excluded.permission""", (uid, work_id, permission_from(body)))
+                permission = permission_from(body)
+                result = con.execute("""INSERT INTO team_work_grant(member,work,permission,can_comment)
+                    VALUES(?,?,?,?) ON CONFLICT(member,work) DO UPDATE SET
+                    permission=excluded.permission,can_comment=excluded.can_comment
+                    WHERE permission<>excluded.permission OR can_comment<>excluded.can_comment""",
+                    (uid, work_id, "edit" if permission == "edit" else "view", permission == "comment"))
                 event = "video_shared"
             else:
                 result = con.execute("DELETE FROM team_work_grant WHERE member=? AND work=?", (uid, work_id))
@@ -1231,7 +1260,12 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             interactive = editable and row["role"] == "contributor_plus"
             analytics = can_read_analytics(con, row, uid)
             telemetry = named_playback(con, item, row)
-        response = private(render_template("team_watch.html", title=title, media=url_for("team_video", work=work),
+            version = video_version_key(item)
+            comments = (url_for("team_video_comments", work=work, version=version)
+                        if can_comment(con, row, uid) else None)
+        response = private(render_template("team_watch.html", title=title,
+                                       media=url_for("team_video", work=work, version=version),
+                                       comments=comments,
                                        details=url_for("team_edit_video", work=work) if editable else None,
                                        interactivity=url_for("team_edit_interactivity", work=work) if interactive else None,
                                        analytics=url_for("team_video_analytics", work=work) if analytics else None,
@@ -1239,6 +1273,30 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         if protected_config:
             protection.set_cookie(response, protected_cookie)
         return response
+
+    @app.route("/team/video/<uuid:work>/comments/<version>", methods=("GET", "POST"))
+    def team_video_comments(work, version):
+        secure = secure_site(origin)
+        same_origin(secure)
+        request.max_content_length = 16384
+        body = mutation(secure) if request.method == "POST" else None
+        uid = str(work)
+        # Review links use URL-safe tokens, so this namespace cannot collide with one.
+        scope = f"team:{uid}"
+        with tx() as con:
+            row = member(con, secure)
+            item = access(con, row, uid).get(uid)
+            if not item or not can_comment(con, row, uid) or not can_view_region(con, uid, trusted_proxies):
+                return private("", 404)
+            if version != video_version_key(item):
+                return private("", 409)
+            if body is None:
+                return private({"comments": review_feedback.get_comments(con, scope, version, True)})
+            text = review_feedback.comment_text(body)
+            parent, seconds = review_feedback.comment_location(con, scope, version, item, body)
+            comment = uuid.uuid4().hex
+            review_feedback.insert_comment(con, comment, scope, version, parent, row["name"], text, seconds)
+        return private({"id": comment}, 201)
 
     def team_grant(con, uid, session, _review, secure):
         if not session or session != workspace_session("team", secure):
@@ -1301,6 +1359,9 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 return private("", 404)
             if not can_view_region(con, str(work), trusted_proxies):
                 abort(404)
+            version = request.args.get("version")
+            if version is not None and version != video_version_key(item):
+                return private("", 409)
             path = root / "objects" / playback(item)["sha256"]
             if not path.is_file():
                 abort(404)
