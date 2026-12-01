@@ -12,6 +12,9 @@
   <p><a href="/operator/videos/{{ work }}">Back to video</a></p>
   {% endif %}
   <h1>Publish to {{ provider_name }}</h1>
+  {% if provider in ("youtube", "facebook", "linkedin", "x") %}
+  <p><a href="/operator/analytics/social?video={{ work }}&amp;provider={{ provider }}{% if team %}&amp;team=1{% endif %}">Social analytics for this video</a></p>
+  {% endif %}
   <form id="socialAccess" method="post" hidden>
     <label>Operator credential <input type="password" required autocomplete="current-password"></label>
     <button>Open publication</button>

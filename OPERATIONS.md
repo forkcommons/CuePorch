@@ -284,3 +284,9 @@ python -m pytest -q -o junit_family=xunit1 --junitxml=combined-production.xml ac
 ```
 
 It exercises two encrypted SRT programs, seven browser guest feeds, four concurrent registration clients, a 100-person webinar roster, and live caption generation. The JUnit properties record overlap and continuing playback after one program stops. The test uses synthetic camera feeds, a local PeerTube-compatible control and caption origin, and real media encoders, browser decoders and speech processing. Use it to check production contention on the machine under test. The separate two-hour caption receipt measures duration.
+
+### Social analytics authorization
+
+Enable provider read consent on the workspace OAuth app before connecting the publishing account. With each provider's approval, set `CUEPORCH_YOUTUBE_ANALYTICS=1` to request `youtube.readonly` and `yt-analytics.readonly`, `CUEPORCH_FACEBOOK_ANALYTICS=1` to request `read_insights` alongside Page engagement access, or `CUEPORCH_LINKEDIN_ANALYTICS=1` to request `r_organization_social` and `rw_organization_admin`. Restart the workspace and reconnect the original account to grant the additional access. Facebook requires a Page that granted content and insights access. LinkedIn needs a Company Page administrator and the approved Community Management product. X uses the existing `tweet.read` and `users.read` grant and requires the developer application's API entitlement. Publication-only integrations continue with their existing scopes when the analytics options are off.
+
+A refresh reads provider counts for a retained, confirmed CuePorch publication using its authorized account and remote identity. It does not fetch unrelated account data into the report or store provider counts in workspace backups. Counts are from the latest provider read, so a denied, missing or removed record can display Unavailable after a previous successful read.

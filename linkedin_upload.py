@@ -15,6 +15,7 @@ OAUTH = Config(
     "linkedin", "LinkedIn Company Page", "https://www.linkedin.com/oauth/v2/authorization",
     "https://www.linkedin.com/oauth/v2/accessToken", "", "w_organization_social",
     pkce=False, refresh_optional=True, implicit_bearer=True,
+    analytics_scope="r_organization_social rw_organization_admin",
 )
 API = "https://api.linkedin.com/rest"
 UPLOAD_HOST = "www.linkedin.com"

@@ -13,6 +13,7 @@
   {% include "operator_navigation.html" %}
   {% endif %}
   <h1>{{ team_folder ~ " analytics" if team_folder else "Analytics" }}</h1>
+  {% if not team_folder %}<p><a href="/operator/analytics/social">Social analytics</a></p>{% endif %}
   <form id="reportIdentity"{% if team_folder %} hidden{% endif %}>
     <label>Operator credential <input id="reportKey" type="password" autocomplete="current-password" required></label>
     <button>Open analytics</button>
