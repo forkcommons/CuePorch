@@ -1841,6 +1841,11 @@ async function infoDialog(work, download) {
         workDialogBody.append(list);
     else
         workDialogBody.append("No file is available.");
+    if (download && info.asset_type === "video" && list.childElementCount) {
+        const guide = document.querySelector("#editorFileHandoff").content.cloneNode(true);
+        guide.querySelector("[data-editor-file-links]").href = `/operator/videos/${work.id}/file-links`;
+        workDialogBody.append(guide);
+    }
 }
 workDialog.onclose = () => {
     workDialogBody.replaceChildren();
