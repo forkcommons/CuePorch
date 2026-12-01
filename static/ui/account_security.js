@@ -20,6 +20,11 @@ const factorDisable = document.querySelector("#emailFactorDisable");
 const weeklySection = document.querySelector("#weekly-analytics");
 const weeklyForm = document.querySelector("#weeklyAnalyticsPreference");
 const weeklyStatus = document.querySelector("#weeklyAnalyticsStatus");
+const noticeSection = document.querySelector("#notification-email");
+const noticeForm = document.querySelector("#notificationEmailPreferences");
+const noticeStatus = document.querySelector("#notificationEmailStatus");
+const noticeSwitches = [...noticeForm.querySelectorAll("input[type=checkbox]")];
+let savedNotices;
 let setupTicket = "";
 let emailTicket = "";
 let appEnabled = false;
@@ -128,6 +133,7 @@ bind(confirmEmail, async (values) => {
     emailState(result.address, "Email verified.", false, false);
     await readEmailFactor();
     await readWeeklyAnalytics();
+    await readNotificationEmail();
 }, emailStatus);
 function showWeeklyAnalytics(result) {
     weeklySection.hidden = !result.eligible && !result.enabled;
@@ -148,6 +154,31 @@ weeklyForm?.addEventListener("submit", event => {
     const enabled = weeklyForm.elements.namedItem("enabled").checked;
     void perform(async () => showWeeklyAnalytics(await request("PUT", { enabled }, "weekly-analytics")), weeklyStatus);
 });
+function showNotificationEmail(result, message) {
+    savedNotices = result;
+    for (const field of noticeSwitches) {
+        const { eligible, enabled } = result.preferences[field.name];
+        field.checked = enabled;
+        field.closest("label").hidden = !eligible && !enabled;
+        field.disabled = !enabled && (!eligible || !result.available || !result.verified);
+    }
+    noticeForm.querySelector("button").disabled = noticeSwitches.every(field => field.disabled);
+    noticeStatus.textContent = message ?? (!result.available ? "Email delivery is unavailable on this installation."
+        : !result.verified ? "Verify your email to receive notifications."
+            : "Choose what you want to receive at your verified email address.");
+    noticeSection.hidden = false;
+}
+async function readNotificationEmail() {
+    showNotificationEmail(await request("GET", {}, "notification-email"));
+}
+noticeForm.onsubmit = event => {
+    event.preventDefault();
+    const enabled = Object.fromEntries(noticeSwitches.filter(field => !field.disabled &&
+        savedNotices.preferences[field.name].enabled !== field.checked).map(field => [field.name, field.checked]));
+    void perform(async () => {
+        showNotificationEmail(await request("PUT", { enabled }, "notification-email"), "Notification preferences saved.");
+    }, noticeStatus);
+};
 async function readEmailFactor() {
     const factor = await request("GET", {}, "email-factor");
     emailTicket = "";
@@ -189,4 +220,5 @@ void perform(async () => {
     emailState(result.address, message, !result.verified && result.available, result.pending);
     await readEmailFactor();
     await readWeeklyAnalytics();
+    await readNotificationEmail();
 });

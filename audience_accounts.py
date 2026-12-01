@@ -12,6 +12,7 @@ from flask import abort, render_template, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import account_email
+import account_notices
 import account_email_factor
 import account_recovery
 import account_totp
@@ -152,6 +153,7 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
     )
     email_security = account_email.register(app, tx, "viewer", operator, public_origin, scheme, mutation,
                                             security_account, limit)
+    account_notices.register_preferences(app, tx, "viewer", scheme, mutation, security_account, email_security)
     email_factor = account_email_factor.register(app, tx, email_security, authenticator, scheme, mutation,
                                                 security_account, limit, rotate_security_session, cookie)
 

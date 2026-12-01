@@ -7,6 +7,7 @@ from datetime import date
 from flask import abort, render_template, request
 
 from browser_account_security import json_mutation, private, same_origin, secure_site
+import account_notices
 from workspace_help import text_field, workspace_identity
 
 SCHEMA = """
@@ -121,6 +122,8 @@ def register(app, tx, origin, team_member, operator_name):
             entry = (slug, *values(body))
             if not con.execute("INSERT OR IGNORE INTO workspace_update VALUES(?,?,?,?,?,?,?,?)", entry).rowcount:
                 abort(409, "That announcement address already exists.")
+            if body["state"] == "released":
+                account_notices.enqueue(con, "announcements", slug, slug)
             return private(dict(find(con, slug)), 201)
 
     @app.route("/api/team/updates/<slug>", methods=["GET", "PUT"])
@@ -133,6 +136,8 @@ def register(app, tx, origin, team_member, operator_name):
                     abort(409, "The announcement changed. Open it again before saving.")
                 con.execute("""UPDATE workspace_update SET title=?,description=?,area=?,category=?,state=?,date=?,revision=?
                             WHERE slug=?""", (*values(body), slug))
+                if current["state"] != "released" and body["state"] == "released":
+                    account_notices.enqueue(con, "announcements", slug, slug)
             counts = dict(con.execute("SELECT vote,count(*) FROM workspace_update_vote WHERE slug=? GROUP BY vote",
                                       (slug,)).fetchall())
             return private(dict(find(con, slug)) | {"feedback": counts})

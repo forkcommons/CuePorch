@@ -9,6 +9,7 @@ from uuid import uuid4
 from flask import abort, request
 
 from browser_account_security import private
+import account_notices
 import mail_relay
 
 
@@ -42,6 +43,7 @@ class EmailVerification:
                            (self.scope, account["id"], account["email"], time())).fetchone()
 
     def forget(self, con, account):
+        account_notices.cancel(con, self.scope, account)
         con.execute("DELETE FROM account_verified_email WHERE scope=? AND account=?", (self.scope, account))
         con.execute("DELETE FROM account_email_verification WHERE scope=? AND account=?", (self.scope, account))
         con.execute("DELETE FROM account_password_reset WHERE scope=? AND account=?", (self.scope, account))
