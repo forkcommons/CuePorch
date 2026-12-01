@@ -37,7 +37,7 @@
     {% if interactive %}<div class="interactive-player">{% endif %}
     {% if panorama %}<div class="panorama-stage" data-panorama="{{ panorama }}">{% endif %}
     <video controls playsinline preload="metadata" aria-label="{{ title }}"
-           {% if options.api %}data-player-api{% endif %}{% if not options.autopause %} data-autopause="off"{% endif %}
+           {% if options.api %}data-player-api{% endif %}{% if switch_grant %} data-player-switch="{{ switch_grant }}"{% endif %}{% if not options.autopause %} data-autopause="off"{% endif %}
            {% if not remote_playback %}disableremoteplayback x-webkit-airplay="deny"{% endif %}
            {% if analytics %}data-analytics="{{ url_for('viewer_analytics', session=analytics) }}"{% endif %}
 {% if hubspot_origin %}data-hubspot-origin="{{ hubspot_origin }}"{% endif %}

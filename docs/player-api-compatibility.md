@@ -10,6 +10,10 @@ const onPlay = ({ seconds }) => console.log(seconds);
 player.on("play", onPlay);
 await player.ready();
 await player.setCurrentTime(20);
+// Switch to a migrated public Vimeo video by its original numeric ID.
+await player.loadVideo(76979871);
+// A CuePorch work UUID also identifies a public video on this host.
+
 // On page teardown:
 player.off("play", onPlay);
 player.disconnect();
@@ -31,6 +35,7 @@ Every row is exercised by the [cross-origin source acceptance](../acceptance/tes
 | `getBuffered`, `getPlayed`, `getSeekable` | Browser ranges as `[start, end]` pairs in seconds. An empty array means no ranges were reported. A player with seeking disabled returns an empty seekable list. |
 | `getVolume`, `setVolume`, `getMuted`, `setMuted`, `getLoop`, `setLoop` | Read back the actual browser properties. Volume is 0–1. Muted and loop are booleans. Devices may reserve volume control for the operating system. |
 | `getPlaybackRate`, `setPlaybackRate` | Supports 0.5× through 2×. Values outside that range reject with `RangeError`. Disabling speed control in the embed settings also disables writes through the SDK. |
+| `loadVideo`, `loaded` | Switches the existing iframe to a local public embed. Pass a CuePorch work UUID, a migrated Vimeo numeric ID or decimal string, or an object with `id`. The promise returns the supplied ID after the replacement frame handshakes and its media metadata is ready. The SDK keeps subscriptions and emits `loaded` with `{id}`. Time, program tracks, cue points and viewer controls belong to the new player document. |
 | `getVideoTitle`, `getVideoWidth`, `getVideoHeight` | The iframe title label and the native dimensions of the active rendition. The fixture reports 256 × 144. |
 | `requestFullscreen`, `exitFullscreen`, `getFullscreen` | A publisher button can fullscreen the iframe after the player confirms the embed’s policy allows it. The test observes entry and exit from a trusted click. The SDK scopes exit to its player. |
 | `requestPictureInPicture`, `exitPictureInPicture`, `getPictureInPicture` | Controls video picture-in-picture where the browser implements it. When the browser requires activation in the player, use the in-player button. The fixture exercises the SDK with a trusted click inside the frame and observes the video entering and leaving that mode. |
@@ -48,7 +53,7 @@ The SDK checks both the iframe window and its origin. The player checks the actu
 
 ## Other integration points
 
-- Swap the iframe URL to load another work. CuePorch has no Vimeo numeric IDs, `loadVideo` command, constructor by video ID, or provider URL detector. New iframe navigation applies the destination’s access rules.
+- Use `loadVideo` between public, playable CuePorch embeds on the same host. It honors the publisher domain on both videos and needs the publisher origin supplied by the generated embed's referrer policy. Missing, private, gated and withdrawn videos produce the same `PrivacyError`. Authorization failures leave the current iframe in place. If a replacement frame fails after navigation, the promise rejects. For unlisted, password or registration workflows, build the destination iframe using its own authorized URL.
 - The tables above list the implemented methods and events. Synchronized timing, appearance and color editing, interactive overlays, and Vimeo social events are outside this SDK. Unlisted, password and registration workflows remain part of the player page.
 - Eligible public watch pages and embeds show **Cast** or **AirPlay** when the browser reports an available receiver. The button opens the browser’s picker from a viewer click. Operators can disable the control per surface. Unlisted, domain-restricted, registration-gated, region-restricted and DRM-protected video is ineligible. Casting has no publisher SDK methods. Headless tests used real embed playback and simulated the standard and WebKit picker contracts, including unavailable receivers and rejected requests. Physical receiver discovery, playback and disconnect remain unverified. [Remote Playback standard](https://www.w3.org/TR/remote-playback/) · [WebKit AirPlay controls](https://developer.apple.com/documentation/webkitjs/adding_an_airplay_button_to_your_safari_media_controls)
 - Use **Video file links** for eligible direct HLS, DASH and MP4 delivery. These links have separate authorization and revocation rules. The iframe API does not expose signed media URLs or offer Vimeo’s quality-selection interface. See [Direct video file links](../USER-MANUAL.md#direct-video-file-links).
