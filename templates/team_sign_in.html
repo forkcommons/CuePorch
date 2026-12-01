@@ -38,6 +38,27 @@
       <h3>Workspaces</h3>
       <ul></ul>
     </nav>
+    <details id="teamAccountSettings">
+      <summary>Team account details</summary>
+      <p id="teamAccountAddress"></p>
+      <p id="teamAccountEditingStatus" role="status"></p>
+      <div id="teamAccountForms"></div>
+      <template id="teamAccountFormTemplate">
+        <form id="teamAccountName" hidden>
+          <label>Account name <input name="name" required maxlength="120" autocomplete="name"></label>
+          <button>Save account name</button>
+        </form>
+        <form id="teamAccountEmail" hidden>
+          <label>New team email <input type="email" name="email" required maxlength="254" autocomplete="email"></label>
+          <label>Current password <input type="password" name="password" required maxlength="256" autocomplete="current-password"></label>
+          <button name="send" value="send">Send verification code</button>
+          <div id="teamAccountEmailCode" hidden>
+            <label>Verification code <input name="code" inputmode="numeric" maxlength="8" autocomplete="one-time-code"></label>
+            <button name="confirm" value="confirm">Confirm new team email</button>
+          </div>
+        </form>
+      </template>
+    </details>
     <button type="button" id="teamSignOut">Sign out</button>
     <form id="teamUpload" hidden>
       <label>Private video <input name="video" type="file" required accept=".mp4,.mov,.webm,.mkv"></label>

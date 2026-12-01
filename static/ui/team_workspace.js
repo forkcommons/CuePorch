@@ -9,6 +9,66 @@ const join = document.querySelector("#teamJoin");
 const signIn = document.querySelector("#teamSignIn");
 const library = document.querySelector("#teamLibrary");
 const upload = document.querySelector("#teamUpload");
+const accountSettings = document.querySelector("#teamAccountSettings");
+const accountForms = document.querySelector("#teamAccountForms");
+const accountFormTemplate = document.querySelector("#teamAccountFormTemplate");
+const accountName = accountFormTemplate?.content.querySelector("#teamAccountName");
+const accountEmail = accountFormTemplate?.content.querySelector("#teamAccountEmail");
+const accountAddress = document.querySelector("#teamAccountAddress");
+const accountCode = accountFormTemplate?.content.querySelector("#teamAccountEmailCode");
+const accountStatus = document.querySelector("#teamAccountEditingStatus");
+function renderAccountEditing(account) {
+    if (!accountName || !accountEmail || !accountAddress || !accountStatus)
+        return;
+    accountAddress.textContent = account.email;
+    accountStatus.textContent = account.reason;
+    accountName.hidden = Boolean(account.reason);
+    accountEmail.hidden = !account.can_change_email;
+    accountName.elements.namedItem("name").value = account.name;
+}
+if (accountSettings && accountForms && accountName && accountEmail && accountStatus && accountCode) {
+    accountSettings.ontoggle = () => {
+        if (!accountSettings.open) {
+            accountForms.replaceChildren();
+            return;
+        }
+        void task(async () => {
+            const account = await (await checked(await teamRequest("account-editing"))).json();
+            if (accountSettings.open) {
+                renderAccountEditing(account);
+                accountForms.replaceChildren(accountName, accountEmail);
+            }
+        });
+    };
+    accountName.onsubmit = event => {
+        event.preventDefault();
+        void task(async () => {
+            const saved = await checked(await teamRequest("account-editing", "PUT", Object.fromEntries(new FormData(accountName))));
+            renderAccountEditing(await saved.json());
+            reveal(await (await checked(await teamRequest("account"))).json());
+            accountStatus.textContent = "Team account name saved.";
+        }, accountName);
+    };
+    accountEmail.onsubmit = event => {
+        event.preventDefault();
+        const confirm = event.submitter?.value === "confirm";
+        const body = Object.fromEntries(new FormData(accountEmail));
+        void task(async () => {
+            const saved = await checked(await teamRequest("account-editing/email", confirm ? "PUT" : "POST", body));
+            if (confirm) {
+                reveal(await saved.json());
+                renderAccountEditing(await (await checked(await teamRequest("account-editing"))).json());
+                accountEmail.reset();
+                accountCode.hidden = true;
+                accountStatus.textContent = "Team email updated.";
+            }
+            else {
+                accountCode.hidden = false;
+                accountStatus.textContent = "A verification code was sent to the new email address.";
+            }
+        }, accountEmail);
+    };
+}
 const search = document.querySelector("#teamSearch");
 const clearSearch = document.querySelector("#clearTeamSearch");
 const slackForm = document.querySelector("#teamSlackFolder");
@@ -112,6 +172,18 @@ function reveal(member) {
         const activity = library.querySelector(".workspace-activity");
         if (activity)
             activity.open = false;
+        if (accountSettings)
+            accountSettings.open = false;
+        accountForms?.replaceChildren();
+        accountName?.reset();
+        accountEmail?.reset();
+        for (const form of [accountName, accountEmail])
+            if (form)
+                form.hidden = true;
+        accountAddress?.replaceChildren();
+        accountStatus?.replaceChildren();
+        if (accountCode)
+            accountCode.hidden = true;
     }
     signIn.hidden = Boolean(member);
     library.hidden = !member;

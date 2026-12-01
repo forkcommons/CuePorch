@@ -14,6 +14,7 @@
   <form id="sharingPolicy" hidden>
     <p>Removing an Administrator visibility option makes affected Library videos private and cancels pending shares in that mode. Designated public records retain their settings.</p>
     <label><input type="checkbox" name="prohibit_public_search"> Prohibit signed-in team members from searching Public Watch</label>
+    <label><input type="checkbox" name="limit_account_editing"> Limit changes to team account names and email addresses</label>
     {% for role, name in roles.items() %}
       <fieldset data-role="{{ role }}">
         <legend>{{ name }}</legend>

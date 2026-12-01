@@ -13,6 +13,8 @@ from team_accounts import CONTRIBUTORS, current, note
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS team_public_search_policy(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), prohibited INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS team_account_edit_policy(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), limited INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS team_sharing_policy(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, rules TEXT NOT NULL);
 """
@@ -35,6 +37,10 @@ DEFAULTS = {
 
 def search_prohibited(con):
     return bool(con.execute("SELECT 1 FROM team_public_search_policy WHERE singleton=1 AND prohibited=1").fetchone())
+
+
+def account_editing_limited(con):
+    return con.execute("SELECT 1 FROM team_account_edit_policy WHERE singleton=1 AND limited=1").fetchone() is not None
 
 
 def public_search_allowed(con, origin):
@@ -129,6 +135,15 @@ def register(app, tx, origin, team_member, operator_name):
                     if type(prohibited) is not bool:
                         abort(400, "Choose whether to prohibit team public search.")
                     con.execute("INSERT OR REPLACE INTO team_public_search_policy VALUES(1,?)", (prohibited,))
+                if "limit_account_editing" in body:
+                    limited = body["limit_account_editing"]
+                    if type(limited) is not bool:
+                        abort(400, "Choose whether to limit team account editing.")
+                    if limited != account_editing_limited(con):
+                        con.execute("INSERT OR REPLACE INTO team_account_edit_policy VALUES(1,?)", (limited,))
+                        con.execute("DELETE FROM account_email_verification WHERE scope='team-address-change'")
+                        note(con, actor, "team_account_editing_limited" if limited else "team_account_editing_allowed",
+                             "workspace")
                 candidate = validate(body.get("rules"))
                 removed = set(rules["admin"]["modes"]) - set(candidate["admin"]["modes"])
                 withdrawn = withdraw_removed_modes(con, removed)
@@ -137,6 +152,7 @@ def register(app, tx, origin, team_member, operator_name):
                     DO UPDATE SET revision=excluded.revision,rules=excluded.rules""", (revision, json.dumps(rules)))
                 note(con, actor, "sharing_policy_changed", "workspace", f"{withdrawn} videos moved to Private")
             return private(dict(revision=revision, rules=rules, withdrawn=withdrawn,
-                                prohibit_public_search=search_prohibited(con)))
+                                prohibit_public_search=search_prohibited(con),
+                                limit_account_editing=account_editing_limited(con)))
 
     return access, enforce
