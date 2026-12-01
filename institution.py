@@ -118,6 +118,7 @@ import library_integrations
 import intake_watch
 import adobe_express
 import social_publication
+import social_metrics
 import library_worker
 import media_bandwidth
 import registration_return
@@ -2082,6 +2083,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     social_publication.register(app, tx, database, root, team_origin, publishing, read_library_works,
                                 library_actions.title_for, operator_name, team_member, authorize_editor,
                                 can_edit, action, sharing_access, enforce_sharing)
+    social_metrics.register(app, tx, team_origin, publishing, read_library_works, library_actions.title_for,
+                            operator_name, authorize_editor, team_member)
     def folder_slack_access(con, folder):
         member = team_member(con)
         if member:

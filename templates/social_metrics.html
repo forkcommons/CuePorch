@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/cueporch.css">
+<title>Social analytics · CuePorch</title>
+<body data-work="{{ work }}"{% if team %} data-team="1"{% endif %}>
+<main>
+  {% if team %}
+  {% include "team_navigation.html" %}
+  <p><a href="/team/video/{{ work }}/details">Back to video</a> · <a href="/team/integrations">My connected apps</a></p>
+  {% else %}
+  {% include "operator_navigation.html" %}
+  {% if work %}<p><a href="/operator/videos/{{ work }}/analytics">Back to video analytics</a> ·
+    <a href="/operator/analytics/social">All social publications</a></p>{% endif %}
+  {% endif %}
+  <h1>Social analytics{% if work %} for this video{% endif %}</h1>
+  {% if not team %}
+  <form id="socialMetricsIdentity">
+    <label>Operator credential <input type="password" autocomplete="current-password"></label>
+    <button>Open social analytics</button>
+  </form>
+  {% endif %}
+  <p id="socialMetricsStatus" role="status"></p>
+  <section id="socialMetricsPanel" hidden>
+    <p>Refresh a publication to read counts from its connected provider. Provider definitions and reporting windows differ. These counts are separate from CuePorch playback.</p>
+    <label>Platform <select id="socialMetricsProvider">
+      <option value="">All platforms</option>
+      {% for id, name in providers.items() %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+    </select></label>
+    <div class="analytics-table">
+      <table>
+        <thead><tr><th scope="col">Video</th><th scope="col">Platform</th><th scope="col">Video views</th>
+          <th scope="col">Post impressions</th><th scope="col">Likes</th><th scope="col">Comments or replies</th>
+          <th scope="col">Shares or reposts</th><th scope="col">Provider status</th></tr></thead>
+        <tbody id="socialMetricsRows"></tbody>
+        <tfoot id="socialMetricsTotals" hidden></tfoot>
+      </table>
+    </div>
+    <button id="socialMetricsMore" hidden>Show more publications</button>
+  </section>
+</main>
+<script type="module" src="/static/ui/social_metrics.js"></script>
+</body>
+</html>

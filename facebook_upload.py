@@ -14,6 +14,7 @@ MEDIA = "https://graph-video.facebook.com/v27.0"
 OAUTH = Config(
     "facebook", "Facebook Pages", "https://www.facebook.com/v27.0/dialog/oauth", GRAPH + "/oauth/access_token",
     "", "pages_show_list pages_read_engagement pages_manage_posts", pkce=False,
+    analytics_scope="read_insights",
 )
 ID = re.compile(r"[1-9][0-9]{0,29}")
 MAX_BYTES = 4 * 1000**3
