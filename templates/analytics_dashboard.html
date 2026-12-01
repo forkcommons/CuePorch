@@ -7,20 +7,24 @@
   <title>Analytics · CuePorch</title>
 </head>
 <body>
+  {% if team_folder %}
+  <nav aria-label="Team Library"><a href="/team">Team Library</a></nav>
+  {% else %}
   {% include "operator_navigation.html" %}
-  <h1>Analytics</h1>
-  <form id="reportIdentity">
+  {% endif %}
+  <h1>{{ team_folder ~ " analytics" if team_folder else "Analytics" }}</h1>
+  <form id="reportIdentity"{% if team_folder %} hidden{% endif %}>
     <label>Operator credential <input id="reportKey" type="password" autocomplete="current-password" required></label>
     <button>Open analytics</button>
   </form>
   <p id="reportStatus" role="status"></p>
-  <main id="analyticsDashboard" hidden>
+  <main id="analyticsDashboard" data-report-base="{{ report_base or '' }}" hidden>
     <form id="reportControls">
       <label>Report type <select id="reportType">
         <option value="video">Video</option><option value="engagement">Engagement</option>
         <option value="region">Region</option><option value="source">Source URL</option>
-        <option value="device">Device</option><option value="date">Date</option><option value="rating">Video ratings</option>
-        <option value="bandwidth">Bandwidth</option>
+        <option value="device">Device</option><option value="date">Date</option>
+        {% if not team_folder %}<option value="rating">Video ratings</option><option value="bandwidth">Bandwidth</option>{% endif %}
       </select></label>
       <fieldset>
         <legend>Filters</legend>
@@ -35,7 +39,7 @@
             <option value="">All</option><option value="watch">Watch page</option><option value="embed">Embed</option><option value="showcase">Showcase</option>
             <option value="review">Review links</option><option value="file_link">Direct file links</option>
           </select></label>
-          <label data-video-filter>Streaming type <select name="streaming">
+          <label {% if team_folder %}style="display:none"{% endif %} data-video-filter>Streaming type <select name="streaming">
             <option value="">All</option><option value="vod">On demand</option>
             <option value="live">Live</option><option value="replay">Replay</option>
           </select></label>
