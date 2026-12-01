@@ -800,7 +800,9 @@ def check_sharing_restrictions(base, auth, admin, contributor, owner, own, pendi
     expect(select.locator("option[value=public]")).to_be_disabled()
     select.select_option("unlisted")
     expect(privacy.get_by_label("Embedding")).to_be_disabled()
-    privacy.get_by_role("button", name="Save privacy").click()
+    with contributor.expect_response(lambda reply: reply.url == own_privacy and reply.request.method == "PUT") as written:
+        privacy.get_by_role("button", name="Save privacy").click()
+    assert written.value.ok, f"Contributor privacy write returned {written.value.status}"
     expect(privacy.get_by_role("status")).to_have_text("Video sharing saved.")
     watch = privacy.get_by_label("Viewer link").input_value()
     assert requests.get(watch, timeout=10).ok

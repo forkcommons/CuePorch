@@ -452,6 +452,7 @@ async function loadTeamSharing() {
   const container = document.querySelector<HTMLElement>("#teamVideoPrivacy");
   if (!container) return;
   const fields = sharingFields(container);
+  fields.form.inert = true;
   const notice = document.querySelector<HTMLElement>("#teamVideoPrivacyStatus")!;
   const watch = document.querySelector<HTMLInputElement>("#teamVideoWatch")!;
   function render(settings: Sharing) {
@@ -467,7 +468,7 @@ async function loadTeamSharing() {
     notice.textContent = String(error);
     return;
   }
-  const refreshGroup = await groupPlayback(
+  const groupReady = groupPlayback(
     container, () => call<GroupPlaybackState>("/group-playback"),
     body => call<GroupPlaybackState>("/group-playback", "POST", body),
   );
@@ -478,6 +479,7 @@ async function loadTeamSharing() {
       const updated = await call<Sharing>("/privacy", "PUT", fields.values());
       render(updated);
       if (!updated.pending) notice.textContent = "Video sharing saved.";
+      const refreshGroup = await groupReady;
       await refreshGroup();
     } catch (error) {
       notice.textContent = String(error);
@@ -485,6 +487,7 @@ async function loadTeamSharing() {
       fields.save.disabled = false;
     }
   };
+  fields.form.inert = false;
 }
 
 async function loadWorkspace() {
