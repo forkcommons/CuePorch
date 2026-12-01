@@ -50,6 +50,7 @@ async function api(path, method = "GET", body) {
         return null;
     return (await checkedResponse.json());
 }
+let requestedSeries = new URLSearchParams(location.search).get("series");
 let current = null;
 let choices = [];
 let entries = [];
@@ -311,8 +312,9 @@ async function load() {
     entries = series;
     choices = events;
     recordings = rec;
-    if (current)
-        current = entries.find(s => s.id === current.id) ?? null;
+    const selection = requestedSeries ?? current?.id;
+    requestedSeries = null;
+    current = entries.find(s => s.id === selection) ?? null;
     renderList();
     renderEditor(current);
 }

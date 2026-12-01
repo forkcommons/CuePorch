@@ -52,6 +52,7 @@ import event_api
 import event_imported_replay
 import organization_live_analytics
 import event_series_pages
+import vimeo_event_series
 import event_series_translation
 import event_registrants
 import event_simulcast
@@ -246,6 +247,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + registration_return.SCHEMA
             + library_events.SCHEMA
             + event_series_pages.SCHEMA
+            + vimeo_event_series.SCHEMA
             + event_series_translation.SCHEMA
             + library_hubspot_bridge.SCHEMA
             + library_hubspot_folders.SCHEMA
@@ -272,6 +274,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         if initial_branding and not db.execute("SELECT 1 FROM team_branding WHERE id=1").fetchone():
             team_branding.save_identity(db, institution, *initial_branding)
         team_accounts.initialize_permissions(db)
+        library_protected_media.initialize(db)
         event_registrants.initialize(db)
         event_simulcast.migrate(db)
         event_marketo_engagement.initialize(db)
@@ -533,8 +536,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         abort(409, "Preview the Vimeo transfer again to load that schedule.")
 
     def vimeo_event_targets(con):
-        return dict(con.execute("""SELECT m.source_id, m.event FROM vimeo_live_event_cutover m
-            JOIN live_event e ON e.id=m.event WHERE m.account=?""", (migration_account(),)))
+        return vimeo_event_series.event_targets(con, migration_account())
 
     def catalog_candidate(con, entry, current):
         if entry is None or entry.get("provider") != "vimeo":
@@ -590,6 +592,10 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                                     recording["replays"] = attachments.get((event["target"], uid), [])
                                 if local and library_privacy.playback(local) and not library_trash.hidden(con, "work", uid):
                                     recording["target"] = uid
+                account = migration_account()
+                if account:
+                    with tx() as con:
+                        status.update(source_account=account, event_series=vimeo_event_series.reconciliation(con, account))
                 status.update(live_event_archives=live_events,
                               live_event_archives_issue=data.get("live_event_archives_issue"),
                               profile_available=bool(data.get("source_profile")))
@@ -632,6 +638,21 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             except (ValueError, OSError, KeyError):
                 return dict(state="failed", detail="The saved inventory is unavailable. Preview the transfer again.")
         return private(status)
+
+    @app.post("/api/migration/event-series")
+    def migration_event_series():
+        staff()
+        request.max_content_length = vimeo_event_series.MAX_BYTES
+        account = migration_account()
+        if not account:
+            abort(409, "Run the Vimeo inventory before importing Event Series.")
+        with tx() as con:
+            vimeo_event_series.capture(con, account, request.get_json())
+            vimeo_event_series.create_ready(con, account)
+            response = app.make_response(dict(series=vimeo_event_series.reconciliation(con, account)))
+        response.cache_control.private = True
+        response.cache_control.no_store = True
+        return response
 
     @app.get("/api/migration/profile")
     def migration_profile():
@@ -766,6 +787,12 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                               source_collection=collection["source_id"], destination_collection=target,
                               source_position=index if exact_order else "",
                               destination_position=positions.get(uid, ""))
+
+        for series in vimeo_event_series.reconciliation(con, migration_account()):
+            detail = f"{series['event_count']} listed source events."
+            if series["missing"]:
+                detail += " Unmapped Vimeo event IDs: " + ", ".join(series["missing"]) + "."
+            yield row("event series", series["source_id"], series["title"], series["target"], series["state"], detail)
 
         event_targets = vimeo_event_targets(con)
         attachments = event_imported_replay.cutover_attachments(con, root, migration_account(), current)
@@ -1115,14 +1142,18 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 staged, work = unpack(package, folder, institution, public == "true")
             except (KeyError, ValueError, zipfile.BadZipFile):
                 abort(422, "Invalid package or checksum")
-            new_work = work["id"] not in works
-            works.update(merge_collection(staged, root))
+            want_public = public == "true"
             with tx() as con:
+                # Check viewing rights before touching the stored source metadata or delivery queue.
+                try:
+                    library_worker.check_delivery_rights(con, work, want_public)
+                except ValueError as exc:
+                    abort(409, str(exc))
+                new_work = work["id"] not in works
+                works.update(merge_collection(staged, root))
                 if new_work:
                     create_upload_review(con, works[work["id"]])
-                job = library_worker.enqueue(
-                    con, works[work["id"]], public == "true", kind=kind
-                )
+                job = library_worker.enqueue(con, works[work["id"]], want_public, kind=kind)
         return {"work": work["id"], "job": job, "status_url": "/api/delivery"}, 202
 
     @app.get("/submit")
@@ -1254,17 +1285,17 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             works.update(updated)
         with tx() as con:
             for work in submitted:
-                create_upload_review(con, work)
+                create_upload_review(con, updated[work["id"]])
             status = "received"
             job = (
-                library_worker.enqueue(con, incoming, terms == "public", scheduled)
+                library_worker.enqueue(con, updated[incoming["id"]], terms == "public", scheduled)
                 if os.environ.get("CUEPORCH_PEERTUBE_ORIGIN")
                 else None
             )
             trailer_job = None
             if len(submitted) > 1 and os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"):
                 trailer_job = library_worker.enqueue(
-                    con, submitted[1], public_trailer, scheduled
+                    con, updated[submitted[1]["id"]], public_trailer, scheduled
                 )
         return {
             "work": incoming["id"],
@@ -1973,7 +2004,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                             facebook_profile_live_connection=facebook_profile_live_connection,
                             linkedin_live_connection=linkedin_live_connection,
                             linkedin_member_live_connection=linkedin_member_live_connection,
-                            vimeo_event_source=vimeo_event_source)
+                            vimeo_event_source=vimeo_event_source,
+                            vimeo_series_ready=vimeo_event_series.create_ready)
     event_series_pages.register(app, tx, staff, action, operator, enforce_sharing, team_origin)
     event_series_translation.register(app, tx, ai_actor, action)
     event_api.register(app, tx, team_origin, credential_owner)

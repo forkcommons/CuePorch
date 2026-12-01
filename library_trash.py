@@ -29,6 +29,18 @@ def hidden(con, kind, item):
     )
 
 
+def designated_public_record(con, item):
+    return con.execute(
+        """WITH related(destination) AS (SELECT destination FROM route WHERE slug=?)
+           SELECT 1 FROM route WHERE public_record=1 AND
+             (slug=? OR destination IN related)
+           UNION ALL SELECT 1 FROM pending_route p JOIN action a ON p.action_id=a.id
+           WHERE json_extract(a.payload,'$.public_record')=1 AND
+             (p.slug=? OR json_extract(a.payload,'$.destination') IN related)""",
+        (item, item, item),
+    ).fetchone() is not None
+
+
 def register(app, tx, staff, read_works):
     @app.get("/api/library/recently-deleted")
     def recently_deleted():
@@ -123,15 +135,7 @@ def register(app, tx, staff, read_works):
                     ("work", item, works[item], [("work", item)]) for item in selected
                 ]
             for item in selected:
-                if con.execute(
-                    """WITH related(destination) AS (SELECT destination FROM route WHERE slug=?)
-                       SELECT 1 FROM route WHERE public_record=1 AND
-                         (slug=? OR destination IN related)
-                       UNION ALL SELECT 1 FROM pending_route p JOIN action a ON p.action_id=a.id
-                       WHERE json_extract(a.payload,'$.public_record')=1 AND
-                         (p.slug=? OR json_extract(a.payload,'$.destination') IN related)""",
-                    (item, item, item),
-                ).fetchone():
+                if designated_public_record(con, item):
                     abort(409, "A designated public record must remain available.")
                 if con.execute(
                     """SELECT 1 FROM route r WHERE slug=? AND NOT EXISTS

@@ -65,7 +65,8 @@ function update(buffer, operation) {
     });
 }
 async function enable(video, settings, message) {
-    const widevine = settings.keySystem === "com.widevine.alpha";
+    const clearKey = settings.keySystem === "org.w3.clearkey";
+    const fairplay = settings.keySystem === "com.apple.fps";
     const requests = new AbortController();
     let failed = false, filling = false, licensed = false;
     const fail = () => {
@@ -74,6 +75,10 @@ async function enable(video, settings, message) {
         failed = true;
         requests.abort();
         video.pause();
+        if (fairplay && video.hasAttribute("src")) {
+            video.removeAttribute("src");
+            video.load();
+        }
         message.textContent = "Protected playback is unavailable. Reload to ask for access again.";
     };
     async function load(url, body) {
@@ -81,28 +86,23 @@ async function enable(video, settings, message) {
             method: body ? "POST" : "GET", body, cache: "no-store", mode: "same-origin",
             redirect: "error", signal: requests.signal,
             headers: { "X-CuePorch-Protected-Grant": settings.grant,
-                ...(body ? { "Content-Type": widevine ? "application/octet-stream" : "application/json" } : {}) },
+                ...(body ? { "Content-Type": clearKey ? "application/json" : "application/octet-stream" } : {}) },
         });
         if (!response.ok)
             throw new Error("Protected playback access expired.");
         return response;
     }
-    window.addEventListener("pagehide", event => { if (!event.persisted)
-        requests.abort(); });
-    try {
-        const manifest = parseManifest(await (await load(settings.manifest)).text());
-        const capabilities = (format) => manifest.tracks.filter(track => track.mime.startsWith(format))
-            .map(track => ({ contentType: track.mime }));
-        const audio = capabilities("audio/");
-        const access = await navigator.requestMediaKeySystemAccess(widevine ? "com.widevine.alpha" : "org.w3.clearkey", [{
-                initDataTypes: ["cenc"], sessionTypes: ["temporary"], videoCapabilities: capabilities("video/"),
-                ...(audio.length ? { audioCapabilities: audio } : {}),
-            }]);
+    async function attachKeys(configuration) {
+        const access = await navigator.requestMediaKeySystemAccess(settings.keySystem, [configuration]);
         const keys = await access.createMediaKeys();
+        if (fairplay && (!settings.certificate ||
+            !await keys.setServerCertificate(await (await load(settings.certificate)).arrayBuffer()))) {
+            throw new Error("The FairPlay application certificate is unavailable.");
+        }
         await video.setMediaKeys(keys);
         video.addEventListener("error", fail);
         video.addEventListener("encrypted", async (event) => {
-            if (licensed || failed || !event.initData)
+            if (licensed || failed || !event.initData || (fairplay && event.initDataType !== "skd"))
                 return;
             licensed = true;
             try {
@@ -124,6 +124,33 @@ async function enable(video, settings, message) {
             catch {
                 fail();
             }
+        });
+    }
+    window.addEventListener("pagehide", event => { if (!event.persisted)
+        requests.abort(); });
+    try {
+        if (fairplay) {
+            if (!video.canPlayType("application/vnd.apple.mpegurl"))
+                throw new Error("Native HLS is unavailable.");
+            await attachKeys({
+                initDataTypes: ["skd"], sessionTypes: ["temporary"],
+                videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }],
+            });
+            video.addEventListener("loadedmetadata", () => {
+                const start = Math.min(Number(video.dataset.protectedStart) || 0, video.duration);
+                if (start > 0)
+                    video.currentTime = start;
+            }, { once: true });
+            video.src = settings.manifest;
+            return;
+        }
+        const manifest = parseManifest(await (await load(settings.manifest)).text());
+        const capabilities = (format) => manifest.tracks.filter(track => track.mime.startsWith(format))
+            .map(track => ({ contentType: track.mime }));
+        const audio = capabilities("audio/");
+        await attachKeys({
+            initDataTypes: ["cenc"], sessionTypes: ["temporary"], videoCapabilities: capabilities("video/"),
+            ...(audio.length ? { audioCapabilities: audio } : {}),
         });
         const source = new MediaSource();
         video.src = URL.createObjectURL(source);

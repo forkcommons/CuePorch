@@ -12,8 +12,155 @@ from werkzeug.serving import make_server
 from browser import chromium
 from installed_audio_tracks import SAMPLE_AUDIO, make_media
 from installed_embed_builder import PublisherPage
+from installed_panorama import detect_color, painted_master
 from institution import create_app
 from test_drive_import import QuietHandler, service_worker
+
+
+def test_player_autopause_and_panorama(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+    monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
+    collection = tmp_path / "collection"
+    (collection / "objects").mkdir(parents=True)
+    (collection / "manifest.json").write_text('{"institution":"station","schema":1,"works":[]}')
+    media = tmp_path / "view.mp4"
+    painted_master(media)
+    token = token_urlsafe(32)
+    auth = {"Authorization": "Bearer " + token}
+    app = create_app(collection, tmp_path / "station.sqlite", token, "station")
+    with ExitStack() as stack:
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                stack.callback(stop)
+        service = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
+        publisher = ThreadingHTTPServer(("127.0.0.1", 0), PublisherPage)
+        different = ThreadingHTTPServer(("127.0.0.1", 0), PublisherPage)
+        for server in (service, publisher, different):
+            stack.enter_context(service_worker(server))
+        base = f"http://127.0.0.1:{service.server_port}"
+        site = f"http://127.0.0.1:{publisher.server_port}"
+        foreign = f"http://127.0.0.1:{different.server_port}"
+        client = app.test_client()
+        privacy = {"visibility": "public", "embed": "domains", "domains": [urlsplit(site).netloc], "download": False}
+
+        def upload(title):
+            with media.open("rb") as source:
+                response = client.post("/api/library/uploads", headers=auth, data={
+                    "file": (source, title + ".mp4"), "upload_id": token_hex(16), "privacy": json.dumps(privacy),
+                })
+            assert response.status_code == 201, response.get_data(as_text=True)
+            return response.json["id"]
+
+        panorama, flat = upload("Panoramic"), upload("Flat")
+        details = f"/api/library/work/{panorama}/details"
+        revision = client.get(details, headers=auth).json
+        assert client.put(details, headers=auth, json=revision | {"panorama": "360-mono"}).status_code == 200
+        panorama_url = f"{base}/embed/work/{panorama}?api=1&muted=1"
+        flat_url = f"{base}/embed/work/{flat}?api=1&muted=1&autopause=0"
+        publisher.code = "".join(f'<iframe id="{name}" src="{url}" referrerpolicy="origin" '
+                                 'width="424" height="320" allow="autoplay; picture-in-picture"></iframe>'
+                                 for name, url in (("pano", panorama_url), ("flat", flat_url),
+                                                   ("plain", flat_url.replace("api=1", "api=0")), ("other", foreign)))
+        different.code = "<p>Different origin</p>"
+        playwright = stack.enter_context(sync_playwright())
+        browser = stack.enter_context(chromium(playwright, args=[
+            "--autoplay-policy=no-user-gesture-required", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+        ]))
+        context = stack.enter_context(browser.new_context(viewport={"width": 1500, "height": 880}))
+        page = context.new_page()
+        page.goto(site)
+        page.evaluate("""async base => {
+            const {Player} = await import(base + '/player.js');
+            window.sdk = Object.fromEntries(['pano', 'flat'].map(id => [id, new Player(document.getElementById(id))]));
+            window.cameraEvents = [];
+            sdk.pano.on('camerachange', data => cameraEvents.push(data));
+            await Promise.all(Object.values(sdk).map(player => player.ready()));
+        }""", base)
+
+        def call(frame, method, *args):
+            return page.evaluate("([frame, method, ...args]) => sdk[frame][method](...args)", [frame, method, *args])
+
+        def error(frame, method, *args):
+            return page.evaluate("([frame, method, ...args]) => sdk[frame][method](...args).catch(error => error.name)",
+                                 [frame, method, *args])
+
+        assert call("pano", "getVideoWidth") == 384 and call("flat", "getVideoWidth") == 384
+        assert call("pano", "getAutopause") is True and call("flat", "getAutopause") is False
+        assert error("flat", "setAutopause", "false") == "TypeError"
+        plain = page.frame_locator("#plain").locator("video")
+        pano_video = page.frame_locator("#pano").locator("video")
+        flat_video = page.frame_locator("#flat").locator("video")
+        plain.evaluate("video => video.play()")
+        call("pano", "play")
+        call("flat", "play")
+        expect(pano_video).to_have_js_property("paused", True)
+        assert plain.evaluate("video => !video.paused")
+        call("pano", "play")
+        assert not call("flat", "getPaused")
+        assert call("flat", "setAutopause", True) is True
+        call("pano", "pause")
+        call("pano", "play")
+        expect(flat_video).to_have_js_property("paused", True)
+
+        # Neither an unrelated origin nor a separate browsing context participates.
+        pano_video.evaluate("""video => {
+            window.addEventListener('message', ({data}) => {
+                if (data?.signal === 'cueporch-player-v1-autopause') video.dataset.fixtureSignal = 'received';
+            });
+        }""")
+        page.frame_locator("#other").locator("body").evaluate("""(_, base) => {
+            parent.frames[0].postMessage({signal: 'cueporch-player-v1-autopause', started: Date.now() + 5000}, base);
+        }""", base)
+        expect(pano_video).to_have_attribute("data-fixture-signal", "received")
+        assert not call("pano", "getPaused")
+        other_tab = page.context.new_page()
+        other_tab.goto(site)
+        other_tab.frame_locator("#flat").locator("video").evaluate("video => video.play()")
+        assert not call("pano", "getPaused")
+        assert plain.evaluate("video => !video.paused")
+
+        frame = page.frame_locator("#pano")
+        canvas = frame.locator("canvas[aria-label='Panoramic view']")
+        expect(canvas).to_be_visible()
+        call("pano", "pause")
+        start = {"yaw": 0, "pitch": 0, "roll": 0, "fov": 64}
+        assert call("pano", "getCameraProps") == start
+        detect_color(canvas, "green")
+        angled = {"yaw": 120, "pitch": 0, "roll": 0, "fov": 64}
+        assert call("pano", "setCameraProps", {"yaw": 120}) == angled
+        detect_color(canvas, "blue")
+        page.wait_for_function("cameraEvents.at(-1)?.yaw === 120")
+        assert page.evaluate("cameraEvents.at(-1)") == angled
+        call("pano", "setCameraProps", {"yaw": 40, "pitch": -18})
+        before_lens = canvas.screenshot()
+        assert call("pano", "setCameraProps", {"roll": 90, "fov": 30}) == {
+            "yaw": 40, "pitch": -18, "roll": 90, "fov": 30,
+        }
+        assert canvas.screenshot() != before_lens
+        assert error("pano", "setCameraProps", {"yaw": 40, "pitch": 91}) == "RangeError"
+        assert call("pano", "getCameraProps")["pitch"] == -18
+        assert error("flat", "getCameraProps") == "UnsupportedError"
+        assert error("pano", "requestPictureInPicture") in ("NotAllowedError", "NotSupportedError")
+        canvas.press("ArrowRight")
+        page.wait_for_function("cameraEvents.at(-1)?.yaw > 40")
+        frame.get_by_role("button", name="Reset view").click()
+        page.wait_for_function("cameraEvents.at(-1)?.yaw === 0")
+        assert page.evaluate("cameraEvents.at(-1)") == start
+        detect_color(canvas, "green")
+        frame.get_by_role("button", name="Watch flat").click()
+        assert error("pano", "setCameraProps", {"yaw": 90}) == "UnsupportedError"
+
+        denied = browser.new_page()
+        different.code = f'<iframe id="unauthorized" src="{panorama_url}" referrerpolicy="origin"></iframe>'
+        with denied.expect_response(lambda response: response.url == panorama_url) as response:
+            denied.goto(foreign)
+        assert response.value.status == 403
+        expect(denied.frame_locator("#unauthorized").locator("video")).to_have_count(0)
+        signed = frame.locator("video").get_attribute("src")
+        assert signed
+        assert client.put(f"/api/library/work/{panorama}/privacy", headers=auth,
+                          json=privacy | {"visibility": "private", "embed": "disabled", "domains": []}).status_code == 200
+        assert client.get(signed, headers={"Range": "bytes=0-31"}).status_code == 404
 
 
 def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
