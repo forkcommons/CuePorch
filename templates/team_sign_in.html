@@ -80,6 +80,20 @@
       <p id="teamSlackDialogStatus" role="status" aria-live="polite"></p>
       <form method="dialog"><button>Close</button></form>
     </dialog>
+    <section id="teamManagedFolders" hidden>
+      <h3>Managed folders</h3>
+      <ul></ul>
+      <dialog id="teamManageFolderDialog" aria-labelledby="teamManageFolderHeading">
+        <form id="teamManageFolderForm">
+          <h3 id="teamManageFolderHeading"></h3>
+          <label>Name <input name="name" maxlength="32" required></label>
+          <label>Folder color <input type="color" name="color"></label>
+          <button>Save folder</button>
+          <button type="button" id="teamCancelManageFolder">Cancel</button>
+          <p role="status"></p>
+        </form>
+      </dialog>
+    </section>
     <h3>Available videos</h3>
     <p id="teamLibraryEmpty" role="status" hidden>There are no videos available to you yet.</p>
     <ul id="teamVideos"></ul>

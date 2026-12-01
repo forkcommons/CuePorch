@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CuePorch · Adobe Express transfer</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+</head>
+<body data-source="{{ source }}" data-request="{{ transfer }}" data-operation="{{ operation }}">
+<main>
+  <h1>Adobe Express transfer</h1>
+  <p>Add-on origin <strong>{{ source }}</strong></p>
+  <form id="expressAccess">
+    <a href="/team" target="_blank" rel="noopener">Sign in to the workspace</a>
+    <button type="button" id="expressTeam">Reload workspace session</button>
+    <label>Operator credential <input id="expressKey" type="password" autocomplete="off"></label>
+    <button type="submit">Use operator credential</button>
+  </form>
+  <form id="expressImport" hidden>
+    <label>Library video <select id="expressVideo" required></select></label>
+    <button id="expressSend" type="submit" hidden>Send selected video to Adobe Express</button>
+  </form>
+  <form id="expressExport" hidden>
+    <label>Library folder <select id="expressFolder"></select></label>
+    <label>Video title <input id="expressTitle" maxlength="128" required></label>
+    <button id="expressUpload" type="submit" disabled>Save private video</button>
+  </form>
+  <p id="expressStatus" role="status"></p>
+  <a id="expressResult" hidden>Open saved video</a>
+</main>
+<script type="module" src="{{ url_for('static', filename='ui/adobe_express.js') }}"></script>
+</body>
+</html>

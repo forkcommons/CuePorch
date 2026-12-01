@@ -104,7 +104,7 @@ def content_selection(options, include_events=False):
     return list(dict.fromkeys(selected))
 
 
-def filter_settings(options, *, include_events=False):
+def filter_settings(options, *, include_events=False, scope=None):
     first, last, start, end = bounds(options)
     primary, secondary = options.get("group", "video"), options.get("breakdown", "")
     period = options.get("period", "day")
@@ -127,9 +127,11 @@ def filter_settings(options, *, include_events=False):
     if streaming:
         clause += " AND s.streaming=?"
         params.append(streaming)
-    if selected:
+    if scope is not None and not set(selected) <= scope:
+        abort(404)
+    if selected or scope is not None:
         clause += " AND s.work IN (SELECT value FROM json_each(?))"
-        params.append(json.dumps(selected))
+        params.append(json.dumps(selected or sorted(scope)))
     filters = dict(date_from=first.isoformat(), date_to=last.isoformat(), group=primary, breakdown=secondary,
                    period=period, surface=surface, device=device, source=source, region=region, videos=selected,
                    streaming=streaming)
@@ -180,8 +182,8 @@ def track_filters(options, dimension, kinds):
     return language.lower(), kind
 
 
-def summarize(con, options, catalog, lengths, *, include_top=False, library_ids=None):
-    filters, clause, params = filter_settings(options, include_events=True)
+def summarize(con, options, catalog, lengths, *, include_top=False, library_ids=None, work_scope=None):
+    filters, clause, params = filter_settings(options, include_events=work_scope is None, scope=work_scope)
     language, kind = track_filters(options, "caption", CAPTION_KINDS)
     audio_language, audio_kind = track_filters(options, "audio", AUDIO_KINDS)
     track_options = dict(caption_language=language, caption_kind=kind, audio_language=audio_language, audio_kind=audio_kind)
@@ -194,7 +196,7 @@ def summarize(con, options, catalog, lengths, *, include_top=False, library_ids=
     def track_scope(grouped):
         return pair_scope(selected, grouped) if paired else caption_scope(language, kind, "caption" in grouped)
 
-    community = not (selected or any(filters[name] for name in ("device", "region", "source")))
+    community = work_scope is None and not (selected or any(filters[name] for name in ("device", "region", "source")))
     identity_join = " LEFT JOIN video_analytics_viewer identity ON identity.session=s.id"
     base = (COMMUNITY_TABLES if community else VIDEO_TABLES) + identity_join
     join, where, before, after, watched = track_scope(set())
@@ -312,8 +314,8 @@ def durations(works):
     return result
 
 
-def engagement(con, options, catalog, lengths):
-    _, clause, params = filter_settings(options)
+def engagement(con, options, catalog, lengths, *, scope=None):
+    _, clause, params = filter_settings(options, scope=scope)
     rows = con.execute("SELECT s.work,s.version,s.watched,s.completed,s.intervals,e.ranges" + PLAYBACK_TABLES +
                        " LEFT JOIN video_analytics_engagement e ON e.session=s.id" +
                        clause + " AND s.played=1", params)
@@ -420,75 +422,79 @@ def register(app, tx, staff, read_works):
     def analytics_videos():
         staff()
         with tx() as con:
-            works = catalog(con, read_works())
-            events = event_titles(con) if request.args.get("events") == "1" else {}
             folders = visible_folders(con) if request.args.get("folders") == "1" else None
-            placements = (dict(con.execute("SELECT work, folder FROM library_placement"))
-                          if folders is not None else {})
-        entries = [dict(id=uid, title=title) for uid, title in works.items()]
-        entries.extend(dict(id=uid, title=title, event=True) for uid, title in events.items())
-        if folders is None:
-            return sorted(entries, key=lambda item: (item["title"].casefold(), item["id"]))
-        visible = {folder["id"] for folder in folders}
-        items = []
-        for item in entries:
-            if item.get("event"):
-                items.append(item)
-            else:
-                folder = placements.get(item["id"])
-                items.append(dict(item, folder=folder if folder in visible else None))
-        return {
-            "items": sorted(items, key=lambda item: (item["title"].casefold(), item["id"])),
-            "folders": folders,
-        }
+            return report_catalog(con, read_works(), folders, include_events=request.args.get("events") == "1")
 
     @app.post("/api/analytics/<any(video,date,device,source,region,engagement,rating,bandwidth):kind>-report")
     def report_view(kind):
         staff()
-        request.max_content_length = 512 * 1024
-        options = request.get_json()
-        if not isinstance(options, dict):
-            abort(422, "Enter valid report filters.")
         with tx() as con:
-            works = read_works()
-            if kind in GROUP_REPORTS or kind == "video":
-                selected = options | {"group": kind} if kind in GROUP_REPORTS else options
-                result = workspace_summary(con, works, selected,
-                                           include_top=kind == "video" and request.args.get("format") != "csv")
-            elif kind == "engagement":
-                result = engagement(con, options, catalog(con, works), durations(works))
-            elif kind == "bandwidth":
-                first, last, _, _ = bounds(options)
-                group = options.get("bandwidth_group", "month")
-                if group not in ("month", "video"):
-                    abort(422, "Group bandwidth by month or content.")
-                result = media_bandwidth.report(con, first, last, content_selection(options, include_events=True),
-                                                group, catalog(con, works), event_titles(con))
-            else:
-                result = rating_summary(con, options, catalog(con, works))
-        if request.args.get("format") != "csv":
-            return result
-        if kind == "engagement":
-            return csv_download(kind, ("video", "video_id", "views", "known_duration_views", "finishes", "completion_rate",
-                                       "average_watched_fraction", *(f"views_at_{point}_percent" for point in MILESTONES)), (
-                (csv_cell(row["title"]), row["video"], row["views"], row["measured"], row["finishes"], row["completion"],
-                 row["average_watched"], *(row["points"][point] for point in MILESTONES))
-                for row in [dict(result["totals"], title="Total", video=""), *result["rows"]]
-            ))
-        if kind == "rating":
-            return csv_download(kind, ("video", "video_id", "rating_type", "votes", "thumbs_up_rate_or_average_stars",
-                                       "thumbs_down", "thumbs_up", "1_star", "2_stars", "3_stars", "4_stars", "5_stars"), (
-                (csv_cell(row["title"]), row["video"], row["mode"], row["votes"], row["average"],
-                 *(row["scores"] + [None] * 5 if row["mode"] == "thumbs" else [None, None] + row["scores"]))
-                for row in [*(dict(total, title="Total", video="") for total in result["totals"]), *result["rows"]]
-            ))
-        if kind == "bandwidth":
-            return csv_download(kind, (result["group"], "content_id", "live_bytes", "on_demand_bytes", "total_bytes"), (
-                (csv_cell(row["label"]), row["item"] or "", row["live_bytes"], row["vod_bytes"], row["total_bytes"])
-                for row in [dict(result["totals"], label="Total", item=None), *result["rows"]]
-            ))
-        filters = result["filters"]
-        return csv_download(kind, (filters["group"], filters["breakdown"] or "breakdown", "video_id", *METRICS), (
-            (csv_cell(row["category"]), csv_cell(row["breakdown"]), row["video"] or "", *(row[field] for field in METRICS))
-            for row in result["rows"]
+            return report_response(con, read_works(), kind)
+
+
+def report_catalog(con, works, folders, *, include_events=False):
+    entries = [dict(id=uid, title=title) for uid, title in catalog(con, works).items()]
+    if include_events:
+        entries.extend(dict(id=uid, title=title, event=True) for uid, title in event_titles(con).items())
+    entries.sort(key=lambda item: (item["title"].casefold(), item["id"]))
+    if folders is None:
+        return entries
+    visible = {folder["id"] for folder in folders}
+    placements = dict(con.execute("SELECT work,folder FROM library_placement"))
+    for item in entries:
+        folder = placements.get(item["id"])
+        if not item.get("event"):
+            item["folder"] = folder if folder in visible else None
+    return {"items": entries, "folders": folders}
+
+
+def report_response(con, works, kind, *, scope=None):
+    request.max_content_length = 512 * 1024
+    options = request.get_json()
+    if not isinstance(options, dict):
+        abort(422, "Enter valid report filters.")
+    if kind in GROUP_REPORTS or kind == "video":
+        selected = options | {"group": kind} if kind in GROUP_REPORTS else options
+        include_top = kind == "video" and request.args.get("format") != "csv"
+        if scope is None:
+            result = workspace_summary(con, works, selected, include_top=include_top)
+        else:
+            result = summarize(con, selected, catalog(con, works), durations(works),
+                               include_top=include_top, work_scope=scope)
+    elif kind == "engagement":
+        result = engagement(con, options, catalog(con, works), durations(works), scope=scope)
+    elif kind == "bandwidth":
+        first, last, _, _ = bounds(options)
+        group = options.get("bandwidth_group", "month")
+        if group not in ("month", "video"):
+            abort(422, "Group bandwidth by month or content.")
+        result = media_bandwidth.report(con, first, last, content_selection(options, include_events=True),
+                                        group, catalog(con, works), event_titles(con))
+    else:
+        result = rating_summary(con, options, catalog(con, works))
+    if request.args.get("format") != "csv":
+        return result
+    if kind == "engagement":
+        return csv_download(kind, ("video", "video_id", "views", "known_duration_views", "finishes", "completion_rate",
+                                   "average_watched_fraction", *(f"views_at_{point}_percent" for point in MILESTONES)), (
+            (csv_cell(row["title"]), row["video"], row["views"], row["measured"], row["finishes"], row["completion"],
+             row["average_watched"], *(row["points"][point] for point in MILESTONES))
+            for row in [dict(result["totals"], title="Total", video=""), *result["rows"]]
         ))
+    if kind == "rating":
+        return csv_download(kind, ("video", "video_id", "rating_type", "votes", "thumbs_up_rate_or_average_stars",
+                                   "thumbs_down", "thumbs_up", "1_star", "2_stars", "3_stars", "4_stars", "5_stars"), (
+            (csv_cell(row["title"]), row["video"], row["mode"], row["votes"], row["average"],
+             *(row["scores"] + [None] * 5 if row["mode"] == "thumbs" else [None, None] + row["scores"]))
+            for row in [*(dict(total, title="Total", video="") for total in result["totals"]), *result["rows"]]
+        ))
+    if kind == "bandwidth":
+        return csv_download(kind, (result["group"], "content_id", "live_bytes", "on_demand_bytes", "total_bytes"), (
+            (csv_cell(row["label"]), row["item"] or "", row["live_bytes"], row["vod_bytes"], row["total_bytes"])
+            for row in [dict(result["totals"], label="Total", item=None), *result["rows"]]
+        ))
+    filters = result["filters"]
+    return csv_download(kind, (filters["group"], filters["breakdown"] or "breakdown", "video_id", *METRICS), (
+        (csv_cell(row["category"]), csv_cell(row["breakdown"]), row["video"] or "", *(row[field] for field in METRICS))
+        for row in result["rows"]
+    ))

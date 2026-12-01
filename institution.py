@@ -85,6 +85,7 @@ import library_hubspot_media_events
 import library_file_links
 import folder_slack
 import library_languages
+import library_listing
 import library_interactivity
 import library_ratings
 import library_registration
@@ -114,6 +115,7 @@ import event_hubspot_engagement
 import event_marketo_engagement
 import library_integrations
 import intake_watch
+import adobe_express
 import social_publication
 import library_worker
 import media_bandwidth
@@ -148,6 +150,7 @@ STEPS = (
     "translation",
     *library_ai_drafts.FEATURES,
     studio_scripts.STEP,
+    adobe_express.STEP,
     event_hubspot_outbound.STEP,
     event_hubspot_engagement.STEP,
     "publication",
@@ -1930,7 +1933,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,
         library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access,
-        social_publication.remove_member, protection, viewing_preferences,
+        social_publication.remove_member, protection, viewing_preferences, action, enforce_sharing,
     )
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)
@@ -2030,6 +2033,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         app, tx, staff, team_contributor, action, root, database, institution, remember_work, enforce_sharing,
         signing_key=operator,
     )
+    adobe_express.register(app, tx, team_origin, staff, operator_name, read_library_works, root, import_video, enforce_sharing)
     publishing = library_integrations.register(app, tx, staff, operator, team_origin, import_video, database,
                                                sharing_access, hubspot, mailchimp,
                                                constant_contact=constant_contact, campaign_monitor=campaign_monitor, keap=keap, salesforce=salesforce,
@@ -2117,6 +2121,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         total = rows[0]["total"] if rows else 0
         return dict(members=names, total=total), 200, {"Cache-Control": "private, no-store"}
 
+    @app.get("/api/library/page", endpoint="library_page")
     @app.get("/api/library")
     def library():
         actor = staff()
@@ -2158,11 +2163,29 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 )
             }
         latest = {r["work"]: dict(r) for r in jobs}
-        return [
-            dict(
+
+        def title(w):
+            return titles[w["id"]]["title"] if w["id"] in titles else w["title"]
+
+        def modified(w):
+            change = titles[w["id"]]["changed"] if w["id"] in titles else None
+            return max(filter(None, (
+                datetime.fromtimestamp(change, timezone.utc).isoformat() if change is not None else None,
+                w.get("library_version_changed"),
+                w.get("source_modified_time"),
+            )), default=None)
+
+        def work_visibility(w):
+            return visibility.get(w["id"]) if w["id"] not in protected else None
+
+        def label_privacy(w):
+            return work_visibility(w) or w.get("source_privacy") or "Unknown"
+
+        def serialize(w):
+            return dict(
                 id=w["id"],
                 asset_type=w.get("asset_type", "video"),
-                title=titles[w["id"]]["title"] if w["id"] in titles else w["title"],
+                title=title(w),
                 folder=placement.get(w["id"]),
                 watch_later=w["id"] in queue,
                 title_sync_error=bool(titles[w["id"]]["error"])
@@ -2171,7 +2194,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 source_privacy=w.get("source_privacy"),
                 vimeo_source=w["provider"] == "vimeo",
                 editable_privacy=w["id"] not in protected and library_privacy.editable(w),
-                visibility=visibility.get(w["id"]) if w["id"] not in protected else None,
+                visibility=work_visibility(w),
                 duration_seconds=w.get("duration_seconds"),
                 creator=w.get("source_creator"),
                 source_cut=video_version_key(w) if w.get("asset_type") == "image" else None,
@@ -2181,21 +2204,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                     else None
                 ),
                 added_at=w.get("library_added_at"),
-                modified_at=max(
-                    filter(
-                        None,
-                        (
-                            datetime.fromtimestamp(
-                                titles[w["id"]]["changed"], timezone.utc
-                            ).isoformat()
-                            if w["id"] in titles
-                            else None,
-                            w.get("library_version_changed"),
-                            w.get("source_modified_time"),
-                        ),
-                    ),
-                    default=None,
-                ),
+                modified_at=modified(w),
                 version_count=1 + len(w.get("versions_history", [])),
                 starred=w["id"] in starred,
                 source=w["source_url"],
@@ -2206,9 +2215,12 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 and w["id"] not in local_delivery,
                 delivery=latest.get(w["id"]),
             )
-            for w in data
-            if w["id"] not in deleted
-        ]
+        visible = [work for work in data if work["id"] not in deleted]
+        if request.endpoint == "library_page":
+            return private(library_listing.page(
+                visible, request.args, title, modified, label_privacy, serialize, placement, starred, queue,
+            ))
+        return [serialize(work) for work in visible]
 
     @app.get("/api/embed-map.csv")
     def embed_map():

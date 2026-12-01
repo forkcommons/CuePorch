@@ -151,6 +151,10 @@ function render() {
             }
         }
         else if (item.id === "editor-exports") {
+            const instructions = document.createElement("a");
+            instructions.href = "#editorHandoffs";
+            instructions.textContent = "Editor file workflows";
+            card.append(instructions);
             if (item.configured || item.connected) {
                 card.append(button("Manage editor exports", () => openPicker(item)));
             }
@@ -309,6 +313,7 @@ async function openPicker(item) {
     driveSearch.hidden = editor || heygen;
     videos.hidden = editor || heygen;
     watch.hidden = !meeting && !editor && !heygen && active.id !== "dropbox";
+    document.querySelector("#designEditorExports").hidden = !editor;
     heygenOptions.hidden = !heygen;
     watchHeading.textContent = meeting ? `Automatic ${active.name} archive` : "Dropbox auto-import";
     watchDescription.textContent = meeting
@@ -481,6 +486,8 @@ async function loadDirectory() {
         if (!personal && credential !== sessionMarker)
             sessionStorage.setItem("cueporchOperator", credential);
         render();
+        if (location.hash === "#editorHandoffs")
+            document.getElementById("editorHandoffs")?.focus();
         const completed = integrations.find(item => item.id === params.get("connection"));
         if (completed?.connected && params.get("result") === "connected") {
             status.textContent = `${completed.name} is connected.`;

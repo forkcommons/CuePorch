@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>CuePorch video files</title>
+<h1>CuePorch video files</h1>
+<form id="importVideo">
+  <label>Video from CuePorch <input id="source" type="file" accept=".mp4,.mov,.webm" required></label>
+  <button>Place video in Figma</button>
+</form>
+<p><button id="exportVideo" type="button">Export selected frame as MP4</button></p>
+<p>Save the MP4 into your watched editor-export folder or upload it to the CuePorch Library.</p>
+<a id="download" hidden>Download MP4</a>
+<p id="status" role="status"></p>
+<script>
+const status = document.querySelector("#status");
+const download = document.querySelector("#download");
+const controls = [...document.querySelectorAll("button")];
+function busy(active) {
+  controls.forEach(button => button.disabled = active);
+}
+document.querySelector("#importVideo").onsubmit = async event => {
+  event.preventDefault();
+  const file = document.querySelector("#source").files[0];
+  if (!file || !file.size || file.size > 100_000_000) {
+    status.textContent = "Choose a video file under 100 MB.";
+    return;
+  }
+  busy(true);
+  status.textContent = "Reading video…";
+  try {
+    parent.postMessage({pluginMessage: {type: "import", name: file.name, bytes: new Uint8Array(await file.arrayBuffer())}}, "*");
+  } catch {
+    status.textContent = "The video could not be read.";
+    busy(false);
+  }
+};
+document.querySelector("#exportVideo").onclick = () => {
+  if (download.href) URL.revokeObjectURL(download.href);
+  download.removeAttribute("href");
+  download.hidden = true;
+  busy(true);
+  status.textContent = "Preparing MP4…";
+  parent.postMessage({pluginMessage: {type: "export"}}, "*");
+};
+window.addEventListener("message", event => {
+  if (event.source !== parent || !event.data?.pluginMessage) return;
+  const {status: message, name, bytes} = event.data.pluginMessage;
+  busy(false);
+  if (typeof message === "string") status.textContent = message;
+  if (typeof name !== "string" || !(bytes instanceof Uint8Array)) return;
+  download.href = URL.createObjectURL(new Blob([bytes], {type: "video/mp4"}));
+  download.download = name.replace(/[\\/:*?"<>|\x00-\x1F]/g, "_");
+  download.hidden = false;
+  status.textContent = "MP4 ready to download.";
+});
+</script>
+</html>

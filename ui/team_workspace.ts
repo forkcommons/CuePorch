@@ -198,6 +198,90 @@ function clearOperatorMarker() {
   if (sessionStorage.getItem("cueporchOperator") === sessionMarker) sessionStorage.removeItem("cueporchOperator");
 }
 
+interface ManagedFolder {id: string; name: string; color: string; title: string; analytics: string; can_delete: boolean}
+interface TeamWork {id: string; title: string; watch: string; managed_folder: string | null}
+
+function deleteManagedItem(id: string, title: string, kind: "work" | "folder") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = kind === "work" ? "Delete video" : "Delete subfolder";
+  button.setAttribute("aria-label", `${button.textContent} · ${title}`);
+  button.onclick = () => {
+    const subject = kind === "work" ? "this video" : "this subfolder and its contents";
+    if (!window.confirm(`Move ${subject} to Recently Deleted?`)) return;
+    void task(async () => {
+      await checked(await teamRequest("folders/recently-deleted", "POST", {kind, items: [id]}, sessionMarker));
+      await showVideos();
+    });
+  };
+  return button;
+}
+
+function moveManagedVideo(work: TeamWork, destinations: ManagedFolder[]) {
+  const form = document.createElement("form");
+  const move = document.createElement("button");
+  move.textContent = "Move video";
+  const destination = document.createElement("select");
+  destination.setAttribute("aria-label", `Move ${work.title} to folder`);
+  destination.append(new Option("Choose a managed folder", ""));
+  for (const folder of destinations) destination.add(new Option(folder.title, folder.id));
+  destination.required = true;
+  form.append(destination, move);
+  form.onsubmit = event => {
+    event.preventDefault();
+    void task(async () => {
+      await checked(await teamRequest("folders/placement", "PUT", {works: [work.id], folder: destination.value}, sessionMarker));
+      await showVideos();
+    }, form);
+  };
+  return form;
+}
+
+
+function folderControls(folder: ManagedFolder) {
+  const item = document.createElement("li");
+  const link = document.createElement("a");
+  link.href = folder.analytics;
+  link.textContent = `${folder.title} analytics`;
+  item.append(link);
+  for (const [label, creating] of [["Create subfolder", true], ["Edit folder", false]] as const) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.setAttribute("aria-label", `${label} · ${folder.title}`);
+    button.onclick = () => {
+      const dialog = document.querySelector<HTMLDialogElement>("#teamManageFolderDialog")!;
+      const form = dialog.querySelector<HTMLFormElement>("form")!;
+      const message = form.querySelector<HTMLElement>("[role=status]")!;
+      form.querySelector("h3")!.textContent = `${label} · ${folder.title}`;
+      form.querySelector<HTMLInputElement>("[name=name]")!.value = creating ? "" : folder.name;
+      form.querySelector<HTMLInputElement>("[name=color]")!.value = folder.color;
+      message.textContent = "";
+      form.querySelector<HTMLButtonElement>("#teamCancelManageFolder")!.onclick = () => dialog.close();
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const submit = form.querySelector<HTMLButtonElement>("button")!;
+        submit.disabled = true;
+        try {
+          const path = `folders/${encodeURIComponent(folder.id)}/${creating ? "subfolders" : "details"}`;
+          await checked(await teamRequest(path, creating ? "POST" : "PUT", Object.fromEntries(new FormData(form))));
+          dialog.close();
+          await showVideos();
+        } catch (error) {
+          if (dialog.open) message.textContent = String(error);
+          else status.textContent = String(error);
+        } finally {
+          submit.disabled = false;
+        }
+      };
+      dialog.showModal();
+    };
+    item.append(" ", button);
+  }
+  if (folder.can_delete) item.append(" ", deleteManagedItem(folder.id, folder.title, "folder"));
+  return item;
+}
+
 async function showVideos() {
   const requestId = ++libraryRequest;
   const query = libraryQuery;
@@ -207,8 +291,8 @@ async function showVideos() {
     document.querySelector("#teamVideos")!.replaceChildren();
     reveal();
   }
-  const {works, workspaces}: {works: {title: string; watch: string}[];
-    workspaces: {name: string; origin: string}[]} = await (await checked(response)).json();
+  const {works, workspaces, folders}: {works: TeamWork[];
+    workspaces: {name: string; origin: string}[]; folders: ManagedFolder[]} = await (await checked(response)).json();
   if (requestId !== libraryRequest) return;
   const linked = document.querySelector<HTMLElement>("#linkedWorkspaces")!;
   linked.querySelector("ul")!.replaceChildren(...workspaces.map(workspace => {
@@ -221,6 +305,9 @@ async function showVideos() {
     return item;
   }));
   linked.hidden = workspaces.length === 0;
+  const managed = document.querySelector<HTMLElement>("#teamManagedFolders")!;
+  managed.querySelector("ul")!.replaceChildren(...folders.map(folderControls));
+  managed.hidden = folders.length === 0;
   const list = document.querySelector("#teamVideos")!;
   const empty = document.querySelector<HTMLElement>("#teamLibraryEmpty")!;
   list.replaceChildren();
@@ -233,6 +320,11 @@ async function showVideos() {
     link.href = work.watch;
     link.textContent = work.title;
     item.append(link);
+    if (work.managed_folder) {
+      const destinations = folders.filter(folder => folder.id !== work.managed_folder);
+      if (destinations.length) item.append(moveManagedVideo(work, destinations));
+      item.append(" ", deleteManagedItem(work.id, work.title, "work"));
+    }
     list.append(item);
   }
   await showSlackFolders(requestId);

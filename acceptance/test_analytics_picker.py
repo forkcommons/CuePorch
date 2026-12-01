@@ -227,6 +227,167 @@ class AnalyticsPicker(unittest.TestCase):
         self.assertEqual((2, 0, 1), tuple(totals["points"][str(point)] for point in (25, 50, 100)))
         self.assertEqual((2, 0, 1), tuple(result["retention"][point] for point in (25, 50, 100)))
 
+    def test_managed_folder_analytics_and_revocation(self):
+        self.manifest.write_text(json.dumps({"institution": "station", "schema": 1, "works": []}), encoding="utf-8")
+        clip = generate_replacement(self.root / "folder.mp4", width=320)
+
+        def folder(name, parent=None):
+            response = self.client.post("/api/library/folders", headers=self.auth,
+                                        json={"name": name, "color": "#3266aa", "parent": parent})
+            self.assertEqual(201, response.status_code, response.get_data(as_text=True))
+            return response.json["id"]
+
+        def upload(name, target):
+            with clip.open("rb") as stream:
+                response = self.client.post("/api/library/uploads", headers=self.auth,
+                                            data={"file": (stream, name), "upload_id": uuid.uuid4().hex})
+            self.assertEqual(201, response.status_code, response.get_data(as_text=True))
+            work = response.json["id"]
+            placed = self.client.put("/api/library/placement", headers=self.auth, json={"works": [work], "folder": target})
+            self.assertEqual(204, placed.status_code)
+            return work
+
+        first, second = folder("First Archive"), folder("Second Archive")
+        child = folder("Screenings", first)
+        a, b = upload("First video.mp4", child), upload("Second video.mp4", second)
+        now = datetime.now(timezone.utc).timestamp()
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.executemany("INSERT INTO video_analytics_session VALUES(?,?,?,?,?,?,?,?,?,?)", [
+                ("a-1", a, "cut", "watch", now, 1, 1, 0, 1100, "[[0,1100]]"),
+                ("a-2", a, "cut", "watch", now, 1, 1, 0, 1200, "[[0,1200]]"),
+                ("b-1", b, "cut", "watch", now, 1, 1, 0, 1300, "[[0,1300]]"),
+            ])
+
+        team = {"X-CuePorch-Team": "1"}
+        admin = self.auth | team
+        browser_report = "/team/folders/{}/analytics"
+        api = "/api/team/folders/{}/analytics"
+        marker = {"Authorization": "Bearer team-session"}
+        server = make_server("127.0.0.1", 0, self.app, threaded=True, request_handler=QuietHandler)
+        self.enterContext(service_worker(server))
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        def invite(viewer, name, role="contributor"):
+            response = self.client.post("/api/team/invitations", headers=admin,
+                                        json={"email": name + "@example.test", "role": role})
+            assert response.status_code == 201
+            joined = viewer.request.post(base + "/api/team/join", headers=team, data={
+                "invitation": response.json["path"].split("#", 1)[1],
+                "name": name, "password": "fixture-long-password",
+            })
+            assert joined.status == 201, joined.text()
+            return joined.json()["id"]
+
+        def grant(member, target, permission):
+            path = f"/api/team/members/{member}/folders/{target}"
+            return self.client.put(path, headers=admin, json={"permission": permission}).status_code
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            first_user, second_user, viewer = [browser.new_context() for _ in range(3)]
+            first_id, second_id = invite(first_user, "first"), invite(second_user, "second")
+            viewer_id = invite(viewer, "viewer", "viewer")
+            assert grant(first_id, first, "manage") == 204
+            assert grant(first_id, second, "edit") == 204
+            assert grant(viewer_id, first, "manage") == 400
+            group = self.client.post("/api/team/groups", headers=admin, json={
+                "name": "Second staff", "members": [second_id, viewer_id], "folders": [second],
+                "manage_folders": [second],
+            })
+            assert group.status_code == 201, group.get_data(as_text=True)
+            assert viewer.request.get(base + browser_report.format(second)).status == 404
+            assert first_user.request.get(base + f"/api/team/video/{a}/analytics", headers=marker).status == 200
+            assert first_user.request.get(base + f"/api/team/video/{b}/analytics", headers=marker).status == 404
+            assert second_user.request.get(base + f"/api/team/video/{b}/analytics", headers=marker).status == 200
+            assert second_user.request.get(base + browser_report.format(first)).status == 404
+            assert first_user.request.get(base + api.format(second) + "/videos").status == 404
+            assert first_user.request.post(base + "/api/analytics/video-report", data={}).status == 403
+
+            page = first_user.new_page()
+            page.goto(base + "/team")
+            first_link = page.get_by_role("link", name="First Archive analytics", exact=True)
+            expect(first_link).to_be_visible()
+            expect(page.get_by_role("link", name="Second Archive analytics")).to_have_count(0)
+            page.get_by_role("button", name="Create subfolder · First Archive", exact=True).click()
+            dialog = page.get_by_role("dialog", name="Create subfolder · First Archive")
+            dialog.get_by_label("Name").fill("Empty folder")
+            dialog.get_by_role("button", name="Save folder").click()
+            empty_link = page.get_by_role("link", name="First Archive / Empty folder analytics")
+            expect(empty_link).to_be_visible()
+            empty_path = empty_link.get_attribute("href")
+            empty_report = first_user.request.post(base + "/api" + empty_path + "/video-report", data={})
+            assert empty_report.status == 200, empty_report.text()
+            assert empty_report.json()["totals"]["views"] == 0
+            forbidden_creation = first_user.request.post(base + f"/api/team/folders/{second}/subfolders",
+                headers=team, data={"name": "Foreign", "color": "#123456"})
+            assert forbidden_creation.status == 404
+            first_link.click()
+            expect(page.locator("#reportRows")).to_contain_text("First video")
+            expect(page.locator("#reportRows")).not_to_contain_text("Second video")
+            expect(page.locator("#reportKey")).to_be_hidden()
+            with page.expect_download() as download:
+                page.get_by_role("button", name="Download CSV").click()
+            rows = list(csv.DictReader(io.StringIO(download.value.path().read_text(encoding="utf-8"))))
+            assert [(row["video_id"], row["views"]) for row in rows] == [(a, "2")]
+            assert first_user.request.post(base + api.format(first) + "/device-report", data={"videos": [b]}).status == 404
+            assert first_user.request.post(base + api.format(first) + "/video-report",
+                                           data={"compare": [[b, ""]]}).status == 422
+            assert first_user.request.post(base + api.format(first) + "/bandwidth-report", data={}).status == 404
+            second_report = second_user.request.post(base + api.format(second) + "/date-report", data={})
+            assert second_report.json()["totals"]["views"] == 1
+
+            empty_id = empty_path.split("/")[-2]
+            move_url = base + "/api/team/folders/placement"
+            delete_url = base + "/api/team/folders/recently-deleted"
+            writer = team | marker
+            assert first_user.request.put(move_url, headers=writer, data={"works": [a], "folder": second}).status == 404
+            assert first_user.request.put(move_url, headers=writer, data={"works": [b], "folder": first}).status == 404
+            assert first_user.request.post(delete_url, headers=writer, data={"kind": "work", "items": [b]}).status == 404
+            assert first_user.request.post(delete_url, headers=writer, data={"kind": "folder", "items": [first]}).status == 404
+
+            page.goto(base + "/team")
+            page.get_by_role("button", name="Edit folder · First Archive / Empty folder", exact=True).click()
+            dialog = page.get_by_role("dialog", name="Edit folder · First Archive / Empty folder")
+            dialog.get_by_label("Name").fill("Overflow")
+            dialog.get_by_role("button", name="Save folder").click()
+            expect(page.get_by_role("link", name="First Archive / Overflow analytics")).to_be_visible()
+            video = page.locator("#teamVideos li").filter(has_text="First video")
+            video.get_by_role("combobox").select_option(empty_id)
+            video.get_by_role("button", name="Move video", exact=True).click()
+            expect(video.get_by_role("combobox").locator(f"option[value='{empty_id}']")).to_have_count(0)
+            child_report = first_user.request.post(base + api.format(child) + "/video-report", data={})
+            assert child_report.json()["totals"]["views"] == 0
+            overflow = first_user.request.post(base + api.format(empty_id) + "/video-report", data={})
+            assert overflow.json()["totals"]["views"] == 2
+            video.get_by_role("combobox").select_option(child)
+            video.get_by_role("button", name="Move video", exact=True).click()
+            expect(video.get_by_role("combobox").locator(f"option[value='{child}']")).to_have_count(0)
+
+            page.once("dialog", lambda confirmation: confirmation.accept())
+            page.get_by_role("button", name="Delete subfolder · First Archive / Overflow", exact=True).click()
+            expect(page.get_by_role("link", name="First Archive / Overflow analytics")).to_have_count(0)
+            assert first_user.request.get(base + browser_report.format(empty_id)).status == 404
+            first_link.click()
+            expect(page.locator("#reportRows")).to_contain_text("First video")
+            assert grant(first_id, first, "edit") == 204
+            assert first_user.request.get(base + f"/team/video/{a}").status == 200
+            assert first_user.request.get(base + f"/api/team/video/{a}/analytics", headers=marker).status == 404
+            assert first_user.request.get(base + api.format(child) + "/videos").status == 404
+            page.get_by_role("button", name="Apply filters").click()
+            expect(page.locator("#reportStatus")).to_contain_text("no longer have access")
+            expect(page.locator("#analyticsDashboard")).to_be_hidden()
+            assert self.client.delete(f"/api/team/members/{first_id}/folders/{first}", headers=admin,
+                                      json={}).status_code == 204
+            assert first_user.request.get(base + f"/team/video/{a}").status == 404
+            assert second_user.request.post(delete_url, headers=writer, data={"kind": "work", "items": [b]}).status == 202
+            assert second_user.request.get(base + f"/team/video/{b}").status == 404
+            assert second_user.request.post(base + api.format(second) + "/video-report",
+                                            data={}).json()["totals"]["views"] == 0
+            group_path = "/api/team/groups/" + group.json["id"]
+            assert self.client.delete(group_path, headers=admin,
+                                      json={"revision": group.json["revision"]}).status_code == 204
+            assert second_user.request.get(base + browser_report.format(second)).status == 404
+
+
     def test_team_analytics_reports(self):
         now = datetime.now(timezone.utc).timestamp()
         with closing(sqlite3.connect(self.db)) as conn, conn:

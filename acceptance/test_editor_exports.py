@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from flask import Flask
+from flask import Flask, send_file, render_template_string
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
@@ -25,6 +25,12 @@ from institution import create_app
 
 class EditorExports(unittest.TestCase):
     def test_private_export_intake_and_recovery(self):
+        self.run_service(self.exercise)
+
+    def test_independent_editor_file_handoffs(self):
+        self.run_service(self.independent_editor_handoffs)
+
+    def run_service(self, exercise):
         with ExitStack() as cleanup:
             root = Path(cleanup.enter_context(TemporaryDirectory()))
             (root / "objects").mkdir()
@@ -107,7 +113,162 @@ class EditorExports(unittest.TestCase):
             cleanup.enter_context(service_worker(service))
 
             with sync_playwright() as playwright, chromium(playwright) as browser:
-                self.exercise(browser, base, operator, clip, export_dir, restart)
+                exercise(browser, base, operator, clip, export_dir, restart)
+
+    def independent_editor_handoffs(self, browser, base, operator, clip, export_dir, _restart):
+        from installed_cards import select_action
+
+        controls = browser.new_page(accept_downloads=True)
+        controls.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+        auth = {"Authorization": "Bearer " + operator}
+        library = base + "/operator/library"
+        api = controls.request
+        folder = api.post(base + "/api/library/folders", headers=auth,
+                          data={"name": "Editor returns", "parent": None, "color": "#224466"}).json()["id"]
+
+        def upload(path, destination):
+            controls.goto(library)
+            controls.get_by_role("button", name="Load library").click()
+            expect(controls.locator("#result")).to_have_text("Library loaded.")
+            controls.get_by_role("button", name="Upload", exact=True).click()
+            dialog = controls.get_by_role("dialog", name="Upload files")
+            dialog.get_by_label("Upload to").select_option(destination)
+            dialog.get_by_label("Choose files").set_input_files(path)
+            dialog.get_by_role("button", name="Upload selected files").click()
+            expect(dialog.get_by_role("status")).to_have_text("All files added.", timeout=20000)
+            dialog.get_by_role("button", name="Close").click()
+
+        upload(clip, "")
+        source, = api.get(base + "/api/library", headers=auth).json()
+        work = source["id"]
+        endpoint = f"{base}/api/library/work/{work}"
+        digest = hashlib.sha256(clip.read_bytes()).hexdigest()
+        assert api.post(endpoint + "/ticket", data={"sha256": digest}).status == 403
+        assert api.get(base + f"/watch/work/{work}").status == 404
+
+        select_action(controls, "sample", "Download", work)
+        dialog = controls.locator("#workDialog")
+        with controls.expect_download() as received:
+            dialog.get_by_role("button", name="Download original").click()
+        local = received.value.path()
+        assert hashlib.sha256(local.read_bytes()).hexdigest() == digest
+        dialog.get_by_text("Edit in another app").click()
+        guide = dialog.get_by_role("link", name="Editor import and export instructions").get_attribute("href")
+        dialog.get_by_role("link", name="Download MP4 link").click()
+        expect(controls.locator("#fileLinkStatus")).to_contain_text("require a retained video open to everyone")
+        expect(controls.get_by_role("button", name="Prepare file links")).to_have_count(0)
+
+        controls.goto(base + guide)
+        expect(controls.locator("#editorHandoffs")).to_be_focused()
+        for name in ("Kapwing", "Lightworks", "ScreenFlow", "Powtoon"):
+            controls.locator("#editorHandoffs summary").get_by_text(name, exact=True).click()
+        expect(controls.get_by_text("MP4 export requires a paid subscription", exact=False)).to_be_visible()
+        controls.get_by_role("button", name="Manage editor exports").click()
+        controls.get_by_label("Library destination", exact=True).select_option(folder)
+        controls.get_by_role("button", name="Watch for exports").click()
+        expect(controls.locator("#dropboxWatchStatus")).to_contain_text("Watching the configured export folder.")
+        watch_api = base + "/api/integrations/editor-exports/watch"
+        assert api.get(watch_api).status == 403
+
+        outputs = {}
+        editor = Flask("file-handoff-fixture")
+        for name, color in (("Kapwing", "red"), ("Lightworks", "green"), ("ScreenFlow", "blue"), ("Powtoon", "purple")):
+            output = clip.parent / f"{name} finished.mp4"
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:d=1",
+                 "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(output)],
+                check=True, timeout=15,
+            )
+            outputs[name] = output
+            editor.add_url_rule(f"/{name}.mp4", endpoint=name,
+                                view_func=lambda output=output: send_file(output, as_attachment=True))
+        editor.add_url_rule("/<name>", endpoint="fixture", view_func=lambda name: render_template_string(
+            """<!doctype html><label>Source MP4 <input type=file></label>
+               <input type=url aria-label="Public MP4 link"><button type=button>Fetch MP4</button>
+               <video muted playsinline></video><p role=status></p>
+               <a href="/{{ name }}.mp4">Download fixture export</a>
+               <script>
+               const video = document.querySelector('video');
+               document.querySelector('[type=file]').onchange = e => {
+                 video.src = URL.createObjectURL(e.target.files[0]);
+               };
+               document.querySelector('button').onclick = async () => {
+                 const response = await fetch(document.querySelector('[type=url]').value);
+                 document.querySelector('[role=status]').textContent = String(response.status);
+                 if (response.ok) video.src = URL.createObjectURL(await response.blob());
+               };
+               </script>""", name=name))
+        service = make_server("127.0.0.1", 0, editor, request_handler=QuietHandler, threaded=True)
+        with service_worker(service), browser.new_context(accept_downloads=True) as independent:
+            viewer = independent.new_page()
+            for name, original in outputs.items():
+                viewer.goto(f"http://localhost:{service.server_port}/{name}")
+                viewer.get_by_label("Source MP4").set_input_files(local)
+                assert viewer.locator("video").evaluate(
+                    "async v => { await v.play(); return v.videoWidth; }"
+                ) == 320
+                with viewer.expect_download() as received:
+                    viewer.get_by_role("link", name="Download fixture export").click()
+                target = (clip.parent / "manual" if name == "Powtoon" else export_dir) / original.name
+                received.value.save_as(target)
+                assert hashlib.sha256(target.read_bytes()).digest() == hashlib.sha256(original.read_bytes()).digest()
+
+            controls.goto(f"{library}?work={work}&action=privacy")
+            sharing = controls.locator("#workDialog")
+            sharing.get_by_label("Link privacy").select_option("public")
+            sharing.get_by_label("Embedding").select_option("anywhere")
+            sharing.get_by_label("Allow viewers to download").check()
+            sharing.get_by_role("button", name="Save privacy").click()
+            expect(sharing.locator("#workDialogStatus")).to_contain_text("Privacy saved")
+            controls.goto(f"{base}/operator/videos/{work}/file-links")
+            controls.get_by_role("button", name="Prepare file links").click()
+            expect(controls.locator("#fileLinkStatus")).to_have_text("Video file links ready.", timeout=30000)
+            public = controls.get_by_role("link", name="Download MP4 320 × 180").get_attribute("href")
+            viewer.goto(f"http://localhost:{service.server_port}/Kapwing")
+            viewer.get_by_label("Public MP4 link").fill(public)
+            viewer.get_by_role("button", name="Fetch MP4").click()
+            expect(viewer.get_by_role("status")).to_have_text("200")
+            assert viewer.locator("video").evaluate(
+                "async v => { await v.play(); return v.videoWidth; }"
+            ) == 320
+            controls.get_by_role("button", name="Revoke file links").click()
+            expect(controls.locator("#fileLinkStatus")).to_have_text("Video file links revoked.")
+            assert viewer.request.get(public).status == 404
+
+        controls.goto(base + guide)
+        controls.get_by_role("button", name="Manage editor exports").click()
+        expected = {outputs[name].name for name in ("Kapwing", "Lightworks", "ScreenFlow")}
+        deadline = time.monotonic() + 15
+        jobs = []
+        while time.monotonic() < deadline:
+            jobs = api.get(watch_api, headers=auth).json()["jobs"]
+            if {job["name"] for job in jobs if job["state"] == "imported"} == expected:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"Expected the three finished exports, received {jobs!r}")
+        controls.get_by_role("button", name="Refresh watch status").click()
+        for name in expected:
+            expect(controls.locator("#dropboxWatch").get_by_role("link", name=name)).to_be_visible()
+        controls.get_by_role("button", name="Stop watching").click()
+        expect(controls.locator("#dropboxWatchStatus")).to_have_text("Folder watching is off.")
+        upload(clip.parent / "manual" / outputs["Powtoon"].name, folder)
+        items = {row["title"]: row for row in api.get(base + "/api/library", headers=auth).json()}
+        manifest = json.loads((clip.parent / "manifest.json").read_text())["works"]
+        records = {row["id"]: row for row in manifest}
+        for name, original in outputs.items():
+            title = original.stem
+            saved = items[title]
+            assert saved["folder"] == folder
+            assert api.get(base + f"/watch/work/{saved['id']}").status == 404
+            assert records[saved["id"]]["source_upload_sha256"] == hashlib.sha256(original.read_bytes()).hexdigest()
+            controls.goto(f"{base}/operator/videos/{saved['id']}")
+            preview = controls.locator("#workspacePreview")
+            expect(preview).to_be_visible()
+            assert preview.evaluate(
+                "async v => {v.muted=true; await v.play(); return v.videoWidth;}"
+            ) == 320
+        print("Four independent editor handoffs preserved exact exports, private folder placement, and 320px playback.")
 
     def exercise(self, browser, base, operator, clip, export_dir, restart):
         page = browser.new_page()
@@ -212,8 +373,23 @@ class EditorExports(unittest.TestCase):
         assert set(jobs_by_name) == {"New cut.mp4", "Second cut.mp4"}
         assert jobs_by_name["New cut.mp4"] == first["work"]
         assert (export_dir / "Old export.mp4").read_bytes() == clip.read_bytes()
+        self.design_editor_handoffs(browser, base, auth, clip, export_dir, work)
+        imported = wait_for_jobs(4)
+        for name in ("Figma animation.mp4", "Canva animation.mp4"):
+            result = next(job for job in imported if job["name"] == name)
+            assert api.get(base + "/watch/work/" + result["work"]).status == 404
+            assert (export_dir / name).read_bytes() == clip.read_bytes()
         page.goto(base + "/operator/integrations")
         page.get_by_role("button", name="Manage editor exports").click()
+        page.get_by_text("Canva and Figma video files").click()
+        expect(page.get_by_text("In Canva, choose Share", exact=False)).to_be_visible()
+        for name in ("Figma animation.mp4", "Canva animation.mp4"):
+            page.locator("#dropboxWatch").get_by_role("link", name=name).click()
+            assert page.locator("#workspacePreview").evaluate(
+                "async v => {v.muted=true; await v.play(); return v.videoWidth}"
+            ) == 320
+            page.goto(base + "/operator/integrations")
+            page.get_by_text("Manage editor exports", exact=True).click()
         page.get_by_role("button", name="Stop watching").click()
         expect(page.locator("#dropboxWatchStatus")).to_have_text(
             "Folder watching is off."
@@ -222,11 +398,110 @@ class EditorExports(unittest.TestCase):
         time.sleep(0.65)
         assert api.get(watch_url, headers=auth).json() == {"enabled": False, "jobs": []}
         assert (
-            len(json.loads((clip.parent / "manifest.json").read_text())["works"]) == 2
+            len(json.loads((clip.parent / "manifest.json").read_text())["works"]) == 4
         )
         print(
             "Editor output intake preserved source and exact bytes, played privately, resumed without duplicate imports, and stopped on request."
         )
+
+    def design_editor_handoffs(self, browser, base, auth, clip, export_dir, work):
+        repo = Path(__file__).resolve().parents[1]
+        compiler = ["node", str(repo / "ui/node_modules/typescript/bin/tsc"), "--strict", "--target", "ES2022"]
+        compiled = clip.parent / "design-editors"
+        subprocess.run(
+            [*compiler, "--module", "none", "--outFile", str(compiled / "figma.js"), "integrations/figma/main.ts"],
+            cwd=repo, check=True, capture_output=True,
+        )
+        subprocess.run(
+            [*compiler, "--module", "ES2022", "--outDir", str(compiled), "integrations/canva/workflow.ts"],
+            cwd=repo, check=True, capture_output=True,
+        )
+        editor = Flask("design-editor-host")
+        for route, path in {
+            "/": repo / "acceptance/design_editor_host.html",
+            "/figma-ui": repo / "integrations/figma/ui.html",
+            "/figma.js": compiled / "figma.js",
+            "/canva.js": compiled / "workflow.js",
+            "/animation.mp4": clip,
+        }.items():
+            editor.add_url_rule(route, endpoint=route, view_func=lambda path=path: send_file(path))
+        server = make_server("127.0.0.1", 0, editor, request_handler=QuietHandler, threaded=True)
+        with service_worker(server), browser.new_context(accept_downloads=True) as context:
+            host = context.new_page()
+            host.goto(f"http://127.0.0.1:{server.server_port}/")
+            api = context.request
+            retained = clip.read_bytes()
+            digest = hashlib.sha256(retained).hexdigest()
+            prefix = f"{base}/api/library/work/{work}"
+            assert api.post(prefix + "/ticket", data={"sha256": digest}).status == 403
+            granted = api.post(prefix + "/ticket", headers=auth, data={"sha256": digest})
+            assert granted.ok, granted.text()
+            download = api.get(base + granted.json()["download"])
+            assert download.ok and download.body() == retained
+            local = compiled / "Library original.mp4"
+            local.write_bytes(download.body())
+
+            figma = host.frame_locator("iframe")
+            figma.get_by_role("button", name="Export selected frame as MP4").click()
+            expect(figma.get_by_role("status")).to_contain_text("Select one animated frame")
+            figma.get_by_label("Video from CuePorch").set_input_files(local)
+            figma.get_by_role("button", name="Place video in Figma").click()
+            expect(figma.get_by_role("status")).to_have_text("Video added to the canvas.")
+            assert host.evaluate("shape.fills") == [{"type": "VIDEO", "scaleMode": "FIT", "videoHash": "simulated-video-fill"}]
+            assert host.evaluate("calls[0].import") == digest
+            host.evaluate("selectAnimation()")
+            figma.get_by_role("button", name="Export selected frame as MP4").click()
+            with host.expect_download() as figma_export:
+                figma.get_by_role("link", name="Download MP4").click()
+            figma_export.value.save_as(export_dir / figma_export.value.suggested_filename)
+            assert host.evaluate("calls[1].figmaExport") == {"format": "MP4", "fps": 30, "quality": "HIGH"}
+
+            file_api = prefix + "/file-links"
+            assert api.get(file_api, headers=auth).json()["state"] == "unavailable"
+            settings = {"visibility": "public", "embed": "anywhere", "download": True, "domains": []}
+            assert api.put(prefix + "/privacy", headers=auth, data=settings).status == 200
+            version = api.get(file_api, headers=auth).json()["version"]
+            assert api.post(file_api, headers=auth, data={"version": version}).status == 202
+            until = time.monotonic() + 25
+            while time.monotonic() < until:
+                links = api.get(file_api, headers=auth).json()
+                if links["state"] in {"ready", "failed"}:
+                    break
+                time.sleep(0.1)
+            assert links["state"] == "ready", links
+            file = links["files"][0]
+            context.route("https://library.example/file-links/**", lambda route: route.fulfill(
+                response=api.get(base + route.request.url.removeprefix("https://library.example"))
+            ))
+            url = host.get_by_label("Download MP4 URL")
+            url.fill("https://library.example" + file["play"])
+            host.get_by_role("button", name="Add CuePorch video").click()
+            expect(host.get_by_role("status")).to_contain_text("Copy the Download MP4")
+            url.fill("https://library.example" + file["download"])
+            host.get_by_role("button", name="Add CuePorch video").click()
+            expect(host.get_by_role("status")).to_have_text("Canva video added")
+            assert host.evaluate("calls[2].upload.url") == "https://library.example" + file["download"]
+            assert host.evaluate("calls[3].asset.ref") == "simulated-asset"
+            assert api.delete(file_api, headers=auth, data={"id": links["id"]}).status == 204
+            host.get_by_role("button", name="Add CuePorch video").click()
+            expect(host.get_by_role("status")).to_have_text("Canva could not fetch this video.")
+            assert api.put(prefix + "/privacy", headers=auth, data=settings | {"visibility": "private", "embed": "disabled"}).status == 200
+
+            host.evaluate("window.cancelCanvaExport = true")
+            host.get_by_role("button", name="Prepare Canva export").click()
+            expect(host.get_by_role("status")).to_have_text("Canva export canceled")
+            expect(host.get_by_role("button", name="Open Canva MP4")).to_have_count(0)
+            host.evaluate("window.cancelCanvaExport = false")
+            host.get_by_role("button", name="Prepare Canva export").click()
+            expect(host.get_by_role("status")).to_have_text("Canva MP4 ready")
+            assert host.evaluate("calls.at(-1).canvaExport") == {"acceptedFileTypes": [{"type": "video", "zipped": "never"}]}
+            context.route("https://canva-export.example/animation.mp4", lambda route: route.fulfill(
+                body=retained, content_type="video/mp4",
+                headers={"Content-Disposition": 'attachment; filename="Canva animation.mp4"'},
+            ))
+            with host.expect_download() as canva_export:
+                host.get_by_role("button", name="Open Canva MP4").click()
+            canva_export.value.save_as(export_dir / canva_export.value.suggested_filename)
 
 
 if __name__ == "__main__":

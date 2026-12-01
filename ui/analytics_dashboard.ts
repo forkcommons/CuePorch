@@ -54,6 +54,7 @@ const gigabytes = new Intl.NumberFormat(undefined, {maximumFractionDigits: 9});
 const identity = document.querySelector<HTMLFormElement>("#reportIdentity")!;
 const key = document.querySelector<HTMLInputElement>("#reportKey")!;
 const panel = document.querySelector<HTMLElement>("#analyticsDashboard")!;
+const folderReportBase = panel.dataset.reportBase;
 const controls = document.querySelector<HTMLFormElement>("#reportControls")!;
 const reportType = document.querySelector<HTMLSelectElement>("#reportType")!;
 const reportPanels = {
@@ -99,12 +100,17 @@ const folderPicker = setupAnalyticsFolders(panel, videoOptions,
 );
 
 async function call(path: string, filters?: object) {
-  const headers: Record<string, string> = {Authorization: "Bearer " + key.value};
+  const headers: Record<string, string> = {};
+  if (!folderReportBase) headers.Authorization = "Bearer " + key.value;
   if (filters) headers["Content-Type"] = "application/json";
-  const response = await fetch("/api/analytics/" + path, {
+  const response = await fetch((folderReportBase || "/api/analytics/") + path, {
     method: filters ? "POST" : "GET", headers, body: filters && JSON.stringify(filters),
   });
   if (!response.ok) {
+    if (folderReportBase && [401, 403, 404].includes(response.status)) {
+      panel.hidden = true;
+      throw new Error("You no longer have access to this folder report.");
+    }
     const detail = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
     throw new Error(detail?.textContent || `Report unavailable (${response.status})`);
   }
@@ -113,7 +119,7 @@ async function call(path: string, filters?: object) {
 
 function selectedCount() {
   const kind = reportType.value as ReportType;
-  const everything = usesVideoMetrics(kind) || kind === "bandwidth" ? "All videos and events" : "All videos";
+  const everything = !folderReportBase && (usesVideoMetrics(kind) || kind === "bandwidth") ? "All videos and events" : "All videos";
   selectedLabel.textContent = chosen.size ? `${count.format(chosen.size)} selected` : everything;
 }
 
@@ -121,7 +127,7 @@ function videoOptions() {
   const query = search.value.trim().toLocaleLowerCase();
   const list = document.createDocumentFragment();
   const kind = reportType.value as ReportType;
-  const allowEvents = usesVideoMetrics(kind) || kind === "bandwidth";
+  const allowEvents = !folderReportBase && (usesVideoMetrics(kind) || kind === "bandwidth");
   document.querySelector<HTMLElement>("#reportVideoLabel")!.textContent = allowEvents ? "Videos and events" : "Videos";
   document.querySelector<HTMLElement>("#reportSearchLabel")!.textContent = allowEvents ? "Search videos and events" : "Search library videos";
   for (const item of catalog) {
@@ -541,7 +547,8 @@ function videoLink(cell: HTMLElement, title: string, uid: string | null) {
     return;
   }
   const link = document.createElement("a");
-  link.href = eventIds.has(uid) ? "/operator/analytics?video=" + encodeURIComponent(uid)
+  link.href = folderReportBase ? "/team/video/" + encodeURIComponent(uid) + "/analytics"
+    : eventIds.has(uid) ? "/operator/analytics?video=" + encodeURIComponent(uid)
     : "/operator/videos/" + encodeURIComponent(uid) + "/analytics";
   link.textContent = title;
   cell.append(link);
@@ -742,11 +749,11 @@ async function open() {
   const params = new URLSearchParams(location.search);
   const initial = params.get("video");
   if (initial && catalog.some(item => item.id === initial)) chosen.add(initial);
-  if (params.get("report") === "bandwidth") reportType.value = "bandwidth";
+  if (!folderReportBase && params.get("report") === "bandwidth") reportType.value = "bandwidth";
   videoOptions();
   datePreset();
   await apply();
-  sessionStorage.setItem("cueporchOperator", key.value);
+  if (!folderReportBase) sessionStorage.setItem("cueporchOperator", key.value);
   panel.hidden = false;
   identity.hidden = true;
 }
@@ -769,4 +776,4 @@ document.querySelector<HTMLButtonElement>("#downloadReport")!.onclick = async ()
     showError(error);
   }
 };
-if (key.value) void open().catch(showError);
+if (folderReportBase || key.value) void open().catch(showError);

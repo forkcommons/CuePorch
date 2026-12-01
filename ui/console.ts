@@ -3,6 +3,7 @@ key.value = sessionStorage.getItem("cueporchOperator") || "";
 const load = document.querySelector<HTMLButtonElement>("button#load")!;
 const settings = document.querySelector<HTMLElement>("div#settings")!;
 const policyLabels: Record<string, string> = {
+  adobe_express_transfer: "Adobe Express transfers",
   public_comments: "public comments", ai_details: "AI video details", ai_chapters: "AI chapters", ai_script: "AI scripts",
   ai_highlights: "AI highlights",
   ai_dubbing: "AI dubbed audio",

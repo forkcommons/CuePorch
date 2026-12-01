@@ -97,6 +97,51 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         choosePresentations(items);
         presentationChoice.value = choice;
     }
+    // Keep rehearsed edits local to this tab and credential. Only an explicit
+    // scene/brand save updates the shared deck that other operators can take live.
+    let draftKey = "";
+    let drafts = {};
+    function persistDrafts() {
+        if (!draftKey)
+            return;
+        try {
+            if (Object.keys(drafts).length)
+                sessionStorage.setItem(draftKey, JSON.stringify(drafts));
+            else
+                sessionStorage.removeItem(draftKey);
+        }
+        catch {
+            report.textContent = "This browser could not retain the Studio draft.";
+        }
+    }
+    function captureDraft(target, id, original) {
+        drafts[id] = { base: JSON.stringify(original),
+            values: Object.fromEntries(Array.from(new FormData(target), ([name, value]) => [name, String(value)])) };
+        persistDrafts();
+    }
+    form.addEventListener("input", () => {
+        const scene = deck?.scenes.find(item => item.id === selected);
+        if (scene)
+            captureDraft(form, scene.id, scene);
+    });
+    brandForm.addEventListener("input", () => {
+        if (deck)
+            captureDraft(brandForm, "brand", deck.brand);
+    });
+    function restoreDraft(target, id, original) {
+        const draft = drafts[id];
+        if (!draft)
+            return;
+        if (draft.base !== JSON.stringify(original)) {
+            delete drafts[id];
+            persistDrafts();
+            return;
+        }
+        for (const name of new FormData(target).keys()) {
+            if (typeof draft.values?.[name] === "string")
+                field(target, name).value = draft.values[name];
+        }
+    }
     function showDeck(value) {
         deck = value;
         button("addStudioScene").disabled = false;
@@ -114,6 +159,7 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         }
         for (const [key, setting] of Object.entries(value.brand))
             field(brandForm, key).value = setting || "";
+        restoreDraft(brandForm, "brand", value.brand);
         brandKit.replaceChildren(new Option("Choose a brand kit", ""), ...value.brand_kits.map(kit => new Option(kit.name, kit.id)));
         applyKit.disabled = true;
         const list = element("studioSceneList");
@@ -152,6 +198,7 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
                 else if (key !== "id")
                     field(form, key).value = typeof setting === "string" ? setting : "";
             }
+            restoreDraft(form, editing.id, editing);
             void asset(editing.image).catch(() => { });
             void loadSlidePreview();
         }
@@ -448,7 +495,21 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
     };
     field(form, "image").onchange = () => void asset(field(form, "image").value || null).catch(() => { });
     return {
-        async load() { showDeck(await request()); },
+        async load() {
+            const authorized = await request();
+            if (globalThis.crypto?.subtle) {
+                const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(credential()));
+                draftKey = "cueporch.studio:" + path + ":" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+                try {
+                    drafts = JSON.parse(sessionStorage.getItem(draftKey) || "{}") || {};
+                }
+                catch {
+                    drafts = {};
+                }
+                selected = authorized.scenes.find(scene => drafts[scene.id])?.id;
+            }
+            showDeck(authorized);
+        },
         ready() { return Boolean(current?.video || current?.slide || current?.scene.layout === "title"); },
         stage() { return { id: current?.scene.id ?? "", brand: current?.brand ?? deck?.brand }; },
         draw(context, camera, screen, engagement, transparentCamera) {

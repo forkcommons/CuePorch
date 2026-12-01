@@ -18,6 +18,7 @@ const gigabytes = new Intl.NumberFormat(undefined, { maximumFractionDigits: 9 })
 const identity = document.querySelector("#reportIdentity");
 const key = document.querySelector("#reportKey");
 const panel = document.querySelector("#analyticsDashboard");
+const folderReportBase = panel.dataset.reportBase;
 const controls = document.querySelector("#reportControls");
 const reportType = document.querySelector("#reportType");
 const reportPanels = {
@@ -60,13 +61,19 @@ const folderPicker = setupAnalyticsFolders(panel, videoOptions, (ids) => {
     videoOptions();
 });
 async function call(path, filters) {
-    const headers = { Authorization: "Bearer " + key.value };
+    const headers = {};
+    if (!folderReportBase)
+        headers.Authorization = "Bearer " + key.value;
     if (filters)
         headers["Content-Type"] = "application/json";
-    const response = await fetch("/api/analytics/" + path, {
+    const response = await fetch((folderReportBase || "/api/analytics/") + path, {
         method: filters ? "POST" : "GET", headers, body: filters && JSON.stringify(filters),
     });
     if (!response.ok) {
+        if (folderReportBase && [401, 403, 404].includes(response.status)) {
+            panel.hidden = true;
+            throw new Error("You no longer have access to this folder report.");
+        }
         const detail = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
         throw new Error(detail?.textContent || `Report unavailable (${response.status})`);
     }
@@ -74,14 +81,14 @@ async function call(path, filters) {
 }
 function selectedCount() {
     const kind = reportType.value;
-    const everything = usesVideoMetrics(kind) || kind === "bandwidth" ? "All videos and events" : "All videos";
+    const everything = !folderReportBase && (usesVideoMetrics(kind) || kind === "bandwidth") ? "All videos and events" : "All videos";
     selectedLabel.textContent = chosen.size ? `${count.format(chosen.size)} selected` : everything;
 }
 function videoOptions() {
     const query = search.value.trim().toLocaleLowerCase();
     const list = document.createDocumentFragment();
     const kind = reportType.value;
-    const allowEvents = usesVideoMetrics(kind) || kind === "bandwidth";
+    const allowEvents = !folderReportBase && (usesVideoMetrics(kind) || kind === "bandwidth");
     document.querySelector("#reportVideoLabel").textContent = allowEvents ? "Videos and events" : "Videos";
     document.querySelector("#reportSearchLabel").textContent = allowEvents ? "Search videos and events" : "Search library videos";
     for (const item of catalog) {
@@ -447,8 +454,9 @@ function videoLink(cell, title, uid) {
         return;
     }
     const link = document.createElement("a");
-    link.href = eventIds.has(uid) ? "/operator/analytics?video=" + encodeURIComponent(uid)
-        : "/operator/videos/" + encodeURIComponent(uid) + "/analytics";
+    link.href = folderReportBase ? "/team/video/" + encodeURIComponent(uid) + "/analytics"
+        : eventIds.has(uid) ? "/operator/analytics?video=" + encodeURIComponent(uid)
+            : "/operator/videos/" + encodeURIComponent(uid) + "/analytics";
     link.textContent = title;
     cell.append(link);
 }
@@ -660,12 +668,13 @@ async function open() {
     const initial = params.get("video");
     if (initial && catalog.some(item => item.id === initial))
         chosen.add(initial);
-    if (params.get("report") === "bandwidth")
+    if (!folderReportBase && params.get("report") === "bandwidth")
         reportType.value = "bandwidth";
     videoOptions();
     datePreset();
     await apply();
-    sessionStorage.setItem("cueporchOperator", key.value);
+    if (!folderReportBase)
+        sessionStorage.setItem("cueporchOperator", key.value);
     panel.hidden = false;
     identity.hidden = true;
 }
@@ -689,5 +698,5 @@ document.querySelector("#downloadReport").onclick = async () => {
         showError(error);
     }
 };
-if (key.value)
+if (folderReportBase || key.value)
     void open().catch(showError);
