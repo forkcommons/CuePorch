@@ -59,6 +59,19 @@
       <p id="weeklyAnalyticsStatus" role="status"></p>
     </section>
     {% endif %}
+    <section id="notification-email" aria-labelledby="notificationEmailHeading" hidden>
+      <h2 id="notificationEmailHeading">Email notifications</h2>
+      <form id="notificationEmailPreferences" method="post">
+        {% if scope == "team" %}
+        <label><input type="checkbox" name="uploads"> My completed video uploads</label>
+        <label><input type="checkbox" name="public_activity"> Likes and published comments on my public videos</label>
+        <label><input type="checkbox" name="live_limits"> Workspace live input limit</label>
+        {% endif %}
+        <label><input type="checkbox" name="announcements"> Released workspace announcements</label>
+        <button type="submit">Save notification preferences</button>
+      </form>
+      <p id="notificationEmailStatus" role="status"></p>
+    </section>
     <section id="emailFactor" aria-labelledby="emailFactorHeading" hidden>
       <h2 id="emailFactorHeading">Email sign-in codes</h2>
       <p id="emailFactorStatus" role="status"></p>

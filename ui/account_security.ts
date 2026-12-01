@@ -3,6 +3,11 @@ import {teamRequest} from "./team_api.js";
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
 type WeeklyAnalyticsPreference = {eligible: boolean; verified: boolean; available: boolean; enabled: boolean};
+type NoticePreferences = {
+  verified: boolean;
+  available: boolean;
+  preferences: Record<string, {eligible: boolean; enabled: boolean}>;
+};
 
 const security = document.querySelector<HTMLElement>("#accountSecurity")!;
 const status = document.querySelector<HTMLElement>("#authenticatorStatus")!;
@@ -24,6 +29,11 @@ const factorDisable = document.querySelector<HTMLFormElement>("#emailFactorDisab
 const weeklySection = document.querySelector<HTMLElement>("#weekly-analytics");
 const weeklyForm = document.querySelector<HTMLFormElement>("#weeklyAnalyticsPreference");
 const weeklyStatus = document.querySelector<HTMLElement>("#weeklyAnalyticsStatus");
+const noticeSection = document.querySelector<HTMLElement>("#notification-email")!;
+const noticeForm = document.querySelector<HTMLFormElement>("#notificationEmailPreferences")!;
+const noticeStatus = document.querySelector<HTMLElement>("#notificationEmailStatus")!;
+const noticeSwitches = [...noticeForm.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+let savedNotices: NoticePreferences;
 let setupTicket = "";
 let emailTicket = "";
 let appEnabled = false;
@@ -132,6 +142,7 @@ bind(confirmEmail, async values => {
   emailState(result.address, "Email verified.", false, false);
   await readEmailFactor();
   await readWeeklyAnalytics();
+  await readNotificationEmail();
 }, emailStatus);
 
 function showWeeklyAnalytics(result: WeeklyAnalyticsPreference) {
@@ -154,6 +165,34 @@ weeklyForm?.addEventListener("submit", event => {
   const enabled = (weeklyForm.elements.namedItem("enabled") as HTMLInputElement).checked;
   void perform(async () => showWeeklyAnalytics(await request("PUT", {enabled}, "weekly-analytics")), weeklyStatus!);
 });
+
+function showNotificationEmail(result: NoticePreferences, message?: string) {
+  savedNotices = result;
+  for (const field of noticeSwitches) {
+    const {eligible, enabled} = result.preferences[field.name];
+    field.checked = enabled;
+    field.closest("label")!.hidden = !eligible && !enabled;
+    field.disabled = !enabled && (!eligible || !result.available || !result.verified);
+  }
+  noticeForm.querySelector("button")!.disabled = noticeSwitches.every(field => field.disabled);
+  noticeStatus.textContent = message ?? (!result.available ? "Email delivery is unavailable on this installation."
+    : !result.verified ? "Verify your email to receive notifications."
+    : "Choose what you want to receive at your verified email address.");
+  noticeSection.hidden = false;
+}
+
+async function readNotificationEmail() {
+  showNotificationEmail(await request("GET", {}, "notification-email"));
+}
+
+noticeForm.onsubmit = event => {
+  event.preventDefault();
+  const enabled = Object.fromEntries(noticeSwitches.filter(field => !field.disabled &&
+    savedNotices.preferences[field.name].enabled !== field.checked).map(field => [field.name, field.checked]));
+  void perform(async () => {
+    showNotificationEmail(await request("PUT", {enabled}, "notification-email"), "Notification preferences saved.");
+  }, noticeStatus);
+};
 
 async function readEmailFactor() {
   const factor = await request("GET", {}, "email-factor");
@@ -198,4 +237,5 @@ void perform(async () => {
   emailState(result.address, message, !result.verified && result.available, result.pending);
   await readEmailFactor();
   await readWeeklyAnalytics();
+  await readNotificationEmail();
 });

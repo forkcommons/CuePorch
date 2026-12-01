@@ -83,6 +83,7 @@ p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real 
 p.add_argument("--analytics-unique", action="store_true", help="Check distinct viewers and browser identity coverage")
 p.add_argument("--analytics-captions", action="store_true", help="Check usage of captions actually shown during playback")
 p.add_argument("--analytics-community", action="store_true", help="Check audience likes and published comment reporting")
+p.add_argument("--tested-package", type=Path, help="Native package installed for this rehearsal")
 args = p.parse_args()
 if args.source and (args.only != "fresh" or args.windows_setup or args.windows_baseline_setup):
     p.error("--source requires --only fresh and runs without an installer")
@@ -150,8 +151,13 @@ def save_report():
         ui_package = repo / "ui" / "package.json"
         if ui_package.exists():
             proof["product_version"] = json.loads(ui_package.read_text(encoding="utf8"))["version"]
-    elif args.windows_setup:
-        proof["installer_sha256"] = streamed_sha256(args.windows_setup)
+    else:
+        package = args.windows_setup or args.tested_package
+        if package:
+            proof["installer_sha256"] = streamed_sha256(package)
+            proof["installer_name"] = package.name
+        if tested_commit := os.environ.get("GITHUB_SHA"):
+            proof["source_commit"] = tested_commit
 
     args.report.write_text(
         json.dumps([dict(row, **proof) for row in results], indent=2),

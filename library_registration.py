@@ -44,6 +44,8 @@ DEFAULT = dict(enabled=False, heading="Register to watch", description="", priva
 DEFAULT_APPEARANCE = dict(alignment="center", logo=None, background_image=None,
                           background="#e7eee5", overlay="#ffffff", opacity=25)
 FORM_TYPES = ("text", "select", "checkbox", "description", "hidden")
+FORM_CONSENTS = ("mailchimp_form_consent", "constant_contact_form_consent", "campaign_monitor_form_consent",
+                 "keap_form_consent", "salesforce_form_consent", "hubspot_form_consent", "marketo_form_consent")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
 
@@ -158,7 +160,7 @@ def presentation(con, form, sign_on=None, language=None, *, mailchimp_target=Non
     offers = {}
     if mailchimp_target:
         kind, uid, scope = mailchimp_target
-        for name in ("mailchimp_form_consent", "constant_contact_form_consent", "campaign_monitor_form_consent", "keap_form_consent", "salesforce_form_consent"):
+        for name in FORM_CONSENTS:
             provider = current_app.extensions.get(name)
             if provider:
                 offers[name] = provider.offer(con, kind, uid, form, scope)
@@ -176,7 +178,7 @@ def admit(con, kind, uid, form, scope, occurrence=None, on_record=None, on_verif
         return current_app.extensions["registration_sign_on"].attempt(con, kind, uid, form, scope, occurrence, on_verified)
     if on_record is None and kind in ("video", "showcase"):
         captures = []
-        for name in ("mailchimp_form_consent", "constant_contact_form_consent", "campaign_monitor_form_consent", "keap_form_consent", "salesforce_form_consent"):
+        for name in FORM_CONSENTS:
             provider = current_app.extensions.get(name)
             if provider:
                 capture = provider.capture(con, kind, uid, form, scope, request.form.get(name, ""))

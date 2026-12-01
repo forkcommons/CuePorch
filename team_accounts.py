@@ -13,6 +13,7 @@ from flask import Response, abort, render_template, request, send_file, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import account_email
+import account_notices
 import account_email_factor
 import vimeo_team_roster
 import team_saml
@@ -374,6 +375,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     app.extensions["stop_weekly_analytics_email"] = weekly_analytics_email.register(
         app, tx, origin, lambda: secure_site(origin), mutation, member, email_security, read_works, MANAGERS,
     )
+    account_notices.register_preferences(app, tx, "team", lambda: secure_site(origin), mutation, member, email_security)
     email_factor = account_email_factor.register(
         app, tx, email_security, authenticator, lambda: secure_site(origin), mutation, security_account, limit,
         rotate_security_session,

@@ -26,6 +26,7 @@ from library_privacy import DEFAULTS, actor_upload_defaults, apply_pending, appl
 from library_trash import hidden
 from media_tools import prepare_hdr_playback, prepare_screening
 from review_settings import new_upload
+import account_notices
 from stock_assets import normalize_upload
 import stock_catalog
 from team_accounts import actor_id
@@ -255,6 +256,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 stock_digest = hashlib.sha256(
                     json.dumps(stock_asset, sort_keys=True, separators=(",", ":")).encode("utf8")
                 ).hexdigest()
+            keep_source = True
             with tx() as con:
                 if authorize_import:
                     authorize_import(con)
@@ -269,6 +271,10 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 check_folder(con, folder)
                 if kind == "video":
                     library_upload_metadata.validate(metadata, con)
+                    if not member and not authorize_import and not stock_asset:
+                        _, _, defaults = actor_upload_defaults(con, actor)
+                        _, folder_metadata = library_upload_metadata.folder_defaults(con, folder)
+                        keep_source = (defaults | folder_metadata | metadata).get("keep_source", True)
                     if stock_asset:
                         enforce_sharing(con, settings=DEFAULTS)
                     elif not member and not authorize_import and preparation is None:
@@ -292,6 +298,10 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     preparation["phase"] = "finishing"
                 if kind == "video" and (hdr := prepare_hdr_playback(source, scratch / "hdr.webm", decoder)):
                     files.append(dict(role="hdr_playback", path=hdr.name, format="webm"))
+            if not keep_source:
+                # Only new direct video uploads reach this branch. Keep the input
+                # digest for idempotency and retain every prepared viewing rendition.
+                files = [entry for entry in files if entry["role"] != "original"]
             staged = build_intake(
                 scratch, institution, identity, title, files,
                 dict(asset_type=kind, source_creator=actor, source_privacy="private",
@@ -331,6 +341,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 con.execute("INSERT INTO library_placement(work,folder) VALUES(?,?)", (uid, folder))
                 if member:
                     con.execute("INSERT INTO team_owned_work VALUES(?,?)", (uid, member))
+                    account_notices.enqueue(con, "uploads", uid, uid, member=member)
                 if kind == "video":
                     details = {key: value for key, value in metadata.items() if key in library_upload_metadata.DETAIL_FIELDS}
                     if details:

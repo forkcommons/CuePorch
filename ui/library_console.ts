@@ -1368,7 +1368,7 @@ async function reviewLinksDialog(work: Work) {
     request("/api/review-defaults").then(completed),
     request(sourcesEndpoint).then(completed),
   ]);
-  const reviewSources: { links: {
+  const reviewSources: { availability_issue?: string; issues?: {source_position: number; detail: string}[]; links: {
     id: string;
     name: string;
     enabled: boolean;
@@ -1560,11 +1560,20 @@ async function reviewLinksDialog(work: Work) {
     }
     list.append(row);
   }
-  if (reviewSources.links.length > 0) {
+  if (reviewSources.links.length || reviewSources.issues?.length || reviewSources.availability_issue) {
     const section = document.createElement('section');
     const heading = document.createElement('h2');
     heading.textContent = 'Vimeo review settings';
     section.append(heading);
+    for (const text of [
+      reviewSources.availability_issue,
+      ...(reviewSources.issues ?? []).map(issue => `Review link ${issue.source_position} · ${issue.detail}`),
+    ]) {
+      if (!text) continue;
+      const note = document.createElement("p");
+      note.textContent = text;
+      section.append(note);
+    }
 
     for (const link of reviewSources.links) {
       const row = document.createElement('div');

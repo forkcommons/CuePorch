@@ -174,8 +174,25 @@ function coordinateAutopause() {
   });
 }
 
+async function resolveLoadVideo(value: unknown) {
+  if (!parentOrigin || !video.dataset.playerSwitch || typeof value !== "string") {
+    throw namedError("PrivacyError", "This video is unavailable for player switching.");
+  }
+  const response = await fetch("/api/player/load-video", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-CuePorch-Player": "1"},
+    body: JSON.stringify({id: value, grant: video.dataset.playerSwitch, publisher: parentOrigin}),
+  });
+  if (!response.ok) {
+    throw namedError("PrivacyError", "This video is unavailable for player switching.");
+  }
+  return (await response.json()).path;
+}
+
 const commands: Record<string, (value: unknown) => unknown> = {
   ready: () => null,
+  resolveLoadVideo,
+  loadVideoMetadata: metadata,
   getVersion: () => 1,
   play: () => video.play(),
   pause: () => video.pause(),
@@ -267,10 +284,14 @@ if (window.parent !== window) {
   const emit = (event: PlayerEvent, value?: unknown) => {
     if (parentOrigin) window.parent.postMessage({channel: PLAYER_CHANNEL, event, value}, parentOrigin);
   };
+  const loadMarker = new URLSearchParams(location.search).get("player_load");
   window.addEventListener("message", async ({ source, origin, data }) => {
     if (source !== window.parent || !/^https?:\/\//.test(origin) || data?.channel !== PLAYER_CHANNEL
         || typeof data.id !== "string" || typeof data.method !== "string") return;
-    if (data.method === "ready") parentOrigin ??= origin;
+    if (data.method === "ready") {
+      if ((data.value ?? null) !== loadMarker) return;
+      parentOrigin ??= origin;
+    }
     if (parentOrigin !== origin) return;
     const send = (result: object) => window.parent.postMessage({channel: PLAYER_CHANNEL, id: data.id, ...result}, origin);
     try {

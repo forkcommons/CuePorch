@@ -17,6 +17,21 @@ VERSION = "0.3.0"
 WINDOWS = sys.platform == "win32"
 MAC = sys.platform == "darwin"
 APP = DIST / "layout"
+GUIDES = ("LICENSE", "NOTICES.md", "README.md", "USER-MANUAL.md", "OPERATIONS.md")
+
+
+def copy_companion_files(destination):
+    for name in GUIDES:
+        shutil.copy2(ROOT / name, destination / name)
+    # Include only committed partner files. Local authoring credentials, test
+    # captures and vendor dependency trees must never enter a station installer.
+    paths = subprocess.check_output(["git", "ls-files", "-z", "--", "integrations"], cwd=ROOT)
+    if not paths:
+        raise RuntimeError("Missing tracked CuePorch companion integrations")
+    for path in paths.decode("utf8").rstrip("\0").split("\0"):
+        target = destination / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / path, target)
 
 
 def run(*cmd):
@@ -99,8 +114,7 @@ def build():
         ROOT / "native/target/release" / ("cueporch.exe" if WINDOWS else "cueporch"),
         APP / ("CuePorch.exe" if WINDOWS else "CuePorch"),
     )
-    for name in ["LICENSE", "NOTICES.md", "README.md"]:
-        shutil.copy2(ROOT / name, APP / name)
+    copy_companion_files(APP)
 
 
 def package():
@@ -117,7 +131,8 @@ def package():
         shutil.copytree(
             APP / "service", resources / "service", dirs_exist_ok=True, symlinks=True
         )
-        for name in ("LICENSE", "NOTICES.md", "README.md"):
+        shutil.copytree(APP / "integrations", resources / "integrations", dirs_exist_ok=True)
+        for name in GUIDES:
             shutil.copy2(APP / name, resources / name)
         binaries = contents / "MacOS"
         binaries.mkdir(parents=True, exist_ok=True)

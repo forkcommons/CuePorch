@@ -386,7 +386,7 @@ def protected_route(con, uid):
     ).fetchone() is not None
 
 
-def public_oembed_eligible(con, work, permits):
+def public_embed_eligible(con, work, permits, *, publisher=None):
     if work is None or playback(work) is None:
         return False
     uid = work["id"]
@@ -402,11 +402,18 @@ def public_oembed_eligible(con, work, permits):
     if library_registration.active(con, "video", uid):
         return False
     settings = json.loads(row["settings"])
-    if settings.get("visibility") != "public" or settings.get("embed") != "anywhere":
+    embed = settings.get("embed")
+    if settings.get("visibility") != "public" or not (
+        embed == "anywhere" or embed == "domains" and publisher and allowed_ancestor(publisher, settings["domains"])
+    ):
         return False
     if not permits(work, settings):
         return False
     return True
+
+
+def public_oembed_eligible(con, work, permits):
+    return public_embed_eligible(con, work, permits)
 
 
 def operator_sharing(con, work, permits):
@@ -491,6 +498,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
     hdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-hdr-view")
     embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
+    embed_switch = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-switch")
     rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
     registration_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-registration")
     analytics_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-analytics")
@@ -839,6 +847,42 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         response.cache_control.no_store = True
         return response
 
+    def switch_eligible(con, work, publisher):
+        return (publisher != "Unknown" and public_embed_eligible(con, work, permits, publisher=publisher)
+                and can_view_region(con, work["id"], regional_proxies)
+                and (root / "objects" / playback(work)["sha256"]).is_file())
+
+    @app.post("/api/player/load-video")
+    def resolve_player_video():
+        request.max_content_length = 4096
+        body = json_mutation(secure_site(team_origin), "X-CuePorch-Player")
+        identity, token = body.get("id"), body.get("grant")
+        if not isinstance(identity, str) or not isinstance(token, str):
+            abort(404)
+        try:
+            uid, revision, digest, publisher = embed_switch.loads(token, max_age=4 * 3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        if publisher != body.get("publisher"):
+            abort(404)
+        with tx() as con:
+            current = find_work(uid)
+            row = get_privacy(con, uid)
+            if (not row or row["revision"] != revision or not switch_eligible(con, current, publisher)
+                    or playback(current)["sha256"] != digest):
+                abort(404)
+            if library_embed.WORK_ID.fullmatch(identity):
+                target = find_work(identity)
+            elif re.fullmatch(r"[1-9][0-9]{0,19}", identity):
+                matches = [work for work in read_works()
+                           if work["provider"] == "vimeo" and work.get("source_id") == identity]
+                target = matches[0] if len(matches) == 1 else None
+            else:
+                abort(404)
+            if not switch_eligible(con, target, publisher):
+                abort(404)
+            return private({"path": url_for("embed_watch", kind="work", slug=target["id"])})
+
     def watch(uid, embed, frame, alias_slug=None, group_slug=None):
         with tx() as con:
             alias = library_share.resolve(con, alias_slug) if alias_slug is not None else None
@@ -969,6 +1013,11 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if grant:
                 payload.append(grant)
             token = serializer.dumps(payload) if can_watch else None
+            switch_grant = None
+            if embed and options["api"] and can_watch:
+                publisher = library_analytics.source_origin(request.referrer)
+                if switch_eligible(con, work, publisher):
+                    switch_grant = embed_switch.dumps([uid, row["revision"], video["sha256"], publisher])
             protected_config = protected_cookie = None
             if protection_row is not None and token is not None:
                 protected_cookie = protection.viewer_cookie()
@@ -1055,6 +1104,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,
                             allow_public_comments=details.get("allow_public_comments", True) if details else True,
                             allow_viewer_collections=details.get("allow_viewer_collections", True) if details else False,
+                            switch_grant=switch_grant,
                             creator=creator,
                             token=token, playback_token=playback_token, remote_playback=remote_playback,
                             airplay=airplay, cast=cast, hdr_token=hdr_token,

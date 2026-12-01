@@ -42,6 +42,7 @@ from cueporch import dump, verify
 from catalog import video_version_key
 import analytics_reports
 import account_email
+import account_notices
 import account_recovery
 import account_totp
 import account_email_factor
@@ -223,6 +224,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + audience_accounts.SCHEMA
             + account_totp.SCHEMA
             + account_email.SCHEMA
+            + account_notices.SCHEMA
             + account_email_factor.SCHEMA
             + account_recovery.SCHEMA
             + team_accounts.SCHEMA
@@ -612,6 +614,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 counts = Counter(work["disposition"] for work in entries)
                 status.update(total=len(entries), counts=dict(counts),
                               metadata_incomplete=sum(bool(work.get("unavailable_metadata")) for work in entries),
+                              review_inventory_incomplete=sum(review_inventory_incomplete(work) for work in entries),
                               transfer_incomplete=sum(bool(work.get("transfer_issues")) for work in entries))
                 if page:
                     size = 100
@@ -685,6 +688,10 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             counts[state if isinstance(state, str) and state else "unknown"] += 1
         return "; ".join(f"{state}={count}" for state, count in sorted(counts.items()))
 
+    def review_inventory_incomplete(work):
+        review = work.get("source_review", {})
+        return review.get("state") == "unavailable" or bool(review.get("issues"))
+
     def reconciliation_row(con, entry, current):
         uid = entry["id"]
         local = current.get(uid)
@@ -698,8 +705,9 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         catalog = catalog_candidate(con, entry, current) or {}
         issues = ", ".join(issue["reason"] if "reason" in issue else f"HTTP {issue['http_status']}"
                            for issue in entry.get("transfer_issues", []))
-        unavailable = ", ".join(f"{name}: HTTP {code}"
-                                for name, code in sorted(entry.get("unavailable_metadata", {}).items()))
+        unavailable = [f"{name}: HTTP {code}" for name, code in sorted(entry.get("unavailable_metadata", {}).items())]
+        if review_inventory_incomplete(entry):
+            unavailable.append("Review links: see resource reconciliation")
         versions = entry.get("version_recovery") or []
         text_tracks = [
             track
@@ -731,7 +739,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         values = (
             entry.get("source_id"), uid, entry.get("title"), entry.get("source_privacy"),
             entry.get("source_folder_path"), entry.get("disposition"), media,
-            catalog.get("state"), issues, unavailable,
+            catalog.get("state"), issues, ", ".join(unavailable),
             recovery_summary(versions),
             recovery_summary(text_tracks),
             recovery_summary(entry.get("audio_recovery")),
@@ -855,12 +863,21 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             uid, source_id = work["id"], work["source_id"]
             review = work.get("source_review", {})
             if review.get("state") == "unavailable":
-                yield row("review links", source_id, work["title"], "", "inventory incomplete")
+                detail = review.get("availability_issue") or "Check review access for the source account."
+                yield row("review links", source_id, work["title"], "", "inventory incomplete", detail)
+            for issue in review.get("issues", []):
+                yield row("review link", source_id, "", "", "requires source review", issue["detail"],
+                          source_position=issue["source_position"])
             for link in review.get("links", []):
                 mapped = playable(uid) and replacements.get((uid, link["id"]))
+                if mapped:
+                    detail = ""
+                elif not link["enabled"] or link["expires"] is None or link["expires"] <= time.time():
+                    detail = "Review the source settings and create a new local link if still needed."
+                else:
+                    detail = "Review sharing in the Library and issue a new replacement link if needed."
                 yield row("review link", source_id, link["name"], uid if mapped else "",
-                          "mapped" if mapped else "unmapped",
-                          "" if mapped else "Review sharing in the Library.")
+                          "mapped" if mapped else "unmapped", detail, source_position=link.get("source_position", ""))
             if count := registration_counts.get(uid):
                 yield row("registration history", source_id, work["title"], uid, "archived",
                           f"{count} historical rows. Review the active registration form separately.")
@@ -1369,6 +1386,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                             UNION SELECT id FROM library_campaign_monitor_form_delivery WHERE state='queued' AND write_started=0
                             UNION SELECT id FROM library_keap_form_delivery WHERE state='queued' AND write_started=0
                             UNION SELECT id FROM library_salesforce_form_delivery WHERE state='queued'
+                            UNION SELECT id FROM library_hubspot_form_delivery WHERE state='queued'
+                            UNION SELECT id FROM library_marketo_form_delivery WHERE state='queued'
                             UNION SELECT id FROM live_event_contact_delivery WHERE state='queued')""", (step,))
                 if step == event_hubspot_engagement.STEP:
                     con.execute("""UPDATE action SET status='waiting',decision=NULL
@@ -2006,6 +2025,17 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     library_list_registration.register_routes(app, tx, staff, team_origin, salesforce, active_salesforce_form, provider=library_list_registration.SALESFORCE)
     app.extensions["stop_salesforce_forms"] = library_list_registration.start(app, tx, database, salesforce, active_salesforce_form, provider=library_list_registration.SALESFORCE)
     marketo = marketo_crm.configured_connection()
+    marketo_forms = library_list_registration.MarketoFormConnection(marketo, operator)
+    with tx() as con:
+        library_list_registration.reconcile_marketo_credentials(con, marketo_forms)
+    for provider, connection in ((library_list_registration.HUBSPOT, hubspot),
+                                 (library_list_registration.MARKETO, marketo_forms)):
+        app.extensions[f"{provider.key}_form_consent"] = library_list_registration.Consent(
+            connection, action, operator, provider=provider)
+        library_list_registration.register_routes(app, tx, staff, team_origin, connection,
+                                                  active_mailchimp_form, provider=provider)
+        app.extensions[f"stop_{provider.key}_forms"] = library_list_registration.start(
+            app, tx, database, connection, active_mailchimp_form, provider=provider)
     hubspot_origins = library_hubspot_media_events.configured_origins()
     youtube_live_connection = youtube_live.WorkspaceConnection(tx, operator, sharing_access)
     facebook_live_connection = facebook_live.PageLiveConnection(tx, operator, sharing_access)
@@ -2428,6 +2458,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
 
     library_worker.start(app, root, database, tx, action, apply_routes)
     app.extensions["stop_caption_jobs"] = library_caption_jobs.start(app, root, tx, remember_work)
+    app.extensions["stop_account_notices"] = account_notices.start(app, tx, team_origin, public_listing)
     app.extensions["stop_event_series_translation"] = event_series_translation.start(
         app, root, tx,
         lambda con, row, settings, language, translated: event_series_pages.save_translation(

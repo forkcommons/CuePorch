@@ -1,5 +1,6 @@
 import json
 import hmac
+import re
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -13,8 +14,10 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 import campaign_monitor_crm
 import constant_contact_crm
 import event_contact_delivery
+import hubspot_crm
 import keap_crm
 import library_salesforce_video_engagement as video_reports
+import marketo_crm
 import salesforce_crm
 import salesforce_outbound
 import salesforce_registration_fields
@@ -67,7 +70,44 @@ SALESFORCE = Provider(
     254,
     80,
 )
-PROVIDERS = (CONSTANT_CONTACT, CAMPAIGN_MONITOR, KEAP, SALESFORCE)
+HUBSPOT = Provider("hubspot", "HubSpot", "library_hubspot_form", hubspot_crm,
+                   hubspot_crm.segment_id, 254, 80)
+def marketo_program_id(value):
+    if type(value) is int:
+        return 0 < value <= 9_999_999_999
+    return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,9}", value) is not None
+
+
+MARKETO = Provider("marketo", "Marketo", "library_marketo_form", marketo_crm,
+                   marketo_program_id, 254, 80)
+PROVIDERS = (CONSTANT_CONTACT, CAMPAIGN_MONITOR, KEAP, SALESFORCE, HUBSPOT, MARKETO)
+
+
+class MarketoFormConnection:
+    def __init__(self, client, signing_key):
+        self.client = client
+        self.configured = client is not None
+        self._revision = client.revision(signing_key) if client is not None else None
+
+    def connection(self, _con):
+        return {"revision": self._revision} if self.configured else None
+
+    def revision(self):
+        if not self.configured:
+            abort(503, "Configure Marketo in Integrations.")
+        return self._revision
+
+    def authorize(self, _con, revision):
+        if revision != self._revision or not self.configured:
+            abort(409, "The Marketo credentials changed. Choose a destination again.")
+
+
+def available_connection(connection, provider):
+    return hubspot_crm.outbound_available(connection) if provider is HUBSPOT else connection.configured
+
+
+def names_required(provider):
+    return provider in (CONSTANT_CONTACT, CAMPAIGN_MONITOR, KEAP)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS {plan} (
@@ -111,7 +151,9 @@ SCHEMA = "".join(
         delivery=provider.delivery,
         prefix=provider.table,
         plan_extra=(
-            "company TEXT NOT NULL," if provider is SALESFORCE else ""
+            "company TEXT NOT NULL," if provider is SALESFORCE else
+            "subscription TEXT NOT NULL, subscription_name TEXT NOT NULL, business_unit INTEGER NOT NULL,"
+            if provider is HUBSPOT else ""
         ),
         delivery_extra=(
             "registered INTEGER NOT NULL," if provider is SALESFORCE else ""
@@ -202,6 +244,8 @@ def save(con, kind, subject, provider_revision, form_revision, destination, prov
     list_id, list_name = destination["id"], destination["name"]
     if (row
             and (provider != SALESFORCE or row["company"] == destination["company"])
+            and (provider is not HUBSPOT or (row["subscription"], row["business_unit"])
+                 == (destination["subscription"], destination["business_unit"]))
             and row["provider_revision"] == provider_revision
             and row["form_revision"] == form_revision
             and row["list_id"] == list_id):
@@ -209,6 +253,9 @@ def save(con, kind, subject, provider_revision, form_revision, destination, prov
             f"UPDATE {provider.plan} SET list_name=? WHERE kind=? AND subject=?",
             (list_name, kind, subject),
         )
+        if provider is HUBSPOT:
+            con.execute(f"UPDATE {provider.plan} SET subscription_name=? WHERE kind=? AND subject=?",
+                        (destination["subscription_name"], kind, subject))
         return
     stop(con, kind, subject, provider)
     if provider == SALESFORCE:
@@ -218,6 +265,14 @@ def save(con, kind, subject, provider_revision, form_revision, destination, prov
             "VALUES (?,?,?,?,?,?,?,?)",
             (kind, subject, uuid4().hex, provider_revision, form_revision, list_id, list_name,
              destination["company"]),
+        )
+    elif provider is HUBSPOT:
+        con.execute(
+            f"INSERT INTO {provider.plan} "
+            "(kind, subject, generation, provider_revision, form_revision, list_id, list_name,"
+            " subscription, subscription_name, business_unit) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (kind, subject, uuid4().hex, provider_revision, form_revision, list_id, list_name,
+             destination["subscription"], destination["subscription_name"], destination["business_unit"]),
         )
     else:
         con.execute(
@@ -281,6 +336,7 @@ def stop(con, kind, subject, provider=CONSTANT_CONTACT):
                last_name     = NULL,
                due           = NULL,
                poll_deadline = NULL
+               {", activity_id = NULL" if provider in (HUBSPOT, MARKETO) else ""}
          WHERE kind    = ?
            AND subject = ?
            AND state IN ('queued', 'submitted')
@@ -316,11 +372,19 @@ def disconnect(con, provider=CONSTANT_CONTACT):
         stop(con, kind, subject, provider)
 
 
+def reconcile_marketo_credentials(con, connection):
+    current = connection.connection(con)
+    for plan in con.execute(f"SELECT kind,subject,provider_revision FROM {MARKETO.plan}").fetchall():
+        if not current or plan["provider_revision"] != current["revision"]:
+            stop(con, plan["kind"], plan["subject"], MARKETO)
+
+
 def enqueue(con, action, plan, email, answers, now, signing_key, provider=CONSTANT_CONTACT, *, related_fields=()):
     if not isinstance(email, str):
         return None
     email_s = email.strip()
-    if not email_s or len(email_s) > provider.email_limit:
+    if (not email_s or len(email_s) > provider.email_limit
+            or (provider is MARKETO and (not email_s.isascii() or "," in email_s))):
         return None
 
     def _name(key):
@@ -334,7 +398,7 @@ def enqueue(con, action, plan, email, answers, now, signing_key, provider=CONSTA
 
     first_name = _name("first_name")
     last_name = _name("last_name")
-    if provider is not SALESFORCE and (first_name is None or last_name is None):
+    if names_required(provider) and (first_name is None or last_name is None):
         return None
 
     recipient_key = hmac.digest(
@@ -404,7 +468,7 @@ class Consent:
     def _plan(self, con, kind, subject, form):
         if kind not in ("video", "showcase") or not isinstance(form, dict):
             return None
-        if not self.connection.configured:
+        if not available_connection(self.connection, self.provider):
             return None
         row = self.connection.connection(con)
         plan = get(con, kind, subject, provider=self.provider)
@@ -520,17 +584,18 @@ class Consent:
         return video_reports.consent(con, self.action, plan, work, recipient, email_key, int(time.time()))
 
 def configure(tx, connection, validate, kind, uid, body, provider=CONSTANT_CONTACT):
+    if not available_connection(connection, provider):
+        abort(503, f"Configure {provider.label} delivery in Integrations.")
     revision = connection.revision()
     with tx() as con:
         list_id = body.get("list_id")
         if not provider.list_id(list_id):
-            noun = "campaign" if provider == SALESFORCE else "list"
+            noun = {SALESFORCE: "campaign", HUBSPOT: "segment", MARKETO: "program"}.get(provider, "list")
             abort(422, f"Choose a {provider.label} {noun}.")
         form = validate(con, kind, uid)
         if not form:
             abort(409, "Save an active form.")
-        if (provider != SALESFORCE and
-                (form["first_name"] == "off" or form["last_name"] == "off")):
+        if names_required(provider) and (form["first_name"] == "off" or form["last_name"] == "off"):
             abort(409, "Enable the form with first and last name fields.")
         prior = get(con, kind, uid, provider=provider)
 
@@ -552,6 +617,22 @@ def configure(tx, connection, validate, kind, uid, body, provider=CONSTANT_CONTA
                 abort(409, "Set a usable duration or timestamp before enabling engagement.")
             salesforce_outbound.validate_engagement_installation(connection, revision, kind="video")
         destination = {"id": campaign["id"], "name": campaign["name"], "company": company}
+    elif provider is HUBSPOT:
+        subscription = body.get("subscription")
+        if not hubspot_crm.segment_id(subscription):
+            abort(422, "Choose a HubSpot email subscription to check opt-outs.")
+        name = hubspot_crm.outbound_segment(connection, revision, list_id)
+        matches = [item for item in hubspot_crm.subscriptions(connection, revision) if item["id"] == subscription]
+        if len(matches) != 1:
+            abort(422, "Choose an eligible HubSpot email subscription.")
+        business_unit = matches[0].get("business_unit", 0)
+        if type(business_unit) is not int or business_unit < 0:
+            abort(502, "HubSpot returned an invalid subscription business unit.")
+        destination = dict(id=list_id, name=name, subscription=subscription, business_unit=business_unit,
+                           subscription_name=matches[0]["name"])
+    elif provider is MARKETO:
+        program = marketo_crm.program(connection.client, int(list_id))
+        destination = dict(id=str(program["id"]), name=program["name"])
     else:
         destination = provider.adapter.contact_list(connection, revision, list_id)
 
@@ -582,7 +663,7 @@ def configure(tx, connection, validate, kind, uid, body, provider=CONSTANT_CONTA
 def receipt(con, connection, kind, subject, form, provider=CONSTANT_CONTACT):
     plan = get(con, kind, subject, provider=provider)
     conn_row = connection.connection(con)
-    available = bool(connection.configured and conn_row)
+    available = bool(available_connection(connection, provider) and conn_row)
     enabled = bool(
         available
         and plan
@@ -618,6 +699,8 @@ def receipt(con, connection, kind, subject, form, provider=CONSTANT_CONTACT):
         "list_name": plan["list_name"],
         "states": {r["receipt_state"]: r["count"] for r in rows},
     }
+    if provider is HUBSPOT:
+        receipt.update(subscription=plan["subscription"], subscription_name=plan["subscription_name"])
     if provider == SALESFORCE:
         receipt["company"] = plan["company"]
         receipt["engagement_available"] = form.get("salesforce_first_due") is not None
@@ -718,6 +801,55 @@ def _follow_delivery(row, plan, connection, now, provider):
     return "unconfirmed"
 
 
+def deliver_crm(tx, job, row, plan, connection, validate, stop_event, provider):
+    def before_write():
+        with tx() as con:
+            scope(con, job, connection, validate, stop_event, provider=provider)
+
+    def checkpoint(remote_id):
+        with tx() as con:
+            scope(con, job, connection, validate, stop_event, provider=provider)
+            con.execute(f"UPDATE {provider.delivery} SET activity_id=? WHERE id=?", (str(remote_id), row["id"]))
+
+    email, previous = row["email"], row["activity_id"]
+    if provider is HUBSPOT:
+        revision = plan["provider_revision"]
+        preference = plan["subscription"], plan["business_unit"]
+        if hubspot_crm.opted_out(connection, revision, email, *preference):
+            return "skipped"
+        if previous:
+            if hubspot_crm.contact_record(connection, revision, email) != previous:
+                abort(409)
+            if hubspot_crm.segment_contains(connection, revision, plan["list_id"], previous):
+                return "sent"
+            contact = previous
+        else:
+            contact = hubspot_crm.save_contact(
+                connection, revision, email, {"firstname": row["first_name"], "lastname": row["last_name"]},
+                before_write=before_write,
+            )
+            checkpoint(contact)
+        if hubspot_crm.opted_out(connection, revision, email, *preference):
+            return "skipped"
+        hubspot_crm.add_to_segment(connection, revision, plan["list_id"], contact, before_write=before_write)
+    else:
+        client = connection.client
+        answers = {key: row[key] for key in ("first_name", "last_name")}
+        lead_id = event_contact_delivery.prepare_marketo_lead(
+            client, email, answers, {}, int(previous) if previous else None, before_write,
+        )
+        if lead_id is None:
+            return "skipped"
+        checkpoint(lead_id)
+        lead = marketo_crm.lookup_lead(client, email)
+        if not lead or lead["id"] != lead_id:
+            abort(409)
+        if lead["opted_out"]:
+            return "skipped"
+        marketo_crm.mark_registered(client, int(plan["list_id"]), lead_id, before_write=before_write)
+    return "sent"
+
+
 def deliver(tx, job, connection, validate, stop_event, clock, provider=CONSTANT_CONTACT):
     from werkzeug.exceptions import TooManyRequests
 
@@ -753,6 +885,9 @@ def deliver(tx, job, connection, validate, stop_event, clock, provider=CONSTANT_
 
     if provider is KEAP:
         return _deliver_keap(tx, job, row, plan, connection, validate, stop_event, clock, provider)
+
+    if provider in (HUBSPOT, MARKETO):
+        return deliver_crm(tx, job, row, plan, connection, validate, stop_event, provider)
 
     if row["activity_id"] or row["write_started"]:
         return _follow_delivery(row, plan, connection, int(clock()), provider)
@@ -831,7 +966,8 @@ def run_one(tx, connection, validate, stop_event, clock=time.time, provider=CONS
                 f"UPDATE {provider.delivery} "
                 "SET state=?, attempts=?, due=NULL, email=NULL, first_name=NULL, "
                 "last_name=NULL, poll_deadline=NULL "
-                "WHERE id=? AND state IN ('queued','submitted')",
+                + (", activity_id=NULL " if provider in (HUBSPOT, MARKETO) else "")
+                + "WHERE id=? AND state IN ('queued','submitted')",
                 (state, attempts, job_id),
             )
 
@@ -849,12 +985,12 @@ def run_one(tx, connection, validate, stop_event, clock=time.time, provider=CONS
         finish,
         stop_event,
         clock,
-        retry_ambiguous=(provider is SALESFORCE),
+        retry_ambiguous=provider in (SALESFORCE, HUBSPOT, MARKETO),
     )
 
 
 def start(app, tx, database, connection, validate, provider=CONSTANT_CONTACT):
-    if not connection.configured:
+    if not available_connection(connection, provider):
         return lambda: None
 
     def tick(stop_event):

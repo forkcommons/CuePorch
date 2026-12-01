@@ -9,10 +9,12 @@ import unittest
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
+from urllib.request import Request
 
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
@@ -28,6 +30,7 @@ from test_drive_import import QuietHandler, service_worker
 from test_vod_region_handoff import _Peer, _tx
 import library_peer_handoff
 import library_privacy
+from vimeo_transfer import Source
 
 
 class VimeoVersionMigration(unittest.TestCase):
@@ -1031,11 +1034,43 @@ class VimeoVersionMigration(unittest.TestCase):
             self.assertEqual({'status': 'In progress', 'version': older_key}, editorial_status())
 
     def test_migration_replaces_vimeo_review_links(self):
-        import csv
-        import io
-
         from installed_cards import select_action
 
+        # Exercise the production API/CDN origin split while routing all HTTP
+        # requests to two owned loopback fixture listeners.
+        media = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), self.source.RequestHandlerClass))
+        self.enterContext(service_worker(media))
+        self.source.media_origin_fixture = "https://i.vimeocdn.com"
+        origins = {"api.vimeo.com": self.source.server_port, "i.vimeocdn.com": media.server_port}
+        transported = Counter()
+        original_source_init = Source.__init__
+
+        def routed_source(source, simulation, token):
+            self.assertEqual(f"http://127.0.0.1:{self.source.server_port}", simulation)
+            original_source_init(source, token="cueporch-fixture")
+            open_source = source.opener.open
+
+            def open_fixture(request, timeout):
+                parts = urlsplit(request.full_url)
+                self.assertEqual("https", parts.scheme)
+                self.assertIn(parts.netloc, origins)
+                authorization = request.get_header("Authorization")
+                self.assertEqual("Bearer cueporch-fixture" if parts.netloc == "api.vimeo.com" else None, authorization)
+                transported[parts.netloc, parts.path] += 1
+                address = urlunsplit(("http", f"127.0.0.1:{origins[parts.netloc]}", parts.path, parts.query, ""))
+                return open_source(Request(address, headers=dict(request.header_items())), timeout=timeout)
+
+            source.opener.open = open_fixture
+
+        self.enterContext(patch.object(Source, "__init__", routed_source))
+        duplicate = {
+            "uri": "/videos/71/review_links/0483c6c2-6949-4c43-a2bc-0cbf1bf29970",
+            "name": "Ambiguous review", "is_enabled": True, "expires_on": "2036-12-24T19:30:00Z",
+        }
+        self.source.review_rows_fixture = {"/videos/71": [
+            duplicate, duplicate | {"allow_downloads": True},
+            {"name": "fixture-unbound-review-label", "password": "fixture-unbound-review-secret"},
+        ]}
         uid = work_id("station", "vimeo", "71")
         work = f"/api/library/work/{uid}"
         source_links = work + "/vimeo-review-links"
@@ -1044,6 +1079,7 @@ class VimeoVersionMigration(unittest.TestCase):
         secrets_to_exclude = (
             original_password, "fixture-sensitive-vimeo-access",
             "7f4f9c2e-3b1a-4c8d-9e2f-6a5b4c3d2e1f",
+            "0483c6c2-6949-4c43-a2bc-0cbf1bf29970", "fixture-unbound-review-label", "fixture-unbound-review-secret",
         )
 
         def inventory():
@@ -1070,15 +1106,21 @@ class VimeoVersionMigration(unittest.TestCase):
             preview.click()
             expect(status).to_have_text("inventoried", timeout=20000)
             expect(page.get_by_text("Needs review · 2 Vimeo review links")).to_be_visible()
+            expect(page.get_by_text("Review link 3 · Vimeo returned an unsupported review record.", exact=False)).to_be_visible()
+            expect(page.get_by_text("Review link 4 · Vimeo returned duplicate review identities.", exact=False)).to_be_visible()
             records = inventory()
             self.assertEqual(("available", "needs_review"), (records["71"]["state"], records["71"]["status"]))
             self.assertEqual({"Panel feedback", "Expired panel feedback"},
                              {link["name"] for link in records["71"]["links"]})
             self.assertEqual(("available", []), (records["72"]["state"], records["72"]["links"]))
-            self.assertEqual(0, self.requests["/media/71.mp4"])
+            self.assertEqual([3, 4, 5, 6], [issue["source_position"] for issue in records["71"]["issues"]])
+            self.assertEqual(0, transported["i.vimeocdn.com", "/media/71.mp4"])
 
             transfer.click()
             expect(status).to_have_text("transferred", timeout=20000)
+            media_count = transported["i.vimeocdn.com", "/media/71.mp4"]
+            self.assertEqual(1, media_count)
+            self.assertEqual(404, page.request.get(self.base + f"/watch/work/{uid}").status)
             self.assertEqual(403, self.client.get(source_links).status_code)
             saved = presets()
             issue = source_links + "/" + saved["Panel feedback"]["id"]
@@ -1094,6 +1136,8 @@ class VimeoVersionMigration(unittest.TestCase):
             page.get_by_role("button", name="Load library").click()
             select_action(page, "Station meeting", "Review link", uid)
             expect(page.get_by_role("heading", name="Vimeo review settings")).to_be_visible()
+            expect(page.get_by_text("Review link 6 · Vimeo returned an unsupported review record.", exact=False)).to_be_visible()
+            expect(page.get_by_text("Ambiguous review", exact=True)).to_have_count(0)
             expect(page.get_by_role("button", name="Create replacement for Expired panel feedback")).to_have_count(0)
             page.get_by_label("Password for replacement of Panel feedback").fill(local_password)
             page.get_by_role("button", name="Create replacement for Panel feedback", exact=True).click()
@@ -1112,8 +1156,14 @@ class VimeoVersionMigration(unittest.TestCase):
             self.assertEqual(1, len(self.client.get(work + "/review-links", headers=self.auth).json))
             resources = self.client.get("/api/migration/resources.csv", headers=self.auth)
             self.assertEqual(200, resources.status_code)
-            rows = {row["title"]: row for row in csv.DictReader(io.StringIO(resources.text))
-                    if row["resource"] == "review link"}
+            resource_rows = list(csv.DictReader(io.StringIO(resources.text)))
+            exceptions = [row for row in resource_rows if row["state"] == "requires source review"]
+            self.assertEqual(["3", "4", "5", "6"], [row["source_position"] for row in exceptions])
+            self.assertTrue(all(row["source_id"] == "71" and not row["title"] and not row["destination_id"]
+                                and ("Verify" in row["detail"]) for row in exceptions))
+            rows = {row["title"]: row for row in resource_rows if row["resource"] == "review link"}
+            self.assertEqual(("1", "2"), (rows["Panel feedback"]["source_position"],
+                                         rows["Expired panel feedback"]["source_position"]))
             self.assertEqual((uid, "mapped"), (rows["Panel feedback"]["destination_id"], rows["Panel feedback"]["state"]))
             self.assertEqual(("", "unmapped"),
                              (rows["Expired panel feedback"]["destination_id"], rows["Expired panel feedback"]["state"]))
@@ -1143,6 +1193,11 @@ class VimeoVersionMigration(unittest.TestCase):
             self.assertEqual("unavailable", inventory()["72"]["state"])
             transfer.click()
             expect(status).to_have_text("transferred", timeout=20000)
+            self.assertEqual(media_count, transported["i.vimeocdn.com", "/media/71.mp4"])
+            resumed = list(csv.DictReader(io.StringIO(self.client.get("/api/migration/resources.csv", headers=self.auth).text)))
+            self.assertEqual(exceptions, [row for row in resumed if row["state"] == "requires source review"])
+            denied = next(row for row in resumed if row["resource"] == "review links" and row["source_id"] == "72")
+            self.assertIn("HTTP 403", denied["detail"])
             self.assertIsNone(presets()["Panel feedback"]["replacement"])
             self.assertEqual(404, self.client.post(issue, headers=self.auth, json={"password": local_password}).status_code)
             for path in self.temp.rglob("*.json"):

@@ -7,6 +7,7 @@ export function uploadMetadataFields(container) {
     const comments = container.querySelector("[name=allow_public_comments]");
     const select = (name) => container.querySelector(`[name=${name}]`);
     const collections = select("allow_viewer_collections");
+    const retain = select("keep_source");
     const stats = select("hide_stats");
     const expiry = select("link_expiry_days");
     const caption = select("caption_mode");
@@ -26,6 +27,7 @@ export function uploadMetadataFields(container) {
         license.value = choices.license === null ? "" : choices.license ?? inherit;
         comments.value = choices.allow_public_comments === undefined ? inherit : String(choices.allow_public_comments);
         collections.value = choices.allow_viewer_collections === undefined ? inherit : String(choices.allow_viewer_collections);
+        retain.value = choices.keep_source === undefined ? inherit : String(choices.keep_source);
         stats.value = choices.hide_stats === undefined ? inherit : String(choices.hide_stats);
         expiry.value = choices.link_expiry_days === undefined ? inherit : String(choices.link_expiry_days);
         caption.value = choices.auto_caption_language === undefined ? inherit : choices.auto_caption_language ? "language" : "off";
@@ -46,7 +48,7 @@ export function uploadMetadataFields(container) {
             for (const [field, defaultValue] of [[rating, defaults.rating ?? "unrated"],
                 [license, defaults.license ?? ""], [comments, String(defaults.allow_public_comments ?? true)],
                 [collections, String(defaults.allow_viewer_collections ?? true)], [stats, String(defaults.hide_stats ?? false)],
-                [expiry, String(defaults.link_expiry_days ?? 0)]]) {
+                [retain, String(defaults.keep_source ?? true)], [expiry, String(defaults.link_expiry_days ?? 0)]]) {
                 const label = Array.from(field.options).find(option => option.value === defaultValue)?.textContent;
                 field.options[0].textContent = `Use default (${label})`;
             }
@@ -63,6 +65,8 @@ export function uploadMetadataFields(container) {
             result.allow_public_comments = comments.value === "true";
         if (collections.value !== inherit)
             result.allow_viewer_collections = collections.value === "true";
+        if (retain.value !== inherit)
+            result.keep_source = retain.value === "true";
         if (stats.value !== inherit)
             result.hide_stats = stats.value === "true";
         if (expiry.value !== inherit)

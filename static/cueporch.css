@@ -156,6 +156,7 @@ main { max-width: 65rem; }
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1.35rem;
 }
 .viewer-account form:not([hidden]) { display: grid; gap: .45rem; max-width: 25rem; }
+#notification-email label[hidden] { display: none; }
 .viewer-account form input { display: block; width: 100%; }
 .viewer-account form input[type="checkbox"] { display: inline; width: auto; }
 .viewer-account form fieldset label { display: block; }

@@ -23,7 +23,8 @@ from browser_account_security import private, same_origin, secure_site
 from event_media import (Gateway, HLS_PREFIXES, LIVE_FILE, PARENT_ENDPOINT, PARENT_RESPONSE, SegmentParent,
                          dash_hls, delivery_scope, local_hls, relay_token, root_path)
 import event_capture
-from event_capture import BusyError, CHUNK_BYTES, Studio, ingest_address, srt_endpoint
+from event_capture import BusyError, CapacityError, CHUNK_BYTES, Studio, ingest_address, srt_endpoint
+import account_notices
 from event_interpreters import InterpreterInputs
 import event_peer
 import event_rtmp
@@ -2106,8 +2107,13 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             target = occurrence(con, uid, opens)
             if target and target["delivery"] in ("withdrawing", "withdrawn"):
                 abort(409, "This occurrence is being withdrawn or has been withdrawn.")
-        with studio.reserve(uid, opens) as slot:
-            yield slot
+        try:
+            with studio.reserve(uid, opens) as slot:
+                yield slot
+        except CapacityError:
+            with tx() as con:
+                account_notices.enqueue(con, "live_limits", f"{uid}:{opens}", uid)
+            raise
 
     @app.post("/api/live-events/<uid>/<int:opens>/browser")
     def start_event_capture(uid, opens):

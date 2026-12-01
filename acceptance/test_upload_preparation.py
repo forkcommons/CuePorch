@@ -180,3 +180,41 @@ def test_preparation_reconciles_live_privacy_and_inherited_defaults(tmp_path, mo
             cue_url = track.evaluate("(track) => track.src")
             captions = viewer.request.get(cue_url)
             assert captions.ok and b"Local caption fixture." in captions.body()
+
+def test_future_upload_can_keep_only_decodable_viewing_copy(tmp_path, monkeypatch):
+    from io import BytesIO
+    from uuid import uuid4
+    from media_tools import probe_video
+
+    root = tmp_path / "library"
+    (root / "objects").mkdir(parents=True)
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps(dict(institution="station", schema=1, works=[])), encoding="utf8")
+    clip = generate_replacement(tmp_path / "master.mp4", width=256).read_bytes()
+    digest = hashlib.sha256(clip).hexdigest()
+    operator = secrets.token_urlsafe(32)
+    auth = {"Authorization": "Bearer " + operator}
+    monkeypatch.setattr("institution.library_worker.start", lambda *args: None)
+    app = create_app(root, tmp_path / "test.sqlite", operator, "station")
+    with ExitStack() as cleanup:
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        client = app.test_client()
+        uid = str(uuid4())
+        def upload(identity, metadata):
+            return client.post("/api/library/uploads", headers=auth, data={
+                "upload_id": identity, "upload_metadata": json.dumps(metadata),
+                "file": (BytesIO(clip), "master.mp4")})
+        response = upload(uid, {"keep_source": False})
+        assert response.status_code == 201, response.text
+        item, = json.loads(manifest.read_text(encoding="utf8"))["works"]
+        assert item["source_upload_sha256"] == digest
+        assert not (root / "objects" / digest).exists()
+        renditions = item["files"]
+        assert [f["role"] for f in renditions] == ["playback"]
+        assert probe_video(root / "objects" / renditions[0]["sha256"])["width"] == 256
+        assert upload(uid, {"keep_source": True}).status_code == 200
+        assert not (root / "objects" / digest).exists()
+        assert upload(str(uuid4()), {}).status_code == 201
+        assert (root / "objects" / digest).read_bytes() == clip

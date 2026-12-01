@@ -23,6 +23,8 @@ export function setupRegistration(call, download, credential, saved, registratio
         ["campaign-monitor", "#registrationCampaignMonitor"],
         ["keap", "#registrationKeap"],
         ["salesforce", "#registrationSalesforce"],
+        ["hubspot", "#registrationHubSpot"],
+        ["marketo", "#registrationMarketo"],
     ].flatMap(([provider, id]) => {
         const panel = form.querySelector(id);
         return panel && registrationEndpoint
