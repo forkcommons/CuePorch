@@ -1927,6 +1927,10 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         app, tx, os.environ.get("CUEPORCH_PUBLIC_URL", ""), operator, public_listing, action, staff,
         team_accounts.current,
     )
+    def recommendation_viewer(con):
+        if secure_site(team_origin, required=False) is not None:
+            return current_viewer(con, required=False)
+
     library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences,
                                lambda con: team_sharing_policy.public_search_allowed(con, team_origin))
     protection = library_protected_media.ProtectedMedia(tx, root, database, operator, team_origin)
@@ -1946,6 +1950,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     start_editor, start_file_links, start_ai_drafts = library_actions.register(
         app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
         authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
+        team_member, recommendation_viewer,
     )
     analytics_reports.register(app, tx, staff, read_library_works)
     vimeo_analytics_history.register(app, tx, staff, read_library_works, simulation)

@@ -95,7 +95,7 @@ def save_title(con, work, name):
 
 
 def register(app, tx, staff, read_works, root, remember_work, permits, action, signing_key, authorize_editor,
-             operator_name, enforce_sharing, team_origin, ai_actor, protection):
+             operator_name, enforce_sharing, team_origin, ai_actor, protection, team_member, recommendation_viewer):
     def get_work(con, uid):
         work = next((item for item in read_works() if item["id"] == uid), None)
         if not work or hidden(con, "work", uid):
@@ -107,7 +107,8 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
     library_details.register(app, tx, authorize_editor, root, get_work, title_for, save_title)
     start_file_links = library_file_links.register(app, tx, root, get_work, permits, operator_name,
                                                    authorize_editor, enforce_sharing)
-    library_interactivity.register(app, tx, authorize_editor, get_work, title_for, root, remember_work, read_works, permits)
+    library_interactivity.register(app, tx, authorize_editor, get_work, title_for, root, remember_work,
+                                   read_works, permits, team_member, recommendation_viewer)
     library_ratings.register(app, tx, staff, get_work, read_works)
     library_registration.register(app, tx, staff, get_work, library_privacy.protected_route)
     library_analytics.register(app, tx, staff, get_work, title_for)

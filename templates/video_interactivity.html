@@ -55,7 +55,15 @@
         <label data-mode="action image">End link <input type="url" name="link" maxlength="2048"></label>
         <div data-mode="more">
           <fieldset>
-            <legend>Choose up to three public videos</legend>
+            <legend>More videos</legend>
+            <label>Video source <select name="video_source">
+              <option value="my">My videos</option>
+              <option value="likes">Likes</option>
+              <option value="showcase">Showcase videos</option>
+            </select></label>
+            <label id="endShowcaseField" hidden>Showcase <select name="showcase"></select></label>
+            <p id="endLikesSignIn" hidden><a href="{{ url_for('viewer_account_page') }}" target="_blank" rel="noopener">Sign in to Watch</a> and reopen this editor to choose your liked videos.</p>
+            <p id="endVideoHint"></p>
             <div id="endVideos"></div>
           </fieldset>
         </div>

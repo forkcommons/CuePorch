@@ -6,10 +6,16 @@ export function setupPresentation(call, addPicture, timestamp, displayTime, prev
     const save = document.querySelector("#savePresentation");
     const end = document.querySelector("#ending");
     const videos = document.querySelector("#endVideos");
+    const hint = document.querySelector("#endVideoHint");
+    const signIn = document.querySelector("#endLikesSignIn");
+    const source = end.querySelector("[name=video_source]");
+    const showcaseField = document.querySelector("#endShowcaseField");
+    const showcase = showcaseField.querySelector("select");
     const template = document.querySelector("#cardRow");
     const mode = end.querySelector("[name=mode]");
     const field = (node, name) => node.querySelector(`[name="${name}"]`);
     let current;
+    let changedSource = false;
     function manageImage(node, digest) {
         const image = node.querySelector("[name=image]");
         const caption = node.querySelector("[data-image-state]");
@@ -49,10 +55,63 @@ export function setupPresentation(call, addPicture, timestamp, displayTime, prev
     function visibleEndControls() {
         for (const item of end.querySelectorAll("[data-mode]")) {
             item.hidden = !item.dataset.mode.split(" ").includes(mode.value);
-            for (const input of item.querySelectorAll("input,textarea")) {
+            for (const input of item.querySelectorAll("input,textarea,select")) {
                 input.disabled = item.hidden;
             }
         }
+        updateVideoLimit();
+    }
+    function updateVideoLimit() {
+        const full = videos.querySelectorAll(":checked").length >= 3;
+        for (const input of videos.querySelectorAll("input")) {
+            input.disabled = mode.value !== "more" || (full && !input.checked);
+        }
+    }
+    function legacySelection() {
+        const ending = current.settings.ending;
+        return !changedSource && ending.mode === "more" && !ending.source && source.value === "my";
+    }
+    function renderSource() {
+        const sources = current.more_sources;
+        const ending = current.settings.ending;
+        videos.replaceChildren();
+        showcaseField.hidden = source.value !== "showcase";
+        signIn.hidden = source.value !== "likes" || sources.likes_signed_in;
+        if (source.value === "showcase") {
+            const entries = sources.showcases.find(entry => entry.id === showcase.value)?.videos ?? [];
+            hint.textContent = entries.length ? "The first three eligible public videos in showcase order will appear."
+                : "Choose a public showcase with eligible videos.";
+            if (entries.length) {
+                const list = document.createElement("ul");
+                for (const entry of entries) {
+                    const item = document.createElement("li");
+                    item.textContent = entry.title;
+                    list.append(item);
+                }
+                videos.append(list);
+            }
+            return;
+        }
+        const selected = (ending.source ?? "my") === source.value ? ending.videos ?? [] : [];
+        let options = source.value === "likes" ? sources.liked_videos
+            : legacySelection() ? current.public_videos : sources.my_videos ?? current.public_videos;
+        if (source.value === "likes") {
+            options = [...options, ...current.public_videos.filter(video => selected.includes(video.id) && !options.some(entry => entry.id === video.id))];
+        }
+        hint.textContent = options.length ? "Choose up to three public videos."
+            : signIn.hidden ? "This source has no eligible public videos." : "";
+        for (const video of options) {
+            const label = document.createElement("label");
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.name = "videos";
+            input.value = video.id;
+            input.checked = selected.includes(video.id);
+            label.append(input, " " + video.title);
+            videos.append(label);
+        }
+        videos.onchange = updateVideoLimit;
+        updateVideoLimit();
     }
     function render(value) {
         current = value;
@@ -61,23 +120,22 @@ export function setupPresentation(call, addPicture, timestamp, displayTime, prev
         current.settings.cards.forEach(appendCard);
         const ending = current.settings.ending;
         mode.value = ending.mode;
+        changedSource = false;
+        source.value = ending.source ?? "my";
+        showcase.replaceChildren(new Option("Choose a showcase", ""), ...current.more_sources.showcases.map(entry => new Option(entry.title, entry.id)));
+        showcase.value = ending.showcase ?? "";
         for (const key of ["title", "text", "label", "link"])
             field(end, key).value = ending[key] || "";
         manageImage(end, ending.image);
-        videos.replaceChildren();
-        for (const video of value.public_videos) {
-            const label = document.createElement("label");
-            const input = document.createElement("input");
-            input.type = "checkbox";
-            input.name = "videos";
-            input.value = video.id;
-            input.checked = ending.videos?.includes(video.id) || false;
-            label.append(input, " " + video.title);
-            videos.append(label);
-        }
         visibleEndControls();
+        renderSource();
     }
     mode.onchange = visibleEndControls;
+    source.onchange = () => {
+        changedSource = true;
+        renderSource();
+    };
+    showcase.onchange = renderSource;
     add.onclick = () => {
         const row = appendCard({ start: Math.floor(preview.currentTime || 0), title: "", text: "", link: "", image: null });
         field(row, "title").focus();
@@ -98,7 +156,12 @@ export function setupPresentation(call, addPicture, timestamp, displayTime, prev
             if (!end.querySelector("[name=image]").disabled)
                 ending.image = await savedImage(end);
             if (ending.mode === "more") {
-                ending.videos = Array.from(videos.querySelectorAll(":checked"), (input) => input.value);
+                if (!legacySelection())
+                    ending.source = source.value;
+                if (ending.source === "showcase")
+                    ending.showcase = showcase.value;
+                else
+                    ending.videos = Array.from(videos.querySelectorAll(":checked"), (input) => input.value);
             }
             render(await call("/presentation", "PUT", {
                 version: current.version, previous: current.settings, cards, ending,
