@@ -13,9 +13,9 @@ CREATE TABLE IF NOT EXISTS library_folder_upload_metadata(
  folder TEXT PRIMARY KEY, settings TEXT NOT NULL);
 """
 DETAIL_FIELDS = {"rating", "license", "allow_public_comments", "allow_viewer_collections", "hide_stats"}
-SWITCHES = ("allow_public_comments", "allow_viewer_collections", "hide_stats")
+SWITCHES = ("keep_source", "allow_public_comments", "allow_viewer_collections", "hide_stats")
 PRESETS = {"embed_preset": "embed", "page_preset": "watch", "theme_preset": "watch"}
-FIELDS = DETAIL_FIELDS | PRESETS.keys() | {"link_expiry_days", "auto_caption_language"}
+FIELDS = DETAIL_FIELDS | PRESETS.keys() | {"keep_source", "link_expiry_days", "auto_caption_language"}
 FIELD = "upload_metadata"
 
 
