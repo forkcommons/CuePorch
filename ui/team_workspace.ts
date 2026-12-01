@@ -10,6 +10,68 @@ const join = document.querySelector<HTMLFormElement>("#teamJoin");
 const signIn = document.querySelector<HTMLFormElement>("#teamSignIn");
 const library = document.querySelector<HTMLElement>("#teamLibrary");
 const upload = document.querySelector<HTMLFormElement>("#teamUpload");
+const accountSettings = document.querySelector<HTMLDetailsElement>("#teamAccountSettings");
+const accountForms = document.querySelector<HTMLElement>("#teamAccountForms");
+const accountFormTemplate = document.querySelector<HTMLTemplateElement>("#teamAccountFormTemplate");
+const accountName = accountFormTemplate?.content.querySelector<HTMLFormElement>("#teamAccountName");
+const accountEmail = accountFormTemplate?.content.querySelector<HTMLFormElement>("#teamAccountEmail");
+const accountAddress = document.querySelector<HTMLElement>("#teamAccountAddress");
+const accountCode = accountFormTemplate?.content.querySelector<HTMLElement>("#teamAccountEmailCode");
+const accountStatus = document.querySelector<HTMLElement>("#teamAccountEditingStatus");
+
+interface AccountEditing {name: string; email: string; reason: string; can_change_email: boolean}
+
+function renderAccountEditing(account: AccountEditing) {
+  if (!accountName || !accountEmail || !accountAddress || !accountStatus) return;
+  accountAddress.textContent = account.email;
+  accountStatus.textContent = account.reason;
+  accountName.hidden = Boolean(account.reason);
+  accountEmail.hidden = !account.can_change_email;
+  (accountName.elements.namedItem("name") as HTMLInputElement).value = account.name;
+}
+
+if (accountSettings && accountForms && accountName && accountEmail && accountStatus && accountCode) {
+  accountSettings.ontoggle = () => {
+    if (!accountSettings.open) {
+      accountForms.replaceChildren();
+      return;
+    }
+    void task(async () => {
+      const account = await (await checked(await teamRequest("account-editing"))).json();
+      if (accountSettings.open) {
+        renderAccountEditing(account);
+        accountForms.replaceChildren(accountName, accountEmail);
+      }
+    });
+  };
+  accountName.onsubmit = event => {
+    event.preventDefault();
+    void task(async () => {
+      const saved = await checked(await teamRequest("account-editing", "PUT", Object.fromEntries(new FormData(accountName))));
+      renderAccountEditing(await saved.json());
+      reveal(await (await checked(await teamRequest("account"))).json());
+      accountStatus.textContent = "Team account name saved.";
+    }, accountName);
+  };
+  accountEmail.onsubmit = event => {
+    event.preventDefault();
+    const confirm = (event.submitter as HTMLButtonElement | null)?.value === "confirm";
+    const body = Object.fromEntries(new FormData(accountEmail));
+    void task(async () => {
+      const saved = await checked(await teamRequest("account-editing/email", confirm ? "PUT" : "POST", body));
+      if (confirm) {
+        reveal(await saved.json());
+        renderAccountEditing(await (await checked(await teamRequest("account-editing"))).json());
+        accountEmail.reset();
+        accountCode.hidden = true;
+        accountStatus.textContent = "Team email updated.";
+      } else {
+        accountCode.hidden = false;
+        accountStatus.textContent = "A verification code was sent to the new email address.";
+      }
+    }, accountEmail);
+  };
+}
 const search = document.querySelector<HTMLFormElement>("#teamSearch");
 const clearSearch = document.querySelector<HTMLButtonElement>("#clearTeamSearch");
 const slackForm = document.querySelector<HTMLFormElement>("#teamSlackFolder");
@@ -102,6 +164,14 @@ function reveal(member?: Member) {
   if (!member) {
     const activity = library.querySelector<HTMLDetailsElement>(".workspace-activity");
     if (activity) activity.open = false;
+    if (accountSettings) accountSettings.open = false;
+    accountForms?.replaceChildren();
+    accountName?.reset();
+    accountEmail?.reset();
+    for (const form of [accountName, accountEmail]) if (form) form.hidden = true;
+    accountAddress?.replaceChildren();
+    accountStatus?.replaceChildren();
+    if (accountCode) accountCode.hidden = true;
   }
   signIn.hidden = Boolean(member);
   library.hidden = !member;

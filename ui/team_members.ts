@@ -42,6 +42,37 @@ const reminderPolicy = document.querySelector<HTMLFormElement>("#teamInvitationR
 const automaticReminders = reminderPolicy?.querySelector<HTMLInputElement>("[name=enabled]");
 const members = document.querySelector<HTMLUListElement>("#teamMemberList")!;
 const sharing = document.querySelector<HTMLElement>("#teamShares")!;
+const retained = document.querySelector<HTMLElement>("#teamRetainedLibrary")!;
+const collect = document.querySelector<HTMLButtonElement>("#collectTeamLibrary")!;
+let retainedMember: Member | undefined;
+
+async function openRetainedLibrary(member: Member, method = "GET") {
+  const response = await call(`members/${member.id}/retained-library`, method);
+  const result: {works: {id: string; title: string; folder: string | null; collectable: boolean}[]; collected: number} =
+    await response.json();
+  retainedMember = member;
+  retained.querySelector("#teamRetainedTitle")!.textContent = `Retained My Library for ${member.name}`;
+  retained.querySelector("#teamRetainedWorks")!.replaceChildren(...result.works.map(work => {
+    const row = document.createElement("li");
+    const link = document.createElement("a");
+    link.textContent = work.title;
+    link.href = "/operator/videos/" + encodeURIComponent(work.id);
+    row.append(link, ` · ${work.folder ?? "Library root"}`);
+    return row;
+  }));
+  retained.querySelector<HTMLElement>("#teamRetainedEmpty")!.hidden = result.works.length > 0;
+  collect.disabled = !result.works.some(work => work.collectable);
+  sharing.hidden = true;
+  retained.hidden = false;
+  if (method === "POST") return `Collected private uploads: ${result.collected}.`;
+}
+
+collect.onclick = () => {
+  if (retainedMember) {
+    const member = retainedMember;
+    void task(() => openRetainedLibrary(member, "POST"));
+  }
+};
 const shareWork = document.querySelector<HTMLSelectElement>("#teamShareWork")!;
 const workPermission = document.querySelector<HTMLSelectElement>("#teamWorkPermission")!;
 const shareButton = document.querySelector<HTMLButtonElement>("#shareTeamVideo")!;
@@ -293,7 +324,8 @@ async function loadMembers() {
   for (const member of roster.members) {
     const item = document.createElement("li");
     item.append(`${member.name} · ${member.email} · ${roleLabels[member.effective_role ?? member.role]} `);
-    if (member.removed) item.append("· Access removed");
+    if (member.removed) item.append("· Access removed ", button("Open retained My Library",
+      () => void task(() => openRetainedLibrary(member))));
     else if (member.role !== "owner") {
       const role = document.createElement("select");
       role.setAttribute("aria-label", `Role for ${member.name}`);
@@ -310,6 +342,7 @@ async function loadMembers() {
         await loadMembers();
       }, "Member role saved.")), button("Manage media access", () => void task(async () => {
         selected = member;
+        retained.hidden = true;
         await loadShares();
       })), button("Remove access", () => void task(async () => {
         await call(`members/${member.id}`, "DELETE");
@@ -325,6 +358,10 @@ async function loadMembers() {
   if (!roster.members.some(member => member.id === selected?.id && !member.removed)) {
     selected = undefined;
     sharing.hidden = true;
+  }
+  if (retainedMember && !roster.members.some(member => member.id === retainedMember?.id && member.removed)) {
+    retainedMember = undefined;
+    retained.hidden = true;
   }
   await loadGroups();
   if (activity.open) await loadActivity();

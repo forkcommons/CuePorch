@@ -8,6 +8,7 @@ const roles = Array.from(settings.querySelectorAll("[data-role]"));
 const modes = ["private", "password", "unlisted", "public", "embed_only"];
 const features = ["domains", "outbound", "file_links"];
 const prohibitSearch = settings.querySelector("[name=prohibit_public_search]");
+const limitEditing = settings.querySelector("[name=limit_account_editing]");
 let revision = "";
 function checkbox(row, name) {
     return row.querySelector(`input[name=${name}]`);
@@ -24,6 +25,7 @@ function narrowContributorOptions() {
 function render(policy) {
     revision = policy.revision;
     prohibitSearch.checked = policy.prohibit_public_search;
+    limitEditing.checked = policy.limit_account_editing;
     for (const row of roles) {
         const rule = policy.rules[row.dataset.role];
         for (const mode of modes)
@@ -56,7 +58,7 @@ settings.onsubmit = async (event) => {
             ...Object.fromEntries(features.map(feature => [feature, checkbox(row, feature).checked])),
         }]));
     try {
-        const response = await checked(await teamRequest("sharing-policy", "PUT", { revision, rules, prohibit_public_search: prohibitSearch.checked }, key.value));
+        const response = await checked(await teamRequest("sharing-policy", "PUT", { revision, rules, prohibit_public_search: prohibitSearch.checked, limit_account_editing: limitEditing.checked }, key.value));
         const updated = await response.json();
         render(updated);
         status.textContent = updated.withdrawn
