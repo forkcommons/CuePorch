@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS video_presentation(
 """
 END_MODES = ("default", "more", "action", "share", "image", "loop", "thumbnail", "empty", "message")
 CARD_SECONDS = 6
+MORE_LIMIT = 3
 
 
 def readable_chapters(work):
@@ -159,7 +160,44 @@ def public_videos(con, read_works, title_for, eligible, except_id):
     return sorted(entries, key=lambda item: (item["title"].casefold(), item["id"]))
 
 
-def presentation_settings(con, work, body, videos):
+def showcase_source(con, row):
+    from library_registration import active
+    from library_showcases import state
+
+    if row is None:
+        return None
+    values = state(row)
+    if (values["visibility"] != "public" or values["channel_access"] != "public"
+            or active(con, "showcase", row["id"])):
+        return None
+    return values
+
+
+def showcase_members(public, settings):
+    return [public[uid] for uid in dict.fromkeys(settings["videos"]) if uid in public][:MORE_LIMIT]
+
+
+def more_sources(con, videos, member, viewer):
+    public = {item["id"]: item for item in videos}
+    owned = ({row[0] for row in con.execute("SELECT work FROM team_owned_work WHERE member=?", (member["id"],))}
+             if member else None)
+    likes = [
+        public[uid] for (uid,) in con.execute(
+            "SELECT slug FROM audience_like WHERE account=? AND kind='work' ORDER BY liked DESC,slug",
+            (viewer["id"],),
+        ) if uid in public
+    ] if viewer else []
+    showcases = []
+    for row in con.execute("SELECT id,settings FROM video_showcase ORDER BY created DESC,id"):
+        if values := showcase_source(con, row):
+            showcases.append(dict(id=row["id"], title=values["title"], videos=showcase_members(public, values)))
+    return dict(
+        my_videos=[item for item in videos if item["id"] in owned] if owned is not None else None,
+        likes_signed_in=bool(viewer), liked_videos=likes, showcases=showcases,
+    )
+
+
+def presentation_settings(con, work, body, videos, sources, previous_ending):
     if not isinstance(body, dict) or not isinstance(body.get("ending"), dict):
         abort(400, "Enter the card and end screen settings.")
     cards = body.get("cards")
@@ -182,13 +220,29 @@ def presentation_settings(con, work, body, videos):
         abort(422, "Choose an available end screen.")
     result = {"mode": mode}
     if mode == "more":
-        choices = ending.get("videos")
-        public = {item["id"] for item in videos}
-        if (not isinstance(choices, list) or not 1 <= len(choices) <= 3
-                or any(not isinstance(uid, str) or uid not in public for uid in choices)
-                or len(set(choices)) != len(choices)):
-            abort(422, "Choose one to three distinct public videos.")
-        result["videos"] = choices
+        source = ending.get("source")
+        if source == "showcase":
+            showcase = next((entry for entry in sources["showcases"] if entry["id"] == ending.get("showcase")), None)
+            if not showcase or not showcase["videos"]:
+                abort(422, "Choose a public showcase with an eligible video.")
+            result.update(source=source, showcase=showcase["id"], videos=[item["id"] for item in showcase["videos"]])
+        else:
+            if source not in (None, "my", "likes"):
+                abort(422, "Choose a More videos source.")
+            available = sources["liked_videos"] if source == "likes" else sources["my_videos"] if source == "my" else None
+            public = {item["id"] for item in (videos if available is None else available)}
+            if source == "likes" and previous_ending.get("source") == "likes":
+                # Saved recommendations are editorial choices. Keep them editable even if the
+                # person reopening the editor has a different Watch session or no session.
+                public.update(set(previous_ending.get("videos", ())).intersection(item["id"] for item in videos))
+            choices = ending.get("videos")
+            if (not isinstance(choices, list) or not 1 <= len(choices) <= MORE_LIMIT
+                    or any(not isinstance(uid, str) or uid not in public for uid in choices)
+                    or len(set(choices)) != len(choices)):
+                abort(422, "Choose one to three distinct public videos from this source.")
+            result["videos"] = choices
+            if source is not None:
+                result["source"] = source
     if mode in ("more", "action", "share", "image", "message"):
         result["image"] = image_id(con, ending.get("image"))
     if mode == "image" and not result["image"]:
@@ -212,9 +266,16 @@ def for_viewer(con, work, public_options, *, embed=False):
     ending = values["ending"]
     if ending["mode"] == "more":
         public = {item["id"]: item for item in public_options()}
-        ending["videos"] = [public[uid] for uid in ending["videos"] if uid in public]
+        if ending.get("source") == "showcase":
+            showcase = showcase_source(con, con.execute("SELECT id,settings FROM video_showcase WHERE id=?",
+                                                       (ending.get("showcase"),)).fetchone())
+            ending["videos"] = showcase_members(public, showcase) if showcase else []
+        else:
+            ending["videos"] = [public[uid] for uid in ending["videos"] if uid in public][:MORE_LIMIT]
         if not ending["videos"]:
             ending["mode"] = "empty"
+        ending.pop("source", None)
+        ending.pop("showcase", None)
     return values
 
 
@@ -230,7 +291,8 @@ def assigned_images(settings):
     )
 
 
-def register(app, tx, authorize_editor, get_work, title_for, root, remember_work, read_works, permits):
+def register(app, tx, authorize_editor, get_work, title_for, root, remember_work, read_works, permits,
+             team_member, recommendation_viewer):
     @app.route("/api/library/work/<uid>/presentation", methods=["GET", "PUT"])
     def video_presentation(uid):
         if request.method == "PUT":
@@ -241,6 +303,7 @@ def register(app, tx, authorize_editor, get_work, title_for, root, remember_work
             if work.get("asset_type", "video") != "video":
                 abort(404)
             videos = public_videos(con, read_works, title_for, permits, uid)
+            sources = more_sources(con, videos, team_member(con) if scoped else None, recommendation_viewer(con))
             current = presentation(con, work)
             version = video_version_key(work)
             if request.method == "PUT":
@@ -249,14 +312,14 @@ def register(app, tx, authorize_editor, get_work, title_for, root, remember_work
                     abort(400, "Enter the interactivity settings.")
                 if body.get("version") != version or body.get("previous") != current:
                     abort(409, "This video or its interactivity changed. Reopen the editor.")
-                settings = presentation_settings(con, work, body, videos)
+                settings = presentation_settings(con, work, body, videos, sources, current["ending"])
                 if scoped and not assigned_images(settings) <= assigned_images(current):
                     abort(403, "Ask an Administrator to add new artwork to this video.")
                 current = settings
                 con.execute("""INSERT INTO video_presentation VALUES(?,?,?)
                             ON CONFLICT(work,version) DO UPDATE SET settings=excluded.settings""",
                             (uid, version, json.dumps(current)))
-            return make_response(dict(version=version, settings=current, public_videos=videos),
+            return make_response(dict(version=version, settings=current, public_videos=videos, more_sources=sources),
                                  {"Cache-Control": "private, no-store"})
 
     @app.route("/api/library/work/<uid>/chapters", methods=["GET", "PUT"])
