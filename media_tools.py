@@ -4,13 +4,18 @@ import re
 import os
 import subprocess
 import time
+from bisect import bisect_right
+from contextlib import contextmanager
 from functools import lru_cache
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 
 LOCAL_FFMPEG = ["ffmpeg", "-nostdin", "-protocol_whitelist", "file,pipe"]
 REVIEW_FRAME_PROBES = BoundedSemaphore(2)
 REVIEW_FRAME_OUTPUT_LIMIT = 1024 * 1024
+REVIEW_FRAME_MAX_TIME = 7 * 86400
+REVIEW_FRAME_WINDOWS = {}
+REVIEW_FRAME_WINDOWS_LOCK = Lock()
 HDR_TRANSFERS = {"smpte2084": "HDR (PQ)", "arib-std-b67": "HDR (HLG)"}
 
 
@@ -186,26 +191,81 @@ def parse_review_frame_times(output, start, end):
     return tuple(sorted(frames))
 
 
-@lru_cache(maxsize=32)
-def review_frame_times(path, bucket):
-    # Stream-copy the selected video and index presentation order, not decoding order.
-    start, end = max(0, bucket - 2), bucket + 12
+@contextmanager
+def review_frame_probe():
     if not REVIEW_FRAME_PROBES.acquire(blocking=False):
         raise ValueError("Frame timestamp probes are busy.")
+    deadline = time.monotonic() + 8
+
     try:
-        probe = run_media([
-            *LOCAL_FFMPEG, "-v", "error", "-copyts", "-start_at_zero",
-            "-ss", str(start), "-t", str(end - start), "-i", str(path),
-            "-map", "0:V:0", "-c:v", "copy", "-fs", str(REVIEW_FRAME_OUTPUT_LIMIT),
-            "-f", "framecrc", "-",
-        ], timeout=8)
+        yield deadline
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError("Frame timestamps are unavailable.") from error
     finally:
         REVIEW_FRAME_PROBES.release()
+
+
+def _review_frame_window(path, start, end, deadline):
+    key = (path, start, end)
+    with REVIEW_FRAME_WINDOWS_LOCK:
+        frames = REVIEW_FRAME_WINDOWS.get(key)
+    if frames is not None:
+        return frames
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError("Frame timestamp probe timed out.")
+    # Stream-copy only the chosen video. Read past the requested boundary for reordered packets.
+    probe = run_media([
+        *LOCAL_FFMPEG, "-v", "error", "-copyts", "-start_at_zero",
+        "-ss", str(start), "-t", str(end - start + 2), "-i", str(path),
+        "-map", "0:V:0", "-c:v", "copy", "-fs", str(REVIEW_FRAME_OUTPUT_LIMIT),
+        "-f", "framecrc", "-",
+    ], timeout=remaining)
     if probe.returncode or len(probe.stdout) >= REVIEW_FRAME_OUTPUT_LIMIT:
         raise ValueError("Frame timestamps are unavailable.")
-    return parse_review_frame_times(probe.stdout, start, end)
+    frames = parse_review_frame_times(probe.stdout, start, end)
+    with REVIEW_FRAME_WINDOWS_LOCK:
+        if len(REVIEW_FRAME_WINDOWS) >= 32:
+            del REVIEW_FRAME_WINDOWS[next(iter(REVIEW_FRAME_WINDOWS))]
+        REVIEW_FRAME_WINDOWS[key] = frames
+    return frames
+
+
+def review_frame_times(path, bucket):
+    with review_frame_probe() as deadline:
+        return _review_frame_window(path, max(0, bucket - 2), bucket + 12, deadline)
+
+
+def review_frame_step(path, position, direction, duration):
+    bucket = int(position) // 10 * 10
+    start = max(0, bucket - 2)
+    end = bucket + 12
+    limit = min(REVIEW_FRAME_MAX_TIME + 12, duration + 1) if duration is not None else REVIEW_FRAME_MAX_TIME + 12
+    with review_frame_probe() as deadline:
+        frames = _review_frame_window(path, start, end, deadline)
+        width = end - start
+        # Search adjoining windows of increasing size so a long-held frame needs
+        # logarithmically many probes within one deadline and one request.
+        while True:
+            index = bisect_right(frames, position + .000001)
+            target = index if direction == "next" else index - 2
+            if 0 <= target < len(frames):
+                # Seek just inside the target frame, accounting for adjacent short frames.
+                gap = frames[target + 1] - frames[target] if target + 1 < len(frames) else float("inf")
+                return frames[target] + min(.001, gap / 3)
+            if direction == "next":
+                if end >= limit:
+                    return None
+                following = min(limit, end + width)
+                frames = tuple(sorted(set(frames).union(_review_frame_window(path, end, following, deadline))))
+                end = following
+            else:
+                if start == 0:
+                    return None
+                preceding = max(0, start - width)
+                frames = tuple(sorted(set(frames).union(_review_frame_window(path, preceding, start, deadline))))
+                start = preceding
+            width *= 2
 
 
 @lru_cache(maxsize=256)

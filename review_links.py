@@ -22,7 +22,7 @@ import review_notifications
 import review_push
 import review_settings
 from catalog import video_version_key
-from media_tools import review_frame_times, video_properties
+from media_tools import REVIEW_FRAME_MAX_TIME, review_frame_step, review_frame_times, video_properties
 
 SCHEMA = (
     """
@@ -819,19 +819,28 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 if video is None:
                     abort(404)
         address = request.args.get("at", "")
-        if not re.fullmatch(r"[0-9]{1,6}", address):
-            abort(400)
-        bucket = int(address)
-        if bucket % 10 or bucket > 7 * 86400:
-            abort(400)
+        direction = request.args.get("direction")
+        if direction is None:
+            if not re.fullmatch(r"[0-9]{1,6}", address):
+                abort(400)
+            bucket = int(address)
+            if bucket % 10 or bucket > REVIEW_FRAME_MAX_TIME:
+                abort(400)
+        else:
+            if direction not in ("next", "previous") or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6})?", address):
+                abort(400)
+            position = float(address)
+            if position > REVIEW_FRAME_MAX_TIME:
+                abort(400)
         path = root / "objects" / video["sha256"]
         if not path.is_file():
             abort(404)
         try:
-            frames = review_frame_times(path, bucket)
+            if direction is not None:
+                return confidential({"target": review_frame_step(path, position, direction, cut.get("duration_seconds"))})
+            return confidential({"frames": review_frame_times(path, bucket)})
         except ValueError:
             return confidential(({"error": "Frame timestamps are unavailable."}, 503))
-        return confidential({"frames": frames})
 
     @app.post("/review/<uid>/unlock")
     def unlock(uid):

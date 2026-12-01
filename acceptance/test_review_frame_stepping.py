@@ -38,9 +38,9 @@ class ReviewFrameStepping(unittest.TestCase):
 
     def test_vfr_review_steps_displayed_frames(self):
         clip = self.root / "Variable rate.mp4"
-        choose = r"select=eq(n\,0)+eq(n\,1)+eq(n\,6)+eq(n\,7)+eq(n\,13)+eq(n\,17)"
+        choose = r"select=eq(n\,0)+eq(n\,1)+eq(n\,6)+eq(n\,7)+eq(n\,13)+eq(n\,17)+eq(n\,360)+eq(n\,700)+eq(n\,701)"
         subprocess.run([
-            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=2",
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=71",
             "-vf", choose, "-fps_mode", "vfr", "-c:v", "libx264",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(clip),
         ], check=True, capture_output=True, timeout=20)
@@ -68,12 +68,17 @@ class ReviewFrameStepping(unittest.TestCase):
             )
             address = self.base + index
             request = viewer.request
-            frames = request.get(address + "?at=0", params={"rendition": selected} if selected else {})
+            rendition = {"rendition": selected} if selected else {}
+            frames = request.get(address, params=rendition | {"at": "0"})
             self.assertEqual(frames.status, 200, frames.text())
             self.assertIn("no-store", frames.headers["cache-control"])
             self.assertEqual(frames.json()["frames"], [0, .1, .6, .7, 1.3, 1.7])
             self.assertEqual(request.get(address + "?at=1").status, 400)
             self.assertEqual(request.get(address + "?at=0&rendition=bad").status, 404)
+            self.assertEqual(request.get(address + "?at=36&direction=sideways").status, 400)
+            self.assertEqual(request.get(address + "?at=nan&direction=next").status, 400)
+            self.assertEqual(request.get(address, params=rendition | {"at": "70.11", "direction": "next"}).json()["target"], None)
+            self.assertEqual(request.get(address, params=rendition | {"at": "0", "direction": "previous"}).json()["target"], None)
             self.assertEqual(request.get(f"{self.base}{path}/frames/fabricated?at=0").status, 404)
             disabled = self.client.put(
                 f"/api/library/work/{work_id}/review-links/{created.get_json()['id']}",
@@ -81,6 +86,11 @@ class ReviewFrameStepping(unittest.TestCase):
             )
             self.assertEqual(disabled.status_code, 200, disabled.get_data(as_text=True))
             self.assertEqual(request.get(address + "?at=0").status, 404)
+            before = viewer.locator("video").evaluate("video => video.currentTime")
+            with viewer.expect_response(lambda response: "/frames/" in response.url) as revoked:
+                viewer.get_by_role("button", name="Next frame", exact=True).click()
+            self.assertEqual(revoked.value.status, 404)
+            self.assertEqual(viewer.locator("video").evaluate("video => video.currentTime"), before)
 
     def exercise_vfr(self, viewer, url):
         viewer.goto(url)
@@ -105,14 +115,23 @@ class ReviewFrameStepping(unittest.TestCase):
             video.currentTime = .101;
         }""")
         self.wait_for_decoded_frame(viewer, .1, 0)
-        for button, expected in (
+        step_requests = []
+        viewer.on("request", lambda request: step_requests.append(request.url) if "/frames/" in request.url else None)
+        steps = (
             ("Next frame", .6), ("Previous frame", .1), ("Next frame", .6),
             ("Next frame", .7), ("Next frame", 1.3), ("Next frame", 1.7),
-            ("Previous frame", 1.3),
-        ):
+            ("Previous frame", 1.3), ("Next frame", 1.7), ("Next frame", 36.0),
+            ("Next frame", 70.0), ("Next frame", 70.1), ("Previous frame", 70.0),
+            ("Previous frame", 36.0), ("Previous frame", 1.7),
+        )
+        for button, expected in steps:
             first = video.evaluate("video => video.decodedTimes.length")
-            viewer.get_by_role("button", name=button, exact=True).click()
+            with viewer.expect_response(lambda response: "/frames/" in response.url) as lookup:
+                viewer.get_by_role("button", name=button, exact=True).click()
+            self.assertEqual(lookup.value.status, 200, lookup.value.text())
+            self.assertAlmostEqual(lookup.value.json()["target"], expected, delta=.002)
             self.wait_for_decoded_frame(viewer, expected, first)
+        self.assertEqual(len(step_requests), len(steps))
 
     def wait_for_decoded_frame(self, viewer, pts, first):
         viewer.wait_for_function("""([pts, first]) => {
