@@ -447,11 +447,11 @@ def save_contact(connection, revision, email, properties, *, before_write):
     contact_id = contact_record(connection, revision, email)
 
     if contact_id is None:
-        before_write()
         with connection.api(
             revision,
             "POST",
             base,
+            before_send=before_write,
             json={"properties": dict(fields, email=email)},
         ) as response:
             if response.status_code == 201:
@@ -480,12 +480,12 @@ def save_contact(connection, revision, email, properties, *, before_write):
                 abort(502)
 
     if fields:
-        before_write()
         crm(
             connection,
             revision,
             "PATCH",
             f"{base}/{contact_id}",
+            before_send=before_write,
             json={"properties": fields},
         )
 
@@ -496,14 +496,23 @@ def add_to_segment(connection, revision, list_id, contact_id, *, before_write):
     if not segment_id(list_id) or not segment_id(contact_id):
         abort(400, "Invalid id")
 
-    before_write()
     crm(
         connection,
         revision,
         "PUT",
         LISTS + "/" + list_id + "/memberships/add",
+        before_send=before_write,
         json=[contact_id],
     )
+
+    if not segment_contains(connection, revision, list_id, contact_id):
+        abort(502, "Membership not confirmed")
+    return True
+
+
+def segment_contains(connection, revision, list_id, contact_id):
+    if not segment_id(list_id) or not segment_id(contact_id):
+        abort(400, "Invalid id")
 
     confirm = LISTS + "/records/0-1/" + contact_id + "/memberships"
     after = None
@@ -529,12 +538,12 @@ def add_to_segment(connection, revision, list_id, contact_id, *, before_write):
                 return True
         after = cursor(data)
         if after is None:
-            break
+            return False
         if after in seen_cursors:
             abort(502, "Repeated cursor")
         seen_cursors.add(after)
 
-    abort(502, "Membership not confirmed")
+    abort(502, "Membership pagination did not finish")
 
 
 def send_engagement(

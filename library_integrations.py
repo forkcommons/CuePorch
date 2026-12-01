@@ -658,6 +658,7 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
             def cleanup(con):
                 event_hubspot_sync.disconnect(con)
                 event_hubspot_outbound.disconnect(con)
+                library_list_registration.disconnect(con, provider=library_list_registration.HUBSPOT)
         return private(dict(connected=False, provider_revoked=connection.disconnect(cleanup)))
 
     @app.get("/api/integrations/hubspot/segments")

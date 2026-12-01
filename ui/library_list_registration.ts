@@ -1,6 +1,6 @@
 import { checked } from "./team_api.js";
 
-type Provider = "constant-contact" | "campaign-monitor" | "keap" | "salesforce";
+type Provider = "constant-contact" | "campaign-monitor" | "keap" | "salesforce" | "hubspot" | "marketo";
 
 type Receipt = {
   available: boolean;
@@ -8,6 +8,8 @@ type Receipt = {
   state: "off" | "connected" | "stale";
   list_id: string | null;
   list_name: string | null;
+  subscription?: string;
+  subscription_name?: string;
   company?: string;
   engagement?: boolean;
   engagement_available?: boolean;
@@ -39,6 +41,15 @@ const labels = {
   unconfirmed: "Unconfirmed",
 } as const;
 
+const providers = {
+  "constant-contact": {name: "Constant Contact", id: "ConstantContact", destination: "list", namesRequired: true},
+  "campaign-monitor": {name: "Campaign Monitor", id: "CampaignMonitor", destination: "list", namesRequired: true},
+  keap: {name: "Keap", id: "Keap", destination: "tag", namesRequired: true},
+  salesforce: {name: "Salesforce", id: "Salesforce", destination: "campaign", namesRequired: false},
+  hubspot: {name: "HubSpot", id: "HubSpot", destination: "segment", namesRequired: false},
+  marketo: {name: "Marketo", id: "Marketo", destination: "program", namesRequired: false},
+} as const;
+
 async function request<T>(
   credential: () => string,
   path: string,
@@ -64,26 +75,15 @@ async function request<T>(
 }
 
 function receiptStatus(receipt: Receipt, ready: boolean, provider: Provider): string {
-  const names: Record<Provider, string> = {
-    "constant-contact": "Constant Contact",
-    "campaign-monitor": "Campaign Monitor",
-    keap: "Keap",
-    salesforce: "Salesforce",
-  };
-  const name = names[provider];
+  const {name, destination, namesRequired} = providers[provider];
   let status: string;
   if (receipt.state === "stale") {
-    status = provider === "keap"
-      ? `Reconnect ${name} and choose a tag again.`
-      : provider === "salesforce"
-        ? "Reconnect Salesforce and choose a campaign again."
-        : `Reconnect ${name} and choose a list again.`;
+    status = `Reconnect ${name} and choose a ${destination} again.`;
   } else if (!receipt.available) {
     status = `Connect ${name} in Integrations.`;
   } else if (!ready) {
-    status = provider === "salesforce"
-      ? "Save an enabled registration form."
-      : "Save an enabled registration form with first and last name fields.";
+    status = namesRequired ? "Save an enabled registration form with first and last name fields."
+      : "Save an enabled registration form.";
   } else if (receipt.state === "connected") {
     status = `${name} delivery is enabled.`;
   } else {
@@ -113,19 +113,15 @@ export function setupLibraryListDelivery(
   isCurrent: (endpoint: string) => boolean,
   provider: Provider,
 ) {
-  const prefix = provider === "constant-contact"
-    ? "registrationConstantContact"
-    : provider === "campaign-monitor"
-      ? "registrationCampaignMonitor"
-      : provider === "salesforce"
-        ? "registrationSalesforce"
-        : "registrationKeap";
+  const configuration = providers[provider];
+  const prefix = "registration" + configuration.id;
   const control = <T extends HTMLElement>(suffix: string) =>
     panel.querySelector<T>("#" + prefix + suffix);
   const load = control<HTMLButtonElement>("Load")!;
   const more = provider === "campaign-monitor" ? null : control<HTMLButtonElement>("More")!;
   const client = provider === "campaign-monitor" ? control<HTMLSelectElement>("Client")! : null;
   const picker = control<HTMLSelectElement>("List")!;
+  const subscription = provider === "hubspot" ? control<HTMLSelectElement>("Subscription")! : null;
   const company = provider === "salesforce" ? control<HTMLInputElement>("Company")! : null;
   const engagement = provider === "salesforce" ? control<HTMLInputElement>("Engagement")! : null;
   const save = control<HTMLButtonElement>("Save")!;
@@ -137,8 +133,9 @@ export function setupLibraryListDelivery(
   return async (endpoint: string, settings: Settings) => {
     const scope = ++generation;
     const active = () => generation === scope && isCurrent(endpoint);
-    const ready = settings.enabled && (provider === "salesforce" || (settings.first_name !== "off" && settings.last_name !== "off"));
+    const ready = settings.enabled && (!configuration.namesRequired || (settings.first_name !== "off" && settings.last_name !== "off"));
     const lists = new Map<string, string>();
+    const subscriptions = new Map<string, string>();
     let receipt: Receipt | undefined;
     let nextCursor: string | null = null;
     let busy = false;
@@ -157,10 +154,12 @@ export function setupLibraryListDelivery(
         more.disabled = disabled;
       }
       if (client) client.disabled = disabled;
+      if (subscription) subscription.disabled = disabled || subscription.options.length <= 1;
       if (company) company.disabled = disabled;
       if (engagement) engagement.disabled = disabled || (!receipt?.engagement_available && !receipt?.engagement);
       picker.disabled = disabled || picker.options.length <= 1;
-      save.disabled = disabled || !picker.value || (company !== null && !company.value.trim());
+      save.disabled = disabled || !picker.value || (company !== null && !company.value.trim())
+        || (subscription !== null && !subscription.value);
       reload.disabled = busy;
       stop.hidden = !receipt || receipt.state === "off";
       stop.disabled = busy;
@@ -172,10 +171,21 @@ export function setupLibraryListDelivery(
         options.set(receipt.list_id, receipt.list_name);
       }
       picker.replaceChildren(
-        new Option(provider === "keap" ? "Choose a tag" : provider === "salesforce" ? "Choose a campaign" : "Choose a list", ""),
+        new Option("Choose a " + configuration.destination, ""),
         ...Array.from(options, ([id, name]) => new Option(name, id)),
       );
       picker.value = options.has(selected) ? selected : "";
+    }
+
+    function drawSubscriptions(selected: string) {
+      if (!subscription) return;
+      const options = new Map(subscriptions);
+      if (receipt?.subscription && receipt.subscription_name && !options.has(receipt.subscription)) {
+        options.set(receipt.subscription, receipt.subscription_name);
+      }
+      subscription.replaceChildren(new Option("Choose an email subscription", ""),
+        ...Array.from(options, ([id, name]) => new Option(name, id)));
+      subscription.value = options.has(selected) ? selected : "";
     }
 
     async function run(task: () => Promise<void>) {
@@ -207,27 +217,49 @@ export function setupLibraryListDelivery(
       savedListVisible = true;
       panel.hidden = !receipt.available && receipt.state === "off";
       drawLists(receipt.list_id ?? "");
+      drawSubscriptions(receipt.subscription ?? "");
     }
 
     async function loadLists(cursor?: string) {
       const query = cursor ? "?" + new URLSearchParams({cursor}) : "";
-      const page: ListPage = provider === "salesforce"
-        ? await request<{
-          campaigns: ListPage["lists"];
-          next_cursor: string | null;
-        }>(
-          credential,
-          "/api/integrations/salesforce/campaigns" + query,
-        ).then((result) => ({
-          lists: result.campaigns,
-          next_cursor: result.next_cursor,
-        }))
-        : await request<ListPage>(
-          credential,
-          (provider === "keap"
-            ? "/api/integrations/keap/tags"
-            : "/api/integrations/constant-contact/lists") + query,
-        );
+      let page: ListPage;
+      if (provider === "hubspot") {
+        const [data, types] = await Promise.all([
+          request<{segments: {id: string; name: string; type: string}[]; after: string | null}>(
+            credential, "/api/integrations/hubspot/segments" + (cursor ? "?" + new URLSearchParams({after: cursor}) : "")),
+          cursor ? null : request<{subscriptions: ListPage["lists"]}>(credential, "/api/integrations/hubspot/subscriptions"),
+        ]);
+        if (!active()) return;
+        if (types && subscription) {
+          subscriptions.clear();
+          for (const {id, name} of types.subscriptions) subscriptions.set(id, name);
+          drawSubscriptions(subscription.value);
+        }
+        page = {lists: data.segments.filter(item => item.type === "MANUAL" || item.type === "SNAPSHOT"), next_cursor: data.after};
+      } else if (provider === "marketo") {
+        const data = await request<{programs: {id: number; name: string}[]; next_offset: number | null}>(
+          credential, "/api/integrations/marketo/programs" + (cursor ? "?" + new URLSearchParams({offset: cursor}) : ""));
+        page = {lists: data.programs.map(({id, name}) => ({id: String(id), name})),
+          next_cursor: data.next_offset === null ? null : String(data.next_offset)};
+      } else {
+        page = provider === "salesforce"
+          ? await request<{
+            campaigns: ListPage["lists"];
+            next_cursor: string | null;
+          }>(
+            credential,
+            "/api/integrations/salesforce/campaigns" + query,
+          ).then((result) => ({
+            lists: result.campaigns,
+            next_cursor: result.next_cursor,
+          }))
+          : await request<ListPage>(
+            credential,
+            (provider === "keap"
+              ? "/api/integrations/keap/tags"
+              : "/api/integrations/constant-contact/lists") + query,
+          );
+      }
       if (!active()) return;
       if (!cursor) lists.clear();
       for (const list of page.lists) lists.set(list.id, list.name);
@@ -275,7 +307,9 @@ export function setupLibraryListDelivery(
     nextCursor = null;
     savedListVisible = true;
     drawLists("");
+    drawSubscriptions("");
     picker.onchange = drawControls;
+    if (subscription) subscription.onchange = drawControls;
     if (company) company.oninput = drawControls;
     load.onclick = () => {
       if (provider === "campaign-monitor") {
@@ -304,10 +338,11 @@ export function setupLibraryListDelivery(
     save.onclick = () => {
       const listId = picker.value;
       if (!listId) return;
-      const body: {list_id: string; company?: string; engagement?: boolean} = company
+      const body: {list_id: string; company?: string; engagement?: boolean; subscription?: string} = company
         ? {list_id: listId, company: company.value.trim()}
         : {list_id: listId};
       if (engagement && !engagement.disabled) body.engagement = engagement.checked;
+      if (subscription) body.subscription = subscription.value;
       void run(() => readReceipt("PUT", body));
     };
     reload.onclick = () => void run(() => readReceipt());
