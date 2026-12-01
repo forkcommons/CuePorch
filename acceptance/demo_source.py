@@ -119,7 +119,7 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
             else:
                 if self.headers.get("Authorization") != "Bearer cueporch-fixture":
                     return self.send_error(401)
-                origin = f"http://127.0.0.1:{self.server.server_port}"
+                origin = getattr(self.server, "media_origin_fixture", f"http://127.0.0.1:{self.server.server_port}")
                 if path == "/me":
                     body = {"uri": "/users/10"}
                     if getattr(self.server, "folder_fixture", False):
@@ -201,6 +201,7 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                                 expires_on='2020-12-31T23:59:59Z',
                             ),
                         ]
+                    entries.extend(getattr(self.server, "review_rows_fixture", {}).get(path, []))
                     body = json.dumps(dict(review_status=getattr(self.server, 'review_status', 'needs_review'), review_links=entries)).encode()
                     self.send_response(200)
                     self.send_header('Content-Length', str(len(body)))

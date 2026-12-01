@@ -179,6 +179,7 @@ async function poll(page = currentPage) {
     const dispositions = Object.entries(data.counts).map(([name, count]) => `${count} ${name}`);
     summary.textContent = [`${data.total} videos`, ...dispositions,
       `${data.metadata_incomplete} with unavailable source metadata`,
+      ...(data.review_inventory_incomplete ? [`${data.review_inventory_incomplete} with review inventory exceptions`] : []),
       ...(data.transfer_incomplete ? [`${data.transfer_incomplete} with media errors`] : []),
     ].join(" · ");
   } else {
@@ -270,8 +271,14 @@ async function poll(page = currentPage) {
     const reviewStatuses: Record<string, string> = {
       approved: "Approved", needs_review: "Needs review", in_progress: "In progress",
     };
+    if (review?.availability_issue) reviewCell.textContent += ` · ${review.availability_issue}`;
+    for (const issue of review?.issues ?? []) {
+      const note = document.createElement("div");
+      note.textContent = `Review link ${issue.source_position} · ${issue.detail}`;
+      reviewCell.append(note);
+    }
     if (review?.status && reviewStatuses[review.status]) {
-      reviewCell.textContent = `${reviewStatuses[review.status]} · ${reviewCell.textContent}`;
+      reviewCell.prepend(`${reviewStatuses[review.status]} · `);
     }
     const discussionCell = row.insertCell();
     const sourceDiscussion = w.source_viewer_comments as {

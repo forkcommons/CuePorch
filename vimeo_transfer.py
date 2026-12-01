@@ -1,6 +1,6 @@
 """Read-only Vimeo API transport and private, checkpointed collection migration."""
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
@@ -299,23 +299,33 @@ def video_review_inventory(source, video_uri):
         with source.open(url, True) as response:
             payload = json.load(response)
     except SourceFailure as exc:
-        if exc.status not in (403, 404):
+        if exc.status not in (401, 403, 404):
             raise
-        return inventory
+        return inventory | {"availability_issue": f"Vimeo returned HTTP {exc.status}. Check review access for the source account."}
 
     if not isinstance(payload, dict):
-        return inventory
+        return inventory | {"availability_issue": "Vimeo did not return a review definition. Check review settings on Vimeo."}
     status = payload.get("review_status")
     if status in ("in_progress", "needs_review", "approved"):
         inventory["status"] = status
     rows = payload.get("review_links")
     if not isinstance(rows, list):
-        return inventory
-    by_id = {}
-    for row in rows:
-        if isinstance(row, dict) and (settings := vimeo_review_settings(row, video_uri)):
-            by_id.setdefault(settings["id"], settings)
-    return inventory | dict(state="available", links=list(by_id.values()))
+        return inventory | {"availability_issue": "Vimeo did not return a review link list. Check review access on Vimeo."}
+    parsed = [
+        vimeo_review_settings(row, video_uri) if isinstance(row, dict) else None for row in rows
+    ]
+    occurrences = Counter(settings["id"] for settings in parsed if settings is not None)
+    links, issues = [], []
+    for position, settings in enumerate(parsed, 1):
+        if settings is None:
+            detail = "Vimeo returned an unsupported review record. Verify the link belongs to this video and has a name."
+        elif occurrences[settings["id"]] > 1:
+            detail = "Vimeo returned duplicate review identities. Verify the intended link before recreating it."
+        else:
+            links.append(dict(settings, source_position=position))
+            continue
+        issues.append(dict(source_position=position, detail=detail))
+    return inventory | dict(state="available", links=links, issues=issues)
 
 
 def vimeo_viewer_comment(row, endpoint):
