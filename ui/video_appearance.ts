@@ -119,6 +119,7 @@ function fill(settings: Settings) {
     }
   }
   input("preset_name").value = "";
+  input("background_swatch").value = "";
   input("apply_page_to_library").checked = false;
   live();
 }
@@ -257,6 +258,10 @@ useKit.onclick = () => {
 clear.onclick = () => { discardLocalLogo(); logo = null; live(); };
 clearFont.onclick = () => { setCustomFont(null); live(); };
 input("font").onchange = () => { setCustomFont(null); live(); };
+input("background_swatch").onchange = () => {
+  if (input("background_swatch").value) input("background").value = input("background_swatch").value;
+  live();
+};
 input("theme").addEventListener("change", () => {
   const dark = input("theme").value === "dark";
   if (["#112024", "#f5f5ee"].includes(input("background").value)) input("background").value = dark ? "#112024" : "#f5f5ee";

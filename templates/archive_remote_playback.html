@@ -1,2 +1,3 @@
-<button type="button" data-remote-playback aria-pressed="false" hidden disabled>Cast</button>
+<button type="button" data-remote-playback data-airplay="{{ 'yes' if airplay else 'no' }}"
+        data-cast="{{ 'yes' if cast else 'no' }}" aria-pressed="false" hidden disabled>Cast</button>
 <span data-remote-status role="status"></span>

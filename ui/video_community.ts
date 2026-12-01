@@ -46,8 +46,13 @@ export function setupVideoLikes(toolbar: HTMLElement, showCollection?: () => voi
 for (const toolbar of document.querySelectorAll<HTMLElement>("[data-save-video]")) {
   const video = viewerVideo(toolbar);
   const notice = toolbar.querySelector<HTMLElement>("[data-like-status]")!;
-  const open = toolbar.querySelector<HTMLButtonElement>("[data-collect-open]")!;
-  setupVideoLikes(toolbar, () => { open.hidden = false; });
+  const open = toolbar.querySelector<HTMLButtonElement>("[data-collect-open]");
+  if (toolbar.querySelector("[data-like-toggle]")) {
+    setupVideoLikes(toolbar, open ? () => { open.hidden = false; } : undefined);
+  } else if (open) {
+    open.hidden = false;
+  }
+  if (!open) continue;
   const dialog = toolbar.querySelector<HTMLDialogElement>("[data-collect-dialog]")!;
   const choices = dialog.querySelector<HTMLSelectElement>("[data-collect-options]")!;
   const change = dialog.querySelector<HTMLButtonElement>("[data-collect-change]")!;

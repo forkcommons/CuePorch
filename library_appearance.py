@@ -24,7 +24,12 @@ SWITCHES = {
     "show_title": True, "show_chrome": True, "ambient": False, "crop": False,
     "description": True, "credits": True, "tags": True, "categories": True, "license": True,
     "progress": True, "volume": True, "captions": True, "audio_tracks": True, "chapters": True, "speed": True, "fullscreen": True, "pip": True,
-    "remote_playback": True,
+    "remote_playback": True, "airplay": True, "chromecast": True,
+    "hide_engagement": False, "like": True, "watch_later": True, "share": True, "embed_code": True,
+    "collections": True, "show_download": True, "comments": True,
+    "transcript": True, "quality": True, "caption_language": False,
+    "platform_brand": False,
+    "byline": True, "profile_picture": True, "uploaded_by": False, "date_added": False, "views": False,
     "allow_seek": True, "right_click": True, "autoplay": False, "muted": False, "loop": False, "viewer_questions": True,
 }
 DEFAULTS = dict(COLORS) | SWITCHES | dict(theme="light", font="serif", play_position="bottom", logo=None)
@@ -35,14 +40,21 @@ PALETTE = re.compile(r"#[0-9a-fA-F]{6}")
 
 
 def surface_defaults(surface):
-    return DEFAULTS | {"show_title": surface == "watch"}
+    if surface == "embed":
+        return DEFAULTS | {"show_title": False, "byline": False, "profile_picture": False}
+    return DEFAULTS.copy()
+
+
+def expanded_settings(surface, values):
+    remote = values.get("remote_playback", True)
+    return surface_defaults(surface) | {"airplay": remote, "chromecast": remote} | values
 
 
 def read_settings(con, uid, surface):
     row = con.execute(
         "SELECT settings FROM video_appearance WHERE work=? AND surface=?", (uid, surface)
     ).fetchone()
-    return surface_defaults(surface) | json.loads(row[0]) if row else None
+    return expanded_settings(surface, json.loads(row[0])) if row else None
 
 
 def imported_settings(work, surface):
@@ -65,7 +77,7 @@ def imported_settings(work, surface):
                 appearance = {**appearance, "logo": digest}
     if not appearance:
         return None
-    return {**surface_defaults(surface), **appearance}
+    return expanded_settings(surface, appearance)
 
 
 def resolve_settings(con, work, surface):
@@ -148,9 +160,8 @@ def brand_font(con, digest):
 def validate(con, body, surface):
     if not isinstance(body, dict):
         abort(400, "Choose valid appearance settings.")
-    values = surface_defaults(surface)
-    for key, default in values.items():
-        values[key] = body.get(key, default)
+    expanded = expanded_settings(surface, body)
+    values = {key: expanded[key] for key in DEFAULTS}
     if any(type(values[key]) is not bool for key in SWITCHES):
         abort(400, "Choose valid switches for the player and page.")
     for key, _ in COLORS:
@@ -191,7 +202,7 @@ def save_preset(con, surface, name, values, *, replace=True):
     name = name.strip()
     if not replace:
         row = con.execute("SELECT settings FROM video_appearance_preset WHERE surface=? AND name=?", (surface, name)).fetchone()
-        if row and surface_defaults(surface) | json.loads(row["settings"]) != values:
+        if row and expanded_settings(surface, json.loads(row["settings"])) != values:
             abort(409, "An appearance preset already uses this name and surface.")
     con.execute("""INSERT INTO video_appearance_preset VALUES(?,?,?) ON CONFLICT(surface,name)
                    DO UPDATE SET settings=excluded.settings""", (surface, name, json.dumps(values)))
@@ -236,7 +247,7 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                             store(con, member, surface, previous | theme)
             current = read_settings(con, uid, surface)
             presets = {
-                row["name"]: json.loads(row["settings"]) for row in con.execute(
+                row["name"]: expanded_settings(surface, json.loads(row["settings"])) for row in con.execute(
                     "SELECT name,settings FROM video_appearance_preset WHERE surface=? ORDER BY name",
                     (surface,),
                 )
