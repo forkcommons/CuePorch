@@ -62,7 +62,8 @@ def test_restart_reuses_verified_vimeo_files(tmp_path):
                 handler.send_header("Retry-After", "120")
                 handler.end_headers()
                 return
-            if handler.path.startswith("/videos/1000/versions?"):
+            if (handler.path.startswith("/videos/1000/versions?")
+                    or (handler.path.startswith("/videos/1000?") and "review_links" in handler.path)):
                 return handler.send_error(403)
             if handler.path == "/media/72.mp4" and requests_by_path[handler.path] == 1:
                 reached.set()
@@ -226,7 +227,15 @@ def test_restart_reuses_verified_vimeo_files(tmp_path):
         assert 'incomplete_media' in incomplete['media_issues']
         assert incomplete['destination_media'] == 'playable'
         unavailable = next(row for row in reconciliation if row['source_id'] == '1000')
-        assert unavailable['unavailable_source_metadata'] == '/versions: HTTP 403'
+        assert unavailable['unavailable_source_metadata'].split(', ') == [
+            '/versions: HTTP 403', 'Review links: see resource reconciliation',
+        ]
+        resources = requests.get(base + '/api/migration/resources.csv', headers=auth, timeout=10)
+        resources.raise_for_status()
+        review, = (row for row in csv.DictReader(io.StringIO(resources.text))
+                   if row['resource'] == 'review links' and row['source_id'] == '1000')
+        assert review['state'] == 'inventory incomplete'
+        assert 'HTTP 403' in review['detail']
         interrupted_media.clear()
         transfer(base, dry_run=False)
         wait_for(lambda: status(base)["state"] == "transferred", "retry of only the failed video")
