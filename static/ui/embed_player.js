@@ -18,7 +18,14 @@ export class Player {
         frame.addEventListener("load", this.resetReady);
         document.addEventListener("fullscreenchange", this.fullscreenChanged);
     }
-    resetReady = () => { this.readiness = undefined; };
+    resetReady = () => {
+        this.readiness = undefined;
+        for (const operation of this.pending.values()) {
+            if (operation.qualitySrc && operation.qualitySrc !== this.frame.src) {
+                operation.reject(new DOMException("The video changed before the quality operation finished.", "AbortError"));
+            }
+        }
+    };
     fullscreen = false;
     fullscreenChanged = () => {
         const fullscreen = document.fullscreenElement === this.frame;
@@ -35,11 +42,17 @@ export class Player {
         if (source !== this.frame.contentWindow || origin !== this.origin || data?.channel !== PLAYER_CHANNEL)
             return;
         if (data.event) {
+            if (data.event === "qualitychange" && (this.loading || this.readySrc !== this.frame.src))
+                return;
             if (data.event !== "fullscreenchange" || !("fullscreenElement" in document))
                 this.emit(data.event, data.value);
             return;
         }
         const operation = this.pending.get(data.id);
+        if (operation?.qualitySrc && operation.qualitySrc !== this.frame.src) {
+            operation.reject(new DOMException("The video changed before the quality operation finished.", "AbortError"));
+            return;
+        }
         if (typeof data.error === "string" && operation) {
             const error = new Error(data.error);
             if (typeof data.errorName === "string")
@@ -59,7 +72,8 @@ export class Player {
         const id = this.instance + "-" + (++this.sequence);
         const post = () => this.frame.contentWindow?.postMessage({ channel: PLAYER_CHANNEL, id, method, value }, this.origin);
         const audioSwitch = method === "selectAudioTrack" || method === "selectDefaultAudioTrack";
-        const timeoutMs = handshake ? 20000 : audioSwitch ? 65000 : 10000;
+        const quality = method === "setQuality" || method === "getQuality" || method === "getQualities";
+        const timeoutMs = handshake ? 20000 : method === "setQuality" ? 140000 : audioSwitch ? 65000 : 10000;
         return new Promise((resolve, reject) => {
             const complete = () => {
                 clearInterval(retry);
@@ -74,6 +88,7 @@ export class Player {
                 reject(error);
             }, timeoutMs);
             this.pending.set(id, {
+                qualitySrc: quality ? this.frame.src : undefined,
                 resolve: (result) => { complete(); resolve(result); },
                 reject: (error) => { complete(); reject(error); },
             });
@@ -139,13 +154,14 @@ export class Player {
                 destination.searchParams.set(option, value);
         }
         destination.searchParams.set("player_load", marker);
-        this.resetReady();
         this.frame.src = destination.href;
+        this.resetReady();
         await this.request("ready", marker, true);
         await this.request("loadVideoMetadata");
         if (this.closed || this.frame.src !== destination.href) {
             throw new DOMException("The embed changed before the video loaded.", "AbortError");
         }
+        this.readySrc = destination.href;
         return id;
     }
     getVersion() { return this.invoke("getVersion"); }
@@ -174,6 +190,9 @@ export class Player {
     getVideoTitle() { return this.invoke("getVideoTitle"); }
     getVideoWidth() { return this.invoke("getVideoWidth"); }
     getVideoHeight() { return this.invoke("getVideoHeight"); }
+    getQualities() { return this.invoke("getQualities"); }
+    getQuality() { return this.invoke("getQuality"); }
+    setQuality(quality) { return this.invoke("setQuality", quality); }
     getVolume() { return this.invoke("getVolume"); }
     setVolume(volume) { return this.invoke("setVolume", volume); }
     getMuted() { return this.invoke("getMuted"); }

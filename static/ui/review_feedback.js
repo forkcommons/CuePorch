@@ -34,8 +34,7 @@ const previousFrame = document.querySelector("#previousFrame");
 const nextFrame = document.querySelector("#nextFrame");
 let frameRate = Number(player.dataset.frameRate);
 let stepping = false;
-const frameCache = new Map();
-async function loadReviewFrames(source, position) {
+async function fetchReviewFrame(source, position, direction) {
     const endpoint = player.dataset.frames;
     if (!endpoint)
         return undefined;
@@ -43,21 +42,16 @@ async function loadReviewFrames(source, position) {
     const rendition = new URL(source).searchParams.get("rendition");
     if (rendition)
         url.searchParams.set("rendition", rendition);
-    url.searchParams.set("at", String(Math.floor(position / 10) * 10));
-    const cached = frameCache.get(url.href);
-    if (cached)
-        return cached;
+    url.searchParams.set("at", position.toFixed(6));
+    url.searchParams.set("direction", direction > 0 ? "next" : "previous");
     try {
         const response = await fetch(url);
+        if ([401, 403, 404].includes(response.status))
+            return null;
         if (!response.ok)
             return undefined;
-        const { frames } = await response.json();
-        if (!Array.isArray(frames) || !frames.every((value, i) => Number.isFinite(value) && value >= 0 && (i === 0 || value > frames[i - 1])))
-            return undefined;
-        if (frameCache.size >= 4)
-            frameCache.delete(frameCache.keys().next().value);
-        frameCache.set(url.href, frames);
-        return frames;
+        const { target } = await response.json();
+        return target === null || (Number.isFinite(target) && target >= 0) ? target : undefined;
     }
     catch {
         return undefined;
@@ -71,24 +65,14 @@ async function step(direction) {
     const source = player.src;
     const position = player.currentTime;
     try {
-        const frames = await loadReviewFrames(source, position);
+        const target = await fetchReviewFrame(source, position, direction);
         if (player.src !== source || !player.paused || Math.abs(player.currentTime - position) > .002)
             return;
-        previousFrame.title = nextFrame.title = frames?.length ? "" : "Approximate frame step";
-        if (!frames?.length) {
-            const next = Math.round(position * frameRate) + direction;
-            player.currentTime = Math.max(0, Math.min(next / frameRate, player.duration));
+        previousFrame.title = nextFrame.title = target === undefined ? "Approximate frame step" : "";
+        if (target === null)
             return;
-        }
-        let index = -1;
-        while (index + 1 < frames.length && frames[index + 1] <= position + .000001)
-            index++;
-        const target = index + direction;
-        if (target < 0 || target >= frames.length)
-            return;
-        // Seek just inside the frame so browser timestamp rounding does not land on its predecessor.
-        const gap = target + 1 < frames.length ? frames[target + 1] - frames[target] : Infinity;
-        player.currentTime = Math.min(player.duration, frames[target] + Math.min(.001, gap / 3));
+        const next = target ?? (Math.round(position * frameRate) + direction) / frameRate;
+        player.currentTime = Math.max(0, Math.min(next, player.duration));
     }
     finally {
         stepping = false;

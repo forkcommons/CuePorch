@@ -120,6 +120,35 @@ jobs:
       - name: Publish and play an actual PeerTube embed from the installed app
         if: inputs.suite == 'full' && runner.os != 'Windows'
         run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json
+      - name: Uninstall and verify macOS or Linux test build
+        if: always() && runner.os != 'Windows' && env.TESTED_PACKAGE != ''
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            app=/Applications/CuePorch.app
+            package_id=org.forkcommons.cueporch
+            test -x "$app/Contents/MacOS/CuePorch"
+            test ! -L "$app"
+            pkgutil --pkg-info "$package_id"
+            sudo /bin/rm -rf /Applications/CuePorch.app
+            sudo pkgutil --forget "$package_id"
+            if [[ -e "$app" || -L "$app" ]] || pkgutil --pkg-info "$package_id" >/dev/null 2>&1; then
+              echo 'CuePorch app bundle or package receipt remains after uninstall.' >&2
+              exit 1
+            fi
+          else
+            desktop_entry=/usr/share/applications/cueporch.desktop
+            test -x /opt/cueporch/CuePorch
+            test -f "$desktop_entry"
+            test "$(dpkg-query -W -f='${Status}' cueporch)" = 'install ok installed'
+            sudo dpkg --purge cueporch
+            remaining=$(dpkg-query -W -f='${db:Status-Status}' cueporch 2>/dev/null || true)
+            if [[ -e /opt/cueporch || -L /opt/cueporch || -e "$desktop_entry" || -L "$desktop_entry" ]] ||
+               [[ -n "$remaining" && "$remaining" != 'not-installed' ]]; then
+              echo 'CuePorch executable directory, desktop entry or installed package remains after uninstall.' >&2
+              exit 1
+            fi
+          fi
       - name: Uninstall Windows test build
         if: always() && runner.os == 'Windows'
         shell: pwsh

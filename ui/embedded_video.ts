@@ -1,4 +1,5 @@
 import { archiveAudio } from "./archive_audio.js";
+import { archiveQuality } from "./archive_hdr.js";
 import { PLAYER_CHANNEL, type CameraProps, type CuePoint, type PlayerEvent, type TextTrackInfo, type TimeRange } from "./embed_player.js";
 import { panoramaCamera } from "./panorama_playback.js";
 
@@ -18,6 +19,11 @@ function namedError(name: string, message: string) {
   const error = new Error(message);
   error.name = name;
   return error;
+}
+
+function availableQuality() {
+  if (!archiveQuality) throw namedError("NotSupportedError", "Playback quality is unavailable for this embed.");
+  return archiveQuality;
 }
 
 function bounded(value: unknown, max: number, min = 0) {
@@ -228,6 +234,9 @@ const commands: Record<string, (value: unknown) => unknown> = {
   getVideoTitle: () => video.getAttribute("aria-label") || "",
   getVideoWidth: async () => { await metadata(); return video.videoWidth; },
   getVideoHeight: async () => { await metadata(); return video.videoHeight; },
+  getQualities: () => archiveQuality?.list() ?? [],
+  getQuality: () => availableQuality().current(),
+  setQuality: value => availableQuality().select(value),
   getVolume: () => video.volume,
   setVolume: (value) => video.volume = bounded(value, 1),
   getMuted: () => video.muted,
@@ -341,6 +350,7 @@ if (window.parent !== window) {
   video.addEventListener("enterpictureinpicture", () => emit("enterpictureinpicture"));
   video.addEventListener("leavepictureinpicture", () => emit("leavepictureinpicture"));
   video.addEventListener("camerachange", event => emit("camerachange", (event as CustomEvent<CameraProps>).detail));
+  video.addEventListener("qualitychange", event => emit("qualitychange", (event as CustomEvent<{quality: string}>).detail));
   let active = allowedTextTracks().find(track => track.mode !== "disabled");
   let activeMode = active?.mode;
   video.textTracks.addEventListener("change", () => {

@@ -75,6 +75,9 @@ class RegistrationAppearance(unittest.TestCase):
                 "CUEPORCH_SMTP_PASSWORD": "mail-credential", "SSL_CERT_FILE": str(cert),
             }))
             cleanup.enter_context(patch("institution.library_worker.start"))
+            cleanup.enter_context(patch("caption_adapter.translation_runtime", return_value=True))
+            cleanup.enter_context(patch("caption_adapter.translate_cues", side_effect=lambda cues, lang, stop:
+                [dict(text=lang + " " + cue["text"]) for cue in cues]))
             operator = secrets.token_urlsafe(32)
             app = create_app(root, root / "workspace.sqlite", operator, "station")
             for name, stop in app.extensions.items():
@@ -227,6 +230,14 @@ class RegistrationAppearance(unittest.TestCase):
                 save_button.scroll_into_view_if_needed()
                 save_button.click()
                 expect(editor.locator("#registrationStatus")).to_have_text("Registration saved.")
+
+                editor.get_by_label("Language to edit").select_option("fr")
+                editor.get_by_role("button", name="Translate saved form").click()
+                expect(editor.locator("#registrationStatus")).to_contain_text("Translated the saved form",
+                                                                              timeout=15000)
+                expect(editor.get_by_label("Translated heading")).to_have_value(
+                    "fr " + send("GET", endpoint)["settings"]["heading"])
+                self.assertNotIn("fr", send("GET", endpoint)["settings"]["translations"])
 
                 settings = send("GET", endpoint)
                 hidden_field = settings["settings"]["fields"][0]["id"]

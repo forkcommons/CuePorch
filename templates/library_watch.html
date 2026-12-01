@@ -61,11 +61,13 @@
              src="{{ url_for('shared_video', token=playback_token, track=track.index, track_key=track.key) }}">
       {% endfor %}
     </video>
-    {% if hdr_token and (not appearance or appearance.quality) %}
-    <div data-archive-hdr="{{ url_for('shared_hdr', token=hdr_token) }}" hidden>
+    {% if (hdr_token or high_sdr_token) and (not appearance or appearance.quality) %}
+    <div data-archive-quality{% if hdr_token %} data-archive-hdr="{{ url_for('shared_hdr', token=hdr_token) }}"{% endif %}
+         {% if high_sdr_token %}data-archive-sdr="{{ url_for('shared_sdr', token=high_sdr_token) }}"{% endif %} hidden>
       <label>Playback quality <select>
         <option value="sdr">Standard (SDR)</option>
-        <option value="hdr">HDR</option>
+        {% if hdr_token %}<option value="hdr">HDR</option>{% endif %}
+        {% if high_sdr_token %}<option value="high" data-quality-id="{{ high_sdr_height }}p">{{ high_sdr_height }}p (SDR)</option>{% endif %}
       </select></label>
       <span role="status"></span>
     </div>

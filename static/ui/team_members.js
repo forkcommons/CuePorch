@@ -105,6 +105,7 @@ function permissionSelect(value, group = false, folder = false) {
     if (group)
         select.add(new Option("No access", ""));
     select.add(new Option("Can view", "view"));
+    select.add(new Option("Can comment", "comment"));
     select.add(new Option("Can edit", "edit"));
     if (group || folder)
         select.add(new Option("Can manage", "manage"));
@@ -192,7 +193,15 @@ function showGroup() {
     document.querySelector("#teamGroupManagement").hidden = !group?.managed;
     groupMembers.replaceChildren(...groupOptions.members.map(member => checkbox("members", member.id, `${member.name} · ${member.email}`, group?.members.includes(member.id) ?? false, group?.managed)));
     groupFolders.replaceChildren(...[...groupOptions.folders, ...(group?.unavailable_folders ?? [])].map(folder => {
-        const value = group?.manage_folders.includes(folder.id) ? "manage" : group?.edit_folders.includes(folder.id) ? "edit" : group?.folders.includes(folder.id) ? "view" : "";
+        let value = "";
+        if (group?.manage_folders.includes(folder.id))
+            value = "manage";
+        else if (group?.edit_folders.includes(folder.id))
+            value = "edit";
+        else if (group?.comment_folders.includes(folder.id))
+            value = "comment";
+        else if (group?.folders.includes(folder.id))
+            value = "view";
         const select = permissionSelect(value, true);
         select.name = folder.id;
         select.setAttribute("aria-label", folder.title);
@@ -219,6 +228,7 @@ groupForm.onsubmit = event => {
         const body = {
             name: groupName.value, members: form.getAll("members"),
             folders: folders.filter(folder => folder.value).map(folder => folder.name),
+            comment_folders: folders.filter(folder => folder.value === "comment").map(folder => folder.name),
             edit_folders: folders.filter(folder => folder.value === "edit").map(folder => folder.name),
             manage_folders: folders.filter(folder => folder.value === "manage").map(folder => folder.name),
             revision: group?.revision,

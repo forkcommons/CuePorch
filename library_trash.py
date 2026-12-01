@@ -260,13 +260,15 @@ def process(tx, receipts, origin, root, connect):
                 if state["account"] != peer.user["id"]:
                     raise ValueError("Connect the original publishing account")
                 is_public = restoring and state.get("visibility") == "public"
-                if is_public and (
-                    works[work].get("source_privacy") not in ("public", "anybody")
-                    or works[work].get("source_embed_policy")
-                    not in ("public", "anywhere")
-                ):
-                    is_public = False
-                    unpublished.append(work)
+                if is_public:
+                    with tx() as con:
+                        held = con.execute(
+                            "SELECT 1 FROM case_hold WHERE work=? AND active=1", (work,),
+                        ).fetchone()
+                    if (held or works[work].get("source_privacy") not in ("public", "anybody")
+                            or works[work].get("source_embed_policy") not in ("public", "anywhere")):
+                        is_public = False
+                        unpublished.append(work)
                 peer.set_public(video, is_public)
             with tx() as con:
                 if restoring:

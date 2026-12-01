@@ -78,6 +78,7 @@ class FolderReview(unittest.TestCase):
         page.get_by_role("button", name="Folder review links").click()
         page.get_by_label("Folder review name").fill("Curator round")
         page.get_by_label("Review password").fill(PASSWORD)
+        page.get_by_label("Allow previous versions").check()
         page.get_by_role("button", name="Create folder review link").click()
 
         review_link = page.get_by_role("link", name="Curator round")
@@ -101,9 +102,14 @@ class FolderReview(unittest.TestCase):
         folder = self.create_folder("Festival Review")
         subfolder = self.create_folder("Rough cuts", folder)
         outside = self.create_folder("Other work")
-        self.upload("Opening Reel", "blue", folder)
+        opening = self.upload("Opening Reel", "blue", folder)
         second = self.upload("Nested Reel", "green", subfolder)
         outsider = self.upload("Unshared Reel", "red", outside)
+        versions = f"/api/library/work/{opening}/versions"
+        prior = self.client.get(versions, headers=self.auth).json[0]["key"]
+        changed = self.client.post(versions, headers=self.auth, data={
+            "current": prior, "video": (BytesIO((self.root / "Nested Reel.mp4").read_bytes()), "recut.mp4")})
+        self.assertLess(changed.status_code, 300, changed.text)
         endpoint = f"/api/library/folders/{folder}/review-links"
         self.assertEqual(self.client.get(endpoint).status_code, 403)
         with sync_playwright() as pw, chromium(pw) as browser:
@@ -169,6 +175,13 @@ class FolderReview(unittest.TestCase):
             first_viewer.get_by_role("link", name="Opening Reel", exact=True).click()
             sibling = first_viewer.url
             self.assertEqual(first_viewer.request.get(sibling).status, 200)
+            first_viewer.get_by_label("Video version").select_option(prior)
+            first_viewer.get_by_role("button", name="View version").click()
+            previous = first_viewer.locator("#reviewTourPlayer")
+            previous.evaluate("video => video.play()")
+            first_viewer.wait_for_function("document.querySelector('#reviewTourPlayer').currentTime > 0.05")
+            previous_media = previous.evaluate("video => video.currentSrc")
+            self.assertEqual(first_viewer.request.get(previous_media).status, 200)
 
             self.move(second, outside)
             for viewer in (first_viewer, second_viewer):
@@ -185,6 +198,7 @@ class FolderReview(unittest.TestCase):
                                            and urlsplit(response.url).path.startswith(endpoint + "/")) as disabled:
                 operator.get_by_role("button", name="Disable Curator round").click()
             self.assertEqual(disabled.value.status, 200)
+            self.assertEqual(first_viewer.request.get(previous_media).status, 404)
             self.assertEqual(first_viewer.request.get(link).status, 404)
             self.assertEqual(second_viewer.request.get(sibling).status, 404)
             operator.get_by_role("button", name="Enable Curator round").click()

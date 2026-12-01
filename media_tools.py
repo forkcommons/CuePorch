@@ -4,13 +4,18 @@ import re
 import os
 import subprocess
 import time
+from bisect import bisect_right
+from contextlib import contextmanager
 from functools import lru_cache
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 
 LOCAL_FFMPEG = ["ffmpeg", "-nostdin", "-protocol_whitelist", "file,pipe"]
 REVIEW_FRAME_PROBES = BoundedSemaphore(2)
 REVIEW_FRAME_OUTPUT_LIMIT = 1024 * 1024
+REVIEW_FRAME_MAX_TIME = 7 * 86400
+REVIEW_FRAME_WINDOWS = {}
+REVIEW_FRAME_WINDOWS_LOCK = Lock()
 HDR_TRANSFERS = {"smpte2084": "HDR (PQ)", "arib-std-b67": "HDR (HLG)"}
 
 
@@ -41,7 +46,7 @@ def run_media(args, timeout=None, stopping=None, *, cwd=None, input_bytes=None):
 
 
 def prepare_screening(source, target, input_format=None, *, interval=None, full_resolution=False, stopping=None,
-                      credit_metadata=None, strip_metadata=False, progress=None):
+                      credit_metadata=None, strip_metadata=False, progress=None, high_quality_limit=None):
     format_option = ["-f", input_format] if input_format else []
     decoder = list(format_option)
     clip = []
@@ -51,6 +56,10 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
         clip = ["-t", f"{end - start:.3f}"]
     width = "trunc(iw/2)*2" if full_resolution else "min(1280,iw)"
     filters = f"scale=w='{width}':h=-2"
+    if high_quality_limit:
+        filters = ("scale=w='min(iw,if(gte(iw,ih),3840,2160))':"
+                   "h='min(ih,if(gte(iw,ih),2160,3840))':"
+                   "force_original_aspect_ratio=decrease:force_divisible_by=2")
     properties = probe_video(source, decoder=format_option, stopping=stopping)
     if progress is not None:
         progress["duration"] = properties.get("duration")
@@ -96,14 +105,15 @@ def prepare_screening(source, target, input_format=None, *, interval=None, full_
             "23",
             "-c:a",
             "aac",
-            *(["-pix_fmt", "yuv420p"] if interval is not None else []),
+            *(["-pix_fmt", "yuv420p"] if interval is not None or high_quality_limit else []),
+            *(["-preset", "veryfast", "-fs", str(high_quality_limit)] if high_quality_limit else []),
             "-movflags",
             "+faststart",
             "-progress",
             str(progress["path"]) if progress is not None else "pipe:1",
             str(target),
         ],
-        stopping=stopping,
+        stopping=stopping, timeout=90 if high_quality_limit else None,
     )
     if result.returncode or not target.is_file() or not target.stat().st_size:
         raise ValueError("Unable to prepare the screening copy")
@@ -186,26 +196,81 @@ def parse_review_frame_times(output, start, end):
     return tuple(sorted(frames))
 
 
-@lru_cache(maxsize=32)
-def review_frame_times(path, bucket):
-    # Stream-copy the selected video and index presentation order, not decoding order.
-    start, end = max(0, bucket - 2), bucket + 12
+@contextmanager
+def review_frame_probe():
     if not REVIEW_FRAME_PROBES.acquire(blocking=False):
         raise ValueError("Frame timestamp probes are busy.")
+    deadline = time.monotonic() + 8
+
     try:
-        probe = run_media([
-            *LOCAL_FFMPEG, "-v", "error", "-copyts", "-start_at_zero",
-            "-ss", str(start), "-t", str(end - start), "-i", str(path),
-            "-map", "0:V:0", "-c:v", "copy", "-fs", str(REVIEW_FRAME_OUTPUT_LIMIT),
-            "-f", "framecrc", "-",
-        ], timeout=8)
+        yield deadline
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError("Frame timestamps are unavailable.") from error
     finally:
         REVIEW_FRAME_PROBES.release()
+
+
+def _review_frame_window(path, start, end, deadline):
+    key = (path, start, end)
+    with REVIEW_FRAME_WINDOWS_LOCK:
+        frames = REVIEW_FRAME_WINDOWS.get(key)
+    if frames is not None:
+        return frames
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError("Frame timestamp probe timed out.")
+    # Stream-copy only the chosen video. Read past the requested boundary for reordered packets.
+    probe = run_media([
+        *LOCAL_FFMPEG, "-v", "error", "-copyts", "-start_at_zero",
+        "-ss", str(start), "-t", str(end - start + 2), "-i", str(path),
+        "-map", "0:V:0", "-c:v", "copy", "-fs", str(REVIEW_FRAME_OUTPUT_LIMIT),
+        "-f", "framecrc", "-",
+    ], timeout=remaining)
     if probe.returncode or len(probe.stdout) >= REVIEW_FRAME_OUTPUT_LIMIT:
         raise ValueError("Frame timestamps are unavailable.")
-    return parse_review_frame_times(probe.stdout, start, end)
+    frames = parse_review_frame_times(probe.stdout, start, end)
+    with REVIEW_FRAME_WINDOWS_LOCK:
+        if len(REVIEW_FRAME_WINDOWS) >= 32:
+            del REVIEW_FRAME_WINDOWS[next(iter(REVIEW_FRAME_WINDOWS))]
+        REVIEW_FRAME_WINDOWS[key] = frames
+    return frames
+
+
+def review_frame_times(path, bucket):
+    with review_frame_probe() as deadline:
+        return _review_frame_window(path, max(0, bucket - 2), bucket + 12, deadline)
+
+
+def review_frame_step(path, position, direction, duration):
+    bucket = int(position) // 10 * 10
+    start = max(0, bucket - 2)
+    end = bucket + 12
+    limit = min(REVIEW_FRAME_MAX_TIME + 12, duration + 1) if duration is not None else REVIEW_FRAME_MAX_TIME + 12
+    with review_frame_probe() as deadline:
+        frames = _review_frame_window(path, start, end, deadline)
+        width = end - start
+        # Search adjoining windows of increasing size so a long-held frame needs
+        # logarithmically many probes within one deadline and one request.
+        while True:
+            index = bisect_right(frames, position + .000001)
+            target = index if direction == "next" else index - 2
+            if 0 <= target < len(frames):
+                # Seek just inside the target frame, accounting for adjacent short frames.
+                gap = frames[target + 1] - frames[target] if target + 1 < len(frames) else float("inf")
+                return frames[target] + min(.001, gap / 3)
+            if direction == "next":
+                if end >= limit:
+                    return None
+                following = min(limit, end + width)
+                frames = tuple(sorted(set(frames).union(_review_frame_window(path, end, following, deadline))))
+                end = following
+            else:
+                if start == 0:
+                    return None
+                preceding = max(0, start - width)
+                frames = tuple(sorted(set(frames).union(_review_frame_window(path, preceding, start, deadline))))
+                start = preceding
+            width *= 2
 
 
 @lru_cache(maxsize=256)
@@ -258,6 +323,7 @@ def probe_video(path, *, decoder=(), stopping=None):
             "color_space": matrix,
             "color_primaries": primaries,
             "color_transfer": transfer,
+            "dolby_vision": bool(re.search(r"DOVI configuration record|Dolby Vision", description, re.I)),
             "dynamic_range": dynamic_range,
             "duration": (int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])) if duration else None,
         }
