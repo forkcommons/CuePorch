@@ -116,7 +116,7 @@ def api_data(response):
 class MultipartVideo:
     _CHUNK = 1024 * 1024
 
-    def __init__(self, media, size, fields, media_type, *, file_field="video_file"):
+    def __init__(self, media, size, fields, media_type, *, file_field="video_file", json_field=None):
         self.media = media
         self.size = size
         boundary = uuid.uuid4().hex
@@ -128,8 +128,9 @@ class MultipartVideo:
             filename = "clip.mp4"
         parts = []
         for name, value in fields.items():
+            part_type = "\r\nContent-Type: application/json" if name == json_field else ""
             parts.append(
-                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"{part_type}\r\n\r\n{value}\r\n'.encode("utf-8")
             )
         parts.append(
             f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\nContent-Type: {media_type}\r\n\r\n'.encode("utf-8")

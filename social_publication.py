@@ -18,6 +18,7 @@ import library_privacy
 from library_protected_media import managed as protected_media_managed
 import linkedin_upload
 import shopify_product_media
+import tumblr_publication
 import tiktok_business
 import team_accounts
 from team_group_roles import EFFECTIVE_ROLE
@@ -52,7 +53,7 @@ def metadata_for(body, provider, pages):
                 or visibility != "private" or not isinstance(company, str) or company not in pages):
             abort(400, "Check the TikTok title, connected destination and private visibility.")
         return dict(title=title.strip(), company=company, visibility="private")
-    if provider in ("linkedin", "facebook", "x"):
+    if provider in ("linkedin", "facebook", "x", "tumblr"):
         page = body.get("company")
         text_limit = 280 if provider == "x" else 3000
         if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 100 or any(c in title for c in "\n\r\0")
@@ -96,8 +97,8 @@ def transferable(con, work, visibility, provider):
     elif provider == "shopify":
         formats = ("mp4", "mov", "webm")
     else:
-        formats = ("mp4",) if provider in ("linkedin", "x") else MIME
-    limits = {"linkedin": (linkedin_upload.MIN_BYTES, linkedin_upload.MAX_BYTES),
+        formats = ("mp4",) if provider in ("linkedin", "x", "tumblr") else MIME
+    limits = {"tumblr": (1, tumblr_publication.MAX_BYTES), "linkedin": (linkedin_upload.MIN_BYTES, linkedin_upload.MAX_BYTES),
               "facebook": (1, facebook_upload.MAX_BYTES), "x": (1, x_upload.MAX_BYTES),
               "tiktok": (1, tiktok_business.MAX_BYTES),
               "shopify": (1, 1000**3)}
@@ -459,6 +460,18 @@ class TikTokPublisher(Publisher):
             source, job["bytes"], job["sha256"], job["media_type"])
         self.finalize_public_post(job, send, destination, visibility="private")
 
+class TumblrPublisher(Publisher):
+    def post_next(self, job):
+        if job["final_sent"]:
+            self.unconfirmed(job, "the selected Tumblr blog")
+            return
+        with self.tx() as con:
+            metadata = self.authorize(con, job)
+        self.finalize_public_post(job, lambda: tumblr_publication.post(
+            self.grant(job), job["connection"], metadata, self.root / "objects" / job["sha256"],
+            job["bytes"], job["sha256"]), "the selected Tumblr blog")
+
+
 class ShopifyPublisher(Publisher):
     DESTINATION = "Shopify Files and the selected product"
 
@@ -536,7 +549,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
     workers = [cls(app, tx, database, root, connections[provider], find_work, sharing_access, can_edit)
                for provider, cls in (("youtube", YoutubePublisher), ("linkedin", LinkedinPublisher),
                                      ("facebook", FacebookPublisher), ("x", XPublisher), ("tiktok", TikTokPublisher),
-                                     ("shopify", ShopifyPublisher))]
+                                     ("shopify", ShopifyPublisher), ("tumblr", TumblrPublisher))]
 
     def close():
         for worker in workers:
@@ -551,7 +564,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
         return connection
 
     def pages_for(con, connection):
-        if connection.config.key in ("facebook", "tiktok", "x"):
+        if connection.config.key in ("facebook", "tiktok", "x", "tumblr"):
             return {page: row["name"] for page, row in connection.pages(con).items()}
         if connection.config.key == "linkedin" and connection.company:
             return {connection.company: connection.company}
@@ -600,6 +613,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                     link = linkedin_upload.link(remote)
                 elif provider == "facebook":
                     link = facebook_upload.link(metadata["company"], remote)
+                elif provider == "tumblr":
+                    link = f"https://www.tumblr.com/{metadata['company']}/{remote}"
                 elif provider == "x":
                     link = x_upload.link(remote)
                 elif provider == "tiktok":
