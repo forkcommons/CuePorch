@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -37,27 +38,22 @@ WATCH = "/events/private-rehearsal"
 
 
 def audio_fixture(directory):
-    def run(cmd):
-        subprocess.run(
-            ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *cmd],
-            check=True, timeout=60,
-        )
-
-    hls = ["-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod",
-           "-hls_segment_type", "mpegts"]
-
-    run([
-        "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-t", "14",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-sc_threshold", "0",
-        "-an", *hls, "-hls_segment_filename", str(directory / "0-%d.ts"), str(directory / "0.m3u8"),
-    ])
-    for idx, freq in ((1, 440), (2, 880)):
-        run([
-            "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=44100",
-            "-t", "14", "-c:a", "aac", "-ac", "1", "-b:a", "64k", "-vn",
-            *hls, "-hls_segment_filename", str(directory / f"{idx}-%d.ts"),
-            str(directory / f"{idx}.m3u8"),
-        ])
+    # One muxer gives all renditions the same clock. At 25 fps and 48 kHz,
+    # 1.28 s contains exactly 32 video frames and 60 AAC frames.
+    # Keep enough media past the switch for recovery and the analytics sample.
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+        "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000",
+        "-t", "38.4", "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-g", "32", "-bf", "0", "-sc_threshold", "0", "-threads:v", "2",
+        "-c:a", "aac", "-ac", "1", "-b:a", "64k",
+        "-f", "hls", "-hls_time", "1.28", "-hls_playlist_type", "vod",
+        "-hls_segment_type", "mpegts", "-var_stream_map", "v:0 a:0 a:1",
+        "-hls_segment_filename", str(directory / "%v-%d.ts"), str(directory / "%v.m3u8"),
+    ], check=True, timeout=60)
 
     (directory / "master.m3u8").write_text("\n".join([
         "#EXTM3U",
@@ -77,22 +73,26 @@ def hear_frequency(page, frequency):
     video.evaluate("video => { video.muted = false; }")
     deadline = monotonic() + 8
     no_signal_error = "No decoded audio signal reached the browser analyser."
+    measure = f"""video => Promise.race([
+        ({SAMPLE_AUDIO})(video),
+        new Promise((_, reject) => setTimeout(() => reject(new Error({json.dumps(no_signal_error)})), 2000))
+    ])"""
     measured = None
-    last_no_signal = None
     while monotonic() < deadline:
         try:
-            measured = video.evaluate(SAMPLE_AUDIO)
+            measured = video.evaluate(measure)
         except PlaywrightError as error:
             if no_signal_error not in str(error).partition("\n")[0]:
                 raise
-            last_no_signal = error
             continue
-        last_no_signal = None
         if abs(measured - frequency) <= 24:
             return
-    if last_no_signal is not None:
-        raise last_no_signal
-    raise AssertionError((measured, frequency))
+    state = video.evaluate("""video => ({position: video.currentTime, duration: video.duration,
+        ended: video.ended, paused: video.paused, readyState: video.readyState,
+        audioContext: video.audioFixture?.context.state,
+        buffered: Array.from({length: video.buffered.length},
+            (_, i) => [video.buffered.start(i), video.buffered.end(i)])})""")
+    raise AssertionError(f"Expected {frequency} Hz, last tone was {measured!r}. Media state: {state}")
 
 
 class PrivateLiveEventTest(unittest.TestCase):
@@ -171,6 +171,82 @@ class PrivateLiveEventTest(unittest.TestCase):
         self.assertEqual(approval.call_count, 2)
         self.assertEqual(approval.call_args.args[2], "replay")
         host.set_public.assert_not_called()
+
+    def test_delete_calendar_event_emits_one_scoped_callback(self):
+        created = self.create_event("deleted-calendar", "private")
+        uid = created["id"]
+        opens = created["occurrences"][0]["id"]
+        url = "/api/v1/live-events/" + uid
+        scheduler = self.issue_event_token("Calendar owner", "schedule")
+        reader = self.issue_event_token("Calendar reader", "read")
+        with self.tx() as con:
+            con.execute("INSERT INTO live_webhook VALUES(?,?,?,?,0)",
+                        ("receiver", "https://receiver.example/event", "unused", '["live-event-deleted"]'))
+            con.execute("INSERT INTO live_occurrence VALUES(?,?,?,?,'ready')", (uid, opens, PEER, REMOTE))
+        self.assertEqual(403, self.client.delete(url, headers=reader).status_code)
+        self.assertEqual(409, self.client.delete(url, headers=scheduler).status_code)
+        with self.tx() as con:
+            self.assertEqual(0, con.execute("SELECT count(*) FROM live_webhook_delivery").fetchone()[0])
+            con.execute("UPDATE live_occurrence SET delivery='withdrawn' WHERE event=?", (uid,))
+        for _ in range(2):
+            self.assertEqual(204, self.client.delete(url, headers=scheduler).status_code)
+        self.assertEqual(404, self.client.get(url, headers=reader).status_code)
+        self.assertEqual([], self.client.get("/api/v1/live-events", headers=reader).json["events"])
+        with self.tx() as con:
+            deliveries = con.execute("SELECT payload FROM live_webhook_delivery").fetchall()
+            self.assertEqual(1, len(deliveries))
+            payload = json.loads(deliveries[0][0])
+            self.assertEqual(("live-event-deleted", uid, None), (payload["type"], payload["event"], payload["occurrence"]))
+            self.assertEqual("deleted-calendar", con.execute("SELECT slug FROM live_deleted_event WHERE id=?", (uid,)).fetchone()[0])
+
+    def test_remove_one_occurrence_registration_and_notify(self):
+        created = self.create_event("remove-attendee", "public", recurring=True)
+        uid = created["id"]
+        dates = [entry["id"] for entry in created["occurrences"]]
+        enroll = self.issue_event_token("Roster", "registrations")
+        root = "/api/v1/live-events/" + uid
+        form = self.client.get(root + "/registration", headers=enroll).json
+        form["settings"]["enabled"] = True
+        self.assertEqual(200, self.client.put(root + "/registration", json=form, headers=enroll).status_code)
+        with self.tx() as con:
+            con.execute("INSERT INTO live_webhook VALUES(?,?,?,?,0)",
+                        ("receiver", "https://receiver.example/event", "unused", '["registration-deleted"]'))
+        urls = [f"{root}/{date}/registrants" for date in dates]
+        def add(url, email):
+            response = self.client.post(url, json={"email": email}, headers=enroll)
+            self.assertEqual(201, response.status_code, response.get_data(as_text=True))
+            return response.json["id"]
+        personal = add(urls[0], "one@example.org")
+        add(urls[0], "two@example.org")
+        add(urls[1], "one@example.org")
+        page = "/events/remove-attendee"
+        def viewer_grant(address):
+            form_page = self.client.get(page).get_data(as_text=True)
+            ticket = re.search(r'name="enrollment" value="([^"]+)"', form_page)[1]
+            response = self.client.post(page, data={"enrollment": ticket, "email": address})
+            self.assertEqual(200, response.status_code)
+            return re.search(r'data-viewer-grant="([^"]+)"', response.get_data(as_text=True))[1]
+        first_grant = viewer_grant("one@example.org")
+        second_grant = viewer_grant("two@example.org")
+        roster = self.client.get(urls[0] + "?email=one", headers=enroll).json["attendees"][0]["id"]
+        self.assertEqual(404, self.client.delete(urls[1] + "/" + roster, headers=enroll).status_code)
+        for _ in range(2):
+            self.assertEqual(204, self.client.delete(urls[0] + "/" + roster, headers=enroll).status_code)
+        self.assertEqual(404, self.client.get(root + "/registrants/" + roster, headers=enroll).status_code)
+        for grant, retained in [(first_grant, False), (second_grant, True)]:
+            page_html = self.client.get(page, headers={"X-CuePorch-Event-Viewer": grant}).get_data(as_text=True)
+            self.assertEqual(retained, ('data-viewer-grant="' + grant + '"') in page_html)
+        for url, remaining in zip(urls, ["two@example.org", "one@example.org"]):
+            attendees = self.client.get(url, headers=enroll).json["attendees"]
+            self.assertEqual([remaining], [attendee["email"] for attendee in attendees])
+        with self.tx() as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM live_attendance_link WHERE id=?", (personal,)).fetchone())
+            event_registrants.initialize(con)
+            self.assertIsNone(con.execute("SELECT 1 FROM live_event_registrant WHERE id=?", (roster,)).fetchone())
+            payloads = [json.loads(row[0]) for row in con.execute("SELECT payload FROM live_webhook_delivery")]
+            self.assertEqual(1, len(payloads))
+            self.assertEqual((uid, dates[0], {"registrant": roster}),
+                             (payloads[0]["event"], payloads[0]["occurrence"], payloads[0]["data"]))
 
     def test_event_hosted_analytics(self):
         created = self.create_event("hosted-analytics", "private")
@@ -1053,10 +1129,16 @@ class PrivateLiveEventTest(unittest.TestCase):
                 expect(track).to_be_visible(timeout=2500)
                 expect(track.locator("option:checked")).to_have_text("English")
                 hear_frequency(page, 440)
-                before = page.evaluate("() => document.querySelector('#eventPlayer video').currentTime")
+                # Switch after playback has crossed the first full fragment.
+                video = page.locator("#eventPlayer video")
+                page.wait_for_function(
+                    "() => document.querySelector('#eventPlayer video')?.currentTime >= 2",
+                    timeout=8000,
+                )
+                before = video.evaluate("video => video.currentTime")
                 track.select_option(label="Spanish")
                 hear_frequency(page, 880)
-                after = page.evaluate("() => document.querySelector('#eventPlayer video').currentTime")
+                after = video.evaluate("video => video.currentTime")
                 self.assertGreater(after, before)
                 self.assertTrue(page.evaluate("() => window.__eventVideo === document.querySelector('#eventPlayer video')"))
                 response = self.flush_event_playback(page, after, "none")

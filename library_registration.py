@@ -171,9 +171,9 @@ def presentation(con, form, sign_on=None, language=None, *, mailchimp_target=Non
                 **offers)
 
 
-def admit(con, kind, uid, form, scope, occurrence=None, on_record=None):
+def admit(con, kind, uid, form, scope, occurrence=None, on_record=None, on_verified=None):
     if request.form.get("registration_action"):
-        return current_app.extensions["registration_sign_on"].attempt(con, kind, uid, form, scope, occurrence)
+        return current_app.extensions["registration_sign_on"].attempt(con, kind, uid, form, scope, occurrence, on_verified)
     if on_record is None and kind in ("video", "showcase"):
         captures = []
         for name in ("mailchimp_form_consent", "constant_contact_form_consent", "campaign_monitor_form_consent", "keap_form_consent", "salesforce_form_consent"):
