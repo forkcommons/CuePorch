@@ -67,7 +67,7 @@
       <label>Playback quality <select>
         <option value="sdr">Standard (SDR)</option>
         {% if hdr_token %}<option value="hdr">HDR</option>{% endif %}
-        {% if high_sdr_token %}<option value="high">Higher resolution (SDR)</option>{% endif %}
+        {% if high_sdr_token %}<option value="high" data-quality-id="{{ high_sdr_height }}p">{{ high_sdr_height }}p (SDR)</option>{% endif %}
       </select></label>
       <span role="status"></span>
     </div>

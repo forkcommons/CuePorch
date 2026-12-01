@@ -1041,7 +1041,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             # context and all scoped grants out of the castable media URL.
             playback_token = serializer.dumps(payload[:3]) if remote_playback and grant else token
             hdr = hdr_playback(work) if token and protection_row is None else None
-            hdr_token = hdr_serializer.dumps([token, hdr["sha256"]]) if hdr else None
+            hdr_token = hdr_serializer.dumps([token, surface, hdr["sha256"]]) if hdr else None
             engagement = appearance is None or not appearance["hide_engagement"]
             questions = question_session(con, work, token, surface) if token and engagement else None
             title = "Protected video" if locked else title_for(con, work)
@@ -1100,7 +1100,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if token and protection_row is None and not hdr and (appearance is None or appearance["quality"])
             else None
         )
-        high_sdr_token = sdr_serializer.dumps([playback_token, surface, high_sdr_source.name]) if high_sdr_source else None
+        high_sdr_token = high_sdr_height = None
+        if high_sdr_source:
+            source, high_sdr_height = high_sdr_source
+            high_sdr_token = sdr_serializer.dumps([playback_token, surface, source.name])
         oembed_discovery = (
             library_embed.oembed_url(team_origin, uid)
             if not embed and mode == "public" and settings["embed"] == "anywhere"
@@ -1116,6 +1119,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             creator=creator,
                             token=token, playback_token=playback_token, remote_playback=remote_playback,
                             airplay=airplay, cast=cast, hdr_token=hdr_token, high_sdr_token=high_sdr_token,
+                            high_sdr_height=high_sdr_height,
                             tracks=viewer_tracks(work),
                             download=settings["download"] and not protected_config and engagement
                             and (appearance is None or appearance["show_download"]),
@@ -1276,19 +1280,21 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     @app.get("/shared-hdr/<token>")
     def shared_hdr(token):
         try:
-            view_token, digest = hdr_serializer.loads(token, max_age=4 * 3600)
+            view_token, surface, digest = hdr_serializer.loads(token, max_age=4 * 3600)
         except (BadSignature, ValueError):
             abort(404)
         with tx() as con:
             work, _, _, _ = authorized_playback(con, view_token)
             asset = hdr_playback(work)
-            if asset is None or asset["sha256"] != digest or protected_media.managed(con, work["id"]):
+            if asset is None or asset["sha256"] != digest or not quality_allowed(con, work, surface):
                 abort(404)
             if request.args.get("download") == "1":
                 abort(403)
             path = root / "objects" / digest
             if not path.is_file():
                 abort(404)
+        if request.method == "HEAD" and request.args.get("availability") == "1":
+            return private("", 204)
         response = private(send_file(path, mimetype="video/webm", conditional=True))
         response.headers["X-Content-Type-Options"] = "nosniff"
         return media_bandwidth.measure(response, tx, work["id"])
@@ -1296,6 +1302,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     @app.get("/shared-video/<token>/poster")
     def shared_poster(token):
         return shared_video(token, poster=True)
+
+    def quality_allowed(con, work, surface):
+        appearance = library_appearance.resolve_settings(con, work, surface)
+        return not protected_media.managed(con, work["id"]) and (appearance is None or appearance["quality"])
 
     @app.route("/shared-sdr/<token>", methods=["GET", "POST"])
     def shared_sdr(token):
@@ -1308,8 +1318,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
 
         def authorized_source(con):
             work, standard, _, _ = authorized_playback(con, view_token)
-            appearance = library_appearance.resolve_settings(con, work, surface)
-            if protected_media.managed(con, work["id"]) or (appearance and not appearance["quality"]):
+            if not quality_allowed(con, work, surface):
                 abort(404)
             source = library_sdr_quality.retained_source(root, work, standard)
             if source is None or source.name != digest:
@@ -1329,6 +1338,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         with tx() as con:
             work, source = authorized_source(con)
             path = library_sdr_quality.cache_path(root, source)
+        if request.method == "HEAD" and request.args.get("availability") == "1":
+            return private("", 204)
         try:
             response = private(send_file(path, mimetype="video/mp4", conditional=True))
         except FileNotFoundError:
