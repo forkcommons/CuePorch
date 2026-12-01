@@ -91,6 +91,7 @@ def import_collection(source, destination):
                     "original",
                     "playback",
                     "hdr_playback",
+                    "dolby_vision_playback",
                     "sdr_playback",
                     "caption",
                     "poster",

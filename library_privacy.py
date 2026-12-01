@@ -112,12 +112,20 @@ def playback(work):
     )
 
 
-def hdr_playback(work):
+def quality_rendition(work, role, format):
     if work.get("hdr_status") == HDR_PREPARATION_FAILED:
         return None
     originals = {item["sha256"] for item in work["files"] if item["role"] == "original"}
-    return next((item for item in work["files"] if item["role"] == "hdr_playback"
-                 and item["format"] == "webm" and item["sha256"] not in originals), None)
+    return next((item for item in work["files"] if item["role"] == role
+                 and item["format"] == format and item["sha256"] not in originals), None)
+
+
+def hdr_playback(work):
+    return quality_rendition(work, "hdr_playback", "webm")
+
+
+def dolby_playback(work):
+    return quality_rendition(work, "dolby_vision_playback", "mp4")
 
 
 def normalize_domain(value):
@@ -1050,6 +1058,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             playback_token = serializer.dumps(payload[:3]) if remote_playback and grant else token
             hdr = hdr_playback(work) if token and protection_row is None else None
             hdr_token = hdr_serializer.dumps([token, surface, hdr["sha256"]]) if hdr else None
+            dolby = dolby_playback(work) if token and protection_row is None else None
+            dolby_token = hdr_serializer.dumps([token, surface, dolby["sha256"]]) if dolby else None
             engagement = appearance is None or not appearance["hide_engagement"]
             questions = question_session(con, work, token, surface) if token and engagement else None
             title = "Protected video" if locked else title_for(con, work)
@@ -1127,7 +1137,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             creator=creator,
                             token=token, playback_token=playback_token, remote_playback=remote_playback,
                             airplay=airplay, cast=cast, hdr_token=hdr_token, high_sdr_token=high_sdr_token,
-                            high_sdr_height=high_sdr_height,
+                            high_sdr_height=high_sdr_height, dolby_token=dolby_token,
                             tracks=viewer_tracks(work),
                             download=settings["download"] and not protected_config and engagement
                             and (appearance is None or appearance["show_download"]),
@@ -1294,8 +1304,9 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             abort(404)
         with tx() as con:
             work, _, _, _ = authorized_playback(con, view_token)
-            asset = hdr_playback(work)
-            if asset is None or asset["sha256"] != digest or not quality_allowed(con, work, surface):
+            asset = next((item for item in (hdr_playback(work), dolby_playback(work))
+                          if item and item["sha256"] == digest), None)
+            if asset is None or not quality_allowed(con, work, surface):
                 abort(404)
             if request.args.get("download") == "1":
                 abort(403)
@@ -1304,7 +1315,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 abort(404)
         if request.method == "HEAD" and request.args.get("availability") == "1":
             return private("", 204)
-        response = private(send_file(path, mimetype="video/webm", conditional=True))
+        response = private(send_file(path, mimetype=f"video/{asset['format']}", conditional=True))
         response.headers["X-Content-Type-Options"] = "nosniff"
         return media_bandwidth.measure(response, tx, work["id"])
 

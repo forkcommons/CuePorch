@@ -11,6 +11,7 @@ from pathlib import Path
 
 from filelock import FileLock
 from cueporch import checksum, dump, import_collection, work_id
+from dolby_viewing import prepare_dolby_viewing
 from media_tools import hdr_compatible, prepare_hdr_playback, prepare_screening, probe_video
 import projected_media
 
@@ -19,7 +20,7 @@ VERSION_FIELDS = (
     "duration_seconds", "disposition", "chapters", "editor_job", "editor_assets", "stock_asset",
     "source_version", "source_version_number", "hdr_status", "source_apmp",
 )
-HDR_RENDITION_ROLES = {"hdr_playback", "sdr_playback"}
+HDR_RENDITION_ROLES = {"hdr_playback", "sdr_playback", "dolby_vision_playback"}
 HDR_PREPARATION_FAILED = "HDR preparation failed"
 
 
@@ -54,7 +55,7 @@ def store_rendition(root, role, source):
     return dict(role=role, format=source.suffix.lower().lstrip("."), sha256=digest, bytes=size)
 
 
-def prepare_retained_hdr(root, work, scratch, *, verify_original=False):
+def prepare_retained_hdr(root, work, scratch, *, verify_original=False, dolby_only=False):
     """Prepare viewing copies of the current retained original in temporary storage."""
     original = next((item for item in work["files"] if item["role"] == "original"), None)
     if original is None:
@@ -70,6 +71,9 @@ def prepare_retained_hdr(root, work, scratch, *, verify_original=False):
     if not hdr_compatible(properties):
         return "Original does not use supported HDR", {}
     files = {}
+    dolby = prepare_dolby_viewing(source, scratch / "dolby.mp4") if properties["color_transfer"] == "smpte2084" else None
+    if dolby_only:
+        return "HDR ready", {"dolby_vision_playback": dolby} if dolby else {}
     # Keep a separate SDR screening copy, including when HDR encoding needs a retry.
     sdr = scratch / "sdr.mp4"
     usable_sdr = next((
@@ -86,6 +90,8 @@ def prepare_retained_hdr(root, work, scratch, *, verify_original=False):
     if hdr is None:
         return HDR_PREPARATION_FAILED, files
     files["hdr_playback"] = hdr
+    if dolby:
+        files["dolby_vision_playback"] = dolby
     return "HDR ready", files
 
 
@@ -114,6 +120,7 @@ class VideoReplacement:
     editor_job: str | None = None
     editor_assets: list | None = None
     hdr_playback: Path | None = None
+    dolby_vision_playback: Path | None = None
 
 
 def update_video_version(root, uid, expected, replacement=None, restore_key=None, guard=None, *, new_work=None):
@@ -145,6 +152,8 @@ def update_video_version(root, uid, expected, replacement=None, restore_key=None
             sources = [("original", replacement.original), ("playback", replacement.screening)]
             if replacement.hdr_playback:
                 sources.append(("hdr_playback", replacement.hdr_playback))
+            if replacement.dolby_vision_playback:
+                sources.append(("dolby_vision_playback", replacement.dolby_vision_playback))
             files = [store_rendition(root, role, source) for role, source in sources]
             files.extend(f for f in work["files"] if f["role"] == "poster")
             files.extend(replacement.captions)

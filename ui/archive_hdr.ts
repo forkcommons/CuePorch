@@ -10,18 +10,22 @@ function qualityControls(panel: HTMLElement) {
   const audioChoice = document.querySelector<HTMLSelectElement>("[data-archive-audio] select");
   const standard = new URL(video.src);
   standard.hash = "";
+  const sources: Record<string, string | undefined> = {
+    sdr: standard.href, hdr: panel.dataset.archiveHdr, high: panel.dataset.archiveSdr, dolby: panel.dataset.archiveDolby,
+  };
   const variants = new Map(Array.from(choice.options, option => [option.value, {
     id: option.dataset.qualityId || option.value, label: option.text,
-    src: option.value === "hdr" ? panel.dataset.archiveHdr! : option.value === "high" ? panel.dataset.archiveSdr! : standard.href,
+    src: sources[option.value]!,
   }]));
   let selected = "sdr";
   let switching = false;
   const alternateAudio = () => Boolean(audioChoice && audioChoice.selectedIndex > 0);
   const unavailable = () => new DOMException("Playback quality is unavailable for this video.", "NotSupportedError");
 
-  async function authorize() {
+  async function authorize(mode = "sdr") {
     if (alternateAudio()) throw unavailable();
-    const higher = variants.get("high") || variants.get("hdr")!;
+    const higher = (mode !== "sdr" && variants.get(mode)) || variants.get("high") ||
+      variants.get("hdr") || variants.get("dolby")!;
     const url = new URL(higher.src, location.href);
     url.searchParams.set("availability", "1");
     const result = await fetch(url, {method: "HEAD", signal: AbortSignal.timeout(8000)});
@@ -60,10 +64,10 @@ function qualityControls(panel: HTMLElement) {
     choice.disabled = true;
     if (audioChoice) audioChoice.disabled = true;
     const next = variants.get(mode)!;
-    const label = mode === "hdr" ? "HDR" : "Higher resolution";
+    const label = choice.options[choice.selectedIndex]?.text || next.label;
     notice.textContent = "";
     try {
-      if (!recover) await authorize();
+      if (!recover) await authorize(mode);
       if (mode === selected && !video.error) return next.id;
       if (mode === "high") {
         notice.textContent = "Preparing higher resolution…";
@@ -130,7 +134,7 @@ function qualityControls(panel: HTMLElement) {
   });
   video.addEventListener("error", () => {
     if (!switching && selected !== "sdr") {
-      const label = selected === "hdr" ? "HDR" : "Higher resolution";
+      const label = variants.get(selected)!.label;
       void switchQuality("sdr", true).then(() => {
         notice.textContent ||= `${label} stopped. Switched to standard playback.`;
       }).catch(() => {});
@@ -144,7 +148,7 @@ function qualityControls(panel: HTMLElement) {
       return Array.from(variants, ([mode, {id, label}]) => ({id, label, active: mode === selected}));
     },
     async current() {
-      await authorize();
+      await authorize(selected);
       if (video.error) throw unavailable();
       return variants.get(selected)!.id;
     },

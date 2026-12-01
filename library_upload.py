@@ -22,6 +22,7 @@ import library_details
 import library_share
 import library_upload_metadata
 import projected_media
+from dolby_viewing import prepare_dolby_viewing
 from library_folder_privacy import closest as folder_privacy
 from library_privacy import DEFAULTS, actor_upload_defaults, apply_pending, apply_settings, get_privacy, requested_settings
 from library_trash import hidden
@@ -300,6 +301,8 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     preparation["phase"] = "finishing"
                 if kind == "video" and (hdr := prepare_hdr_playback(source, scratch / "hdr.webm", decoder)):
                     files.append(dict(role="hdr_playback", path=hdr.name, format="webm"))
+                    if dolby := prepare_dolby_viewing(source, scratch / "dolby.mp4", decoder):
+                        files.append(dict(role="dolby_vision_playback", path=dolby.name, format="mp4"))
             if not keep_source:
                 # Only new direct video uploads reach this branch. Keep the input
                 # digest for idempotency and retain every prepared viewing rendition.
