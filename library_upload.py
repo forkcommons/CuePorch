@@ -91,7 +91,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             "SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)
         ).fetchone() is not None
         held = con.execute("SELECT 1 FROM library_upload_prepared WHERE work=? AND released=0", (uid,)).fetchone()
-        return dict(id=uid, asset_type=kind, pending=pending, prepared=held is not None,
+        return dict(id=uid, asset_type=kind, pending=pending, **({"prepared": True} if held else {}),
                     visibility=json.loads(policy["settings"])["visibility"] if policy else "private")
 
     @app.get("/api/library/uploads/<uuid:upload>/preparation")
