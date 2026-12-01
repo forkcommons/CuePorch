@@ -28,4 +28,4 @@ CuePorch is licensed under AGPL-3.0-or-later. The bundled FFmpeg binary comes fr
 
 ## Documentation and package tests
 
-The [user manual](USER-MANUAL.md) covers station imports, exhibitions, review settings and system architecture. The [operations guide](OPERATIONS.md) covers public deployments and recovery. The [installed test record](evidence/ACCEPTANCE.md) records migration, upgrades and playback for the three native packages. The [Vimeo feature comparison](evidence/vimeo-comparison.md) records remaining gaps.
+The [user manual](USER-MANUAL.md) covers station imports, exhibitions, review settings and system architecture. The [operations guide](OPERATIONS.md) covers public deployments and recovery. The [acceptance record](evidence/ACCEPTANCE.md) identifies tested development revisions and the historical 0.2.0 package results. The next release requires fresh-install migration, playback and recovery on Windows, macOS and Linux. The [Vimeo feature comparison](evidence/vimeo-comparison.md) records remaining gaps.

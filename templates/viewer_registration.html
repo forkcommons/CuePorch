@@ -1,5 +1,9 @@
 {% set artwork = registration.appearance %}
 {% macro copy(key) %}<span data-registration-copy="{{ key }}">{{ registration.text[key] }}</span>{% endmacro %}
+{% macro watch_time_choice() %}
+    <label><input type="checkbox" name="share_watch_time" value="yes" {% if request.form.get('share_watch_time') == 'yes' %}checked{% endif %}>
+      {{ copy('watch_time') }}</label>
+{% endmacro %}
 <section class="registration-gate" aria-labelledby="registrationHeading" data-alignment="{{ artwork.alignment }}"
          lang="{{ registration.language }}"
          style="--registration-bg:{{ artwork.background }};--registration-overlay:{{ artwork.overlay }};--registration-opacity:{{ artwork.opacity }}%">
@@ -32,6 +36,7 @@
         <p>{{ copy('code_prompt') }}</p>
         <input type="hidden" name="return_challenge" value="{{ registration.sign_on.challenge }}">
         <label>{{ copy('code') }} <input name="return_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required></label>
+        {% if offer_attendee_sharing %}{{ watch_time_choice() }}{% endif %}
         <button type="submit" name="registration_action" value="verify">{{ copy('verify') }}</button>
         <button type="submit" name="registration_action" value="open" formnovalidate>{{ copy('other_email') }}</button>
       {% else %}
@@ -69,10 +74,7 @@
         <label>{{ copy(field.id) }} <input name="{{ field.id }}" maxlength="50" value="{{ request.form.get(field.id, '') }}" {% if field.required %}required{% endif %}></label>
       {% endif %}
     {% endfor %}
-    {% if offer_attendee_sharing %}
-    <label><input type="checkbox" name="share_watch_time" value="yes" {% if request.form.get('share_watch_time') == 'yes' %}checked{% endif %}>
-      {{ copy('watch_time') }}</label>
-    {% endif %}
+    {% if offer_attendee_sharing %}{{ watch_time_choice() }}{% endif %}
     {% if hubspot_consent %}
     <label><input type="checkbox" name="hubspot_consent" value="{{ hubspot_consent }}">
       Share my email address and name with the organizer in HubSpot for this event.</label>

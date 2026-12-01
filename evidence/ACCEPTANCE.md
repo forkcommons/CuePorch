@@ -2,11 +2,12 @@
 
 ## Development version 0.3.0
 
-The development suite at commit 2be7fd7 recorded 240 passes, one skip and zero failures. The following checks exercise specific workflows from source. Installer acceptance for 0.3.0 is pending. [Full suite run](https://github.com/forkcommons/CuePorch/actions/runs/46401964138)
+The integration tree merged in PR 224 passed 344 tests. CI skipped the native live-voice and WordPress/WooCommerce cases in that environment. The earlier platform-specific runs below provide separate evidence for their tested revisions. Development version 0.3.0 still needs acceptance on the final native packages. [Acceptance run and JUnit artifact](https://github.com/forkcommons/CuePorch/actions/runs/46535207703) · [Merged pull request](https://github.com/forkcommons/CuePorch/pull/224)
 
 | Workflow | Observed result |
 | --- | --- |
 | Move a video library | A 121-video synthetic account resumed an interrupted transfer. The test reconciled video identities and checked retained files by digest. [Migration rehearsal](https://github.com/forkcommons/CuePorch/pull/174) |
+| Cut over two workspaces | A source-level rehearsal used the browser migration screen to reconcile a three-video synthetic Vimeo account in two independent workspaces. Each retained copy matched the source digest, and two external pages decoded 320px video from their own workspace’s embed map. After reopening one workspace, undo took its CuePorch links private and its external page returned to the saved legacy player. The other workspace’s new embed remained playable. [Rehearsal source](../acceptance/test_vimeo_folder_migration.py) |
 | Run the viewing and editing workflows | Native macOS and Linux runners exercised the same 32 groups using real browsers and FFmpeg. The receipts identify the source revision. [Cross-platform source run](https://github.com/forkcommons/CuePorch/actions/runs/46399340821) |
 | Restrict store playback | A disposable WordPress and WooCommerce installation exercised grant, playback and revocation. [Store integration](https://github.com/forkcommons/CuePorch/pull/175) |
 | Move workspace members | The operator compared a source roster and invited missing people. Accounts retained their own claim and sign-in steps. [Roster migration](https://github.com/forkcommons/CuePorch/pull/186) |

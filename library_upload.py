@@ -105,7 +105,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                       metadata_override=request.form.get(library_upload_metadata.FIELD))
 
     def ingest(actor, identity, filename, folder, save, overrides=None, member=None, authorize_import=None,
-               stock_asset=None, metadata_override=None):
+               stock_asset=None, metadata_override=None, import_settings=None):
         name = PureWindowsPath(filename).name
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
         name_path = Path(name)
@@ -149,7 +149,10 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             with tx() as con:
                 authorize_import(con)
                 check_folder(con, folder)
-                enforce_sharing(con, settings=DEFAULTS)
+                if import_settings:
+                    upload_privacy(con, actor, folder, import_settings)
+                else:
+                    enforce_sharing(con, settings=DEFAULTS)
         with tempfile.TemporaryDirectory(dir=database.parent) as tmp:
             scratch = Path(tmp)
             source = scratch / ("original." + fmt)
@@ -212,12 +215,12 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     return upload_receipt(con, uid, prior["asset_type"]), 200
                 check_folder(con, folder)
                 if kind == "video":
-                    if authorize_import or stock_asset:
+                    if (authorize_import and not import_settings) or stock_asset:
                         enforce_sharing(con, settings=DEFAULTS)
-                    if member or authorize_import or stock_asset:
+                    if member or (authorize_import and not import_settings) or stock_asset:
                         choices, password = DEFAULTS, None
                     else:
-                        choices, password, defaults = upload_privacy(con, actor, folder, overrides)
+                        choices, password, defaults = upload_privacy(con, actor, folder, import_settings or overrides)
                         _, folder_metadata = library_upload_metadata.folder_defaults(con, folder)
                         metadata = defaults | folder_metadata | metadata
                 work = prior or merge_collection(staged, root)[uid]
@@ -266,8 +269,11 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         placed = con.execute("SELECT 1 FROM library_placement WHERE work=?", (uid,)).fetchone()
         return prior, placed is not None
 
-    def import_video(actor, identity, filename, folder, save, authorize):
-        return ingest(actor, identity, filename, folder, save, authorize_import=authorize)
+    def import_video(actor, identity, filename, folder, save, authorize, *, privacy=None, comments=None):
+        settings = DEFAULTS | {"visibility": privacy} if privacy is not None else None
+        metadata = json.dumps({"allow_public_comments": comments}) if comments is not None else None
+        return ingest(actor, identity, filename, folder, save, authorize_import=authorize,
+                      import_settings=settings, metadata_override=metadata)
 
     stock_catalog.register(app, staff, signing_key, ingest)
     return import_video

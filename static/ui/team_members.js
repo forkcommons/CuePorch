@@ -18,6 +18,35 @@ const reminderPolicy = document.querySelector("#teamInvitationReminderPolicy");
 const automaticReminders = reminderPolicy?.querySelector("[name=enabled]");
 const members = document.querySelector("#teamMemberList");
 const sharing = document.querySelector("#teamShares");
+const retained = document.querySelector("#teamRetainedLibrary");
+const collect = document.querySelector("#collectTeamLibrary");
+let retainedMember;
+async function openRetainedLibrary(member, method = "GET") {
+    const response = await call(`members/${member.id}/retained-library`, method);
+    const result = await response.json();
+    retainedMember = member;
+    retained.querySelector("#teamRetainedTitle").textContent = `Retained My Library for ${member.name}`;
+    retained.querySelector("#teamRetainedWorks").replaceChildren(...result.works.map(work => {
+        const row = document.createElement("li");
+        const link = document.createElement("a");
+        link.textContent = work.title;
+        link.href = "/operator/videos/" + encodeURIComponent(work.id);
+        row.append(link, ` · ${work.folder ?? "Library root"}`);
+        return row;
+    }));
+    retained.querySelector("#teamRetainedEmpty").hidden = result.works.length > 0;
+    collect.disabled = !result.works.some(work => work.collectable);
+    sharing.hidden = true;
+    retained.hidden = false;
+    if (method === "POST")
+        return `Collected private uploads: ${result.collected}.`;
+}
+collect.onclick = () => {
+    if (retainedMember) {
+        const member = retainedMember;
+        void task(() => openRetainedLibrary(member, "POST"));
+    }
+};
 const shareWork = document.querySelector("#teamShareWork");
 const workPermission = document.querySelector("#teamWorkPermission");
 const shareButton = document.querySelector("#shareTeamVideo");
@@ -262,7 +291,7 @@ async function loadMembers() {
         const item = document.createElement("li");
         item.append(`${member.name} · ${member.email} · ${roleLabels[member.effective_role ?? member.role]} `);
         if (member.removed)
-            item.append("· Access removed");
+            item.append("· Access removed ", button("Open retained My Library", () => void task(() => openRetainedLibrary(member))));
         else if (member.role !== "owner") {
             const role = document.createElement("select");
             role.setAttribute("aria-label", `Role for ${member.name}`);
@@ -281,6 +310,7 @@ async function loadMembers() {
                 await loadMembers();
             }, "Member role saved.")), button("Manage media access", () => void task(async () => {
                 selected = member;
+                retained.hidden = true;
                 await loadShares();
             })), button("Remove access", () => void task(async () => {
                 await call(`members/${member.id}`, "DELETE");
@@ -297,6 +327,10 @@ async function loadMembers() {
     if (!roster.members.some(member => member.id === selected?.id && !member.removed)) {
         selected = undefined;
         sharing.hidden = true;
+    }
+    if (retainedMember && !roster.members.some(member => member.id === retainedMember?.id && member.removed)) {
+        retainedMember = undefined;
+        retained.hidden = true;
     }
     await loadGroups();
     if (activity.open)

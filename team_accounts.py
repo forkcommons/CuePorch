@@ -354,6 +354,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         app, tx, "team", key, origin, lambda: secure_site(origin), mutation, security_account, limit,
         lambda con, actor: note(con, actor_id(actor), "email_verified", actor["id"]),
     )
+    address_change = account_email.EmailVerification("team-address-change", key, origin)
     app.extensions["stop_weekly_analytics_email"] = weekly_analytics_email.register(
         app, tx, origin, lambda: secure_site(origin), mutation, member, email_security, read_works, MANAGERS,
     )
@@ -386,6 +387,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         authenticator.forget(con, uid)
         email_factor.forget(con, uid)
         email_security.forget(con, uid)
+        address_change.forget(con, uid)
         con.execute("DELETE FROM account_password_reset WHERE scope='team' AND account=?", (uid,))
 
     def revoke_member_access(con, uid):
@@ -485,6 +487,80 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         same_origin(secure)
         with tx() as con:
             return private(dict(member(con, secure)))
+
+    def account_editing(con, actor):
+        from team_sharing_policy import account_editing_limited
+
+        if account_editing_limited(con):
+            return "Your workspace limits changes to your team account name and email."
+        if con.execute("""SELECT 1 FROM team_scim_user WHERE member=? AND deleted=0
+            UNION ALL SELECT 1 FROM team_saml_identity WHERE member=?""", (actor["id"], actor["id"])).fetchone():
+            return "Your organization manages this team account name and email."
+        return ""
+
+    @app.route("/api/team/account-editing", methods=("GET", "PUT"))
+    def team_account_editing():
+        secure = secure_site(origin)
+        same_origin(secure)
+        body = mutation(secure) if request.method == "PUT" else None
+        with tx() as con:
+            actor = member(con, secure)
+            reason = account_editing(con, actor)
+            if body is not None:
+                if reason:
+                    abort(403, reason)
+                name = body.get("name")
+                if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120 or any(ord(c) < 32 for c in name):
+                    abort(400, "Enter a display name.")
+                if name.strip() != actor["name"]:
+                    con.execute("UPDATE team_member SET name=? WHERE id=?", (name.strip(), actor["id"]))
+                    note(con, actor_id(actor), "team_account_name_changed", actor["id"])
+                    actor = dict(actor) | {"name": name.strip()}
+            return private(dict(name=actor["name"], email=actor["email"], reason=reason,
+                                can_change_email=not reason and bool(address_change.config)))
+
+    @app.route("/api/team/account-editing/email", methods=("POST", "PUT"))
+    def team_account_address():
+        secure = secure_site(origin)
+        body = mutation(secure)
+        with tx() as con:
+            actor = member(con, secure)
+            limit(con, "change-team-email-" + request.method, actor["id"])
+        with tx() as con:
+            actor = member(con, secure)
+            if reason := account_editing(con, actor):
+                abort(403, reason)
+            address = email_key(body.get("email"))
+            if address == actor["email"] or con.execute(
+                "SELECT 1 FROM team_member WHERE email=? AND removed IS NULL", (address,),
+            ).fetchone():
+                abort(409, "Choose a different, available email address.")
+            credentials = dict(security_account(con, secure)) | {"role": actor["role"]}
+            if not team_saml.allows_password(con, credentials) or not check_password_hash(
+                credentials["password_hash"] or dummy, password(body),
+            ):
+                abort(403, "Confirm your current team account password.")
+            proposed = dict(actor) | {"email": address}
+            if team_saml.forces_saml(team_saml.configured(con)[1], proposed):
+                abort(403, "Your organization manages the proposed email domain.")
+            if request.method == "POST":
+                if not address_change.config:
+                    abort(503, "The operator has not configured account email delivery.")
+                revision, code = address_change.prepare(con, proposed)
+            else:
+                address_change.confirm(con, proposed, body.get("code"))
+                address_change.forget(con, actor["id"])
+                email_security.forget(con, actor["id"])
+                con.execute("INSERT INTO account_verified_email VALUES('team',?,?,?)",
+                            (actor["id"], address, time.time()))
+                con.execute("DELETE FROM account_email_factor_challenge WHERE scope='team' AND account=?", (actor["id"],))
+                con.execute("UPDATE team_member SET email=? WHERE id=?", (address, actor["id"]))
+                note(con, actor_id(actor), "team_account_email_changed", actor["id"])
+                token = rotate_security_session(con, actor["id"], secure)
+        if request.method == "POST":
+            address_change.deliver(tx, proposed, revision, code)
+            return private(dict(sent=True), 202)
+        return session_response(dict(id=actor["id"], name=actor["name"], email=address, role=actor["role"]), secure, token)
 
     @app.route("/api/team/session", methods=("POST", "DELETE"))
     def team_session():
@@ -734,6 +810,49 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                     team_group_roles.set_direct_role(con, uid, direct is not False)
                     note(con, actor, "role_source_changed", uid, "direct" if direct is not False else "group")
         return private("", 204)
+
+    @app.route("/api/team/members/<uuid:account>/retained-library", methods=("GET", "POST"))
+    def team_retained_library(account):
+        secure = secure_site(origin)
+        same_origin(secure)
+        if request.method == "POST":
+            mutation(secure)
+        uid = str(account)
+        with tx() as con:
+            actor = manager(con)
+            former = con.execute("SELECT name FROM team_member WHERE id=? AND removed IS NOT NULL", (uid,)).fetchone()
+            if not former:
+                abort(404, "Choose a member whose access has been removed.")
+            folders = {row["id"]: row["title"] for row in visible_folders(con)}
+            owned = dict(con.execute("""SELECT o.work,p.folder FROM team_owned_work o
+                LEFT JOIN library_placement p ON p.work=o.work WHERE o.member=?""", (uid,)))
+            works = []
+            for work in read_works():
+                work_id = work["id"]
+                if work_id not in owned or not grant_available(con, work_id):
+                    continue
+                folder = owned[work_id]
+                if folder is not None and folder not in folders:
+                    continue
+                visibility = current_settings(con, work_id)["visibility"]
+                works.append(dict(id=work_id, title=title_for(con, work), folder=folders.get(folder),
+                                  collectable=folder is None and visibility == "private"
+                                  and editable(work) and work["publication"] == "private"
+                                  and not protected_route(con, work_id)))
+            count = 0
+            if request.method == "POST":
+                unfiled = [work for work in works if work["collectable"]]
+                if unfiled:
+                    folder_id, name = uuid.uuid4().hex, ("Retained · " + former["name"])[:32]
+                    con.execute("INSERT INTO library_folder VALUES(?,NULL,?,?)", (folder_id, name, "#556677"))
+                    con.executemany("""INSERT INTO library_placement VALUES(?,?)
+                        ON CONFLICT(work) DO UPDATE SET folder=excluded.folder WHERE library_placement.folder IS NULL""",
+                        [(work["id"], folder_id) for work in unfiled])
+                    for work in unfiled:
+                        work.update(folder=name, collectable=False)
+                    count = len(unfiled)
+                    note(con, actor, "retained_library_collected", uid, str(count))
+            return private(dict(works=sorted(works, key=lambda work: work["title"].casefold()), collected=count))
 
     @app.get("/api/team/audit")
     def team_audit():
