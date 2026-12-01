@@ -101,6 +101,12 @@
     {% if registration.keap_form_consent %}
     <label><input type="checkbox" name="keap_form_consent" value="{{ registration.keap_form_consent }}"> Share my email address and first and last names with the organizer through Keap for marketing.</label>
     {% endif %}
+    {% if registration.hubspot_form_consent %}
+    <label><input type="checkbox" name="hubspot_form_consent" value="{{ registration.hubspot_form_consent }}"> Share my email address and any name I enter with the organizer through HubSpot.</label>
+    {% endif %}
+    {% if registration.marketo_form_consent %}
+    <label><input type="checkbox" name="marketo_form_consent" value="{{ registration.marketo_form_consent }}"> Share my email address and any name I enter with the organizer through Marketo.</label>
+    {% endif %}
     {% if mailchimp_consent %}
     <label><input type="checkbox" name="mailchimp_consent" value="{{ mailchimp_consent }}"> Share my email address and selected registration answers with the organizer through Mailchimp and receive marketing email from the organizer.</label>
     {% endif %}

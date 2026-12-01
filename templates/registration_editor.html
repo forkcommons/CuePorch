@@ -139,6 +139,30 @@
         <p id="registrationSalesforceStatus" role="status"></p>
       </fieldset>
       {% endif %}
+      <fieldset id="registrationHubSpot" hidden>
+        <legend>HubSpot delivery</legend>
+        <button type="button" id="registrationHubSpotLoad">Load HubSpot destinations</button>
+        <button type="button" id="registrationHubSpotMore">More HubSpot segments</button>
+        <label for="registrationHubSpotList">HubSpot segment</label>
+        <select id="registrationHubSpotList"></select>
+        <label for="registrationHubSpotSubscription">HubSpot email subscription to check opt-outs</label>
+        <select id="registrationHubSpotSubscription"></select>
+        <button type="button" id="registrationHubSpotSave">Save HubSpot delivery</button>
+        <button type="button" id="registrationHubSpotRefresh">Reload HubSpot delivery</button>
+        <button type="button" id="registrationHubSpotStop" hidden>Stop HubSpot delivery</button>
+        <p id="registrationHubSpotStatus" role="status"></p>
+      </fieldset>
+      <fieldset id="registrationMarketo" hidden>
+        <legend>Marketo delivery</legend>
+        <button type="button" id="registrationMarketoLoad">Load Marketo programs</button>
+        <button type="button" id="registrationMarketoMore">More Marketo programs</button>
+        <label for="registrationMarketoList">Marketo program</label>
+        <select id="registrationMarketoList"></select>
+        <button type="button" id="registrationMarketoSave">Save Marketo delivery</button>
+        <button type="button" id="registrationMarketoRefresh">Reload Marketo delivery</button>
+        <button type="button" id="registrationMarketoStop" hidden>Stop Marketo delivery</button>
+        <p id="registrationMarketoStatus" role="status"></p>
+      </fieldset>
       {% endif %}
       <section aria-labelledby="registrantHeading">
         <h3 id="registrantHeading">Recent registrants</h3>

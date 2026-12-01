@@ -76,6 +76,8 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
     ["campaign-monitor", "#registrationCampaignMonitor"],
     ["keap", "#registrationKeap"],
     ["salesforce", "#registrationSalesforce"],
+    ["hubspot", "#registrationHubSpot"],
+    ["marketo", "#registrationMarketo"],
   ] as const).flatMap(([provider, id]) => {
     const panel = form.querySelector<HTMLElement>(id);
     return panel && registrationEndpoint

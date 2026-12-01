@@ -1368,6 +1368,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                             UNION SELECT id FROM library_campaign_monitor_form_delivery WHERE state='queued' AND write_started=0
                             UNION SELECT id FROM library_keap_form_delivery WHERE state='queued' AND write_started=0
                             UNION SELECT id FROM library_salesforce_form_delivery WHERE state='queued'
+                            UNION SELECT id FROM library_hubspot_form_delivery WHERE state='queued'
+                            UNION SELECT id FROM library_marketo_form_delivery WHERE state='queued'
                             UNION SELECT id FROM live_event_contact_delivery WHERE state='queued')""", (step,))
                 if step == event_hubspot_engagement.STEP:
                     con.execute("""UPDATE action SET status='waiting',decision=NULL
@@ -2005,6 +2007,17 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     library_list_registration.register_routes(app, tx, staff, team_origin, salesforce, active_salesforce_form, provider=library_list_registration.SALESFORCE)
     app.extensions["stop_salesforce_forms"] = library_list_registration.start(app, tx, database, salesforce, active_salesforce_form, provider=library_list_registration.SALESFORCE)
     marketo = marketo_crm.configured_connection()
+    marketo_forms = library_list_registration.MarketoFormConnection(marketo, operator)
+    with tx() as con:
+        library_list_registration.reconcile_marketo_credentials(con, marketo_forms)
+    for provider, connection in ((library_list_registration.HUBSPOT, hubspot),
+                                 (library_list_registration.MARKETO, marketo_forms)):
+        app.extensions[f"{provider.key}_form_consent"] = library_list_registration.Consent(
+            connection, action, operator, provider=provider)
+        library_list_registration.register_routes(app, tx, staff, team_origin, connection,
+                                                  active_mailchimp_form, provider=provider)
+        app.extensions[f"stop_{provider.key}_forms"] = library_list_registration.start(
+            app, tx, database, connection, active_mailchimp_form, provider=provider)
     hubspot_origins = library_hubspot_media_events.configured_origins()
     youtube_live_connection = youtube_live.WorkspaceConnection(tx, operator, sharing_access)
     facebook_live_connection = facebook_live.PageLiveConnection(tx, operator, sharing_access)
