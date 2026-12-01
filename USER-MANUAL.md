@@ -113,6 +113,10 @@ Under **Sharing restrictions**, the Owner can limit members’ changes to their 
 
 Shares start with **Can view**. Select **Can edit** on a video or folder share to let a Contributor update its video details and editorial status. Contributors can also edit their own uploads. They open **Edit video details** from the team player. Viewers can play a video shared with them, including one shared with a group that has edit access. Administrators manage privacy and public sharing.
 
+Owners and Administrators can grant Contributors and Contributors Plus **Can manage** on a folder, either directly through **Manage media access** or through **Groups**. The grant follows visible subfolders. On the Team page, **Managed folders** has folder analytics and controls to create, edit or delete subfolders. You can move videos between managed folders and send managed videos to **Recently Deleted** for an Administrator to restore. Folder sharing and workspace roles remain in **Manage team members**.
+
+Folder analytics includes the current folder and its subfolders, with Video, Engagement, Region, Source URL, Device and Date views and CSV export. Open **Analytics** from an individual team video for its report. The folder report follows a video's current placement and uses observed data within the chosen dates. Group membership changes, moving a video, or changing **Can manage** to **Can edit** may remove report access even when the video itself is still playable.
+
 From the Team page, select **Team Library** to find videos by title among the videos your membership can open. Select **Public Watch** in the same box to search publicly listed videos. Use **Clear search** to return to all videos your team account can open.
 
 **Contributor Plus** includes Contributor access and adds **Edit video interactivity** on videos the member owns or can edit. The team editor can update chapters, timed cards and end screens using artwork already assigned to that video. Administrators can upload new artwork and manage video rating and registration.

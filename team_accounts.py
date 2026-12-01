@@ -25,7 +25,10 @@ import account_totp
 import creator_profiles
 import creator_private_mode
 import event_series_team_access
+import analytics_reports
 import library_analytics
+import library_folders
+import library_trash
 import mail_relay
 import media_bandwidth
 import team_analytics
@@ -96,10 +99,16 @@ def initialize_permissions(con):
                 DEFAULT 'view' CHECK(permission IN ('view','edit'))""")
 
 
-def permission_from(body):
+    for table in ("team_folder_grant", "team_group_folder"):
+        if "can_manage" not in {row[1] for row in con.execute(f"PRAGMA table_info({table})")}:
+            con.execute(f"""ALTER TABLE {table} ADD COLUMN can_manage INTEGER NOT NULL
+                DEFAULT 0 CHECK(can_manage IN (0,1))""")
+
+
+def permission_from(body, *, folder=False):
     permission = body.get("permission", "view")
-    if permission not in ("view", "edit"):
-        abort(400, "Choose Can view or Can edit.")
+    if permission not in (("view", "edit", "manage") if folder else ("view", "edit")):
+        abort(400, "Choose an available permission.")
     return permission
 
 
@@ -194,10 +203,12 @@ def visible_folders(con):
 
 
 _GRANTED_FOLDERS = """roots(id) AS (
-        SELECT folder FROM team_folder_grant WHERE member=? AND (?='view' OR permission='edit')
+        SELECT folder FROM team_folder_grant WHERE member=:member
+        AND (:permission='view' OR (:permission='edit' AND permission='edit') OR can_manage=1)
         UNION
         SELECT f.folder FROM team_group_folder f JOIN team_group_member m ON m.team_group=f.team_group
-        JOIN team_group g ON g.id=m.team_group WHERE m.member=? AND (?='view' OR f.permission='edit')
+        JOIN team_group g ON g.id=m.team_group WHERE m.member=:member
+        AND (:permission='view' OR (:permission='edit' AND f.permission='edit') OR f.can_manage=1)
     ), granted(id) AS (
         SELECT f.id FROM roots r JOIN library_folder f ON f.id=r.id
         WHERE NOT EXISTS (
@@ -212,17 +223,22 @@ def inherited_works(con, member, required="view"):
     rows = con.execute(
         "WITH RECURSIVE " + _GRANTED_FOLDERS
         + " SELECT p.work FROM library_placement p JOIN granted g ON g.id=p.folder",
-        (member, required, member, required),
+        {"member": member, "permission": required},
     )
     return {row[0] for row in rows}
 
 
-def editable_folders(con, member):
+def granted_folders(con, member, permission):
     granted = {row[0] for row in con.execute(
         "WITH RECURSIVE " + _GRANTED_FOLDERS + " SELECT id FROM granted",
-        (member, "edit", member, "edit"),
+        {"member": member, "permission": permission},
     )}
     return [dict(row) for row in visible_folders(con) if row["id"] in granted]
+
+
+def editable_folders(con, member):
+    return granted_folders(con, member, "edit")
+
 
 
 def group_selection(values, available, label):
@@ -235,7 +251,7 @@ def group_selection(values, available, label):
 
 
 def register(app, tx, origin, key, workspace_brand, operator_name, read_works, title_for, root, public_listing,
-             entry_payload, sharing_access, remove_member_connections, protection, viewing_preferences):
+             entry_payload, sharing_access, remove_member_connections, protection, viewing_preferences, action, enforce_sharing):
     trusted_proxies = library_analytics.configured_proxies()
     rate_key = hmac.digest(key.encode(), b"CuePorch team attempts", "sha256")
     dummy = generate_password_hash(secrets.token_urlsafe(24))
@@ -868,7 +884,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             members = [dict(row) for row in con.execute("""SELECT id,name,email FROM team_member
                 WHERE removed IS NULL ORDER BY name COLLATE NOCASE,email""")]
             folders = [dict(row) for row in visible_folders(con)]
-            groups = {row["id"]: dict(row, managed=bool(row["managed"]), members=[], folders=[], edit_folders=[]) for row in con.execute(
+            groups = {row["id"]: dict(row, managed=bool(row["managed"]), members=[], folders=[], edit_folders=[], manage_folders=[]) for row in con.execute(
                 """SELECT g.id,g.name,g.revision,defaults.role AS default_role,
                            (scim.team_group IS NOT NULL OR saml.team_group IS NOT NULL) AS managed
                     FROM team_group g LEFT JOIN team_scim_group scim ON scim.team_group=g.id
@@ -878,11 +894,13 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 if group_id in groups:
                     groups[group_id]["members"].append(member_id)
             available = {folder["id"] for folder in folders}
-            for group_id, folder_id, name, permission in con.execute("""SELECT g.team_group,g.folder,f.name,g.permission
+            for group_id, folder_id, name, permission, can_manage in con.execute("""SELECT g.team_group,g.folder,f.name,g.permission,g.can_manage
                 FROM team_group_folder g JOIN library_folder f ON f.id=g.folder"""):
                 if group_id in groups:
                     groups[group_id]["folders"].append(folder_id)
-                    if permission == "edit":
+                    if can_manage:
+                        groups[group_id]["manage_folders"].append(folder_id)
+                    elif permission == "edit":
                         groups[group_id]["edit_folders"].append(folder_id)
                     if folder_id not in available:
                         groups[group_id].setdefault("unavailable_folders", []).append(
@@ -926,6 +944,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 JOIN library_folder f ON f.id=g.folder WHERE g.team_group=?""", (uid,))}
             folders = group_selection(body.get("folders"), available | existing, "folders")
             editors = group_selection(body.get("edit_folders", []), folders, "folders with edit access")
+            managers = group_selection(body.get("manage_folders", []), folders, "folders with manage access")
             default_role = body.get("default_role")
             if default_role is not None and default_role not in team_group_roles.ROLES:
                 abort(400, "Choose a valid group role.")
@@ -936,8 +955,9 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 con.execute("DELETE FROM team_group_member WHERE team_group=?", (uid,))
                 con.executemany("INSERT INTO team_group_member VALUES(?,?)", [(uid, member) for member in members])
             con.execute("DELETE FROM team_group_folder WHERE team_group=?", (uid,))
-            con.executemany("INSERT INTO team_group_folder VALUES(?,?,?)", [
-                (uid, folder, "edit" if folder in editors else "view") for folder in folders
+            con.executemany("INSERT INTO team_group_folder(team_group,folder,permission,can_manage) VALUES(?,?,?,?)", [
+                (uid, folder, "edit" if folder in editors or folder in managers else "view", folder in managers)
+                for folder in folders
             ])
             if "default_role" in body:
                 previous_role = con.execute("SELECT role FROM team_group_role WHERE team_group=?", (uid,)).fetchone()
@@ -960,7 +980,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             rows = [dict(id=work_id, title=title_for(con, work), shared=work_id in shared,
                          permission=shared.get(work_id))
                     for work_id, work in eligible_works(con).items()]
-            folders_shared = dict(con.execute("SELECT folder,permission FROM team_folder_grant WHERE member=?", (uid,)))
+            folders_shared = dict(con.execute("SELECT folder,CASE WHEN can_manage THEN 'manage' ELSE permission END FROM team_folder_grant WHERE member=?", (uid,)))
             folders = [dict(row, shared=row["id"] in folders_shared, permission=folders_shared.get(row["id"]))
                        for row in visible_folders(con)]
         return private(dict(works=sorted(rows, key=lambda row: row["title"].casefold()), folders=folders))
@@ -971,13 +991,18 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         uid = str(account)
         with tx() as con:
             actor = manager(con)
-            member_role(con, uid)
+            role = member_role(con, uid)
             if request.method == "PUT":
                 if not any(row["id"] == folder for row in visible_folders(con)):
                     abort(404, "This folder is unavailable for team viewing.")
-                result = con.execute("""INSERT INTO team_folder_grant VALUES(?,?,?)
-                    ON CONFLICT(member,folder) DO UPDATE SET permission=excluded.permission
-                    WHERE permission<>excluded.permission""", (uid, folder, permission_from(body)))
+                permission = permission_from(body, folder=True)
+                if permission == "manage" and role not in (*CONTRIBUTORS, *MANAGERS):
+                    abort(400, "Only contributors or administrators can manage folders.")
+                result = con.execute("""INSERT INTO team_folder_grant(member,folder,permission,can_manage)
+                    VALUES(?,?,?,?) ON CONFLICT(member,folder) DO UPDATE SET
+                    permission=excluded.permission,can_manage=excluded.can_manage
+                    WHERE permission<>excluded.permission OR can_manage<>excluded.can_manage""",
+                    (uid, folder, "edit" if permission == "manage" else permission, permission == "manage"))
                 event = "folder_shared"
             else:
                 result = con.execute("DELETE FROM team_folder_grant WHERE member=? AND folder=?", (uid, folder))
@@ -1018,10 +1043,121 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 selected.intersection_update({work_id})
         return eligible_works(con, selected)
 
+    def managed_folders(con, row):
+        if row["role"] in MANAGERS:
+            return [dict(folder) for folder in visible_folders(con)]
+        if row["role"] not in CONTRIBUTORS:
+            return []
+        granted = {folder["id"] for folder in granted_folders(con, row["id"], "manage")}
+        folders = {item["id"]: item for item in library_folders.visible_folders(con) if item["id"] in granted}
+
+        def title(item):
+            names = [item["name"]]
+            while item["parent"] in folders:
+                item = folders[item["parent"]]
+                names.append(item["name"])
+            return " / ".join(reversed(names))
+
+        return sorted((dict(id=uid, title=title(item)) for uid, item in folders.items()),
+                      key=lambda folder: folder["title"].casefold())
+
     def can_read_analytics(con, row, uid):
-        return row["role"] in MANAGERS or (row["role"] in CONTRIBUTORS and con.execute(
-            "SELECT 1 FROM team_owned_work WHERE member=? AND work=?", (row["id"], uid),
-        ).fetchone() is not None)
+        if row["role"] in MANAGERS:
+            return True
+        if row["role"] not in CONTRIBUTORS:
+            return False
+        if con.execute("SELECT 1 FROM team_owned_work WHERE member=? AND work=?", (row["id"], uid)).fetchone():
+            return True
+        placement = con.execute("SELECT folder FROM library_placement WHERE work=?", (uid,)).fetchone()
+        return bool(placement and any(folder["id"] == placement["folder"] for folder in managed_folders(con, row)))
+
+    def managed_folder(con, folder, secure):
+        row = member(con, secure)
+        selected = next((item for item in managed_folders(con, row) if item["id"] == folder), None)
+        if not selected:
+            abort(404)
+        return selected
+
+    @app.post("/api/team/folders/<folder>/subfolders")
+    @app.put("/api/team/folders/<folder>/details")
+    def save_team_folder(folder):
+        secure = secure_site(origin)
+        body = mutation(secure)
+        with tx() as con:
+            managed_folder(con, folder, secure)
+            if request.method == "POST":
+                return private(*library_folders.save(con, body | {"parent": folder}))
+            parent = con.execute("SELECT parent FROM library_folder WHERE id=?", (folder,)).fetchone()["parent"]
+            return private(*library_folders.save(con, body | {"parent": parent}, folder))
+
+    def managed_placements(con, folders):
+        return {work: folder for work, folder in con.execute("SELECT work,folder FROM library_placement")
+                if folder in folders}
+
+    @app.put("/api/team/folders/placement")
+    @app.post("/api/team/folders/recently-deleted")
+    def team_manage_folder_content():
+        secure = secure_site(origin)
+        body = mutation(secure)
+        if request.headers.get("Authorization") != "Bearer " + SESSION_MARKER:
+            abort(403)
+        with tx() as con:
+            actor = member(con, secure)
+            folders = {folder["id"] for folder in managed_folders(con, actor)}
+            placed = managed_placements(con, folders)
+            if request.method == "PUT":
+                def authorize_move(_con, works, folder):
+                    if folder not in folders or not set(works) <= placed.keys():
+                        abort(404)
+                library_folders.move(con, body, read_works, action, enforce_sharing, authorize=authorize_move)
+                return private("", 204)
+
+            def authorize_delete(con, kind, items):
+                if kind == "work":
+                    if not set(items) <= placed.keys():
+                        abort(404)
+                else:
+                    target = con.execute("SELECT parent FROM library_folder WHERE id=?", (items[0],)).fetchone()
+                    if items[0] not in folders or not target or target["parent"] not in folders:
+                        abort(404)
+            return private(*library_trash.remove(con, actor_id(actor), body, read_works, authorize=authorize_delete))
+
+    @app.get("/team/folders/<folder>/analytics")
+    def team_folder_analytics(folder):
+        with tx() as con:
+            selected = managed_folder(con, folder, secure_site(origin))
+        return private(render_template("analytics_dashboard.html", team_folder=selected["title"],
+                                       report_base=url_for("team_folder_catalog", folder=folder).removesuffix("videos")))
+
+    def folder_content(con, folder, secure):
+        managed_folder(con, folder, secure)
+        descendants = {row[0] for row in con.execute("""WITH RECURSIVE branch(id) AS (
+            SELECT ? UNION SELECT f.id FROM library_folder f JOIN branch b ON f.parent=b.id
+            WHERE NOT EXISTS (SELECT 1 FROM library_deleted_item d WHERE d.kind='folder' AND d.item=f.id)
+            ) SELECT id FROM branch""", (folder,))}
+        folders = [dict(item, parent=None) if item["id"] == folder else item
+                   for item in library_folders.visible_folders(con) if item["id"] in descendants]
+        placed = {work for work, parent in con.execute("SELECT work,folder FROM library_placement")
+                  if parent in descendants}
+        works = list(eligible_works(con, placed).values())
+        return folders, works
+
+    @app.get("/api/team/folders/<folder>/analytics/videos")
+    def team_folder_catalog(folder):
+        secure = secure_site(origin)
+        same_origin(secure)
+        with tx() as con:
+            folders, works = folder_content(con, folder, secure)
+            return private(analytics_reports.report_catalog(con, works, folders))
+
+    @app.post("/api/team/folders/<folder>/analytics/<any(video,date,device,source,region,engagement):kind>-report")
+    def team_folder_report(folder, kind):
+        secure = secure_site(origin)
+        same_origin(secure)
+        with tx() as con:
+            _, works = folder_content(con, folder, secure)
+            scope = set(analytics_reports.catalog(con, works))
+            return private(analytics_reports.report_response(con, works, kind, scope=scope))
 
     def analytics_work(con, uid, secure):
         row = member(con, secure)
@@ -1052,13 +1188,23 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         query = request.args.get("q", "").strip()[:120].casefold()
         with tx() as con:
             row = member(con, secure)
+            folders = managed_folders(con, row)
+            placements = managed_placements(con, {folder["id"] for folder in folders})
             works = []
             for uid, work in access(con, row).items():
                 title = title_for(con, work)
                 if query in title.casefold():
-                    works.append(dict(id=uid, title=title, watch=url_for("team_watch", work=uid)))
+                    works.append(dict(id=uid, title=title, watch=url_for("team_watch", work=uid), managed_folder=placements.get(uid)))
             workspaces = team_workspaces.linked_workspaces(con, row)
-        return private(dict(works=sorted(works, key=lambda item: item["title"].casefold()), workspaces=workspaces))
+            current_folders = {folder["id"]: folder for folder in con.execute("SELECT id,name,color,parent FROM library_folder")}
+            managed_ids = {folder["id"] for folder in folders}
+            folders = [dict(folder, name=current_folders[folder["id"]]["name"],
+                            can_delete=current_folders[folder["id"]]["parent"] in managed_ids,
+                            color=current_folders[folder["id"]]["color"],
+                            analytics=url_for("team_folder_analytics", folder=folder["id"]))
+                       for folder in folders]
+        return private(dict(works=sorted(works, key=lambda item: item["title"].casefold()),
+                            workspaces=workspaces, folders=folders))
 
     @app.get("/team/video/<uuid:work>")
     def team_watch(work):

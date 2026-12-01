@@ -41,6 +41,119 @@ def designated_public_record(con, item):
     ).fetchone() is not None
 
 
+def remove(con, actor, body, read_works, *, authorize=None):
+    if not isinstance(body, dict):
+        abort(400)
+    kind, items = body.get("kind"), body.get("items")
+    if (
+        kind not in ("work", "folder")
+        or not isinstance(items, list)
+        or not items
+        or any(not isinstance(item, str) for item in items)
+        or (kind == "folder" and len(items) != 1)
+    ):
+        abort(400)
+    if authorize:
+        authorize(con, kind, items)
+    catalog = read_works()
+    works = {work["id"]: work["title"] for work in catalog}
+    videos = {work["id"] for work in catalog if work.get("asset_type", "video") == "video"}
+    works.update(
+        (work, title)
+        for work, title in con.execute("SELECT work,title FROM library_title")
+        if work in works
+    )
+    if kind == "folder":
+        folder = con.execute(
+            "SELECT name FROM library_folder WHERE id=?", (items[0],)
+        ).fetchone()
+        if folder is None or hidden(con, kind, items[0]):
+            abort(404)
+        branch = con.execute(
+            """WITH RECURSIVE branch(id) AS (
+               SELECT ? UNION
+               SELECT f.id FROM library_folder f JOIN branch b ON f.parent=b.id)
+               SELECT b.id,trash.state,d.item IS NOT NULL AS hidden FROM branch b
+               LEFT JOIN library_deleted_item d ON d.kind='folder' AND d.item=b.id
+               LEFT JOIN library_deletion trash ON trash.id=d.deletion""",
+            (items[0],),
+        ).fetchall()
+        descendants = {row["id"] for row in branch}
+        folders = {row["id"] for row in branch if not row["hidden"]}
+        placements = con.execute(
+            """SELECT p.*,d.item IS NOT NULL AS hidden,trash.state FROM library_placement p
+               LEFT JOIN library_deleted_item d ON d.kind='work' AND d.item=p.work
+               LEFT JOIN library_deletion trash ON trash.id=d.deletion"""
+        ).fetchall()
+        if any(row["state"] == "restoring" for row in branch) or any(
+            row["state"] == "restoring" and row["folder"] in descendants
+            for row in placements
+        ):
+            abort(409, "Wait for items in this folder to finish restoring.")
+        selected = [
+            row["work"]
+            for row in placements
+            if row["folder"] in folders
+            and row["work"] in works
+            and not row["hidden"]
+        ]
+        batches = [
+            (
+                "folder",
+                items[0],
+                folder["name"],
+                [("folder", item) for item in folders]
+                + [("work", item) for item in selected],
+            )
+        ]
+    else:
+        selected = list(dict.fromkeys(items))
+        if any(
+            item not in works or hidden(con, "work", item) for item in selected
+        ):
+            abort(
+                404, "A selected work is already deleted or no longer exists."
+            )
+        batches = [
+            ("work", item, works[item], [("work", item)]) for item in selected
+        ]
+    for item in selected:
+        if designated_public_record(con, item):
+            abort(409, "A designated public record must remain available.")
+        if con.execute(
+            """SELECT 1 FROM route r WHERE slug=? AND NOT EXISTS
+               (SELECT 1 FROM publication_job j WHERE j.id=r.current_action AND j.work=r.slug)""",
+            (item,),
+        ).fetchone():
+            abort(
+                409,
+                "Withdraw this separately managed video route before deleting the work.",
+            )
+    con.executemany(
+        "DELETE FROM library_download WHERE work=?",
+        [(item,) for item in selected],
+    )
+    for item in selected:
+        if item in videos:
+            folder_slack_queue.enqueue(con, item, "delete")
+    deleted_at = time.time()
+    for batch_kind, item, title, members in batches:
+        deletion = uuid.uuid4().hex
+        con.execute(
+            """INSERT INTO library_deletion(id,kind,item,title,actor,deleted_at,state)
+               VALUES(?,?,?,?,?,?,'withdrawing')""",
+            (deletion, batch_kind, item, title, actor, deleted_at),
+        )
+        con.executemany(
+            "INSERT INTO library_deleted_item VALUES(?,?,?)",
+            [
+                (member_kind, member, deletion)
+                for member_kind, member in members
+            ],
+        )
+    return {"queued": len(batches)}, 202
+
+
 def register(app, tx, staff, read_works):
     @app.get("/api/library/recently-deleted")
     def recently_deleted():
@@ -60,115 +173,8 @@ def register(app, tx, staff, read_works):
     def remove_library_items():
         actor = staff()
         body = request.get_json()
-        if not isinstance(body, dict):
-            abort(400)
-        kind, items = body.get("kind"), body.get("items")
-        if (
-            kind not in ("work", "folder")
-            or not isinstance(items, list)
-            or not items
-            or any(not isinstance(item, str) for item in items)
-            or (kind == "folder" and len(items) != 1)
-        ):
-            abort(400)
-        catalog = read_works()
-        works = {work["id"]: work["title"] for work in catalog}
-        videos = {work["id"] for work in catalog if work.get("asset_type", "video") == "video"}
         with tx() as con:
-            works.update(
-                (work, title)
-                for work, title in con.execute("SELECT work,title FROM library_title")
-                if work in works
-            )
-            if kind == "folder":
-                folder = con.execute(
-                    "SELECT name FROM library_folder WHERE id=?", (items[0],)
-                ).fetchone()
-                if folder is None or hidden(con, kind, items[0]):
-                    abort(404)
-                branch = con.execute(
-                    """WITH RECURSIVE branch(id) AS (
-                       SELECT ? UNION
-                       SELECT f.id FROM library_folder f JOIN branch b ON f.parent=b.id)
-                       SELECT b.id,trash.state,d.item IS NOT NULL AS hidden FROM branch b
-                       LEFT JOIN library_deleted_item d ON d.kind='folder' AND d.item=b.id
-                       LEFT JOIN library_deletion trash ON trash.id=d.deletion""",
-                    (items[0],),
-                ).fetchall()
-                descendants = {row["id"] for row in branch}
-                folders = {row["id"] for row in branch if not row["hidden"]}
-                placements = con.execute(
-                    """SELECT p.*,d.item IS NOT NULL AS hidden,trash.state FROM library_placement p
-                       LEFT JOIN library_deleted_item d ON d.kind='work' AND d.item=p.work
-                       LEFT JOIN library_deletion trash ON trash.id=d.deletion"""
-                ).fetchall()
-                if any(row["state"] == "restoring" for row in branch) or any(
-                    row["state"] == "restoring" and row["folder"] in descendants
-                    for row in placements
-                ):
-                    abort(409, "Wait for items in this folder to finish restoring.")
-                selected = [
-                    row["work"]
-                    for row in placements
-                    if row["folder"] in folders
-                    and row["work"] in works
-                    and not row["hidden"]
-                ]
-                batches = [
-                    (
-                        "folder",
-                        items[0],
-                        folder["name"],
-                        [("folder", item) for item in folders]
-                        + [("work", item) for item in selected],
-                    )
-                ]
-            else:
-                selected = list(dict.fromkeys(items))
-                if any(
-                    item not in works or hidden(con, "work", item) for item in selected
-                ):
-                    abort(
-                        404, "A selected work is already deleted or no longer exists."
-                    )
-                batches = [
-                    ("work", item, works[item], [("work", item)]) for item in selected
-                ]
-            for item in selected:
-                if designated_public_record(con, item):
-                    abort(409, "A designated public record must remain available.")
-                if con.execute(
-                    """SELECT 1 FROM route r WHERE slug=? AND NOT EXISTS
-                       (SELECT 1 FROM publication_job j WHERE j.id=r.current_action AND j.work=r.slug)""",
-                    (item,),
-                ).fetchone():
-                    abort(
-                        409,
-                        "Withdraw this separately managed video route before deleting the work.",
-                    )
-            con.executemany(
-                "DELETE FROM library_download WHERE work=?",
-                [(item,) for item in selected],
-            )
-            for item in selected:
-                if item in videos:
-                    folder_slack_queue.enqueue(con, item, "delete")
-            deleted_at = time.time()
-            for batch_kind, item, title, members in batches:
-                deletion = uuid.uuid4().hex
-                con.execute(
-                    """INSERT INTO library_deletion(id,kind,item,title,actor,deleted_at,state)
-                       VALUES(?,?,?,?,?,?,'withdrawing')""",
-                    (deletion, batch_kind, item, title, actor, deleted_at),
-                )
-                con.executemany(
-                    "INSERT INTO library_deleted_item VALUES(?,?,?)",
-                    [
-                        (member_kind, member, deletion)
-                        for member_kind, member in members
-                    ],
-                )
-        return {"queued": len(batches)}, 202
+            return remove(con, actor, body, read_works)
 
     @app.post("/api/library/recently-deleted/<deletion>/restore")
     def restore_library_item(deletion):

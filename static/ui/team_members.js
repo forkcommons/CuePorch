@@ -100,18 +100,20 @@ function clearInvitation() {
     invitationResults.replaceChildren();
     invitationResults.hidden = true;
 }
-function permissionSelect(value, group = false) {
+function permissionSelect(value, group = false, folder = false) {
     const select = document.createElement("select");
     if (group)
         select.add(new Option("No access", ""));
     select.add(new Option("Can view", "view"));
     select.add(new Option("Can edit", "edit"));
+    if (group || folder)
+        select.add(new Option("Can manage", "manage"));
     select.value = value;
     return select;
 }
 function shareRow(share, path, isFolder = false) {
     const row = document.createElement("li");
-    const select = permissionSelect(share.permission ?? "view");
+    const select = permissionSelect(share.permission ?? "view", false, isFolder);
     select.setAttribute("aria-label", `Permission for ${share.title}`);
     row.append(`${share.title} `, select, button("Save permission", () => void task(async () => {
         await call(path, "PUT", { permission: select.value });
@@ -190,7 +192,7 @@ function showGroup() {
     document.querySelector("#teamGroupManagement").hidden = !group?.managed;
     groupMembers.replaceChildren(...groupOptions.members.map(member => checkbox("members", member.id, `${member.name} · ${member.email}`, group?.members.includes(member.id) ?? false, group?.managed)));
     groupFolders.replaceChildren(...[...groupOptions.folders, ...(group?.unavailable_folders ?? [])].map(folder => {
-        const value = group?.edit_folders.includes(folder.id) ? "edit" : group?.folders.includes(folder.id) ? "view" : "";
+        const value = group?.manage_folders.includes(folder.id) ? "manage" : group?.edit_folders.includes(folder.id) ? "edit" : group?.folders.includes(folder.id) ? "view" : "";
         const select = permissionSelect(value, true);
         select.name = folder.id;
         select.setAttribute("aria-label", folder.title);
@@ -218,6 +220,7 @@ groupForm.onsubmit = event => {
             name: groupName.value, members: form.getAll("members"),
             folders: folders.filter(folder => folder.value).map(folder => folder.name),
             edit_folders: folders.filter(folder => folder.value === "edit").map(folder => folder.name),
+            manage_folders: folders.filter(folder => folder.value === "manage").map(folder => folder.name),
             revision: group?.revision,
             default_role: groupRole.value || null,
         };
