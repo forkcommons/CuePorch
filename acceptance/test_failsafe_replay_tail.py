@@ -33,10 +33,10 @@ def wait_for(read, timeout=12):
 
 
 def assert_tail(source, *options):
-    frame = ffmpeg(*options, "-ss", "21", "-i", source, "-map", "0:v:0",
+    frame = ffmpeg(*options, "-i", source, "-ss", "21", "-map", "0:v:0",
                    "-vf", "scale=1:1,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "-").stdout
     assert len(frame) == 3 and frame[0] > 180 and frame[2] < 70, frame
-    pcm = ffmpeg(*options, "-ss", "21", "-i", source, "-map", "0:a:0", "-t", "0.25",
+    pcm = ffmpeg(*options, "-i", source, "-ss", "21", "-map", "0:a:0", "-t", "0.25",
                  "-ac", "1", "-ar", "48000", "-f", "s16le", "-").stdout
     samples = array("h", pcm)
     crossings = sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
