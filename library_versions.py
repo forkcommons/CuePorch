@@ -9,7 +9,8 @@ from flask import abort, request
 
 from catalog import VideoReplacement, attach_hdr_viewing, prepare_retained_hdr, update_video_version, video_version_key
 from cueporch import checksum
-from library_privacy import hdr_playback
+from dolby_viewing import prepare_dolby_viewing
+from library_privacy import dolby_playback, hdr_playback
 from library_protected_media import managed
 from media_tools import prepare_hdr_playback, prepare_screening
 
@@ -95,7 +96,9 @@ def register(app, tx, staff, get_work, root, remember_work):
             except ValueError as error:
                 abort(422, str(error))
             hdr = prepare_hdr_playback(source, scratch / "hdr.webm")
-            return apply(uid, previous, guard, replacement=VideoReplacement(source, target, duration, hdr_playback=hdr))
+            dolby = prepare_dolby_viewing(source, scratch / "dolby.mp4") if hdr else None
+            replacement = VideoReplacement(source, target, duration, hdr_playback=hdr, dolby_vision_playback=dolby)
+            return apply(uid, previous, guard, replacement=replacement)
 
     @app.post("/api/library/work/<uid>/versions")
     def replace_work_video(uid):
@@ -136,13 +139,17 @@ def register(app, tx, staff, get_work, root, remember_work):
             with FileLock(str(root / "objects" / f".{uid}.hdr.lock"), timeout=0):
                 with tx() as con:
                     work = current(con)
-                rendition = hdr_playback(work)
-                if rendition:
-                    path = root / "objects" / rendition["sha256"]
-                    if path.is_file() and checksum(path) == rendition["sha256"]:
-                        return {"hdr_status": "HDR ready"}
+                def stored(asset):
+                    path = root / "objects" / asset["sha256"] if asset else None
+                    return path is not None and path.is_file() and checksum(path) == asset["sha256"]
+
+                ready = stored(hdr_playback(work))
+                if ready and stored(dolby_playback(work)):
+                    return {"hdr_status": "HDR ready"}
                 with tempfile.TemporaryDirectory(dir=root / "objects") as tmp:
-                    status, files = prepare_retained_hdr(root, work, Path(tmp), verify_original=True)
+                    status, files = prepare_retained_hdr(root, work, Path(tmp), verify_original=True, dolby_only=ready)
+                    if ready and not files:
+                        return {"hdr_status": "HDR ready"}
                     with tx() as con:
                         current(con)
                         try:
