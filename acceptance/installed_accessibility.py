@@ -137,7 +137,7 @@ def check_first_use_accessibility(page, desktop_url, operator_keys_path):
     assert page.get_by_label("Vimeo account owner token").count() == 1
     _tab_until(page, "() => document.activeElement.id === 'key'", description="operator credential field")
     _assert_visible_focus(page, "operator credential field")
-    page.keyboard.press("Control+A")
+    page.keyboard.press("ControlOrMeta+A")
     page.keyboard.type("invalid-first-use-credential")
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.id") == "source", "Migration source token was skipped"
@@ -162,9 +162,12 @@ def check_first_use_accessibility(page, desktop_url, operator_keys_path):
     assert page.evaluate("document.activeElement.id") == "source"
     page.keyboard.press("Shift+Tab")
     assert page.evaluate("document.activeElement.id") == "key"
-    page.keyboard.press("Control+A")
+    page.keyboard.press("ControlOrMeta+A")
     operator_key = json.loads(Path(operator_keys_path).read_text(encoding="utf8"))["operator"]
     page.keyboard.type(operator_key)
+    assert page.locator("#key").evaluate("(field, fixture) => field.value === fixture", operator_key), (
+        "The keyboard did not replace the invalid operator credential"
+    )
     page.keyboard.press("Tab")
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.id") == "inventory"

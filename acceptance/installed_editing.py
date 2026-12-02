@@ -107,13 +107,8 @@ def check_editing(page, browser, base, auth, collection, master):
     assert {"private", "no-store"} <= cache_control
     gif_bytes = public_gif.content
     assert gif_bytes[:6] == b"GIF89a"
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=width,height", "-of", "json", "-"],
-        input=gif_bytes, capture_output=True, check=True,
-    )
-    size = json.loads(probe.stdout)["streams"][0]
-    assert (size["width"], size["height"]) == (256, 144)
+    assert int.from_bytes(gif_bytes[6:8], "little") == 256
+    assert int.from_bytes(gif_bytes[8:10], "little") == 144
     decoded = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "rawvideo",
          "-pix_fmt", "rgb24", "-frames:v", "1", "-"],
