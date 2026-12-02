@@ -9,6 +9,7 @@
   {% endif %}
   {% if title_font %}<style>@font-face { font-family: CuePorchTitle; src: url("{{ title_font }}"); }</style>{% endif %}
   <title>{{ title }} · CuePorch</title>
+  {% include "public_search_metadata.html" %}
 </head>
 <body{% if appearance or embed %} data-surface="{{ 'embed' if embed else 'watch' }}"{% endif %}{% if appearance %}
       class="themed-video-page"

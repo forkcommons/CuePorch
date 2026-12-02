@@ -37,6 +37,8 @@ On an empty Home, play the three-second sample to check local video playback bef
 
 Team pages use the same **Workspace navigation** disclosure and highlight the current section. Sign in to Team to see links available to your role, including creator profile editing and workspace administration where applicable.
 
+Open **All videos**, **Staff Picks**, **Categories**, or **Channels** from **Workspace navigation** to browse public Watch. **Privacy policy** and **Terms of use** appear when the workspace owner supplies those links in Team settings.
+
 In **Library → Upload defaults**, set the content rating, license, public comments, collection permissions and public like count for new videos. Choose a saved Embed preset, Video page preset or Page theme preset, or set a language for automatic captions through the local caption workflow. Page theme changes apply to the layout and branding fields of the selected Video page preset. A caption request needs the configured local runtime and follows workspace AI and caption policies.
 
 Use **Folder privacy** to set upload defaults per field for a folder and its descendants. Use **Customize video defaults** during upload to change individual defaults for that upload. An expiring viewer link is a separate link shown under **Share link** for viewer-link visibility modes. It expires after the selected time. The video's canonical Watch access follows its privacy settings.
@@ -50,6 +52,8 @@ Choose **Take a tour** in Video details, an open review, or Live Studio to highl
 ### Browse public videos and curate Staff Picks
 
 Open **Watch** at `/watch` or the site home page. Use **Explore** to browse public videos and move through the featured picks. Use **Categories** to narrow the list or enter a title, description keyword, category or tag in **Search public videos**. **Channels** lists local channels and linked channels published by the institution.
+
+On a station with a configured public HTTPS address, `/robots.txt` points search engines to `/sitemap.xml`. The sitemap includes public Watch pages and public showcases and channels that have indexing enabled. Video pages affected by registration, regional restrictions, or protected playback and private or link-only pages are omitted.
 
 Choose **Groups** to browse community groups. Sign in with a viewer account to join a public group or create one. The group owner sets the name, link and **Group access**, and can add public videos from Watch. Switching to **Members only** keeps existing members and hides the group from other visitors. Members can leave from the group page.
 

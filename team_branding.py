@@ -80,6 +80,11 @@ def save_identity(con, label, accent, image, logo=None):
 
 
 def register(app, tx, staff, institution, origin):
+    @app.template_global()
+    def workspace_policy_links():
+        with tx(write=False) as con:
+            return policy_links(con)
+
     @app.get("/team/settings")
     def workspace_settings_page():
         secure_site(origin)

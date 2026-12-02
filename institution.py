@@ -76,6 +76,7 @@ import team_ai_policy
 import workspace_capacity
 import library_details
 import library_discovery
+import public_search_metadata
 import library_embed
 import library_events
 import library_folder_privacy
@@ -303,11 +304,11 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     ).hex()[:32]
 
     @contextmanager
-    def tx():
+    def tx(*, write=True):
         con = sqlite3.connect(database, timeout=30)
         con.row_factory = sqlite3.Row
         try:
-            con.execute("BEGIN IMMEDIATE")
+            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield con
             con.commit()
         except BaseException:
@@ -1804,6 +1805,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             local = local_watch(slug, embed, frame)
             if local is not None:
                 return local
+        search_metadata = None
         with tx() as con:
             if (creator_private_mode.restricted(con, slug) or library_peer_handoff.get(con, slug)
                     or library_privacy.region_managed(con, slug)
@@ -1823,19 +1825,28 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 )
                 if notice is not None:
                     return notice
+            indexable = bool(row and not embed and not library_privacy.blocked(con, slug)
+                             and library_privacy.unrestricted_for_search(con, slug))
+            if indexable:
+                search_metadata = public_search_metadata.metadata(
+                    team_origin, url_for("watch", kind=kind, slug=slug), row["description"] or slug,
+                )
         if not row:
             abort(404)
         if request.method == "POST":
             abort(405)
         if embed:
             return redirect(library_embed.peertube_address(row["destination"], request.args), code=302)
-        return library_discovery.no_store(render_template(
+        response = library_discovery.no_store(render_template(
             "watch.html",
             title=row["description"] or row["slug"],
             url=row["destination"],
             slug=slug, save_kind=kind if kind in ("work", "meeting") else None, save_slug=slug,
-            creator=creator,
+            creator=creator, search_metadata=search_metadata,
         ))
+        if not indexable:
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
 
     @app.get("/support")
     def support():
@@ -1953,7 +1964,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             return current_viewer(con, required=False)
 
     library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences,
-                               lambda con: team_sharing_policy.public_search_allowed(con, team_origin))
+                               lambda con: team_sharing_policy.public_search_allowed(con, team_origin), team_origin)
     protection = library_protected_media.ProtectedMedia(tx, root, database, operator, team_origin)
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,
