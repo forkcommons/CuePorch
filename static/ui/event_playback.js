@@ -1,5 +1,5 @@
 import { browserIdentity } from "./browser_analytics.js";
-export function eventObservation(token, tracks, replayIntervals) {
+export function eventObservation(token, tracks, replayIntervals, programTime) {
     const viewer = browserIdentity();
     let sequence = 0;
     return (played, playing, completed, watched) => {
@@ -10,6 +10,12 @@ export function eventObservation(token, tracks, replayIntervals) {
         const replay = replayIntervals?.();
         if (replay && replay.length)
             body.replay_intervals = replay;
+        const timestamp = playing ? programTime?.() : undefined;
+        if (timestamp !== undefined) {
+            const delay = Math.round(Date.now() - timestamp);
+            if (delay >= 0 && delay <= 86400000)
+                body.program_delay_ms = delay;
+        }
         const payload = JSON.stringify(body);
         void fetch("/api/event-playback", {
             method: "POST", keepalive: payload.length < 60_000,
@@ -18,7 +24,7 @@ export function eventObservation(token, tracks, replayIntervals) {
         }).catch(() => { });
     };
 }
-export function measureEventPlayback(video, token, trackSelection, includeReplayCoverage) {
+export function measureEventPlayback(video, token, trackSelection, includeReplayCoverage, programTime) {
     if (!token)
         return undefined;
     let current = trackSelection?.() ?? ["", ""];
@@ -50,7 +56,7 @@ export function measureEventPlayback(video, token, trackSelection, includeReplay
         }
         catch { }
         return out.length ? out : undefined;
-    });
+    }, programTime);
     const listeners = new AbortController();
     const { signal } = listeners;
     let played = false;

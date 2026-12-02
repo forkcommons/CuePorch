@@ -144,7 +144,7 @@ function renderVideo(address, phase, analytics, transport, video) {
         player.replaceChildren(video, branding);
     }
     let audioKey = "original:und";
-    stopMeasuring = measureEventPlayback(video, analytics, () => [audioKey, captions.selection()], () => phase === "Replay" && Boolean(sharing && !sharing.hidden));
+    stopMeasuring = measureEventPlayback(video, analytics, () => [audioKey, captions.selection()], () => phase === "Replay" && Boolean(sharing && !sharing.hidden), () => phase === "Replay" ? undefined : hls?.playingDate?.getTime());
     const replay = phase === "Replay";
     const currentVideo = video;
     const onAudioSelection = (key) => {

@@ -1,6 +1,6 @@
 import {browserIdentity} from "./browser_analytics.js";
 
-export function eventObservation(token: string, tracks?: () => [string, string, number][] | undefined, replayIntervals?: () => [number, number][] | undefined) {
+export function eventObservation(token: string, tracks?: () => [string, string, number][] | undefined, replayIntervals?: () => [number, number][] | undefined, programTime?: () => number | undefined) {
   const viewer = browserIdentity();
   let sequence = 0;
   return (played: boolean, playing: boolean, completed: boolean, watched: number) => {
@@ -9,6 +9,11 @@ export function eventObservation(token: string, tracks?: () => [string, string, 
     if (extra && extra.length) body.tracks = extra;
     const replay = replayIntervals?.();
     if (replay && replay.length) body.replay_intervals = replay;
+    const timestamp = playing ? programTime?.() : undefined;
+    if (timestamp !== undefined) {
+      const delay = Math.round(Date.now() - timestamp);
+      if (delay >= 0 && delay <= 86400000) body.program_delay_ms = delay;
+    }
     const payload = JSON.stringify(body);
     void fetch("/api/event-playback", {
       method: "POST", keepalive: payload.length < 60_000,
@@ -18,7 +23,7 @@ export function eventObservation(token: string, tracks?: () => [string, string, 
   };
 }
 
-export function measureEventPlayback(video: HTMLVideoElement, token: string, trackSelection?: () => [string, string], includeReplayCoverage?: () => boolean) {
+export function measureEventPlayback(video: HTMLVideoElement, token: string, trackSelection?: () => [string, string], includeReplayCoverage?: () => boolean, programTime?: () => number | undefined) {
   if (!token) return undefined;
   let current: [string, string] = trackSelection?.() ?? ["", ""];
   const trackTotals = new Map<string, {audio: string; caption: string; ms: number}>();
@@ -43,7 +48,7 @@ export function measureEventPlayback(video: HTMLVideoElement, token: string, tra
       }
     } catch {}
     return out.length ? out : undefined;
-  });
+  }, programTime);
   const listeners = new AbortController();
   const {signal} = listeners;
   let played = false;

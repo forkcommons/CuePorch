@@ -165,7 +165,8 @@ function renderVideo(address: string, phase: string, analytics: string, transpor
   }
   let audioKey = "original:und";
   stopMeasuring = measureEventPlayback(video, analytics, () => [audioKey, captions.selection()],
-    () => phase === "Replay" && Boolean(sharing && !sharing.hidden));
+    () => phase === "Replay" && Boolean(sharing && !sharing.hidden),
+    () => phase === "Replay" ? undefined : hls?.playingDate?.getTime());
   const replay = phase === "Replay";
   const currentVideo = video;
   const onAudioSelection = (key: string) => {
