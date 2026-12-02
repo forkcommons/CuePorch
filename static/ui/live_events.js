@@ -598,6 +598,14 @@ eventPlayerForm.onsubmit = (event) => {
 function readCalendar(value) {
     calendar = value;
     element("eventsHost").hidden = value.host_ready;
+    const capacity = element("stationLiveLimits");
+    const limits = [];
+    if (value.station_capacity)
+        limits.push(`Concurrent station inputs: ${value.station_capacity}`);
+    if (value.station_session_seconds)
+        limits.push(`Station live duration per occurrence: ${value.station_session_seconds} seconds`);
+    capacity.textContent = limits.join(" · ");
+    capacity.hidden = !limits.length;
     const priorPreset = preset.value;
     preset.replaceChildren(new Option("Choose an earlier event", ""), ...value.events.map((entry) => new Option(entry.event.title, entry.id)));
     preset.value = value.events.some((entry) => entry.id === priorPreset) ? priorPreset : "";
@@ -614,7 +622,8 @@ function readCalendar(value) {
         row.insertCell().append(timestamp);
         row.insertCell().textContent = event.publication === "waiting" ? "Waiting for publication approval" :
             instance.program ? "Program " + instance.program.replaceAll("_", " ") : instance.delivery.replaceAll("_", " ");
-        row.insertCell().textContent = value.overlaps.includes(event.id) ? "Overlapping time" : "";
+        row.insertCell().textContent = instance.station_capacity_warning ? "If station-produced, exceeds concurrent input limit" :
+            instance.schedule_conflict ? "Overlapping time" : "";
         const control = document.createElement("button");
         control.type = "button";
         control.textContent = "Open production";

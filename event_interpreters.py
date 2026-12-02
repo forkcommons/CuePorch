@@ -9,9 +9,12 @@ from time import monotonic, time
 import requests
 
 from event_capture import (
-    BusyError, EncoderProgress, MAX_ROOMS, RedundantRtmpRelay, RedundantSrtRelay, RtmpPublisher,
+    BusyError, EncoderProgress, RedundantRtmpRelay, RedundantSrtRelay, RtmpPublisher,
 )
 from event_interpreter_timing import AlignedAudio
+
+
+MAX_INTERPRETER_INPUTS = 4
 
 
 class Input:
@@ -158,7 +161,7 @@ class InterpreterInputs:
                 raise BusyError("Close the stopped interpreter before restarting.")
             if any(u == uid and o == opens for (u, o, _) in self.active):
                 raise BusyError("This occurrence already has an interpreter.")
-            if len(self.active) >= MAX_ROOMS:
+            if len(self.active) >= MAX_INTERPRETER_INPUTS:
                 raise BusyError("Close another interpreter input before starting this one.")
             self.directory.mkdir(parents=True, exist_ok=True)
             item = Input(self.directory, config, name, language, deadline, parent)

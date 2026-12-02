@@ -50,6 +50,8 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
     const applyKit = button("applyStudioBrandKit");
     const uploadForm = element("studioSlideUpload");
     const presentationChoice = field(form, "presentation");
+    const sceneClip = field(form, "clip");
+    const sceneLayout = field(form, "layout");
     const selectedTemplate = element("studioTemplate");
     const report = element("studioSceneStatus");
     const preview = element("studioPreview").getContext("2d", { alpha: false });
@@ -85,6 +87,10 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         const clip = deck?.videos.find((video) => JSON.stringify([video.work, video.cut]) === all.clip);
         return { ...all, id: selected, image: all.image || null, clip: clip ? [clip.work, clip.cut] : null,
             presentation: all.presentation || null };
+    }
+    function updateSceneMedia() {
+        sceneClip.disabled = presentationChoice.disabled = sceneLayout.value === "camera";
+        void loadSlidePreview();
     }
     function choosePresentations(items) {
         presentationChoice.replaceChildren(new Option("None", ""), ...items.map((item) => new Option(`${item.title} (${item.format.toUpperCase()}, ${item.pages} slides)`, item.id)));
@@ -200,7 +206,7 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
             }
             restoreDraft(form, editing.id, editing);
             void asset(editing.image).catch(() => { });
-            void loadSlidePreview();
+            updateSceneMedia();
         }
         void asset(value.brand.logo).catch(() => { });
         void loadFont(value.brand.font).catch(() => { report.textContent = "The brand kit font could not be loaded."; });
@@ -245,18 +251,19 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
         return { presentation, page, image };
     }
     async function loadSlidePreview() {
-        const presentation = deck?.presentations.find((item) => item.id === presentationChoice.value);
+        const presentation = presentationChoice.disabled ? undefined :
+            deck?.presentations.find((item) => item.id === presentationChoice.value);
         if (!presentation) {
             previewSlide = undefined;
             return;
         }
         try {
             const result = await loadSlide(presentation, 0);
-            if (presentationChoice.value === presentation.id)
+            if (!presentationChoice.disabled && presentationChoice.value === presentation.id)
                 previewSlide = result;
         }
         catch (error) {
-            if (presentationChoice.value === presentation.id)
+            if (!presentationChoice.disabled && presentationChoice.value === presentation.id)
                 report.textContent = String(error);
         }
     }
@@ -483,13 +490,14 @@ export function setupSceneDeck(path, credential, changed, useAudio) {
     }
     button("previousStudioSlide").onclick = () => turnSlide(-1);
     button("nextStudioSlide").onclick = () => turnSlide(1);
+    sceneLayout.onchange = updateSceneMedia;
     presentationChoice.onchange = () => {
         if (presentationChoice.value)
             field(form, "clip").value = "";
         void loadSlidePreview();
     };
-    field(form, "clip").onchange = () => {
-        if (field(form, "clip").value)
+    sceneClip.onchange = () => {
+        if (sceneClip.value)
             presentationChoice.value = "";
         void loadSlidePreview();
     };

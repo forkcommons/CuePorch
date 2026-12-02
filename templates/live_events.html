@@ -62,13 +62,14 @@
     </details>
     <section aria-labelledby="calendarHeading">
       <h2 id="calendarHeading">Event calendar</h2>
+      <p id="stationLiveLimits" hidden></p>
       <div class="library-tools">
         <label>From <input id="calendarFirst" type="date"></label>
         <label>Through <input id="calendarLast" type="date"></label>
         <button type="button" id="calendarRefresh">Apply dates</button>
         <button type="button" id="newEvent">New event</button>
       </div>
-      <table><thead><tr><th scope="col">Event</th><th scope="col">Local start</th><th scope="col">Delivery</th><th scope="col">Overlap</th><th scope="col">Actions</th></tr></thead>
+      <table><thead><tr><th scope="col">Event</th><th scope="col">Local start</th><th scope="col">Delivery</th><th scope="col">Scheduling</th><th scope="col">Actions</th></tr></thead>
         <tbody id="eventCalendarRows"></tbody>
       </table>
     </section>
