@@ -77,6 +77,8 @@ focused.add_argument("--library-batch-only", action="store_true", help="Test bul
 focused.add_argument("--panorama-only", action="store_true", help="Test migration and browser panoramic video playback")
 focused.add_argument("--brand-kits-only", action="store_true", help="Test branding in the player and the timeline")
 focused.add_argument("--event-setup-only", action="store_true", help="Test event presets, reuse, calendar and audience settings")
+focused.add_argument("--caption-generation-only", action="store_true",
+                     help="Test real local TextFlowKit captions and their approval gate after fresh setup")
 p.add_argument("--analytics-region-proxy", action="store_true",
                help="Exercise the trusted region source and tracking opt-outs using a second loopback IP")
 p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real ranged and full media responses")
@@ -91,6 +93,8 @@ if args.windows_baseline_setup and not args.windows_setup:
     p.error("--windows-baseline-setup requires --windows-setup")
 if args.only == "0.2.0" and not args.windows_baseline_setup:
     p.error("--only 0.2.0 requires --windows-baseline-setup")
+if args.caption_generation_only and (args.only != "fresh" or not args.caption_speech):
+    p.error("--caption-generation-only requires --only fresh and --caption-speech")
 results = []
 
 def streamed_sha256(path):
@@ -432,13 +436,14 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
 
         push_fixture = setup.enter_context(push_receiver(root))
     replacement = generate_replacement(root / "replacement.mp4")
+    caption_video = speech_video(args.caption_speech, root / "caption-speech.mp4") if args.caption_speech else None
     if not (args.analytics_only or args.discovery_only or args.audience_accounts_only or args.audio_tracks_only
-            or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only or args.event_setup_only):
+            or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
+            or args.event_setup_only or args.caption_generation_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
         review_update = generate_replacement(root / "review-update.mp4", width=192)
-        caption_video = speech_video(args.caption_speech, root / "caption-speech.mp4") if args.caption_speech else None
     src = build_server(root / "fixture")
     source = serve(src)
     museum = ThreadingHTTPServer(("127.0.0.1", 0), Museum)
@@ -508,6 +513,16 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             frames = [line for line in service_log.splitlines() if line.startswith(("  File ", "AssertionError", "Traceback"))]
                             raise AssertionError(f"Desktop setup returned {response.status}\n" + "\n".join(frames[-14:]))
                     page.get_by_role("link", name="Open operator console").click()
+                    if args.caption_generation_only:
+                        keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
+                        auth = {"Authorization": "Bearer " + keys["operator"]}
+                        results.append(dict(generated_captions=check_caption_generation(
+                            page, browser, base, auth, caption_video,
+                        )))
+                        browser.close()
+                        shut_down(proc, base, desktop, home)
+                        save_report()
+                        continue
                     page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
                     start_preview = time.monotonic()
                     page.get_by_role("button", name="Preview transfer").click()
