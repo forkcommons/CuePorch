@@ -139,7 +139,7 @@ function render() {
         description.textContent = item.description;
         const state = document.createElement("p");
         state.textContent = item.id === "frameio" ? "File transfer" :
-            item.connected ? "Connected" : item.configured ? "Available" : "Setup required";
+            item.connected ? "Connected" : !item.configured ? "Setup required" : item.method || "Available";
         card.append(name, description, state);
         if (item.id === "heygen") {
             if (item.configured || item.connected) {
@@ -179,7 +179,12 @@ function render() {
         else if (item.manage_path) {
             const manage = document.createElement("a");
             manage.href = item.manage_path;
-            manage.textContent = "Open Library to manage Slack";
+            manage.textContent = item.id === "slack" ? "Open Library to manage Slack" : `Open ${item.name} workflow`;
+            if (item.manage_path.startsWith("#")) {
+                const destination = document.getElementById(item.manage_path.slice(1));
+                if (destination instanceof HTMLDetailsElement)
+                    manage.onclick = () => { destination.open = true; };
+            }
             card.append(manage);
         }
         else if (item.connected) {

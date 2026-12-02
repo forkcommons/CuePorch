@@ -300,6 +300,21 @@ class EditorExports(unittest.TestCase):
         controls.get_by_label("Find an integration").fill("Frame.io")
         controls.get_by_role("link", name="Frame.io transfer instructions").click()
         expect(controls.locator("#frameioHandoff").get_by_text("Download → Original")).to_be_visible()
+        directory = api.get(base + '/api/integrations', headers=auth).json()['integrations']
+        by_id = {item['id']: item for item in directory}
+        assert len(by_id) == len(directory)
+        expected = {'media-encoder', 'premiere', 'adobe-express', 'figma', 'canva', 'kapwing', 'powtoon',
+                    'lightworks', 'screenflow', 'wordpress', 'woocommerce', 'wix', 'godaddy', 'asana', 'patreon',
+                    'instagram-live', 'marketo', 'hubspot-media-bridge'}
+        for key in expected:
+            path = by_id[key]['manage_path']
+            if path.startswith('#'):
+                expect(controls.locator(path)).to_have_count(1)
+            else:
+                assert path.startswith('/operator/') and api.get(base + path).ok
+        controls.get_by_label('Find an integration').fill('Lightworks')
+        controls.get_by_role('link', name='Open Lightworks workflow').click()
+        expect(controls.locator('#lightworksHandoff')).to_have_attribute('open', '')
         controls.get_by_label("Find an integration").clear()
         controls.get_by_role("button", name="Manage editor exports").click()
         controls.get_by_label("Library destination", exact=True).select_option(folder)
