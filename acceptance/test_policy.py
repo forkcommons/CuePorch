@@ -13,6 +13,7 @@ from flask import Flask
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
+from installed_approval_controls import check_approval_controls
 from browser import chromium
 from test_drive_import import QuietHandler, service_worker
 
@@ -45,6 +46,7 @@ class Policy(unittest.TestCase):
             services.enter_context(service_worker(service))
             base = f"http://127.0.0.1:{service.server_port}"
             with sync_playwright() as playwright, chromium(playwright) as browser:
+                self.assertEqual(check_approval_controls(browser, base, secret), sorted(STEPS))
                 page = browser.new_page()
                 page.goto(base + "/operator")
                 page.get_by_label("Operator credential", exact=True).fill(secret)

@@ -39,6 +39,7 @@ from installed_team_accounts import PASSWORD as TEAM_PASSWORD, TEAM, check_team_
 from installed_workspaces import check_workspaces
 from installed_regions import PROXY_ADDRESS
 from installed_editing import check_editing, fixture as editor_fixture
+from installed_approval_controls import check_approval_controls
 from installed_events import check_event_calendar, check_event_chat, check_event_embed_policy, check_event_engagement, check_event_setup
 from installed_events import check_event_regions, check_restricted_events
 from installed_recording import check_recording, check_voice_prompter
@@ -513,6 +514,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             frames = [line for line in service_log.splitlines() if line.startswith(("  File ", "AssertionError", "Traceback"))]
                             raise AssertionError(f"Desktop setup returned {response.status}\n" + "\n".join(frames[-14:]))
                     page.get_by_role("link", name="Open operator console").click()
+                    if not upgrade and not args.caption_generation_only:
+                        keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
+                        approval_steps = check_approval_controls(browser, base, keys["operator"])
+                        results.append(dict(approval_controls_default_off_and_switchable=approval_steps))
                     if args.caption_generation_only:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         auth = {"Authorization": "Bearer " + keys["operator"]}
