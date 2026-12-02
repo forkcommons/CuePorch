@@ -259,6 +259,8 @@ The **Source cutover** workflow can also exercise the grouped feature rehearsal 
 
 ## Optional Widevine and PlayReady license proxies
 
+For a commercial protection profile, set **CUEPORCH_DRM_MIN_HDCP** to **1.4**, **2.2** or **2.3** to require a usable display path before the browser requests a license. An unsupported policy API or restricted display prevents playback. Configure the corresponding output restriction in the commercial license as well. A browser-side preflight provides earlier feedback. The content decryption module enforces license terms. [W3C Encrypted Media Extensions](https://www.w3.org/TR/encrypted-media-2/)
+
 CuePorch supports one protection profile per current retained H.264/AAC rendition in MPEG CENC (AES-CTR). Clear Key remains the default. Set `CUEPORCH_WIDEVINE_PROXY_URL` or `CUEPORCH_PLAYREADY_PROXY_URL` on the server to the fixed HTTPS endpoint of the corresponding license proxy you operate or trust. Use a trusted server certificate. The URL uses a fixed path with no credentials, query or fragment. CuePorch connects directly and rejects redirects. Reprovision the rendition if the endpoint URL changes.
 
 Provision the matching KID and AES-128 content key with your license service first. Keep the content key and proxy bearer out of command histories, logs and deployment examples. Using the installation operator or team Owner session, send a same-origin GET to `/api/library/work/<work-id>/protected-playback` to obtain `renditionDigest`. Send a JSON PUT to the same path with `X-CuePorch-Team: 1`. Use `"action": "enable"` for first activation or `"action": "rotate"` with a fresh KID and key. Include exactly one `widevine` or `playready` object.

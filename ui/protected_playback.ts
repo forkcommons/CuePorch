@@ -1,6 +1,6 @@
 interface Settings {
   keySystem: "org.w3.clearkey" | "com.widevine.alpha" | "com.microsoft.playready.recommendation" | "com.apple.fps";
-  grant: string; manifest: string; license: string; certificate?: string
+  grant: string; manifest: string; license: string; certificate?: string; minHdcpVersion?: string
 }
 interface Chunk {name: string; start: number; end: number}
 interface Track {mime: string; init: string; chunks: Chunk[]}
@@ -93,6 +93,13 @@ async function enable(video: HTMLVideoElement, settings: Settings, message: HTML
   async function attachKeys(configuration: MediaKeySystemConfiguration) {
     const access = await navigator.requestMediaKeySystemAccess(settings.keySystem, [configuration]);
     const keys = await access.createMediaKeys();
+    if (settings.minHdcpVersion) {
+      const output = keys as MediaKeys & {getStatusForPolicy?: (policy: {minHdcpVersion: string}) => Promise<string>};
+      if (!["1.4", "2.2", "2.3"].includes(settings.minHdcpVersion) || !output.getStatusForPolicy ||
+          await output.getStatusForPolicy({minHdcpVersion: settings.minHdcpVersion}) !== "usable") {
+        throw new Error("The current display cannot meet the required output protection.");
+      }
+    }
     if (fairplay && (!settings.certificate ||
         !await keys.setServerCertificate(await (await load(settings.certificate)).arrayBuffer()))) {
       throw new Error("The FairPlay application certificate is unavailable.");
@@ -104,6 +111,11 @@ async function enable(video: HTMLVideoElement, settings: Settings, message: HTML
       licensed = true;
       try {
         const session = keys.createSession("temporary");
+        if (settings.minHdcpVersion) session.addEventListener("keystatuseschange", () => {
+          session.keyStatuses.forEach(value => {
+            if (value === "output-restricted" || value === "output-downscaled") fail();
+          });
+        });
         session.addEventListener("message", async message => {
           if (message.messageType !== "license-request" && message.messageType !== "license-renewal") { fail(); return; }
           try { await session.update(await (await load(settings.license, message.message)).arrayBuffer()); }

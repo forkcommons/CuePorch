@@ -41,7 +41,11 @@ PLAYREADY_TEST_CDM = """(() => {
     if (system !== 'com.microsoft.playready.recommendation' || configurations[0].sessionTypes[0] !== 'temporary') {
       throw new Error('Unexpected protection profile');
     }
-    return {createMediaKeys: async () => ({createSession: () => new class extends EventTarget {
+    return {createMediaKeys: async () => ({
+      getStatusForPolicy: async ({minHdcpVersion}) => {
+        window.checkedOutput = minHdcpVersion;
+        return localStorage.getItem("restrict-output") ? "output-restricted" : "usable";
+      }, createSession: () => new class extends EventTarget {
       generateRequest(type, data) {
         window.protectedInit = [type, data.byteLength];
         this.dispatchEvent(new MediaKeyMessageEvent('message', {
@@ -227,6 +231,7 @@ def test_drm_proxy_contract(tmp_path, monkeypatch, profile):
             with sync_playwright() as playwright, chromium(playwright) as browser:
                 page = browser.new_page(extra_http_headers=US)
                 page.add_init_script(PLAYREADY_TEST_CDM)
+                monkeypatch.setenv("CUEPORCH_DRM_MIN_HDCP", "2.2")
                 address = f"http://127.0.0.1:{workspace.server_port}/watch/work/{work}"
                 page.goto(address)
                 page.wait_for_function("Array.isArray(window.protectedReply)")
@@ -235,6 +240,12 @@ def test_drm_proxy_contract(tmp_path, monkeypatch, profile):
                 assert init_type == "cenc" and init_bytes >= len(pssh)
                 assert bytes(page.evaluate("window.protectedReply")) == reply
                 assert seen.pop()[1] == binary
+                assert page.evaluate("window.checkedOutput") == "2.2"
+                page.evaluate("localStorage.setItem('restrict-output', '1')")
+                page.reload()
+                expect(page.locator("#protectedPlaybackStatus")).to_contain_text("Protected playback is unavailable.")
+                assert page.evaluate("window.protectedReply === undefined")
+                page.evaluate("localStorage.removeItem('restrict-output')")
                 page.evaluate("localStorage.setItem('cdm-unavailable', '1')")
                 page.reload()
                 expect(page.locator("#protectedPlaybackStatus")).to_contain_text("Protected playback is unavailable.")
