@@ -275,11 +275,13 @@ if __name__ == "__main__":
     package_args = commands.add_parser("package", help="Package the built layout and record its receipt.")
     package_args.add_argument("--signing-script", type=Path, help="Path to the Windows Azure sign.py helper.")
     args, iscc_options = parser.parse_known_args()
-    if iscc_options and (args.command != "package" or not WINDOWS or args.signing_script):
-        parser.error("Additional Inno Setup options are only supported for Windows development packages.")
-    if args.signing_script and not WINDOWS:
-        parser.error("--signing-script requires Windows.")
     if args.command == "build":
+        if iscc_options:
+            parser.error("The build command does not take additional options.")
         build()
     else:
+        if args.signing_script and not WINDOWS:
+            parser.error("--signing-script requires Windows.")
+        if iscc_options and (not WINDOWS or args.signing_script):
+            parser.error("Additional Inno Setup options are only supported for Windows development packages.")
         package(args.signing_script.resolve() if args.signing_script else None, iscc_options)

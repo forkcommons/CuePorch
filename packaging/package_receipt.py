@@ -22,11 +22,15 @@ def command_output(root, *command):
 
 
 def source_identity(root):
+    diff = subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=root)
+    if diff.returncode not in (0, 1):
+        diff.check_returncode()
+    untracked = command_output(root, "git", "ls-files", "--others", "--exclude-standard", "-z")
     return {
         "version": release_version(root),
         "commit": command_output(root, "git", "rev-parse", "HEAD"),
         "git_tree": command_output(root, "git", "rev-parse", "HEAD^{tree}"),
-        "source_dirty": bool(command_output(root, "git", "status", "--porcelain", "--untracked-files=normal")),
+        "source_dirty": diff.returncode == 1 or bool(untracked),
     }
 
 
