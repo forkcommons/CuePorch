@@ -2998,6 +2998,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                                 attendee, created = event_attendance.issue(
                                     con, row["id"], row["revision"], shown, form, request.form["email"].strip())
                                 if attendee:
+                                    if created:
+                                        event_mail.remember_language(con, attendee["id"], form)
                                     event_mail.schedule(con, attendee["id"], shown["id"], attendee["expires_at"], rules,
                                                         int(now.timestamp()), confirmation=created)
                 else:

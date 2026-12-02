@@ -23,18 +23,18 @@ def configured(origin):
     return (host, port, sender, username, secret) if 0 < port < 65536 and "@" in sender else None
 
 
-def deliver(config, address, subject, text):
-    return delivery_outcome(config, address, subject, text) == "accepted"
+def deliver(config, address, subject, text, *, sender_name=None):
+    return delivery_outcome(config, address, subject, text, sender_name=sender_name) == "accepted"
 
 
-def delivery_outcome(config, address, subject, text):
+def delivery_outcome(config, address, subject, text, *, sender_name=None):
     """Distinguish an explicit temporary rejection from an unacknowledged message."""
     host, port, sender, username, secret = config
     message = EmailMessage()
     message["Subject"] = subject
     outcome = "failed"
     try:
-        message["From"] = sender
+        message["From"] = Address(display_name=sender_name, addr_spec=sender) if sender_name else sender
         message["To"] = address
         message.set_content(text)
         with smtplib.SMTP_SSL(host, port, timeout=6, context=ssl.create_default_context()) as relay:
