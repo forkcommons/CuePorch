@@ -351,10 +351,15 @@ jobs:
           cp intake/dist/package-receipt.json replay-evidence/input-package-receipt.json
           sudo dpkg -i "$package"
           echo "$LAUNCHER_HASH  /opt/cueporch/CuePorch" | sha256sum --check
-      - name: Prepare independent browser acceptance client
+      - name: Prepare independent browser and media acceptance client
         run: |
-          python -m pip install -r requirements-acceptance.txt
+          python -m pip install -r requirements-acceptance.txt imageio-ffmpeg==0.6.0
           python -m playwright install --with-deps chromium
+          mkdir -p "$RUNNER_TEMP/replay-client"
+          ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$RUNNER_TEMP/replay-client/ffmpeg"
+          "$RUNNER_TEMP/replay-client/ffmpeg" -version | head -1
+          test -x /opt/cueporch/service/_internal/media-tools/ffmpeg
+          echo "$RUNNER_TEMP/replay-client" >> "$GITHUB_PATH"
       - name: Start disposable digest-pinned PeerTube and RTMP
         run: |
           bash acceptance/ci-host.sh
