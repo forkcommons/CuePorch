@@ -99,6 +99,11 @@ class EmailFactor:
         if not self.enabled(con, actor["id"]):
             self.authenticator.check(con, actor["id"], body.get("code"))
             return False, None
+        if self.authenticator.state(con, actor["id"]) and body.get("resend") is not True and not body.get("email_ticket"):
+            if not body.get("code"):
+                abort(private({"authenticator_required": True, "email_available": True}, 428))
+            self.authenticator.check(con, actor["id"], body["code"])
+            return False, None
         if body.get("resend") is True or not body.get("code"):
             return True, self.prepare(con, actor)
         self.prove(con, actor, body)
@@ -130,18 +135,22 @@ def register(app, tx, email, authenticator, scheme, mutation, account_for, throt
             uid = current["id"]
             enabled = factor.enabled(con, uid)
             if request.method == "PUT":
-                if enabled or authenticator.state(con, uid):
-                    abort(409, "Turn off the current sign-in method before enabling email codes.")
+                if enabled:
+                    abort(409, "Email sign-in codes are already enabled.")
+                has_app = bool(authenticator.state(con, uid))
+                if has_app:
+                    authenticator.check(con, uid, body.get("code"))
                 if not email.config or not email.verified(con, current):
                     abort(409, "Verify your email before switching on email sign-in.")
                 con.execute("INSERT INTO account_email_factor VALUES(?,?)", (email.scope, uid))
-                result = dict(enabled=True, recovery_codes=authenticator.issue_recovery_codes(con, uid))
+                result = dict(enabled=True, recovery_codes=[] if has_app else authenticator.issue_recovery_codes(con, uid))
             else:
                 if not enabled:
                     abort(409, "Email sign-in is already off.")
                 factor.prove(con, current, body, "disable")
                 factor.forget(con, uid)
-                authenticator.forget(con, uid)
+                if not authenticator.state(con, uid):
+                    authenticator.forget(con, uid)
                 result = dict(enabled=False)
             token = rotate(con, uid, secure)
             if audit:

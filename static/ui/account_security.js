@@ -183,10 +183,13 @@ async function readEmailFactor() {
     const factor = await request("GET", {}, "email-factor");
     emailTicket = "";
     begin.hidden = appEnabled || factor.enabled;
-    factorEnable.hidden = factor.enabled || appEnabled || !factor.available || !factor.verified;
+    factorEnable.hidden = factor.enabled || !factor.available || !factor.verified;
+    const fallbackProof = document.getElementById("emailFallbackProof");
+    fallbackProof.hidden = !appEnabled;
+    fallbackProof.querySelector("input").required = appEnabled;
     factorDisable.hidden = !factor.enabled;
     factorStatus.textContent = factor.enabled ? "Email sign-in codes are on."
-        : appEnabled ? "Turn off the authenticator app to switch to email sign-in codes."
+        : appEnabled && factor.available && factor.verified ? "Add verified email as a fallback while keeping your authenticator app."
             : !factor.available ? "Email sign-in codes are unavailable on this installation."
                 : !factor.verified ? "Verify your email to use email sign-in codes." : "Email sign-in codes are off.";
     factorSection.hidden = false;
