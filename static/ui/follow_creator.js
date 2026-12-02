@@ -17,7 +17,7 @@ for (const widget of document.querySelectorAll("[data-follow-creator]")) {
                 return;
             }
             if (!response.ok) {
-                if (response.status === 404)
+                if (response.status === 404 || response.status === 403)
                     button.hidden = true;
                 if (method !== "GET")
                     status.textContent = "Could not update your follows.";
@@ -26,7 +26,7 @@ for (const widget of document.querySelectorAll("[data-follow-creator]")) {
             const state = await response.json();
             button.setAttribute("aria-pressed", String(state.following));
             button.textContent = state.following ? "Unfollow creator" : "Follow creator";
-            button.hidden = false;
+            button.hidden = state.can_follow === false;
             signIn.hidden = true;
             if (count && state.followers !== null)
                 count.textContent = state.followers.toLocaleString() + (state.followers === 1 ? " follower" : " followers");

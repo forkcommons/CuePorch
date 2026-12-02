@@ -14,6 +14,7 @@ const preferenceSection = document.querySelector("#viewerPreferences");
 const preferenceForm = preferenceSection.querySelector("form");
 const preferenceMode = preferenceForm.querySelector("select[name=mode]");
 const preferenceAutoplay = preferenceForm.querySelector("select[name=autoplay]");
+const preferenceMuted = preferenceForm.querySelector("select[name=muted]");
 const preferenceLanguage = preferenceForm.querySelector("select[name=language]");
 const preferenceChoices = preferenceForm.querySelector("fieldset");
 const likeSharingSection = document.querySelector("#viewerLikeSharing");
@@ -62,6 +63,7 @@ const values = (form) => Object.fromEntries(new FormData(form));
 function showPreferences(preferences) {
     preferenceMode.value = preferences.mode;
     preferenceAutoplay.value = preferences.autoplay === true ? "on" : preferences.autoplay === false ? "off" : "default";
+    preferenceMuted.value = preferences.muted === true ? "on" : preferences.muted === false ? "off" : "default";
     preferenceLanguage.value = preferences.language ?? "";
     preferenceLanguage.dataset.saved = preferenceLanguage.value;
     for (const choice of preferenceChoices.querySelectorAll("input")) {
@@ -122,6 +124,7 @@ preferenceForm.onsubmit = event => {
         const response = await viewerRequest("preferences", "PUT", {
             mode: preferenceMode.value, excluded: new FormData(preferenceForm).getAll("excluded"),
             autoplay: preferenceAutoplay.value === "default" ? null : preferenceAutoplay.value === "on",
+            muted: preferenceMuted.value === "default" ? null : preferenceMuted.value === "on",
             language: preferenceLanguage.value || null,
         });
         if (!response.ok)
