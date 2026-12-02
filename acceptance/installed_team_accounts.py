@@ -365,6 +365,12 @@ def check_team_accounts(page, browser, base, auth, replacement, migrated):
         assert rows[email("admin")]["Role"] == "admin" and all(row["Date added (UTC)"] for row in rows.values())
         assert urlsplit(pending).fragment not in content and PASSWORD not in content
         assert contributor.request.get(base + "/api/team/roster.csv", headers=TEAM).status == 403
+        with successor.expect_download() as media_export:
+            successor.get_by_role("button", name="Download media activity (last 30 days)").click()
+        report = media_export.value
+        assert report.suggested_filename == "cueporch-media-activity.csv"
+        assert "Video or event ID" in Path(report.path()).read_text(encoding="utf8").splitlines()[0]
+        assert contributor.request.get(base + "/api/team/media-activity.csv", headers=TEAM).status == 403
         audit = requests.get(base + "/api/team/audit", headers=auth, timeout=10).json()["events"]
         assert any(event["action"] == "owner_changed" and event["subject"] == successor_id for event in audit)
         assert any(event["action"] == "roster_exported" and event["actor"] == f"team:{successor_id}" for event in audit)

@@ -22,7 +22,7 @@ In **Team → Sharing restrictions**, the Owner can prohibit public video and Ch
 
 The workspace Owner can open **Workspace capacity** from Team or the operator Home. It shows the archive size, free and used space on its drive, the configured Library upload limit, active accounts by effective role, media bandwidth served here, and the last 30 days of completed AI results. Choose **Check storage** to refresh the readings. The archive counts shared objects once. Volume usage includes other applications. During a transfer CuePorch also keeps staged collection objects on disk. When an upload or transfer reports exhausted storage, free space on the host or increase the available capacity before retrying. CuePorch reuses verified transfer downloads.
 
-Use **Manage team members** to change roles, **Open bandwidth report** to inspect traffic by month or content, and **Open AI settings** to change the optional rolling 30-day result limit. Team members can see their role and what it allows under **Your workspace access**.
+In **Team members**, owners and administrators can download the last 30 days of media operations as CSV. Each row gives its UTC time, operation, video or event ID when present, current status and approval decision. Use **Manage team members** to change roles, **Open bandwidth report** to inspect traffic by month or content, and **Open AI settings** to change the optional rolling 30-day result limit. Team members can see their role and what it allows under **Your workspace access**.
 
 | Commercial or legacy account function | CuePorch self-hosted control |
 | --- | --- |

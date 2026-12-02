@@ -888,6 +888,25 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                     note(con, actor, "retained_library_collected", uid, str(count))
             return private(dict(works=sorted(works, key=lambda work: work["title"].casefold()), collected=count))
 
+    @app.get("/api/team/media-activity.csv")
+    def media_activity_csv():
+        cutoff = time.time() - 30 * 86400
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(("Date (UTC)", "Operation", "Video or event ID", "Status", "Approval", "Action ID"))
+        with tx() as con:
+            actor = manager(con)
+            for row in con.execute("""SELECT id,step,status,decision,created,
+                    coalesce(json_extract(payload,'$.work'),json_extract(payload,'$.event'),'') AS resource
+                    FROM action WHERE created>=? ORDER BY created DESC,id""", (cutoff,)):
+                writer.writerow((datetime.fromtimestamp(row["created"], timezone.utc).isoformat(), row["step"],
+                                 spreadsheet_cell(str(row["resource"])), row["status"], row["decision"] or "",
+                                 spreadsheet_cell(row["id"])))
+            note(con, actor, "media_activity_exported", "media", "Last 30 days")
+        return private(Response(output.getvalue(), mimetype="text/csv", headers={
+            "Content-Disposition": "attachment; filename=cueporch-media-activity.csv",
+        }))
+
     @app.get("/api/team/audit")
     def team_audit():
         with tx() as con:

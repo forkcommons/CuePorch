@@ -359,17 +359,21 @@ if (reminderPolicy && automaticReminders)
             await call("invitation-reminders", "PUT", { enabled });
         }, "Reminder settings saved.");
     };
-document.querySelector("#downloadTeamRoster").onclick = () => void task(async () => {
-    const response = await call("roster.csv");
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "cueporch-team-roster.csv";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (activity.open)
-        await loadActivity();
-}, "Roster downloaded.");
+function downloadReport(selector, path, filename, message) {
+    document.querySelector(selector).onclick = () => void task(async () => {
+        const response = await call(path);
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (activity.open)
+            await loadActivity();
+    }, message);
+}
+downloadReport("#downloadTeamRoster", "roster.csv", "cueporch-team-roster.csv", "Roster downloaded.");
+downloadReport("#downloadMediaActivity", "media-activity.csv", "cueporch-media-activity.csv", "Media activity downloaded.");
 async function createInvitation(body) {
     const { path, url, delivery } = await (await call("invitations", "POST", body)).json();
     await loadMembers();
