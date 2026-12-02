@@ -119,7 +119,8 @@ function controls() {
   button("undoTimeline").disabled = !undo.length;
   button("redoTimeline").disabled = !redo.length;
   button("renderTimeline").disabled = !state.clips.length || working();
-  button("splitTimeline").disabled = !isMedia(state.clips[selected]) || video.hidden;
+  button("splitTimeline").disabled = !isMedia(state.clips[selected]) || video.hidden
+    || video.readyState < HTMLMediaElement.HAVE_METADATA;
   button("playTimelineClip").disabled = button("splitTimeline").disabled;
   button("discardTimeline").disabled = Boolean(working());
   const full = state.clips.length >= 128;
@@ -446,8 +447,11 @@ async function inspect(index: number) {
     call<{languages: string[]}>(endpoint(clip.work) + "/timeline/transcript?" + query),
   ]);
   if (version !== previewVersion || state.clips[selected] !== clip) return;
+  video.onloadedmetadata = () => {
+    seek(clip.start);
+    controls();
+  };
   video.src = preview.preview;
-  video.onloadedmetadata = () => seek(clip.start);
   video.hidden = false;
   const language = select("timelineSubtitle");
   language.replaceChildren(...subtitles.languages.map(value => new Option(value, value)));
