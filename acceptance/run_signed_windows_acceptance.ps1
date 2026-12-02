@@ -74,27 +74,20 @@ if ($identity.Name -cnotmatch '\\cueporch-ci-[a-f0-9]{8}$') { throw 'Expected th
 if (!$ProfilePath -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$($identity.User.Value)")) {
     throw 'The disposable Windows user registry hive is not loaded.'
 }
+$registeredProfile = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($identity.User.Value)" -Name ProfileImagePath
+if ([Environment]::ExpandEnvironmentVariables($registeredProfile) -ine $ProfilePath) {
+    throw 'The process profile does not match the disposable user registration.'
+}
+# Start-Process can pass the runner's environment to the new identity. Set the
+# Windows defaults from the verified profile and its own loaded registry hive.
 $env:USERPROFILE = $ProfilePath
-$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
-$env:APPDATA = [Environment]::GetFolderPath('ApplicationData', 'Create')
-if (!$env:LOCALAPPDATA -or !$env:APPDATA) {
-    # A service-launched account can have its user hive loaded before Explorer
-    # has initialized the per-user shell folders. Seed the Windows defaults in
-    # the disposable account's own hive before running the real installer.
-    $shellFolders = "Registry::HKEY_USERS\$($identity.User.Value)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
-    if (!(Test-Path -LiteralPath $shellFolders)) { New-Item -Path $shellFolders -Force | Out-Null }
-    $env:LOCALAPPDATA = Join-Path $ProfilePath 'AppData\Local'
-    $env:APPDATA = Join-Path $ProfilePath 'AppData\Roaming'
-    New-Item -ItemType Directory -Path $env:LOCALAPPDATA, $env:APPDATA -Force | Out-Null
-    New-ItemProperty -Path $shellFolders -Name 'Local AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Local' -Force | Out-Null
-    New-ItemProperty -Path $shellFolders -Name 'AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Roaming' -Force | Out-Null
-    Write-Output 'Initialized missing shell folders in the disposable user profile.'
-}
-foreach ($directory in @($env:LOCALAPPDATA, $env:APPDATA)) {
-    if (!$directory.StartsWith("$ProfilePath\", [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Windows resolved an application-data directory outside the disposable user profile.'
-    }
-}
+$env:LOCALAPPDATA = Join-Path $ProfilePath 'AppData\Local'
+$env:APPDATA = Join-Path $ProfilePath 'AppData\Roaming'
+New-Item -ItemType Directory -Path $env:LOCALAPPDATA, $env:APPDATA -Force | Out-Null
+$shellFolders = "Registry::HKEY_USERS\$($identity.User.Value)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+if (!(Test-Path -LiteralPath $shellFolders)) { New-Item -Path $shellFolders -Force | Out-Null }
+New-ItemProperty -Path $shellFolders -Name 'Local AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Local' -Force | Out-Null
+New-ItemProperty -Path $shellFolders -Name 'AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Roaming' -Force | Out-Null
 $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
