@@ -42,18 +42,15 @@ def sender_cmd(ffmpeg, endpoint, key, colour="blue", dims="640x360", fps=30, ton
             "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-g", str(fps),
             "-sc_threshold", "0", "-c:a", "aac", "-f", "mpegts", dest]
 
-def categorize(errfile):
-    cat = collections.Counter()
+def categorize(errfile, vk, wk):
+    import re
     try:
         with open(errfile, "r", errors="replace") as f:
-            for line in f:
-                ll = line.lower()
-                if "badsecret" in ll or "bad secret" in ll: cat["BadSecret"] += 1
-                elif "connection rejected" in ll or "econnrej" in ll: cat["connection_rejected"] += 1
-                elif "protocol not found" in ll: cat["protocol_not_found"] += 1
-                elif "eof" in ll or "immediate exit" in ll: cat["EOF"] += 1
-    except OSError: pass
-    return dict(cat)
+            tail = f.readlines()[-10:]
+    except OSError:
+        return []
+    srt_re = re.compile(r'srt://\S+')
+    return [srt_re.sub('<srt-url>', l).replace(vk, '<vk>').replace(wk, '<wk>').rstrip() for l in tail]
 
 def _reap(p):
     if p is None or p.poll() is not None: return
@@ -77,11 +74,13 @@ def run_trial(ffmpeg, mode):
         time.sleep(0.5)
         res["listener_started"] = rp.poll() is None
         if mode == "wrong_then_valid":
-            wp = _spawn(sender_cmd(ffmpeg, ep, wk), subprocess.DEVNULL)
+            wp = _spawn(sender_cmd(ffmpeg, ep, wk), ef)
             try: res["wrong_key_sender_rc"] = wp.wait(timeout=8)
             except subprocess.TimeoutExpired: res["wrong_key_sender_rc"] = None
-            _reap(wp); wp = None; time.sleep(0.3)
-        sp = _spawn(sender_cmd(ffmpeg, ep, vk), subprocess.DEVNULL)
+            _reap(wp); wp = None
+            res["listener_survived_wrong"] = rp.poll() is None
+            time.sleep(0.3)
+        sp = _spawn(sender_cmd(ffmpeg, ep, vk), ef)
         try: res["valid_sender_rc"] = sp.wait(timeout=8)
         except subprocess.TimeoutExpired: res["valid_sender_rc"] = None
         _reap(sp); sp = None; time.sleep(0.5)
@@ -93,9 +92,7 @@ def run_trial(ffmpeg, mode):
         if ef: ef.close()
         res["receiver_rc"] = rp.poll() if rp else None
         res["out_bytes"] = os.path.getsize(out) if os.path.exists(out) else 0
-        if mode == "wrong_then_valid":
-            res["listener_survived_wrong"] = res["out_bytes"] > 0
-        res["errors"] = categorize(err)
+        res["errors"] = categorize(err, vk, wk)
         for f in (out, err):
             try: os.unlink(f)
             except OSError: pass
