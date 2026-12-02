@@ -27,8 +27,9 @@ In **Team members**, owners and administrators can download the last 30 days of 
 | Commercial or legacy account function | CuePorch self-hosted control |
 | --- | --- |
 | Plans, trials, renewals, and payment details | The institution manages hosting contracts, purchasing, and payments with its providers. |
+| Moving from Creator, Core, Professional, Enterprise or Indie | Install the same CuePorch package for each. Bring the account’s permitted media and metadata through the transfer tool. Assign CuePorch roles and configure the services your organization uses. An arts collective and an enterprise have access to the same software features. |
 | Purchased and unassigned seats | Team members shows invitations and assigned roles. Workspace capacity counts active accounts by effective role. |
-| Hosted storage and transfer allowances | Workspace capacity reports the archive drive and media served by CuePorch. Check the media host directly for traffic it serves. |
+| Hosted storage and transfer allowances | Compare your existing plan’s monthly bandwidth, occupied storage and seat count with **Workspace capacity**. Include retained originals, renditions and backup copies when sizing the new installation. Reconcile externally served traffic with the media host or import CloudFront logs into the bandwidth report. |
 | AI credits | The Owner can set a local result limit. The AI report measures completed results. |
 | Legacy purchases and invoices | Keep billing and purchase records with the original provider. CuePorch exports its own collection and rights records. |
 | Support, Experts and Referrals | **Help → Requests** reaches the staff of this installation. List the institution’s external support or consulting contacts in its own help materials. |

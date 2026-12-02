@@ -3,7 +3,7 @@
 import hashlib
 import uuid
 import wave
-from base64 import b64encode
+from base64 import b64decode, b64encode
 
 import requests
 from playwright.sync_api import expect
@@ -36,6 +36,8 @@ def check_uploads(page, base, auth, video):
     picker.set_input_files([
         dict(name="Library rehearsal.mp4", mimeType="video/mp4", buffer=video.read_bytes()),
         dict(name="Library audio.wav", mimeType="audio/wav", buffer=audio.read_bytes()),
+        dict(name="Picked still.png", mimeType="image/png", buffer=b64decode(image)),
+        dict(name="Picked notes.txt", mimeType="text/plain", buffer=record),
         dict(name="Unreadable clip.mp4", mimeType="video/mp4", buffer=b"invalid media"),
     ])
     dialog.get_by_role("button", name="Upload selected files").click()
@@ -43,15 +45,17 @@ def check_uploads(page, base, auth, video):
     expect(dialog.locator("#uploadFiles li").filter(has_text="Unreadable clip")).to_contain_text("could not decode")
     dialog.get_by_role("button", name="Close").click()
 
-    page.evaluate("""({record, image}) => {
+    page.evaluate("""({record, image, audio, video}) => {
         const transfer = new DataTransfer();
         for (const [content, filename, type] of [
-            [record, 'Library notes.txt', 'text/plain'], [image, 'Library still.png', 'image/png']
+            [record, 'Library notes.txt', 'text/plain'], [image, 'Library still.png', 'image/png'],
+            [audio, 'Dropped audio.wav', 'audio/wav'], [video, 'Dropped film.mp4', 'video/mp4']
         ]) {
             transfer.items.add(new File([Uint8Array.from(atob(content), ch => ch.charCodeAt(0))], filename, {type}));
         }
         document.querySelector('h1').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: transfer}));
-    }""", {"record": b64encode(record).decode(), "image": image})
+    }""", {"record": b64encode(record).decode(), "image": image, "audio": b64encode(audio.read_bytes()).decode(),
+           "video": b64encode(video.read_bytes()).decode()})
     expect(dialog.get_by_label("Upload to").locator("option:checked")).to_have_text("Station programs / November meetings")
     dialog.get_by_role("button", name="Upload selected files").click()
     expect(dialog.get_by_role("status")).to_have_text("All files added.", timeout=45000)
@@ -65,7 +69,9 @@ def check_uploads(page, base, auth, video):
     works = library()
     target_folder = works["Library rehearsal"]["folder"]
     assert target_folder and "Unreadable clip" not in works
-    for title, kind in [("Library rehearsal", "video"), ("Library audio", "audio"),
+    for title, kind in [("Picked still", "image"), ("Picked notes", "document"),
+                        ("Dropped film", "video"), ("Dropped audio", "audio"),
+                        ("Library rehearsal", "video"), ("Library audio", "audio"),
                         ("Library notes", "document"), ("Library still", "image")]:
         work = works[title]
         assert work["asset_type"] == kind and work["source_privacy"] == "private"
@@ -122,6 +128,7 @@ def check_uploads(page, base, auth, video):
                              files={"file": ("Retry proof.txt", b"different bytes", "text/plain")})
     assert conflict.status_code == 409
     return dict(private_in_nested_folder=True, file_picker_and_drop=True, bad_media_rejected=True,
+                picker_and_drop_verified_types=["video", "audio", "image", "document"],
                 signed_out_watch_denied=True, filter_videos_and_files=True,
                 video_width=width, audio_played=True, image_width=image_width,
                 document_sha256=hashlib.sha256(record).hexdigest(), retry_keeps_placement=True)
