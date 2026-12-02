@@ -195,4 +195,19 @@ def register(app, tx, origin, owner, database):
             abort(409, "A delivery is finishing. Try revoking the webhook again.")
         return private("", 204)
 
+    @app.post("/api/operator/live-api/webhooks/<uid>/rotate")
+    def rotate_live_webhook_secret(uid):
+        secure_site(origin)
+        actor = owner()
+        secret = secrets.token_urlsafe(32)
+        try:
+            with FileLock(lease, timeout=10), tx() as con:
+                result = con.execute("UPDATE live_webhook SET secret=? WHERE id=?", (secret, uid))
+                if not result.rowcount:
+                    abort(404)
+                note(con, actor, "live_webhook_rotated", uid)
+        except Timeout:
+            abort(409, "A delivery is finishing. Try rotating the webhook secret again.")
+        return private(dict(id=uid, signing_secret=secret))
+
     return close
