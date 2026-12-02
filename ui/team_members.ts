@@ -16,6 +16,7 @@ interface GroupFolder {id: string; title: string}
 interface Group {
   id: string; name: string; revision: string; members: string[]; folders: string[]; comment_folders: string[]; edit_folders: string[]; manage_folders: string[];
   managed?: boolean;
+  workspace_managed?: boolean;
   default_role?: Role | null;
   unavailable_folders?: GroupFolder[];
 }
@@ -214,9 +215,13 @@ function showGroup() {
   const group = selectedGroup();
   groupName.value = group?.name ?? "";
   groupRole.value = group?.default_role ?? "";
-  groupName.readOnly = Boolean(group?.managed);
+  groupName.readOnly = Boolean(group?.managed && !group.workspace_managed);
   deleteGroup.disabled = !group || Boolean(group.managed);
-  document.querySelector<HTMLElement>("#teamGroupManagement")!.hidden = !group?.managed;
+  const management = document.querySelector<HTMLElement>("#teamGroupManagement")!;
+  management.hidden = !group?.managed;
+  management.textContent = group?.workspace_managed
+    ? "A destination group grant controls membership. This workspace controls the group role and folder permissions."
+    : "The identity provider manages this group’s name and membership. Set the group role and folder permissions here.";
   groupMembers.replaceChildren(...groupOptions.members.map(member =>
     checkbox("members", member.id, `${member.name} · ${member.email}`, group?.members.includes(member.id) ?? false, group?.managed)));
   groupFolders.replaceChildren(...[...groupOptions.folders, ...(group?.unavailable_folders ?? [])].map(folder => {

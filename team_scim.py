@@ -385,6 +385,8 @@ def register(app, tx, origin, operator, ownership, mutation, note, revoke, clear
                 payload.update(active=True, token=token)
             elif request.method == "DELETE":
                 con.execute("DELETE FROM team_scim_token")
+                from team_workspaces import revoke_policy_grants
+                revoke_policy_grants(con)
                 if active:
                     note(con, actor, "scim_disabled", "workspace")
                 payload["active"] = False
