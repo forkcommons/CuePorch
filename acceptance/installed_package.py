@@ -47,6 +47,7 @@ from installed_recording import check_recording, check_voice_prompter
 from installed_showcases import check_showcases, check_transferred_showcase
 from installed_timeline import check_timeline, timeline_fixtures
 from installed_brand_kits import check_brand_kits, check_studio_brand_kits
+from installed_parity_journey import check_four_role_journey, check_section2_navigation_activity
 
 p = argparse.ArgumentParser()
 p.add_argument("launcher", type=Path)
@@ -81,6 +82,8 @@ focused.add_argument("--brand-kits-only", action="store_true", help="Test brandi
 focused.add_argument("--event-setup-only", action="store_true", help="Test event presets, reuse, calendar and audience settings")
 focused.add_argument("--caption-generation-only", action="store_true",
                      help="Test real local TextFlowKit captions and their approval gate after fresh setup")
+focused.add_argument("--parity-journeys-only", action="store_true",
+                     help="Test the installed four-role parity journey and section 2 navigation/help/activity")
 p.add_argument("--analytics-region-proxy", action="store_true",
                help="Exercise the trusted region source and tracking opt-outs using a second loopback IP")
 p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real ranged and full media responses")
@@ -97,6 +100,8 @@ if args.only == "0.2.0" and not args.windows_baseline_setup:
     p.error("--only 0.2.0 requires --windows-baseline-setup")
 if args.caption_generation_only and (args.only != "fresh" or not args.caption_speech):
     p.error("--caption-generation-only requires --only fresh and --caption-speech")
+if args.parity_journeys_only and args.only != "fresh":
+    p.error("--parity-journeys-only requires --only fresh")
 results = []
 first_use_accessibility = None
 
@@ -444,7 +449,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
     caption_video = speech_video(args.caption_speech, root / "caption-speech.mp4") if args.caption_speech else None
     if not (args.analytics_only or args.discovery_only or args.audience_accounts_only or args.audio_tracks_only
             or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
-            or args.event_setup_only or args.caption_generation_only):
+            or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
@@ -635,6 +640,22 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         browser.close()
                         shut_down(proc, base, desktop, home)
                         save_report()
+                        continue
+                    if args.parity_journeys_only:
+                        try:
+                            journey = check_four_role_journey(pw, browser, base, home, auth, root)
+                            section2 = check_section2_navigation_activity(pw, browser, base, home, auth, root)
+                            results.append(dict(
+                                upgrade=upgrade,
+                                baseline=version,
+                                installed_four_role_journey=journey,
+                                section2_navigation_help_activity=section2,
+                            ))
+                            shut_down(proc, base, desktop, home)
+                            save_report()
+                        finally:
+                            browser.close()
+                            stop_candidate(proc)
                         continue
                     if args.team_only or args.cutover_only:
                         team, contributor_email = check_team_accounts(page, browser, base, auth, replacement, copy)
