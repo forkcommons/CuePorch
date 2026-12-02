@@ -70,8 +70,7 @@ def check_viewer_locales(browser, base):
         section = page.locator("#viewerPreferences")
         picker = section.get_by_role("combobox", name="言語", exact=True)
         tab_to(page, picker)
-        page.keyboard.press("ArrowDown")
-        page.keyboard.press("ArrowDown")
+        page.keyboard.press("f")
         expect(picker).to_have_value("fr")
         tab_to(page, section.get_by_role("button", name="視聴設定を保存", exact=True))
         with page.expect_navigation():
@@ -90,8 +89,7 @@ def check_viewer_locales(browser, base):
         picker = section.get_by_role("combobox", name="Langue", exact=True)
         expect(picker).to_have_value("fr")
         tab_to(page, picker)
-        page.keyboard.press("ArrowUp")
-        page.keyboard.press("ArrowUp")
+        page.keyboard.press("u")
         expect(picker).to_have_value("")
         tab_to(page, section.get_by_role("button", name="Enregistrer les préférences de visionnage", exact=True))
         with page.expect_navigation():
