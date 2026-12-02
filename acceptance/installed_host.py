@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                 pg = browser.new_page()
                 pg.goto(url)
                 pg.get_by_label("Institution name").fill("Hosted rehearsal")
-                pg.locator("summary").click()
+                pg.get_by_text("Connect a PeerTube video host", exact=True).click()
                 pg.get_by_label("Video host address").fill(a.origin)
                 pg.get_by_label("Publishing account").fill(user)
                 pg.get_by_label("Password", exact=True).fill(password)
