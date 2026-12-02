@@ -261,6 +261,36 @@ def test_unlink_failure_still_releases_lock(tmp_path, monkeypatch):
     lock.release()
 
 
+@contextmanager
+def launch_desktop(home):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    env = dict(os.environ, CUEPORCH_DESKTOP_PORT=str(port), CUEPORCH_PUBLIC_URL="")
+    for variable in ("CUEPORCH_PEERTUBE_ORIGIN", "CUEPORCH_SIMULATOR"):
+        env.pop(variable, None)
+    process = subprocess.Popen(
+        [sys.executable, desktop_service.__file__, "--data", str(home)],
+        env=env, stdout=subprocess.DEVNULL,
+    )
+    base = f"http://127.0.0.1:{port}"
+    try:
+        def session():
+            assert process.poll() is None, "Desktop service exited during startup"
+            marker = home / "desktop-session.json"
+            return json.loads(marker.read_text(encoding="utf8")) if marker.exists() else None
+
+        url = wait_for(session, "desktop workspace")["url"]
+        headers = {"Authorization": "Bearer " + url.split("#", 1)[1]}
+        yield base, url, headers
+        requests.post(base + "/desktop/api/quit", headers=headers, timeout=5).raise_for_status()
+        assert process.wait(timeout=20) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
 def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
     name = "North Shore Community Television"
     assert len(name) == 32
@@ -271,40 +301,11 @@ def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
     Image.frombytes("RGB", (900, 900), pixels).save(oversized)
     assert 2_000_000 < oversized.stat().st_size < 5_000_000
 
-    @contextmanager
-    def launch(home):
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        env = dict(os.environ, CUEPORCH_DESKTOP_PORT=str(port), CUEPORCH_PUBLIC_URL="")
-        for variable in ("CUEPORCH_PEERTUBE_ORIGIN", "CUEPORCH_SIMULATOR"):
-            env.pop(variable, None)
-        process = subprocess.Popen(
-            [sys.executable, desktop_service.__file__, "--data", str(home)],
-            env=env, stdout=subprocess.DEVNULL,
-        )
-        base = f"http://127.0.0.1:{port}"
-        try:
-            def session():
-                assert process.poll() is None, "Desktop service exited during startup"
-                marker = home / "desktop-session.json"
-                return json.loads(marker.read_text(encoding="utf8")) if marker.exists() else None
-
-            url = wait_for(session, "desktop workspace")["url"]
-            headers = {"Authorization": "Bearer " + url.split("#", 1)[1]}
-            yield base, url, headers
-            requests.post(base + "/desktop/api/quit", headers=headers, timeout=5).raise_for_status()
-            assert process.wait(timeout=20) == 0
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=10)
-
     with ExitStack() as cleanup, sync_playwright() as playwright, chromium(playwright) as browser:
         home = tmp_path / "primary"
-        base, url, headers = cleanup.enter_context(launch(home))
+        base, url, headers = cleanup.enter_context(launch_desktop(home))
         other_home = tmp_path / "second"
-        other_base, other_url, _ = cleanup.enter_context(launch(other_home))
+        other_base, other_url, _ = cleanup.enter_context(launch_desktop(other_home))
         page = browser.new_page()
         assert page.goto(url).ok
         page.get_by_label("Institution name").fill(name)
@@ -360,3 +361,48 @@ def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
         expect(page.locator("#teamSettingsStatus")).to_have_text("Workspace branding saved.")
         assert page.get_by_alt_text("Current workspace logo").evaluate(
             "async image => { await image.decode(); return image.naturalWidth; }") == 900
+
+def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
+    from uuid import UUID, uuid4
+    home = tmp_path / "owner"
+    with sync_playwright() as playwright, chromium(playwright) as browser:
+        with launch_desktop(home) as (base, url, headers):
+            page = browser.new_page()
+            page.goto(url)
+            page.get_by_label("Institution name").fill("Primary station")
+            page.get_by_role("button", name="Save setup").click()
+            page.get_by_text("More workspaces on this computer").click()
+            page.get_by_label("New workspace name").fill("Arts collective")
+            page.get_by_role("button", name="Create workspace").click()
+            open_button = page.get_by_role("button", name="Open Arts collective")
+            expect(open_button).to_be_visible()
+            api = base + "/desktop/api/workspaces"
+            assert requests.get(api, timeout=5).status_code == 403
+            entries = requests.get(api, headers=headers, timeout=5).json()["workspaces"]
+            assert len(entries) == 1
+            workspace = entries[0]["id"]
+            directory = home / "workspaces" / UUID(workspace).hex
+            name = {"name": "Arts collective"}
+            assert requests.put(api + "/" + workspace, headers=headers, json=name, timeout=5).status_code == 200
+            assert requests.put(api + "/" + str(uuid4()), headers=headers, json=name, timeout=5).status_code == 409
+            open_button.click()
+            page.wait_for_url(lambda u: not u.startswith(base + "/"), timeout=60000)
+            child_url = json.loads((directory / "desktop-session.json").read_text())["url"]
+            child_status = child_url.split("#")[0] + "/api/status"
+            child_auth = {"Authorization": "Bearer " + child_url.split("#")[1]}
+            assert requests.get(child_status, headers=headers, timeout=5).status_code == 403
+            assert requests.get(base + "/desktop/api/status", headers=child_auth, timeout=5).status_code == 403
+            page.get_by_role("link", name="Open operator console").click()
+            expect(page.get_by_role("heading", name="Arts collective · CuePorch")).to_be_visible()
+            keys = json.loads((directory / "operator.json").read_text())
+            primary = json.loads((home / "operator.json").read_text())
+            assert all(keys[role] != primary[role] for role in ("operator", "creator", "station", "publisher"))
+        assert not (directory / "desktop-session.json").exists()
+        with launch_desktop(home) as (base, url, headers):
+            page.goto(url)
+            page.get_by_text("More workspaces on this computer").click()
+            page.get_by_role("button", name="Open Arts collective").click()
+            page.wait_for_url(lambda u: not u.startswith(base + "/"), timeout=60000)
+            page.get_by_role("link", name="Open operator console").click()
+            expect(page.get_by_role("heading", name="Arts collective · CuePorch")).to_be_visible()
+            assert keys == json.loads((directory / "operator.json").read_text())

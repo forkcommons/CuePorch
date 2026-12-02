@@ -57,6 +57,7 @@ setup.onsubmit = async (event) => {
         field("setupLogo").value = "";
         message.textContent = "Setup saved.";
         await refresh();
+        await showWorkspaces();
     }
     catch {
         message.textContent = "Could not reach CuePorch. Open the application and try again.";
@@ -69,5 +70,61 @@ document.getElementById("quit").onclick = async () => {
     if ((await fetch("/desktop/api/quit", { method: "POST", headers })).ok)
         message.textContent = "CuePorch has closed. You can close this tab.";
 };
-void refresh();
+async function showWorkspaces() {
+    const result = await fetch("/desktop/api/workspaces", { headers });
+    if (!result.ok)
+        return;
+    const list = document.getElementById("workspaceList");
+    const entries = (await result.json()).workspaces;
+    list.replaceChildren();
+    for (const entry of entries) {
+        const item = document.createElement("li");
+        const open = document.createElement("button");
+        open.type = "button";
+        open.textContent = "Open " + entry.name;
+        open.onclick = async () => {
+            open.disabled = true;
+            try {
+                const reply = await fetch("/desktop/api/workspaces/" + entry.id + "/open", { method: "POST", headers });
+                if (!reply.ok)
+                    throw new Error();
+                location.assign((await reply.json()).url);
+            }
+            catch {
+                message.textContent = "Could not open this workspace. Try again.";
+            }
+            finally {
+                open.disabled = false;
+            }
+        };
+        item.append(open);
+        list.append(item);
+    }
+}
+const createWorkspace = document.querySelector("#newWorkspace");
+createWorkspace.onsubmit = async (event) => {
+    event.preventDefault();
+    const name = String(new FormData(createWorkspace).get("workspace") || "").trim();
+    const button = createWorkspace.querySelector("button");
+    button.disabled = true;
+    try {
+        const response = await fetch("/desktop/api/workspaces/" + crypto.randomUUID(), {
+            method: "PUT", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ name })
+        });
+        if (!response.ok) {
+            message.textContent = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p")?.textContent || "Could not create workspace.";
+            return;
+        }
+        createWorkspace.reset();
+        message.textContent = "Workspace created.";
+    }
+    catch {
+        message.textContent = "Check the workspace list before trying again.";
+    }
+    finally {
+        button.disabled = false;
+        await showWorkspaces();
+    }
+};
+void refresh().then(showWorkspaces);
 export {};
