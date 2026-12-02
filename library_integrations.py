@@ -22,6 +22,7 @@ import event_salesforce_registration
 import event_hubspot_outbound
 import event_mailchimp_registration
 import facebook_upload
+import instagram_publication
 import google_meet_recordings
 import heygen_intake
 import constant_contact_crm
@@ -318,11 +319,12 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
     youtube = Connection(youtube_upload.OAUTH, tx, operator)
     linkedin = linkedin_upload.CompanyConnection(tx, operator)
     facebook = facebook_upload.PageConnection(tx, operator)
+    instagram = instagram_publication.InstagramConnection(tx, operator)
     x_account = x_upload.AccountConnection(tx, operator)
     tiktok = tiktok_business.AdvertiserConnection(tx, operator)
     tumblr = tumblr_publication.BlogConnection(tx, operator)
     shopify = shopify_product_media.StoreConnection(tx, operator)
-    publishing = {item.config.key: item for item in (youtube, linkedin, facebook, x_account, tiktok, tumblr)}
+    publishing = {item.config.key: item for item in (youtube, linkedin, facebook, instagram, x_account, tiktok, tumblr)}
     outbound = publishing | {"shopify": shopify}
     live_connections = {item.config.key: item for item in (
         youtube_live_connection, facebook_live_connection, facebook_profile_live_connection, linkedin_live_connection,

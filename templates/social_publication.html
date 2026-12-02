@@ -39,7 +39,7 @@
     <label><input type="checkbox" name="publicPost" required> Add this video to the selected product</label>
     <button>Add to Shopify product</button>
     {% elif provider != "youtube" %}
-    <label>Post text <textarea name="description" maxlength="{{ 280 if provider == 'x' else 3000 }}" rows="4"></textarea></label>
+    <label>Post text <textarea name="description" maxlength="{{ 280 if provider == 'x' else 2200 if provider == 'instagram' else 3000 }}" rows="4"></textarea></label>
     {% if provider == "linkedin" %}
     <p>Company Page <output id="socialCompany"></output></p>
     <label><input type="checkbox" name="publicPost" required> Publish a public post on this Company Page</label>
@@ -51,6 +51,10 @@
     <label for="socialPage">Facebook Page</label>
     <select name="company" id="socialPage" required></select>
     <label><input type="checkbox" name="publicPost" required> Publish a public video on this Facebook Page</label>
+    {% elif provider == "instagram" %}
+    <label for="socialPage">Instagram account</label>
+    <select name="company" id="socialPage" required></select>
+    <label><input type="checkbox" name="publicPost" required> Publish this video as a public Reel</label>
     {% else %}
     <p>Posting as <output id="socialCompany"></output></p>
     <label><input type="checkbox" name="publicPost" required> Publish a public video on X</label>
