@@ -395,3 +395,13 @@ def test_gallery_csv(tmp_path, monkeypatch):
                 addr.strip().casefold() for addr in _emails_from_csv(final.text)
             }
             assert final_roster == after_undo, final_roster
+
+            bulk_rows = [[f"bulk-{number}@test.org", "Bulk", "Visitor"] for number in range(1000)]
+            import_url = base + f"/api/showcases/{showcase_id}/registration/import"
+            for rows, expected in ((bulk_rows, 200), (bulk_rows + [["extra@test.org", "One", "More"]], 422)):
+                imported = requests.post(import_url, headers=auth, data={"revision": current_revision or ""},
+                    files={"attendees": ("attendees.csv", _build_csv(rows), "text/csv")}, timeout=25)
+                assert imported.status_code == expected, imported.text
+                if imported.ok:
+                    assert imported.json()["added"] == 1000
+            assert roster() == after_undo | {row[0] for row in bulk_rows}
