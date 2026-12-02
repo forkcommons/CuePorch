@@ -371,8 +371,9 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         shell: bash
         run: |
-          export FFREPORT="file=$RUNNER_TEMP/replay-ffmpeg/%p-%t.log:level=32"
-          python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 replay-evidence/installed-replay.json \
+          if ! command -v strace >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y strace; fi
+          export FFREPORT="file=$RUNNER_TEMP/replay-ffmpeg/%p-%t.log:level=48"
+          strace -f -Y -e trace=exit_group -e signal=none -o "$RUNNER_TEMP/relay-process-exits" python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 replay-evidence/installed-replay.json \
             --tested-package intake/dist/cueporch_0.3.0_amd64.deb --tested-package-source "$PACKAGE_SOURCE" \
             --live-rtmp-port 11935 --event-failsafe-dash
       - name: Summarize media diagnostics without credentials

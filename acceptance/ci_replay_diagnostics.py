@@ -61,6 +61,21 @@ def relay_tail(transcript):
     return " / ".join(summaries[-4:])
 
 
+def process_exits(path):
+    p = Path(path)
+    if not p.exists():
+        return {}
+    pat = re.compile(r'^\d+<(?:ffmpeg|ffmpeg-linux-x86)>\s+\+\+\+ (?:exited with (\d+)|killed by (SIG[A-Z0-9]+))')
+    out = Counter()
+    with p.open() as fh:
+        for line in fh:
+            m = pat.match(line)
+            if m:
+                code, sig = m.groups()
+                out[int(code) if code else sig] += 1
+    return out
+
+
 def main(directory):
     result = {"encoder_logs": 0, "combined_signal_counts": {name: 0 for name in PATTERNS}}
     tails = Counter()
@@ -72,6 +87,7 @@ def main(directory):
             tails[summary] += 1
         for name, phrase in PATTERNS.items():
             result["combined_signal_counts"][name] += transcript.count(phrase)
+    result["ffmpeg_process_exits"] = process_exits(directory.parent / "relay-process-exits")
     result["relay_tail_counts"] = dict(tails.most_common(12))
     print(json.dumps(result, indent=2))
 
