@@ -77,7 +77,17 @@ $env:USERPROFILE = $ProfilePath
 $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
 $env:APPDATA = [Environment]::GetFolderPath('ApplicationData', 'Create')
 if (!$env:LOCALAPPDATA -or !$env:APPDATA) {
-    throw 'Windows could not initialize the disposable user application-data directories.'
+    # A service-launched account can have its user hive loaded before Explorer
+    # has initialized the per-user shell folders. Seed the Windows defaults in
+    # the disposable account's own hive before running the real installer.
+    $shellFolders = "Registry::HKEY_USERS\$($identity.User.Value)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    if (!(Test-Path -LiteralPath $shellFolders)) { New-Item -Path $shellFolders -Force | Out-Null }
+    $env:LOCALAPPDATA = Join-Path $ProfilePath 'AppData\Local'
+    $env:APPDATA = Join-Path $ProfilePath 'AppData\Roaming'
+    New-Item -ItemType Directory -Path $env:LOCALAPPDATA, $env:APPDATA -Force | Out-Null
+    New-ItemProperty -Path $shellFolders -Name 'Local AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Local' -Force | Out-Null
+    New-ItemProperty -Path $shellFolders -Name 'AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Roaming' -Force | Out-Null
+    Write-Output 'Initialized missing shell folders in the disposable user profile.'
 }
 foreach ($directory in @($env:LOCALAPPDATA, $env:APPDATA)) {
     if (!$directory.StartsWith("$ProfilePath\", [StringComparison]::OrdinalIgnoreCase)) {
