@@ -85,6 +85,8 @@ Use **Forgot your password?** on the Viewer or Team sign-in page. CuePorch sends
 
 Use **Viewing preferences** to show everything, hide mature videos, or hide selected descriptors and unrated videos. The setting follows your account and applies to Explore, search, Staff Picks and your Feed. A direct link to a filtered public video gives you the option to show it. The video's publishing and registration rules still apply.
 
+Use **Autoplay** and **Playback audio** to set how the CuePorch Watch player starts when signed in. Choose **Start muted**, **Start with sound**, or **Use player default**. A browser can block autoplay with sound until you interact with the page. Website embeds use their publisher’s settings.
+
 Under **Viewing preferences**, choose **Use video setting**, **Play automatically** to start muted, or **Wait for me** on CuePorch Watch pages. Embeds keep their own settings.
 
 Follow a creator or a channel, or choose **Follow category** under **Watch → Categories** to add matching public videos to your Feed. Open **Manage your feed** from your account or the Feed to remove follows.
@@ -139,7 +141,7 @@ Use **Edit creator profile** in your team workspace to save a creator name, hand
 
 Add a location and a JPEG or PNG avatar in **Edit creator profile**. Turn on **Show video upload dates on my profile** to share dates for your cover and featured videos. Dates start hidden. Under **Work details**, select one of your videos and enter your role, project type, and intended use. These details appear with that video when it is eligible to appear on your published profile. You can update or clear these fields, remove your avatar, or unpublish the profile at any time.
 
-Sign in with a viewer account to **Follow creator** from a public profile or one of the creator's public videos. Open **Feed** in Watch to see their new public videos. **Unfollow creator** removes that creator's videos from your feed. Private videos and unpublished profiles stay out of the feed.
+Sign in with a viewer account to **Follow creator** from a public profile or next to the creator’s byline on a public video with engagement enabled. Signing in from a video returns you to that video. Open **Feed** in Watch to see the creator’s new public videos. **Unfollow creator** removes that creator's videos from your feed. Private videos and unpublished profiles stay out of the feed.
 
 Under **Manage your feed**, choose **Videos**, **Appearances**, and **Likes** for each followed creator and select **Save activity preferences**. In the Library, an editor can link a creator to a video through **Creator appearances** in the video details. Enter one public creator profile handle per line. Appearances respect the video's current visibility.
 

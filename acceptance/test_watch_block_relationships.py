@@ -57,6 +57,40 @@ def test_creator_block_preserves_public_viewing_and_applies_to_group_albums(tmp_
                             json={"visibility": "public", "embed": "anywhere", "domains": [], "download": False})
         assert privacy.status_code == 200
 
+        watch = f"/watch/work/{work}"
+        public_html = anonymous.get(watch).get_data(as_text=True)
+        assert f'data-follow-creator="{handle}"' in public_html
+        assert f'href="/account?next={watch}"' in public_html
+        appearance_url = f"/api/library/work/{work}/appearance/watch"
+        appearance = admin.get(appearance_url, headers=staff).json["settings"]
+        assert admin.put(appearance_url, headers=staff, json=appearance | {"hide_engagement": True}).status_code == 200
+        assert b"data-follow-creator" not in viewer.get(watch).data
+        assert admin.put(appearance_url, headers=staff, json=appearance).status_code == 200
+
+        preference_url = "/api/viewer/preferences"
+        old_preferences = {"mode": "all", "autoplay": True}
+        assert viewer.put(preference_url, headers=audience, json=old_preferences).json["autoplay"] is True
+
+        def player_markup(client, path=watch, headers=None):
+            return re.search(rb"<video\b[^>]*>", client.get(path, headers=headers).data)[0]
+
+        assert b" muted" in player_markup(viewer)
+        assert b" muted" not in player_markup(anonymous)
+        for muted in (False, True):
+            saved = viewer.put(preference_url, headers=audience, json={"mode": "all", "muted": muted}).json
+            assert saved["muted"] is muted and saved["autoplay"] is True
+            assert (b" muted" in player_markup(viewer)) is muted
+        embed = f"/embed/work/{work}"
+        assert b" muted" not in player_markup(viewer, embed, {"Sec-Fetch-Dest": "iframe"})
+        assert viewer.put(preference_url, headers=audience, json={"mode": "all", "muted": "false"}).status_code == 400
+        assert "muted" not in viewer.put(preference_url, headers=audience, json={"mode": "all", "muted": None}).json
+        assert b" muted" in player_markup(viewer)
+        custom = {"mode": "custom", "excluded": ["unrated"]}
+        assert viewer.put(preference_url, headers=audience, json=custom).status_code == 200
+        assert b"data-follow-creator" not in viewer.get(watch).data
+        assert b"data-follow-creator" in viewer.get(watch + "?show_content=1").data
+        assert viewer.put(preference_url, headers=audience, json={"mode": "all"}).status_code == 200
+
         follow = f"/api/viewer/follow/{handle}"
         assert viewer.put(follow, headers=audience, json={}).json["following"]
         assert title in viewer.get("/watch/feed").get_data(as_text=True)
@@ -93,6 +127,7 @@ def test_creator_block_preserves_public_viewing_and_applies_to_group_albums(tmp_
         assert publisher.put(block, headers=team, json={}).json == {"blocked": True}
         assert viewer.put(follow, headers=audience, json={}).status_code == 403
         assert viewer.get(follow).json["following"] is False
+        assert viewer.get(follow).json["can_follow"] is False
         assert viewer.put(f"/api/viewer/feed/creator/{handle}", headers=audience,
                           json={"videos": True, "appearances": True, "likes": True}).status_code == 409
         assert title not in viewer.get("/watch/feed").get_data(as_text=True)

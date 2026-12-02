@@ -171,13 +171,14 @@ def register_audience(app, tx, viewer, mutation, listing, entry_payload, ordered
             if not profile or not profile["visible"]:
                 abort(404)
             member = profile["member"]
+            blocked = creator_blocks.blocked(con, member, account)
             if request.method == "PUT":
-                if creator_blocks.blocked(con, member, account):
+                if blocked:
                     abort(403, "You cannot follow this creator.")
                 con.execute("INSERT OR IGNORE INTO audience_creator_follow VALUES(?,?)", (account, member))
             following = con.execute("SELECT 1 FROM audience_creator_follow WHERE account=? AND member=?",
                                     (account, member)).fetchone() is not None
-            return private(dict(following=following, followers=follower_count(con, member)))
+            return private(dict(following=following, followers=follower_count(con, member), can_follow=not blocked))
 
     @app.put("/api/viewer/feed/creator/<handle>")
     def viewer_feed_creator(handle):
