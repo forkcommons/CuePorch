@@ -12,6 +12,7 @@ from operator_walkthrough import walkthrough
 from installed_trash import check_hosted, designate_public_record
 from installed_cards import check_hosted_cards
 from installed_versions import check_hosted_versions, generate_replacement
+from station_fixture import synthetic_station_package
 from installed_migrated_privacy import check_hosted_handoff
 from installed_languages import check_hosted_languages
 from installed_interactivity import check_hosted_chapters
@@ -47,6 +48,7 @@ p.add_argument("--setup-timeout", type=int, default=45000, help="Browser setup r
 p.add_argument("--tested-package", type=Path, help="Bind the report to these exact installed package bytes")
 p.add_argument("--ffmpeg-report-directory", type=Path, help="Capture FFmpeg diagnostics for local synthetic fixtures")
 p.add_argument("--station-package", type=Path, help="Use an actual CivicCast cable package for review defaults acceptance")
+p.add_argument("--synthetic-station-package", action="store_true", help="Generate a synthetic CivicCast cable package for station review intake")
 modes = p.add_mutually_exclusive_group()
 modes.add_argument("--privacy-handoff-only", action="store_true", help="Exercise public-to-private PeerTube handoff with a corrected subtitle")
 modes.add_argument("--station-only", action="store_true", help="Exercise station review intake on the installed application")
@@ -93,8 +95,10 @@ if a.tested_package:
     if (package_receipt["artifact"] != a.tested_package.name or package_receipt["sha256"] != package_hash
             or package_receipt["source_dirty"] or package_receipt["commit"] != os.environ.get("GITHUB_SHA")):
         p.error("The tested native package does not match this clean CI checkout and build receipt")
-if a.station_only and not a.station_package:
-    p.error("--station-only requires --station-package")
+if a.station_package and a.synthetic_station_package:
+    p.error("--station-package and --synthetic-station-package are mutually exclusive")
+if a.station_only and not (a.station_package or a.synthetic_station_package):
+    p.error("--station-only requires --station-package or --synthetic-station-package")
 if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnostics or a.event_direct_low or
         a.event_rtmp_relay or a.event_backup_rtmp or a.event_backup_srt or a.event_failsafe_dash or a.event_api or
         a.event_attendance or a.event_webhooks or a.production_parity or a.event_attendee_watch or
@@ -151,10 +155,18 @@ def check_station_review(base, keys, package):
             expect(guest.locator("body")).to_have_class("review-dark")
             width = guest.locator("video").evaluate("async v => {v.muted = true; await v.play(); return v.videoWidth;}")
             assert width == 256
-            expect(guest.locator("video track[kind=captions]")).to_have_count(1)
+            track = guest.locator("video track[kind=captions]")
+            expect(track).to_have_count(1)
+            track_url = track.evaluate("el => el.src")
+            assert track_url
+            caption_response = guest.request.get(track_url)
+            assert caption_response.ok
+            caption_text = caption_response.text()
+            assert caption_text.startswith("WEBVTT")
+            assert "-->" in caption_text
         finally:
             browser.close()
-    return {"civiccast_intake_uses_saved_review_defaults": True, "repeat_does_not_duplicate_link": True, "guest_playback_width": width}
+    return {"civiccast_intake_uses_saved_review_defaults": True, "repeat_does_not_duplicate_link": True, "guest_playback_width": width, "guest_caption_vtt_checked": True}
 
 
 with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
@@ -350,8 +362,9 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                     hosted_chapters=check_hosted_chapters(base, a.origin, keys),
                     hosted_privacy_handoff=check_hosted_handoff(base, a.origin, keys),
                 )
-            if a.station_package:
-                evidence["station_review"] = check_station_review(base, keys, a.station_package)
+            if a.station_package or a.synthetic_station_package:
+                package = a.station_package if a.station_package else synthetic_station_package(root)
+                evidence["station_review"] = check_station_review(base, keys, package)
             quit_candidate(candidate["url"].split("/desktop")[0])
             if a.roles_and_recovery:
                 evidence["portable_original_recovery"] = check_export(
