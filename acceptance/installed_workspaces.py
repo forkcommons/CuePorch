@@ -117,7 +117,10 @@ def check_workspaces(page, browser, first, first_auth, second, second_auth, emai
         link = switcher.get_by_role("link", name="Arts preview", exact=True)
         with viewer.expect_request(lambda request: request.url == second + "/team") as switched:
             link.click()
-        assert not {"cookie", "authorization", "referer"} & switched.value.all_headers().keys()
+        request_headers = switched.value.all_headers()
+        assert not {"authorization", "referer"} & request_headers.keys()
+        if urlsplit(first).hostname != urlsplit(second).hostname:
+            assert "cookie" not in request_headers
         assert viewer.url == second + "/team"
         expect(viewer.get_by_role("button", name="Sign in to team")).to_be_visible()
         assert contributor.request.get(second + "/api/team/account").status == 401
@@ -126,6 +129,10 @@ def check_workspaces(page, browser, first, first_auth, second, second_auth, emai
         expect(viewer.locator("#teamIdentity")).to_have_text("Arts viewer · Viewer")
         assert contributor.request.get(first + "/api/team/account").json()["role"] == "contributor"
         assert contributor.request.get(second + "/api/team/account").json()["role"] == "viewer"
+        # On the same loopback host, cookie delivery spans ports but each workspace recognizes its own name.
+        team_cookies = {cookie["name"] for cookie in contributor.cookies([first, second])
+                        if cookie["name"].startswith("cueporch-team-")}
+        assert len(team_cookies) == 2
         assert contributor.request.get(first + f"/team/video/{private_work}/media").ok
         assert contributor.request.get(second + f"/team/video/{private_work}/media").status == 404
 
