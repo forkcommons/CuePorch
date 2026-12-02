@@ -212,7 +212,9 @@ def check_recording(playwright, base, auth, clip_file):
         page = context.new_page()
         page.goto(base + "/operator/library")
         page.evaluate("(key) => sessionStorage.setItem('cueporchOperator',key)", auth["Authorization"][7:])
-        page.get_by_role("link", name="Record Studio").click()
+        page.get_by_role("navigation", name="Operator workspace", exact=True).get_by_role(
+            "link", name="Record Studio", exact=True,
+        ).click()
         expect(page.get_by_role("heading", name="Record Studio")).to_be_visible()
         page.get_by_label("Recording title").fill(title)
         page.get_by_label("Destination folder").select_option(folder)
