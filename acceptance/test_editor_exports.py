@@ -30,6 +30,9 @@ class EditorExports(unittest.TestCase):
     def test_independent_editor_file_handoffs(self):
         self.run_service(self.independent_editor_handoffs)
 
+    def test_premiere_panel_exports_to_private_library(self):
+        self.run_service(self.premiere_panel_handoff)
+
     def run_service(self, exercise):
         with ExitStack() as cleanup:
             root = Path(cleanup.enter_context(TemporaryDirectory()))
@@ -114,6 +117,44 @@ class EditorExports(unittest.TestCase):
 
             with sync_playwright() as playwright, chromium(playwright) as browser:
                 exercise(browser, base, operator, clip, export_dir, restart)
+
+    def premiere_panel_handoff(self, browser, base, operator, clip, export_dir, _restart):
+        repository = Path(__file__).resolve().parents[1]
+        compiled = clip.parent / "premiere-panel"
+        subprocess.run([
+            "node", str(repository / "ui/node_modules/typescript/bin/tsc"),
+            "--strict", "--target", "ES2022", "--module", "commonjs", "--outDir", str(compiled),
+            "integrations/premiere/panel.ts",
+        ], cwd=repository, check=True, timeout=20)
+        page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+        page.goto(base + "/operator/integrations")
+        page.get_by_role("button", name="Manage editor exports").click()
+        page.get_by_role("button", name="Watch for exports").click()
+        expect(page.locator("#dropboxWatchStatus")).to_contain_text("Watching the configured export folder.")
+        result = subprocess.run([
+            "node", str(Path(__file__).with_name("premiere_export_host.cjs")),
+            str(compiled), str(clip), str(export_dir),
+        ], check=True, capture_output=True, text=True, timeout=15)
+        name = result.stdout
+        auth = {"Authorization": "Bearer " + operator}
+        watch = base + "/api/integrations/editor-exports/watch"
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            jobs = page.request.get(watch, headers=auth).json()["jobs"]
+            if jobs and jobs[0]["state"] == "imported":
+                break
+            time.sleep(.1)
+        else:
+            self.fail(f"Premiere export was not imported: {jobs}")
+        job, = jobs
+        assert job["name"] == name
+        assert page.request.get(f"{base}/watch/work/{job['work']}").status == 404
+        page.get_by_role("button", name="Refresh watch status").click()
+        page.locator("#dropboxWatch").get_by_role("link", name=name).click()
+        assert page.locator("#workspacePreview").evaluate(
+            "async v => { v.muted = true; await v.play(); return v.videoWidth; }"
+        ) == 320
 
     def independent_editor_handoffs(self, browser, base, operator, clip, export_dir, _restart):
         from installed_cards import select_action

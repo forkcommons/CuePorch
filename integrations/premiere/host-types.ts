@@ -1,7 +1,14 @@
 type TickTime = { seconds: number };
 
 type Sequence = {
+  name: string;
   getEndTime(): Promise<TickTime>;
+};
+
+type EncoderManager = {
+  exportSequence(
+    sequence: Sequence, exportType: number, outputFile: string, presetFile: string, exportFull: boolean
+  ): Promise<boolean>;
 };
 
 type Action = object;
@@ -35,6 +42,11 @@ type Markers = {
 };
 
 export type PremiereHost = {
+  Constants: { ExportType: { IMMEDIATELY: number } };
+  EncoderManager: {
+    getManager(): EncoderManager;
+    getExportFileExtension(sequence: Sequence, presetFilePath: string): Promise<string>;
+  };
   Marker: { MARKER_TYPE_COMMENT: string };
   Project: {
     getActiveProject(): Promise<Project | null>;
