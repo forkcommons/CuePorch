@@ -53,7 +53,8 @@ public static class CuePorchTestProfile {
             '-Commit', $env:GITHUB_SHA, '-SetupName', $env:SIGNED_SETUP_NAME, '-Suite', $env:CUEPORCH_SIGNED_TEST_SUITE
         )
         $credential = [PSCredential]::new(".\$account", $password)
-        $worker = Start-Process -FilePath powershell.exe -Credential $credential -LoadUserProfile `
+        $shell = Join-Path $PSHOME 'pwsh.exe'
+        $worker = Start-Process -FilePath $shell -Credential $credential -LoadUserProfile `
             -WorkingDirectory $root -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru `
             -RedirectStandardOutput (Join-Path $evidence 'standard-user.log') `
             -RedirectStandardError (Join-Path $evidence 'standard-user-errors.log')
