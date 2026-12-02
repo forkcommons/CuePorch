@@ -92,6 +92,9 @@ def test_crawler_metadata_tracks_publication_and_indexing(tmp_path, monkeypatch)
         markup, video = metadata(watch + "?start=1")
         assert f'rel="canonical" href="{origin + watch}"' in markup
         assert 'property="og:title"' in markup and description not in markup
+        for code, label in (("es", "Informar de un problema"), ("ja", "問題を報告"), ("fr", "Signaler un problème")):
+            translated = crawler.get(watch, base_url=origin, headers={"Accept-Language": code}).get_data(as_text=True)
+            assert f'<html lang="{code}">' in translated and label in translated
         assert video["@type"] == "VideoObject" and video["name"] == title and video["description"] == description
         assert video["embedUrl"] == origin + embed
         assert crawler.get(video["thumbnailUrl"]).mimetype.startswith("image/")

@@ -62,6 +62,7 @@ def player_context(preferences):
     language = choose(preferences)
     return dict(
         player_language=language,
+        watch_player=dict(zip(labels.WATCH_PLAYER_KEYS, labels.WATCH_PLAYER[language], strict=True)),
         player_labels=dict(zip(labels.PLAYER_CORE_KEYS, labels.PLAYER_CORE[language], strict=True)),
     )
 

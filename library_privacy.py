@@ -1183,7 +1183,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             registration_time=form["time_seconds"] if prompt else 0,
                             show_timed_registration=bool(enrollment),
                             enrollment=form_token, registration_error=form_error,
-                            **(viewer_locale.player_context(preferences) if appearance else {})),
+                            **viewer_locale.player_context(preferences)),
             401 if locked and request.method == "POST" else 422 if form_error else 200,
         )
         response.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors}"
