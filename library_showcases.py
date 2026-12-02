@@ -30,6 +30,7 @@ import creator_private_mode
 import library_registration
 import library_video_questions
 import media_bandwidth
+import public_search_metadata
 import team_accounts
 import team_group_roles
 from library_appearance import brand_image, stored_image_blob
@@ -179,6 +180,16 @@ def channel_visible(settings):
 def channel_restricted(settings):
     return (bool(settings.get("channel_listed")) and settings.get("visibility") == "private"
             and settings.get("channel_access") in ("moderators", "invited"))
+
+
+def search_indexable(con, row, values):
+    return (values["visibility"] == "public" and values["indexable"]
+            and not library_registration.active(con, "showcase", row["id"]))
+
+
+def search_path(row, values):
+    endpoint = "showcase_channel" if channel_visible(values) else "showcase_main"
+    return url_for(endpoint, slug=row["slug"])
 
 
 def summary(con, row, public_url):
@@ -791,6 +802,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         form_token = None
         form_error = None
         registration_view = None
+        indexable = False
+        search_metadata = None
         if not locked:
             with tx() as con:
                 current = get_showcase(con, row["id"])
@@ -799,6 +812,15 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                 if principal and principal not in channel_principals(con, current, values):
                     abort(404)
                 form = None if internal else library_registration.active(con, "showcase", row["id"])
+                indexable = not internal and not embed and search_indexable(con, row, values)
+                if indexable:
+                    cover = values["channel_cover"] if channel_visible(values) else None
+                    search_metadata = public_search_metadata.metadata(
+                        library_analytics.source_origin(public_url), search_path(row, values),
+                        values["seo_title"] or values["title"],
+                        values["seo_description"] or values["description"],
+                        image=url_for("showcase_channel_cover", slug=slug, digest=cover) if cover else None,
+                    )
                 form_revision = form["revision"] if form else None
                 scope = [row["id"], row["revision"], form_revision, origin, embed]
                 if principal:
@@ -869,6 +891,7 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         selection = request.args.get("video")
         playing = next((index for index, entry in enumerate(entries) if entry["id"] == selection), 0)
         response = make_response(render_template("showcase_view.html", settings=values, entries=entries, logo=logo,
+                                                indexable=indexable, search_metadata=search_metadata,
                                                 playing=playing,
                                                 feature_image=feature_image,
                                                 locked=locked, wrong=locked and request.method == "POST",
@@ -881,7 +904,7 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         response.cache_control.private = True
         response.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors}"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if internal or mode != "public" or not values["indexable"] or embed:
+        if not indexable:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 

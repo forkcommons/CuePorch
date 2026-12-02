@@ -1,0 +1,10 @@
+{% if search_metadata %}
+  <link rel="canonical" href="{{ search_metadata.url }}">
+  {% if search_metadata.description %}<meta name="description" content="{{ search_metadata.description }}">{% endif %}
+  <meta property="og:url" content="{{ search_metadata.url }}">
+  <meta property="og:title" content="{{ search_metadata.title }}">
+  <meta property="og:type" content="{{ 'video.other' if search_metadata.video else 'website' }}">
+  {% if search_metadata.description %}<meta property="og:description" content="{{ search_metadata.description }}">{% endif %}
+  {% if search_metadata.image %}<meta property="og:image" content="{{ search_metadata.image }}">{% endif %}
+  <script type="application/ld+json">{{ search_metadata.structured | tojson }}</script>
+{% endif %}

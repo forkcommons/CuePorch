@@ -42,6 +42,7 @@ import viewer_locale
 import stock_assets
 import subtitles
 import media_bandwidth
+import public_search_metadata
 from catalog import HDR_PREPARATION_FAILED, video_version_key
 from library_thumbnail import selected_thumbnail, thumbnail_type
 from library_trash import hidden
@@ -394,6 +395,11 @@ def protected_route(con, uid):
     return con.execute(
         "SELECT 1 FROM route WHERE slug=? AND public_record=1", (uid,)
     ).fetchone() is not None
+
+
+def unrestricted_for_search(con, uid):
+    return (not region_managed(con, uid) and not protected_media.managed(con, uid)
+            and not library_registration.active(con, "video", uid))
 
 
 def public_embed_eligible(con, work, permits, *, publisher=None):
@@ -1115,6 +1121,18 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             registration_view = library_registration.presentation(con, form, sign_on, mailchimp_target=("video", uid, enrollment_scope)) if form_token else None
             if registration_view and salesforce and not options["dnt"] and library_analytics.permitted():
                 registration_view["salesforce_video_engagement_consent"] = salesforce.engagement_offer(con, work, form, enrollment_scope)
+            indexable = (can_watch and mode == "public" and not embed and alias_slug is None and group_slug is None
+                         and unrestricted_for_search(con, uid))
+            search_metadata = None
+            if indexable and team_origin.startswith("https://"):
+                image = selected_thumbnail(con, work)
+                search_metadata = public_search_metadata.metadata(
+                    team_origin, url_for("watch", kind="work", slug=uid), title,
+                    details.get("description", "") if not appearance or appearance["description"] else "",
+                    image=url_for("discovery_cover", kind="work", slug=uid, digest=image) if image else None,
+                    upload_date=upload_date,
+                    embed=url_for("embed_watch", kind="work", slug=uid) if settings["embed"] == "anywhere" else None,
+                )
         high_sdr_source = (
             library_sdr_quality.source_for(root, work, video)
             if token and protection_row is None and not hdr and (appearance is None or appearance["quality"])
@@ -1132,6 +1150,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         )
         response = make_response(
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
+                            search_metadata=search_metadata,
                             save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,
                             allow_follow=engagement and not group_scope and alias_slug is None,
                             allow_public_comments=details.get("allow_public_comments", True) if details else True,
@@ -1168,7 +1187,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             401 if locked and request.method == "POST" else 422 if form_error else 200,
         )
         response.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors}"
-        if mode != "public" or embed:
+        if not indexable:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         if analytics or form or questions or not embed or (title_font and mode != "public"):
             response.cache_control.private = True
