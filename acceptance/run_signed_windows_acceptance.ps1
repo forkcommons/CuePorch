@@ -146,6 +146,10 @@ try {
         $proof.uninstalled = !(Test-Path -LiteralPath $launcher) -and !(Test-Path -LiteralPath $runtime)
         if (!$proof.uninstalled -or $proof.signatures.Count -ne 4) { throw 'Installed signatures or uninstall evidence is incomplete.' }
     } finally {
-        $proof | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'signed-acceptance.json')
+        [IO.File]::WriteAllText(
+            (Join-Path $evidence 'signed-acceptance.json'),
+            ($proof | ConvertTo-Json -Depth 8),
+            [Text.UTF8Encoding]::new($false)
+        )
     }
 }
