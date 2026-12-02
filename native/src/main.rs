@@ -59,6 +59,14 @@ fn run() -> io::Result<()> {
             ))
         };
     }
+    if args.peek().is_some_and(|arg| arg == "--lan-edge") {
+        let status = backend(root).args(args).status()?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other("The LAN edge stopped with an error"))
+        };
+    }
     let mut home = profile()?;
     let mut browser = true;
     let mut maintenance = None;

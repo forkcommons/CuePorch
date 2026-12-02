@@ -88,6 +88,47 @@ def measure_edge_delivery(edge, tickets, media, station_available):
     }
 
 
+def launch_edge(cleanup, origin, token, command):
+    import os
+    import socket
+    import subprocess
+    import time
+
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+
+    process = subprocess.Popen(
+        command + ['--port', str(port)],
+        env=os.environ | {
+            'CUEPORCH_LAN_EDGE_ORIGIN': origin,
+            'CUEPORCH_LAN_EDGE_TOKEN': token,
+        },
+    )
+
+    def stop():
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+    cleanup.callback(stop)
+
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError('LAN edge exited before becoming ready')
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.25):
+                return f'http://127.0.0.1:{port}'
+        except OSError:
+            time.sleep(0.05)
+
+    raise TimeoutError('LAN edge did not start listening')
+
+
 def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, monkeypatch, record_property):
     fixture = tmp_path / SEGMENT
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -168,7 +209,22 @@ def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, m
 
         peer_url, base = serve(peer), serve(station)
         bind = os.getenv("CUEPORCH_TEST_LAN_EDGE_BIND", "127.0.0.1")
-        edge = serve(create_edge(base, token), bind)
+        if bind == '127.0.0.1':
+            import sys
+            from pathlib import Path
+
+            service = os.environ.get('CUEPORCH_TEST_LAN_EDGE_SERVICE')
+            if service:
+                command = [service]
+            else:
+                command = [
+                    sys.executable,
+                    str(Path(__file__).resolve().parents[1] / 'desktop_service.py'),
+                ]
+            command.append('--lan-edge')
+            edge = launch_edge(cleanup, base, token, command)
+        else:
+            edge = serve(create_edge(base, token), bind)
         one = cleanup.enter_context(requests.Session())
         two = cleanup.enter_context(requests.Session())
         one.trust_env = two.trust_env = False
