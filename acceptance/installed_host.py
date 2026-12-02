@@ -3,6 +3,7 @@
 import argparse, json, os, socket, subprocess, tempfile, threading, time
 from contextlib import ExitStack
 from pathlib import Path
+from cueporch import checksum
 import requests
 from playwright.sync_api import expect, sync_playwright
 from browser import chromium
@@ -34,6 +35,7 @@ from installed_replay_captions import check_replay_captions
 from installed_simulcast import check_simulcast, tls_certificate
 from installed_speakers import check_speaker_delivery
 from installed_studio_slides import check_studio_slides
+from installed_host_recovery import check_export, check_roles
 import psutil
 
 p = argparse.ArgumentParser()
@@ -41,11 +43,13 @@ p.add_argument("launcher", type=Path)
 p.add_argument("origin")
 p.add_argument("report", type=Path)
 p.add_argument("--setup-timeout", type=int, default=45000, help="Browser setup response timeout in milliseconds")
+p.add_argument("--tested-package", type=Path, help="Bind the report to these exact installed package bytes")
 p.add_argument("--ffmpeg-report-directory", type=Path, help="Capture FFmpeg diagnostics for local synthetic fixtures")
 p.add_argument("--station-package", type=Path, help="Use an actual CivicCast cable package for review defaults acceptance")
 modes = p.add_mutually_exclusive_group()
 modes.add_argument("--privacy-handoff-only", action="store_true", help="Exercise public-to-private PeerTube handoff with a corrected subtitle")
 modes.add_argument("--station-only", action="store_true", help="Exercise station review intake on the installed application")
+modes.add_argument("--roles-and-recovery", action="store_true", help="Verify hosted role isolation and recover the original archive")
 modes.add_argument("--live-rtmp-port", type=int, help="Exercise event production on an isolated local RTMP listener")
 live_modes = p.add_mutually_exclusive_group()
 live_modes.add_argument("--registered-event", action="store_true", help="Test an audience-registration event instead")
@@ -80,6 +84,12 @@ p.add_argument("--caption-speech", type=Path, help="Use a spoken audio fixture f
 live_modes.add_argument("--srt-event", action="store_true", help="Test encrypted SRT through the installed production controls")
 live_modes.add_argument("--program-event", action="store_true", help="Test an unattended prerecorded event from installed CuePorch")
 a = p.parse_args()
+if a.tested_package:
+    package_receipt = json.loads(a.tested_package.with_name("package-receipt.json").read_text(encoding="utf8"))
+    package_hash = checksum(a.tested_package)
+    if (package_receipt["artifact"] != a.tested_package.name or package_receipt["sha256"] != package_hash
+            or package_receipt["source_dirty"] or package_receipt["commit"] != os.environ.get("GITHUB_SHA")):
+        p.error("The tested native package does not match this clean CI checkout and build receipt")
 if a.station_only and not a.station_package:
     p.error("--station-only requires --station-package")
 if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnostics or a.event_direct_low or
@@ -206,6 +216,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                 browser.close()
             keys = json.loads((home / "operator.json").read_text())
             evidence = {"real_peertube": True}
+            if a.tested_package:
+                evidence.update(execution="installed", platform=package_receipt["platform"],
+                                machine=package_receipt["machine"], source_commit=package_receipt["commit"],
+                                product_version=package_receipt["version"], launcher_sha256=checksum(a.launcher),
+                                installer_sha256=package_hash, installer_name=a.tested_package.name)
             if a.live_rtmp_port:
                 tool = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
                 ffmpeg = a.launcher.resolve().parent / "service/_internal/media-tools" / tool
@@ -273,6 +288,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                     evidence["event_delivery"] = check_registered_live(base, a.origin, keys, home, ffmpeg, a.live_rtmp_port)
                 else:
                     evidence["event_delivery"] = check_live_delivery(base, a.origin, keys, home, ffmpeg, a.live_rtmp_port)
+            elif a.roles_and_recovery:
+                transfer, first = walkthrough(base, keys, started)
+                evidence.update(transfer_seconds=round(transfer, 2), first_embed_seconds=round(first, 2))
+                evidence["hosted_roles"] = check_roles(base, a.origin, keys, user, password)
             elif a.privacy_handoff_only:
                 transfer, first = walkthrough(base, keys, started)
                 auth = {"Authorization": "Bearer " + keys["operator"]}
@@ -310,6 +329,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
             )
             response.raise_for_status()
             assert proc.wait(timeout=20) == 0, "The installed desktop did not exit cleanly"
+            if a.roles_and_recovery:
+                evidence["portable_original_recovery"] = check_export(
+                    a.launcher.resolve(), home, root / "archive", keys, evidence["hosted_roles"]["work"],
+                    root / "fixture/meeting.mp4", env,
+                )
             a.report.write_text(json.dumps(evidence, indent=2), encoding="utf8")
         except Exception:
             log = home / "service.log"
