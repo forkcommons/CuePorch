@@ -192,6 +192,14 @@ jobs:
         run: |
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/live-production-parity.json \
             --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --production-parity
+      - name: Verify delayed delivery through a live interruption and protected replay
+        if: inputs.suite == 'full' && runner.os == 'Linux'
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/installed-replay.json \
+            --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --event-failsafe-dash
       - name: Exercise installed event failsafe dash on Linux
         if: inputs.suite == 'full' && runner.os == 'Linux'
         shell: bash
@@ -254,6 +262,7 @@ jobs:
             dist/hosted-playback.json
             dist/hosted-roles-recovery.json
             dist/live-production-parity.json
+            dist/installed-replay.json
             dist/hosted-failsafe.json
             dist/host-image-digests.txt
             build/caption-evidence/*.json
