@@ -71,7 +71,9 @@ OUTPUT = {
 }
 INSTRUCTIONS = {
     "ai_details": "Write an accurate short video title, a description with the main points and up to 12 search tags.",
-    "ai_chapters": "Identify useful sections. Give each chapter a short title and the cue number where that section starts.",
+    "ai_chapters": ("Group consecutive cues about the same topic into a chapter. Return the first cue number "
+                    "of each distinct section in chronological order and a short title for each. "
+                    "Omit timestamps and trailing punctuation from the titles."),
 }
 
 
