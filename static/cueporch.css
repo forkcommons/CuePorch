@@ -251,7 +251,9 @@ body:not(.watch-catalog) .viewer-watch-nav { margin-block-end: 1.2rem; }
 .themed-video-page h1, .themed-video-page .player-brand span, .appearance-preview h2 {
   font-family: var(--viewer-title-font, var(--viewer-title-fallback)), var(--viewer-title-fallback);
 }
-.themed-video-page[data-surface="embed"] { padding: 0; }
+/* An embed fills the frame the publisher gives it: no page padding and no viewport height cap. */
+[data-surface="embed"] { padding: 0; max-width: none; }
+[data-surface="embed"] video { max-height: none; }
 .themed-video-page nav a { color: var(--viewer-text); }
 .archive-player { position: relative; background: #111; color: var(--viewer-icon); }
 .archive-player:fullscreen { display: flex; flex-direction: column; justify-content: center; }

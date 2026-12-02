@@ -182,3 +182,38 @@ def test_inherited_review_branding(review_station, tmp_path, monkeypatch, record
     inherited, = links.json()
     assert inherited["dark"] and inherited["logo"] and inherited["show_other_videos"]
     record_property("inherited_review_defaults", json.dumps(outcome))
+
+
+def test_status_change_denied_without_allow_status(review_station, tmp_path, record_property):
+    base, auth, _, _, _ = review_station
+    clip = generate_replacement(tmp_path / "review-status.mp4")
+    uid = upload(base, auth, clip, "Review status permission")
+    created = requests.post(
+        base + "/api/library/work/" + uid + "/review-links",
+        headers=auth,
+        json={"name": "Status denied", "allow_status": False},
+        timeout=10,
+    )
+    created.raise_for_status()
+    link = created.json()
+    assert link["allow_status"] is False
+    versions = requests.get(base + "/api/library/work/" + uid + "/versions", headers=auth, timeout=10)
+    versions.raise_for_status()
+    [current] = [version for version in versions.json() if version["current"]]
+
+    reviewer = requests.Session()
+    opened = reviewer.get(base + link["path"], timeout=10)
+    opened.raise_for_status()
+    assert reviewer.cookies.get("cueporch_reviewer")
+    feedback = base + link["path"] + "/feedback/" + current["key"]
+    before = reviewer.get(feedback, timeout=10)
+    before.raise_for_status()
+    assert before.json()["permissions"]["allow_status"] is False
+    assert before.json()["status"] == "In progress"
+
+    denied = reviewer.put(feedback + "/status", json={"status": "Approved"}, timeout=10)
+    assert denied.status_code == 403, denied.text
+    after = reviewer.get(feedback, timeout=10)
+    after.raise_for_status()
+    assert after.json()["status"] == "In progress"
+    record_property("status_denial", json.dumps({"link": link["id"], "version": current["key"]}))
