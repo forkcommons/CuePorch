@@ -35,6 +35,15 @@ def test_private_seller_exports(tmp_path):
         assert upload(csv).status_code == 200
         reports = c.get(path, headers=owner).json["exports"]
         assert reports == [dict(kind="sales", digest=digest, label="Archive sales January", rows=1, bytes=len(csv))]
+        assert c.get(path + "/closure.json").status_code == 403
+        c.post(path, headers=owner, data={"kind": "sales", "label": "Archive sales January", "storefront": "Arts shop",
+                                         "purchase_reference": "January statement", "file": (BytesIO(csv), "sales.csv")})
+        closure = c.get(path + "/closure.json", headers=owner)
+        assert closure.cache_control.no_store and closure.json["retained_seller_reports"][0]["digest"] == digest
+        assert closure.json["retained_seller_reports"][0]["references"] == [
+            {"storefront":"Arts shop", "purchase_reference":"January statement"}]
+        assert {row["category"] for row in closure.json["transfer_exceptions"] if row["status"] == "not_transferred"} == {
+            "purchases", "rentals", "subscriptions", "payouts", "refunds", "watch_history"}
         url = f"{path}/sales/{digest}"
         assert c.get(url).status_code == 403
         received = c.get(url, headers=owner)

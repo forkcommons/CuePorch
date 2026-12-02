@@ -1,5 +1,6 @@
 """Retain seller-supplied Vimeo On Demand exports privately on the installation."""
 import csv
+import json
 from hashlib import sha256
 from io import StringIO
 
@@ -10,6 +11,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS vimeo_seller_export(
  digest TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, rows INTEGER NOT NULL,
  content BLOB NOT NULL, PRIMARY KEY(kind,digest));
+CREATE TABLE IF NOT EXISTS vimeo_seller_reference(kind TEXT NOT NULL, digest TEXT NOT NULL,
+ storefront TEXT NOT NULL, purchase_ref TEXT NOT NULL, PRIMARY KEY(kind,digest,storefront,purchase_ref));
 """
 KINDS = {"sales", "fans", "analytics"}
 LIMIT = 16 * 1024 * 1024
@@ -27,6 +30,10 @@ def register(app, tx, credential_owner, origin):
         request.max_content_length = LIMIT + 65536
         kind = request.form.get("kind", "")
         label = request.form.get("label", "").strip()
+        storefront = request.form.get("storefront", "").strip()
+        purchase = request.form.get("purchase_reference", "").strip()
+        if any(len(value) > 200 or any(ord(c) < 32 for c in value) for value in (storefront, purchase)):
+            abort(422, "Use a single line up to 200 characters for each source reference.")
         upload = request.files.get("file")
         if kind not in KINDS or not 1 <= len(label) <= 200 or not upload:
             abort(422, "Choose a report type, a reference and its CSV file.")
@@ -49,7 +56,35 @@ def register(app, tx, credential_owner, origin):
         digest = sha256(data).hexdigest()
         with tx() as con:
             saved = con.execute("INSERT OR IGNORE INTO vimeo_seller_export VALUES(?,?,?,?,?)", (digest, kind, label, count, data))
+            if storefront or purchase:
+                con.execute("INSERT OR IGNORE INTO vimeo_seller_reference VALUES(?,?,?,?)", (kind, digest, storefront, purchase))
             return private(dict(digest=digest, rows=count), 201 if saved.rowcount else 200)
+
+    @app.get("/api/migration/seller-exports/closure.json")
+    def seller_closure_report():
+        credential_owner()
+        same_origin(secure_site(origin))
+        with tx() as con:
+            exports = {(row["kind"], row["digest"]): dict(row, references=[]) for row in con.execute(
+                "SELECT kind,digest,label,rows,length(content) AS bytes FROM vimeo_seller_export ORDER BY kind,label,digest")}
+            for kind, digest, storefront, purchase in con.execute(
+                    "SELECT kind,digest,storefront,purchase_ref FROM vimeo_seller_reference ORDER BY storefront,purchase_ref"):
+                exports[kind, digest]["references"].append({"storefront": storefront, "purchase_reference": purchase})
+        record = {"schema": 1, "service": "Vimeo On Demand", "announced_shutdown_date": "2026-11-20",
+                  "vendor_notice": "https://help.vimeo.com/hc/en-us/articles/12427368118417-Get-paid-with-Vimeo-On-Demand",
+                  "retained_seller_reports": list(exports.values()),
+                  "transfer_exceptions": [
+                      {"category": category, "status": "not_transferred", "reason": reason}
+                      for category, reason in (
+                          ("purchases", "Seller reports do not establish current playback rights."),
+                          ("rentals", "Remaining rental terms and playback rights are unavailable."),
+                          ("subscriptions", "No recurring payment or subscriber authorization was transferred."),
+                          ("payouts", "Settlement remains with the original merchant and payment provider."),
+                          ("refunds", "CuePorch cannot refund a payment collected by another merchant."),
+                          ("watch_history", "Seller records do not contain a verified buyer viewing history."),
+                      )]}
+        return private(Response(json.dumps(record, indent=2), mimetype="application/json", headers={
+            "Content-Disposition": "attachment; filename=cueporch-vod-closure.json"}))
 
     @app.get("/api/migration/seller-exports/<kind>/<digest>")
     def seller_export_file(kind, digest):
