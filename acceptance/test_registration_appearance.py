@@ -250,6 +250,7 @@ class RegistrationAppearance(unittest.TestCase):
                 page.get_by_role("button", name="Registration", exact=True).click()
                 editor.get_by_label("Saved registration preset").select_option("Arts screenings")
                 editor.get_by_label("Form layout").select_option("steps")
+                editor.get_by_label("Offer verified registrants a choice to share watch time").check()
                 editor.get_by_role("button", name="Save registration").click()
                 expect(editor.locator("#registrationStatus")).to_have_text("Registration saved.")
 
@@ -299,6 +300,7 @@ class RegistrationAppearance(unittest.TestCase):
                             visitor.get_by_label("Email", exact=True).fill(email)
                             if index == 1:
                                 visitor.get_by_role("button", name="Continue").click()
+                                expect(visitor.locator("[name=share_watch_time]")).to_have_count(0)
                             visitor.get_by_role("button", name="Register and watch").click()
                             expect(visitor.locator(".registration-gate")).to_have_count(0)
                             if playable:
@@ -323,6 +325,11 @@ class RegistrationAppearance(unittest.TestCase):
                                 visitor.get_by_role("button", name="Send code").click()
                             self.assertEqual(200, submitted.value.status, f"Send code for {path} failed.")
                             expect(visitor.get_by_label("Registration code")).to_be_visible()
+                            if index == 1:
+                                choice = visitor.locator("[name=share_watch_time]")
+                                expect(choice).not_to_be_checked()
+                                if viewport["width"] == 1280:
+                                    choice.check()
                             # Allow the queued delivery to use its six-second SMTP timeout.
                             self.assertTrue(wait_for_delivery(relay.delivered, 12), f"No code for {email} reached the TLS fixture.")
                             message = relay.deliveries[-1]
@@ -358,6 +365,31 @@ class RegistrationAppearance(unittest.TestCase):
                             reused = visitor.request.post(base + path, form=details)
                             self.assertEqual(422, reused.status)
                             self.assertIn("The code was invalid or expired.", reused.text())
+                            if index == 1:
+                                stop_sharing = visitor.get_by_role("button", name="Stop sharing watch time")
+                                if viewport["width"] == 390:
+                                    expect(stop_sharing).to_have_count(0)
+                                    continue
+                                observer = json.loads(visitor.locator("#showcaseContents").text_content())[0]["analytics"]
+                                sample_url = base + observer
+                                sample = dict(sequence=100, played=True, completed=False, watched=500, intervals=[[0, 500]])
+                                self.assertEqual(404, api.post(observer, json=sample).status_code)
+                                self.assertEqual(204, visitor.request.post(sample_url, data=sample).status)
+                                form_path = f"/api/showcases/{gallery['id']}/registration"
+                                people = send("GET", form_path)["registrants"]
+                                measured = next(row for row in people if row["email"] == email)
+                                self.assertEqual(0.5, measured["watch_seconds"])
+                                self.assertGreater(measured["registered"], 0)
+                                export = api.get(form_path + "/export", headers=auth)
+                                rows = {row["email"]: row for row in csv.DictReader(StringIO(export.get_data(as_text=True)))}
+                                self.assertEqual("0.5", rows[email]["watch_seconds"])
+                                self.assertEqual(204, visitor.request.post(sample_url, headers={"Sec-GPC": "1"},
+                                    data=sample | {"sequence": 101, "watched": 750, "intervals": [[0, 750]]}).status)
+                                self.assertEqual(0.5, send("GET", form_path)["registrants"][0]["watch_seconds"])
+                                stop_sharing.click()
+                                expect(visitor.locator("#showcaseWatchSharingStatus")).to_have_text("Watch-time sharing stopped.")
+                                self.assertEqual(204, visitor.request.post(sample_url, data=sample | {"sequence": 102}).status)
+                                self.assertIsNone(send("GET", form_path)["registrants"][0]["watch_seconds"])
 
                 self.assertEqual(6, len(relay.deliveries))
                 for index, form_path in enumerate((endpoint, f"/api/showcases/{gallery['id']}/registration",

@@ -6,6 +6,7 @@ from io import StringIO
 import json
 import math
 import re
+from secrets import token_urlsafe
 from time import time
 from urllib.parse import urlsplit
 import uuid
@@ -18,6 +19,7 @@ import channel_protected
 import content_rating
 from catalog import video_version_key
 from browser_account_security import email_key, is_loopback, json_mutation, private, same_origin, secure_site, workspace_session
+from browser_account_security import token_hash, workspace_session_cookie
 import folder_slack_queue
 import library_analytics
 import library_details
@@ -314,6 +316,7 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
     member_access = URLSafeTimedSerializer(operator, salt="cueporch-showcase-member-access")
     registration = URLSafeTimedSerializer(operator, salt="cueporch-showcase-registration")
     telemetry = URLSafeTimedSerializer(operator, salt="cueporch-showcase-analytics")
+    watch_sharing = URLSafeTimedSerializer(operator, salt="cueporch-showcase-watch-sharing")
     trusted_proxies = library_analytics.configured_proxies()
 
     def library():
@@ -578,6 +581,7 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                 channel_protected.clear(con, uid)
                 con.execute("DELETE FROM video_showcase WHERE id=?", (uid,))
                 con.execute("DELETE FROM viewer_form WHERE kind='showcase' AND subject=?", (uid,))
+                library_registration.clear_showcase_watch_permissions(con, uid)
                 con.execute("DELETE FROM viewer_registrant WHERE kind='showcase' AND subject=?", (uid,))
                 library_mailchimp_forms.stop(con,"showcase",uid)
                 library_list_registration.stop_all(con,"showcase",uid)
@@ -673,8 +677,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         with tx() as con:
             get_showcase(con, uid)
             source = con.execute("SELECT source FROM video_showcase_migration WHERE showcase=?", (uid,)).fetchone()
-            return library_registration.operator_form(con, "showcase", uid,
-                                                      vimeo_source=source["source"] if source else None)
+            return private(library_registration.operator_form(con, "showcase", uid,
+                                                              vimeo_source=source["source"] if source else None))
 
     @app.post("/api/showcases/<uid>/registration/import")
     def import_showcase_registrants(uid):
@@ -724,10 +728,10 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         with tx() as con:
             return privacy.try_password(con, operator, row["id"], request.form.get("password", ""), row["password"])
 
-    def entry(con, work, token, sharing, values, internal, embed, context=None, member_registration=None):
+    def entry(con, work, token, sharing, values, internal, embed, context=None, member_registration=None, watch=None):
         uid = work["id"]
         details = library_details.details_for(con, work)
-        sample = telemetry.dumps([token, uuid.uuid4().hex, context]) if context else None
+        sample = telemetry.dumps([token, uuid.uuid4().hex, context, watch]) if context else None
         questions = (question_session(con, work, token, "embed" if embed else "watch")
                      if not internal and values["questions"] else None)
         community = not embed and not internal and sharing["visibility"] == "public"
@@ -804,6 +808,9 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
         registration_view = None
         indexable = False
         search_metadata = None
+        watch = watch_cookie = None
+        offer_watch = False
+        watch_secure = secure_site(public_url or team_origin, required=False)
         if not locked:
             with tx() as con:
                 current = get_showcase(con, row["id"])
@@ -822,6 +829,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                         image=url_for("showcase_channel_cover", slug=slug, digest=cover) if cover else None,
                     )
                 form_revision = form["revision"] if form else None
+                offer_watch = (not embed and watch_secure is not None and form and form["attendance_analytics"]
+                               and library_analytics.permitted())
                 scope = [row["id"], row["revision"], form_revision, origin, embed]
                 if principal:
                     scope.append(principal)
@@ -834,7 +843,19 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                         abort(403, "Open the registration form again.")
                     if not form or scope != issued:
                         abort(403, "Open the registration form again.")
-                    admitted, sign_on, form_error = library_registration.admit(con, "showcase", row["id"], form, scope)
+                    def on_verified(email_key):
+                        nonlocal watch, watch_cookie
+                        permission = library_registration.showcase_watch_permission(
+                            con, row["id"], email_key, request.form.get("share_watch_time") == "yes")
+                        if permission:
+                            browser = workspace_session("showcase-watch", watch_secure)
+                            if not browser:
+                                watch_cookie = token_urlsafe(32)
+                                browser = token_hash(watch_cookie)
+                            watch = [permission, browser]
+
+                    admitted, sign_on, form_error = library_registration.admit(
+                        con, "showcase", row["id"], form, scope, on_verified=on_verified if offer_watch else None)
                 if form and not admitted:
                     form_token = registration.dumps(scope)
                     registration_view = library_registration.presentation(con, form, sign_on, mailchimp_target=("showcase", row["id"], scope))
@@ -869,8 +890,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                                   policy["revision"] if policy else None, internal, embed, origin, form_revision, member_revision]
                         if principal:
                             claims.append(principal)
-                        if channel_grant is not None:
-                            claims.append({"channel_password": channel_grant})
+                        if channel_grant is not None or watch:
+                            claims.append({"channel_password": channel_grant, "watch": watch})
                         if member_form and member_form["timing"] == "before":
                             token = member_access.dumps(claims)
                             entries.append(dict(id=uid, title=title_for(con, work),
@@ -887,7 +908,7 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                             if member_form else None
                         )
                         entries.append(entry(con, work, token, sharing, values, internal, embed,
-                                             context=context, member_registration=member_registration))
+                                             context=context, member_registration=member_registration, watch=watch))
         selection = request.args.get("video")
         playing = next((index for index, entry in enumerate(entries) if entry["id"] == selection), 0)
         response = make_response(render_template("showcase_view.html", settings=values, entries=entries, logo=logo,
@@ -898,8 +919,12 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                                                 unlock_token=frame, embed=embed, internal=internal,
                                                 channel_slug=row["slug"] if channel and not internal and not restricted else None,
                                                 registration=registration_view, enrollment=form_token,
-                                                registration_error=form_error),
+                                                registration_error=form_error,
+                                                offer_attendee_sharing=offer_watch and sign_on and sign_on["step"] == "code",
+                                                watch_sharing=watch_sharing.dumps(watch) if watch else None),
                                  401 if locked and request.method == "POST" else 422 if form_error else 200)
+        if watch_cookie:
+            workspace_session_cookie(response, "showcase-watch", watch_secure, 3600, watch_cookie)
         response.cache_control.no_store = True
         response.cache_control.private = True
         response.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors}"
@@ -1031,7 +1056,9 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
                 )
                 if admitted and before:
                     context = library_analytics.request_context(trusted_proxies) if library_analytics.permitted() else None
-                    release = entry(con, work, media.dumps(claims), allowed[1], values, internal, embed, context=context)
+                    watch = claims[-1].get("watch") if isinstance(claims[-1], dict) else None
+                    release = entry(con, work, media.dumps(claims), allowed[1], values, internal, embed,
+                                    context=context, watch=watch)
             registration_view = None
             if not admitted:
                 registration_view = library_registration.presentation(
@@ -1076,7 +1103,7 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
     @app.post("/showcase-observation/<sample>")
     def showcase_analytics_sample(sample):
         try:
-            token, session, context = telemetry.loads(sample, max_age=3600)
+            token, session, context, *sharing = telemetry.loads(sample, max_age=3600)
         except (BadSignature, ValueError):
             abort(404)
         request.max_content_length = 128 * 1024
@@ -1085,9 +1112,31 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
             if internal:
                 abort(404)
             if library_analytics.permitted():
+                permission = None
+                if sharing and sharing[0]:
+                    permission, browser = sharing[0]
+                    secure = secure_site(public_url or team_origin, required=False)
+                    if secure is None or workspace_session("showcase-watch", secure) != browser:
+                        abort(404)
                 library_analytics.record(con, work, session, "showcase", request.get_json(), context,
                                          source_language=original_language(work))
                 con.execute("INSERT OR IGNORE INTO video_showcase_analytics VALUES(?,?)", (session, uid))
+                if permission:
+                    library_registration.add_showcase_watch_sample(con, uid, permission, session)
+        return "", 204
+
+    @app.delete("/showcase-watch-sharing/<token>")
+    def stop_showcase_watch_sharing(token):
+        secure = secure_site(public_url or team_origin)
+        same_origin(secure)
+        try:
+            permission, browser = watch_sharing.loads(token, max_age=3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        if workspace_session("showcase-watch", secure) != browser:
+            abort(404)
+        with tx() as con:
+            library_registration.revoke_showcase_watch_permission(con, permission)
         return "", 204
 
     @app.get("/showcase-media/<token>")

@@ -32,6 +32,9 @@
       <label><input type="checkbox" name="collect_utm"> Save UTM campaign fields</label>
       {% if event_registration_editor %}
       <label><input type="checkbox" name="attendance_analytics"> Offer attendees a choice to share watch time</label>
+      {% elif showcase_registration_editor %}
+      <label><input type="checkbox" name="attendance_analytics"> Offer verified registrants a choice to share watch time</label>
+      <p>Watch-time sharing is available when registrants return using a code sent to their email.</p>
       {% endif %}
       <fieldset>
         <legend>Custom fields</legend>
@@ -167,7 +170,8 @@
       {% endif %}
       <section aria-labelledby="registrantHeading">
         <h3 id="registrantHeading">Recent registrants</h3>
-        <table><thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Registered</th></tr></thead>
+        <table><thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Registered</th>
+          {% if showcase_registration_editor %}<th scope="col" data-registration-watch>Watch time</th>{% endif %}</tr></thead>
           <tbody id="registrantRows"></tbody>
         </table>
         <button type="button" id="registrationExport">Download registrants CSV</button>
