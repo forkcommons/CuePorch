@@ -211,7 +211,7 @@ def check_folder_privacy(page, browser, base, auth, source):
     selected.click()
     dialog.locator("select[name=visibility]").select_option("private")
     dialog.get_by_role("button", name="Apply folder override").click()
-    expect(dialog.get_by_role("status")).to_have_text("Folder override saved for 3 video(s).")
+    expect(dialog.get_by_role("status")).to_have_text("Folder override saved for 4 video(s).")
     dialog.get_by_role("button", name="Close").click()
     assert requests.get(link(program), timeout=10).status_code == 404
 
@@ -235,7 +235,7 @@ def check_folder_privacy(page, browser, base, auth, source):
     dialog.locator("select[name=visibility]").select_option("password")
     dialog.get_by_label("Viewer password").fill("fixture-folder-specific")
     dialog.get_by_role("button", name="Apply folder override").click()
-    expect(dialog.get_by_role("status")).to_have_text("Folder override saved for 4 video(s).")
+    expect(dialog.get_by_role("status")).to_have_text("Folder override saved for 5 video(s).")
     dialog.get_by_role("button", name="Close").click()
     parent.click()
     selected.click()

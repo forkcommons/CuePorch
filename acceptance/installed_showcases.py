@@ -33,6 +33,35 @@ def check_transferred_showcase(page, base, auth, works):
                 idempotent_private_transfer=True)
 
 
+def check_roku_feed(base, auth, eligible, restricted, clip):
+    collection = base + '/api/showcases'
+    created = requests.post(collection, headers=auth, timeout=10)
+    created.raise_for_status()
+    gallery = created.json()
+    endpoint = collection + '/' + gallery['id']
+    settings = gallery['settings'] | dict(title='Station TV test', visibility='public', videos=[restricted, eligible],
+                                          roku_enabled=True, roku_provider='Station', roku_genres='documentary')
+    published = requests.put(endpoint, headers=auth, json=gallery | {'settings': settings}, timeout=15)
+    published.raise_for_status()
+    gallery = published.json()
+    feed = requests.get(gallery['roku'], timeout=10)
+    feed.raise_for_status()
+    assert 'no-store' in feed.headers['Cache-Control']
+    entry, = feed.json()['shortFormVideos']
+    assert entry['id'] == eligible and feed.json()['providerName'] == 'Station'
+    movie, = entry['content']['videos']
+    assert movie['videoType'] == 'MP4'
+    media = requests.get(movie['url'], headers={'Range': 'bytes=0-127'}, timeout=10)
+    assert media.status_code == 206 and media.content == clip.read_bytes()[:128]
+    private = requests.put(endpoint, headers=auth, json=gallery | {'settings': settings | {'visibility': 'private'}}, timeout=15)
+    private.raise_for_status()
+    assert requests.get(gallery['roku'], timeout=10).status_code == 404
+    assert requests.get(movie['url'], headers={'Range': 'bytes=0-127'}, timeout=10).status_code == 404
+    requests.delete(endpoint, headers=auth, timeout=10).raise_for_status()
+    return dict(eligible_video=eligible, restricted_video_excluded=True, verified_original_range_bytes=128,
+                withdrawn_feed_and_old_media_denied=True)
+
+
 def check_showcases(page, browser, base, auth, museum, venue, clip):
     allowed_site = urlsplit(venue).netloc
 
@@ -48,6 +77,7 @@ def check_showcases(page, browser, base, auth, museum, venue, clip):
 
     first = upload("Museum Opening", "public", "anywhere")
     second = upload("Theater Encore", "public", "domains", [allowed_site])
+    roku = check_roku_feed(base, auth, first, second, clip)
     upload("Private Collection Work", "private")
     list_api = base + "/api/showcases"
     initial = requests.get(list_api, headers=auth, timeout=10).json()
@@ -192,7 +222,7 @@ def check_showcases(page, browser, base, auth, museum, venue, clip):
     finally:
         museum.embed = previous_frame
         guest.close()
-    return dict(private_default=True, desktop_mobile_preview=True, branding_and_search_metadata=True,
+    return dict(roku_feed=roku, private_default=True, desktop_mobile_preview=True, branding_and_search_metadata=True,
                 ordered_playlist_and_auto_advance=True, iframe_decoded_256=clip_width,
                 embeds_respect_both_allowlists=True, old_video_ticket_revoked=True,
                 password_and_registration_with_csv=True, embed_only_direct_link_denied=True,
