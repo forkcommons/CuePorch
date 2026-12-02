@@ -345,6 +345,14 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             headers = {protected.HEADER: config["grant"]}
             targets = [config["manifest"], urljoin(config["manifest"], "init-stream0.m4s"),
                        urljoin(config["manifest"], "chunk-stream0-00001.m4s")]
+            for session in (context, team_context, review_context):
+                for page in session.pages:
+                    page.close()
+            # Buffer the metered probes at the WSGI boundary so streaming
+            # accounting completes before the test reads the exact byte total.
+            metered = client.application.test_client()
+            viewer_cookie = next(cookie for cookie in context.cookies(base) if cookie["name"] == protected.COOKIE)
+            metered.set_cookie(protected.COOKIE, viewer_cookie["value"])
 
             def protected_bytes():
                 response = client.post("/api/analytics/bandwidth-report", headers=auth, json={"videos": [uid]})
@@ -354,11 +362,11 @@ def test_protected_playback_pipeline(tmp_path, monkeypatch):
             before = protected_bytes()
             sent = 0
             for target in targets:
-                authorized = context.request.get(base + target, headers=headers | US)
-                assert authorized.ok and "no-store" in authorized.headers["cache-control"]
-                sent += len(authorized.body())
-                assert context.request.head(base + target, headers=headers | US).status == 200
-                assert context.request.get(base + target, headers=headers | CA).status == 404
+                authorized = metered.get(target, headers=headers | US, buffered=True)
+                assert authorized.status_code == 200 and "no-store" in authorized.headers["cache-control"]
+                sent += len(authorized.data)
+                assert metered.head(target, headers=headers | US, buffered=True).status_code == 200
+                assert metered.get(target, headers=headers | CA, buffered=True).status_code == 404
                 assert client.get(target, headers=headers | US).status_code == 404
             assert context.request.post(base + config["license"], headers=headers | CA,
                                         data=license_message).status == 404
