@@ -26,12 +26,40 @@ from browser import chromium
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import caption_adapter
 from export_institution import export
-from cueporch import import_collection
+from cueporch import checksum, import_collection
 from institution import create_app
 import local_model
+from subtitle_translation_batches import SCHEMA as TRANSLATION_SCHEMA, restore_history
 
 
 class SubtitleTranslation(unittest.TestCase):
+    def test_portable_translation_conflict_rolls_back(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            db = root / "workspace.sqlite"
+            with closing(sqlite3.connect(db)) as con, con:
+                con.executescript("CREATE TABLE owner(institution TEXT); INSERT INTO owner VALUES('station');"
+                                  + TRANSLATION_SCHEMA)
+            rights = root / "rights-and-routes.json"
+            hashes = root / "SHA256.json"
+            first = dict(id="f450d380-4c58-439d-ac54-0127393a85f5", source="en", target="fr",
+                         folder=None, created=1, items=[dict(work="091b6272-0ce5-422d-8a38-9c943612ad9a",
+                         title="Council", state="skipped", job=None, reason="No source subtitles")])
+
+            def write_archive(batches):
+                rights.write_text(json.dumps(dict(schema=1, institution="station",
+                                                  subtitle_translation_batches=batches)), encoding="utf8")
+                hashes.write_text(json.dumps({rights.name: checksum(rights)}), encoding="utf8")
+
+            write_archive([first])
+            self.assertEqual(restore_history(root, db), {"restored_batches": 1})
+            second = first | {"id": "b7d0b3fc-0d3d-4364-99a2-865811c88f34"}
+            write_archive([second, first | {"target": "ja"}])
+            with self.assertRaisesRegex(ValueError, "conflicts with a destination batch"):
+                restore_history(root, db)
+            with closing(sqlite3.connect(db)) as con:
+                self.assertEqual(con.execute("SELECT id FROM subtitle_translation_archive").fetchall(), [(first["id"],)])
+
     def serve(self, cleanup, app):
         server = cleanup.enter_context(make_server("127.0.0.1", 0, app))
         worker = Thread(target=server.serve_forever, daemon=True)
@@ -282,6 +310,44 @@ class SubtitleTranslation(unittest.TestCase):
         self.assertEqual({item["work"]: item["state"] for item in exported["items"]},
                          {work: "waiting", nested: "skipped"})
         self.assertEqual(exported, api.get(path + "/" + exported["id"], headers=headers).json())
+
+        portable_home = root / "portable-workspace"
+        portable_collection = portable_home / "collection"
+        shutil.copytree(portable / "collection", portable_collection)
+        portable_database = portable_home / "institution.sqlite"
+        portable_key = secrets.token_urlsafe(32)
+        with ExitStack() as initialized:
+            app = create_app(portable_collection, portable_database, portable_key, "station")
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    initialized.callback(stop)
+        command = [sys.executable, str(Path(__file__).resolve().parents[1] / "desktop_service.py"),
+                   "--data", str(portable_home), "--restore-translation-history", str(portable)]
+        count = len(rights["subtitle_translation_batches"])
+        self.assertEqual(json.loads(subprocess.check_output(command, text=True, timeout=30)), {"restored_batches": count})
+        self.assertEqual(json.loads(subprocess.check_output(command, text=True, timeout=30)), {"restored_batches": 0})
+        with ExitStack() as restored_history:
+            app = create_app(portable_collection, portable_database, portable_key, "station")
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    restored_history.callback(stop)
+            client = app.test_client()
+            batch_path = "/api/library/subtitle-translations"
+            route = batch_path + "/" + exported["id"]
+            token = {"Authorization": "Bearer " + portable_key}
+            self.assertEqual(client.get(route).status_code, 403)
+            self.assertEqual(client.get(route, headers=token).json, exported | {"restored": True})
+            summary = next(item for item in client.get(batch_path, headers=token).json["batches"]
+                           if item["id"] == exported["id"])
+            self.assertTrue(summary["restored"])
+            self.assertEqual(client.put(route, headers=token).status_code, 409)
+            with closing(sqlite3.connect(portable_database)) as con:
+                self.assertEqual(con.execute("SELECT count(*) FROM caption_job").fetchone()[0], 0)
+            repeated = root / "second-portable-exit"
+            export(portable_collection, portable_database, repeated)
+            self.assertEqual(json.loads((repeated / "rights-and-routes.json").read_text(encoding="utf8"))[
+                "subtitle_translation_batches"], rights["subtitle_translation_batches"])
+            self.assertNotIn("fr-ca", calls)
 
         # Reopen the media and a consistent private database snapshot under a new operator.
         recovery = root / 'recovered-workspace'

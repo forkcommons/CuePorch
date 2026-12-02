@@ -93,9 +93,10 @@ def main():
     archive = parser.add_mutually_exclusive_group()
     archive.add_argument("--export-archive", type=Path)
     archive.add_argument("--restore-live-bindings", type=Path)
+    archive.add_argument("--restore-translation-history", type=Path)
     args = parser.parse_args()
     home = args.data.resolve()
-    if args.export_archive is not None or args.restore_live_bindings is not None:
+    if any(path is not None for path in (args.export_archive, args.restore_live_bindings, args.restore_translation_history)):
         if not (home / "institution.sqlite").is_file():
             parser.error("Choose an initialized CuePorch workspace with --data.")
         try:
@@ -103,9 +104,12 @@ def main():
                 if args.export_archive is not None:
                     from export_institution import export
                     export(home / "collection", home / "institution.sqlite", args.export_archive)
-                else:
+                elif args.restore_live_bindings is not None:
                     from portable_live_bindings import restore
                     print(json.dumps(restore(args.restore_live_bindings, home / "institution.sqlite")))
+                else:
+                    from subtitle_translation_batches import restore_history
+                    print(json.dumps(restore_history(args.restore_translation_history, home / "institution.sqlite")))
         except Timeout:
             parser.error("Shut down CuePorch before exporting or restoring the workspace.")
         return
