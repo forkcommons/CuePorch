@@ -52,7 +52,8 @@ Every row is exercised by the [cross-origin source acceptance](../acceptance/tes
 | `requestPictureInPicture`, `exitPictureInPicture`, `getPictureInPicture` | Controls video picture-in-picture where the browser implements it. When the browser requires activation in the player, use the in-player button. The fixture exercises the SDK with a trusted click inside the frame and observes the video entering and leaving that mode. |
 | `getTextTracks`, `enableTextTrack`, `disableTextTrack` | Exposes permitted captions and subtitles. Select by language and optional kind. Pass `false` as the third argument to receive cues while keeping them hidden. The test verifies the WebVTT cue, mode, picker state and errors for a missing language or kind. |
 | `getAudioTracks`, `getEnabledAudioTrack`, `getDefaultAudioTrack`, `selectAudioTrack`, `selectDefaultAudioTrack` | Exposes the embed’s alternate audio choices. CuePorch’s dubbed and description tracks map to `translation` and `descriptions`. The main track language can be null. The test switches between decoded 440 Hz original audio and an 880 Hz dub and checks position and speed. With no permitted alternate-audio picker, the list is empty and selection rejects. |
-| `destroy` | Use `disconnect()` to remove SDK listeners and reject pending calls. Remove the iframe separately to stop playback and dispose of its document. |
+| `unload` | Resets the current iframe to its configured starting state without removing the iframe or publisher's event subscriptions. It clears playback position, temporary cue points and viewer session settings, and re-applies the original embed parameters. The iframe still has to pass the same access checks. |
+| `destroy` | Disconnects the SDK and removes the iframe, stopping playback and disposing of the embedded document. `disconnect()` alone keeps the iframe in place. |
 
 ## Events and errors
 

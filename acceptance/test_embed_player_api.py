@@ -280,6 +280,19 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         assert sdk("getSeekable")[0][0] == 0
         assert sdk("getPaused") and not sdk("getEnded") and not sdk("getSeeking")
         assert sdk("getCurrentTime") == 0 and sdk("getPlayed") == []
+
+        original_video = sdk("getVideoId")
+        sdk("setCurrentTime", 2)
+        sdk("setMuted", False)
+        sdk("setPlaybackRate", 1.5)
+        sdk("addCuePoint", .4, {"label": "Discard when resetting"})
+        sdk("unload")
+        assert sdk("getVideoId") == original_video
+        assert sdk("getCurrentTime") == 0 and sdk("getPaused")
+        assert sdk("getMuted") and sdk("getPlaybackRate") == 1
+        assert sdk("getCuePoints") == []
+        expect(video).to_be_visible()
+
         opening = {"index": 1, "startTime": 0, "title": "Opening"}
         discussion = {"index": 2, "startTime": 2, "title": "Discussion"}
         assert sdk("getCuePoints") == []
@@ -448,7 +461,8 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         disabled = {"allow_seek": False, "speed": False, "captions": False, "audio_tracks": False,
                     "fullscreen": False, "pip": False}
         assert client.put(appearance, headers=auth, json=settings | disabled).status_code == 200
-        with page.expect_response(lambda reply: reply.url == embed + "&limited=1"):
+        current_embed = page.locator("#player").get_attribute("src")
+        with page.expect_response(lambda reply: reply.url == current_embed + "&limited=1"):
             page.locator("#player").evaluate("(frame) => frame.src += '&limited=1'")
         expect(video).to_be_visible()
         assert sdk("getSeekable") == [] and error("setCurrentTime", 1) == "NotAllowedError"
