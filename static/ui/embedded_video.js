@@ -1,5 +1,6 @@
 import { archiveAudio } from "./archive_audio.js";
 import { archiveQuality } from "./archive_hdr.js";
+import { archiveRemotePlayback } from "./archive_remote_playback.js";
 import { PLAYER_CHANNEL } from "./embed_player.js";
 import { panoramaCamera } from "./panorama_playback.js";
 const video = document.querySelector("video");
@@ -284,6 +285,9 @@ const commands = {
             return document.exitFullscreen();
     },
     getFullscreen: isFullscreen,
+    remotePlaybackPrompt: archiveRemotePlayback.prompt,
+    getRemotePlaybackAvailability: archiveRemotePlayback.availability,
+    getRemotePlaybackState: archiveRemotePlayback.state,
     requestPictureInPicture: async () => {
         if (!video.requestPictureInPicture) {
             throw namedError("NotSupportedError", "Picture-in-picture is unavailable in this browser.");
@@ -372,6 +376,12 @@ if (window.parent !== window) {
     video.addEventListener("leavepictureinpicture", () => emit("leavepictureinpicture"));
     video.addEventListener("camerachange", event => emit("camerachange", event.detail));
     video.addEventListener("qualitychange", event => emit("qualitychange", event.detail));
+    video.addEventListener("remoteplaybackavailabilitychange", event => {
+        emit("remoteplaybackavailabilitychange", event.detail);
+    });
+    for (const event of ["remoteplaybackconnecting", "remoteplaybackconnect", "remoteplaybackdisconnect"]) {
+        video.addEventListener(event, () => emit(event));
+    }
     let active = allowedTextTracks().find(track => track.mode !== "disabled");
     let activeMode = active?.mode;
     video.textTracks.addEventListener("change", () => {

@@ -230,6 +230,11 @@ export class Player {
     getChapters() { return this.invoke("getChapters"); }
     getCurrentChapter() { return this.invoke("getCurrentChapter"); }
     getVideoTitle() { return this.invoke("getVideoTitle"); }
+    remotePlaybackPrompt() { return this.invoke("remotePlaybackPrompt"); }
+    getRemotePlaybackAvailability() {
+        return this.invoke("getRemotePlaybackAvailability");
+    }
+    getRemotePlaybackState() { return this.invoke("getRemotePlaybackState"); }
     getVideoId() { return this.invoke("getVideoId"); }
     getVideoUrl() { return this.invoke("getVideoUrl"); }
     async getVideoEmbedCode() {

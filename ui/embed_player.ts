@@ -55,6 +55,10 @@ export type LoadVideoOptions = VideoIdentity | {id: VideoIdentity};
 
 export type TimeRange = [start: number, end: number];
 interface PlayerEvents {
+  remoteplaybackavailabilitychange: boolean;
+  remoteplaybackconnecting: void;
+  remoteplaybackconnect: void;
+  remoteplaybackdisconnect: void;
   loaded: {id: VideoIdentity};
   play: PlaybackEvent;
   playing: PlaybackEvent;
@@ -310,6 +314,11 @@ export class Player {
   getChapters() { return this.invoke<Chapter[]>("getChapters"); }
   getCurrentChapter() { return this.invoke<Chapter | null>("getCurrentChapter"); }
   getVideoTitle() { return this.invoke<string>("getVideoTitle"); }
+  remotePlaybackPrompt() { return this.invoke<void>("remotePlaybackPrompt"); }
+  getRemotePlaybackAvailability() {
+    return this.invoke<"available" | "unavailable">("getRemotePlaybackAvailability");
+  }
+  getRemotePlaybackState() { return this.invoke<RemotePlaybackState>("getRemotePlaybackState"); }
   getVideoId() { return this.invoke<VideoIdentity>("getVideoId"); }
   getVideoUrl() { return this.invoke<string>("getVideoUrl"); }
   async getVideoEmbedCode() {
