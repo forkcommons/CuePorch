@@ -41,7 +41,12 @@ interface Definition {
   fields: Field[];
   translations: Record<string, Translation>;
 }
-interface Registrant { email: string; registered: number; answers: Record<string, string | boolean>; }
+interface Registrant {
+  email: string;
+  registered: number;
+  answers: Record<string, string | boolean>;
+  watch_seconds?: number | null;
+}
 interface FormDataState {
   revision: string | null;
   settings: Definition;
@@ -101,6 +106,7 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
   const showPreview = form.querySelector<HTMLButtonElement>("#showRegistrationPreview")!;
   const presets = form.querySelector<HTMLSelectElement>("[name=preset]")!;
   const attendeeAnalytics = form.querySelector<HTMLInputElement>("[name=attendance_analytics]");
+  const showWatchTime = Boolean(form.querySelector("[data-registration-watch]"));
   const timing = form.querySelector<HTMLSelectElement>('select[name="timing"]');
   const timeSeconds = form.querySelector<HTMLInputElement>('input[name="time_seconds"]');
   const registrationTime = form.querySelector<HTMLElement>("#registrationTime");
@@ -295,6 +301,10 @@ export function setupRegistration(call: VideoRequest, download: () => Promise<vo
       row.insertCell().textContent = [person.answers.first_name, person.answers.last_name].filter(Boolean).join(" ");
       row.insertCell().textContent = person.email;
       row.insertCell().textContent = new Date(person.registered * 1000).toLocaleString();
+      if (showWatchTime) {
+        row.insertCell().textContent = person.watch_seconds == null
+          ? "—" : person.watch_seconds.toLocaleString(undefined, {maximumFractionDigits: 1}) + " s";
+      }
     }
     if (mailchimp && endpoint !== undefined) void mailchimp(endpoint + "/mailchimp/outbound", state.settings);
     if (endpoint !== undefined) for (const [provider, handler] of listDeliveryHandlers) void handler(endpoint + "/" + provider + "/outbound", state.settings);

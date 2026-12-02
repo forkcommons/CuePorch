@@ -131,6 +131,11 @@
       <script type="application/json" id="showcaseContents">{{ entries | tojson }}</script>
       {% else %}<p>No videos are available in this showcase.</p>{% endif %}
     {% endif %}
+    {% if watch_sharing %}
+    <button type="button" id="showcaseStopWatchSharing"
+            data-endpoint="{{ url_for('stop_showcase_watch_sharing', token=watch_sharing) }}">Stop sharing watch time</button>
+    <p id="showcaseWatchSharingStatus" role="status"></p>
+    {% endif %}
     {% if settings.copy_link and not internal and not embed %}
     <button type="button" id="showcaseCopy">Copy showcase link</button>
     <span id="showcaseCopyStatus" role="status"></span>

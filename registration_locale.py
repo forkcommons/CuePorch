@@ -24,7 +24,7 @@ LABELS = {
         "Enter the email you used to register to receive a one-time code.",
         "If that address has a registration, an eight-digit code is on its way.",
         "Registration code", "Open registration", "Use another email", "Send code", "Back to registration",
-        "Share this viewing session's watch time with the event organizer (optional)",
+        "Share this viewing session's watch time with the organizer (optional)",
         "Back", "Continue", "Step 1 of 2", "Step 2 of 2", "Read the terms",
     ),
     "fr": (
@@ -68,7 +68,7 @@ LABELS = {
         "등록하고 시청하기", "이미 등록됨", "이미 등록하셨나요?",
         "등록에 사용한 이메일을 입력하면 일회용 코드를 받을 수 있습니다.",
         "등록된 주소라면 8자리 코드가 전송됩니다.", "등록 코드", "등록 열기", "다른 이메일 사용",
-        "코드 보내기", "등록으로 돌아가기", "이 세션의 시청 시간을 행사 주최자와 공유 (선택 사항)",
+        "코드 보내기", "등록으로 돌아가기", "이 세션의 시청 시간을 주최자와 공유 (선택 사항)",
         "뒤로", "계속", "1/2단계", "2/2단계", "약관 읽기",
     ),
     "ja": (
@@ -82,7 +82,7 @@ LABELS = {
         "语言", "注册后观看", "电子邮箱", "名", "姓", "请选择", "隐私政策", "注册并观看",
         "已注册", "已经注册？", "请输入注册时使用的电子邮箱以接收一次性验证码。",
         "如果该地址已注册，将收到一个八位数验证码。", "注册验证码", "打开注册", "使用其他邮箱",
-        "发送验证码", "返回注册", "与活动主办方共享本次观看时长（可选）", "返回", "继续",
+        "发送验证码", "返回注册", "与主办方共享本次观看时长（可选）", "返回", "继续",
         "第 1 步，共 2 步", "第 2 步，共 2 步", "阅读条款",
     ),
 }

@@ -47,7 +47,7 @@
         <button type="submit" data-showcase-action>Save invited viewers</button>
         <button type="button" id="showcaseReloadInvitations" data-showcase-action>Reload invited viewers</button>
       </form>
-      {% include 'registration_editor.html' %}
+      {% with showcase_registration_editor = true %}{% include 'registration_editor.html' %}{% endwith %}
       <section id="showcaseReportPanel" aria-labelledby="showcaseReportTitle" hidden>
         <h2 id="showcaseReportTitle">Showcase analytics</h2>
         <form id="showcaseReport" class="library-tools">
