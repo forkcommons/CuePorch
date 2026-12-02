@@ -14,6 +14,7 @@ from installed_trash import check_private
 from installed_cards import check_cards
 from installed_versions import check_versions, generate_replacement
 from installed_review_links import check_review_defaults, check_review_links
+from installed_seller_exports import check_seller_exports
 from installed_upload import check_uploads
 from installed_privacy import check_folder_privacy, check_privacy, check_privacy_defaults
 from installed_migrated_privacy import TRANSFER_PASSWORD, check_migrated_privacy
@@ -677,6 +678,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                                             repeat_transfer_seconds=repeat_transfer_seconds))
                         if args.cutover_only:
                             results[-1]["cutover"] = check_migrated_privacy(page, browser, base, auth, src, museum, venue)
+                            results[-1]["seller_exports"] = check_seller_exports(base, auth)
                             recovery = prepare_recovery(base, auth, contributor_email)
                             results[-1]["workspaces"] = rehearse_workspace_switch(
                                 page, browser, base, home, candidate_env, auth, contributor_email, copy["work"], recovery[0],
