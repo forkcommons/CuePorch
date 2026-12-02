@@ -32,6 +32,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Check release identity
+        run: python packaging/release_identity.py
       - name: Install build dependencies
         run: |
           python -m pip install -r requirements.txt pyinstaller==6.17.0 imageio-ffmpeg==0.6.0
@@ -160,6 +162,7 @@ jobs:
             if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $env:LAUNCHER)) { throw 'Windows test build did not uninstall.' }
           }
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('dist/package-receipt.json') != '' }}
         with:
           name: CuePorch-development-${{ runner.os }}-${{ github.sha }}
           path: |
@@ -170,4 +173,4 @@ jobs:
             dist/installed-tests.json
             dist/extended-installed-tests.json
             dist/hosted-playback.json
-          retention-days: 1
+          retention-days: 30
