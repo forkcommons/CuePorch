@@ -374,9 +374,9 @@ jobs:
           export FFREPORT="file=$RUNNER_TEMP/replay-ffmpeg/%p-%t.log:level=32"
           python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 replay-evidence/installed-replay.json \
             --tested-package intake/dist/cueporch_0.3.0_amd64.deb --tested-package-source "$PACKAGE_SOURCE" \
-            --live-rtmp-port 11935 --event-failsafe-dash
+            --live-rtmp-port 11935 --event-failsafe-replay
       - name: Summarize media diagnostics without credentials
-        if: failure()
+        if: always()
         env:
           PYTHONPATH: ${{ github.workspace }}
         shell: bash

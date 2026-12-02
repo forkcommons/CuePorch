@@ -16,7 +16,7 @@ from installed_migrated_privacy import check_hosted_handoff
 from installed_languages import check_hosted_languages
 from installed_interactivity import check_hosted_chapters
 from installed_events import check_browser_delivery, check_live_delivery, check_program_delivery, check_registered_live, check_srt_delivery
-from installed_dash_relay import check_failsafe_dash
+from installed_dash_relay import check_failsafe_dash, verify_replay
 from installed_rtmp_relay import check_backup_rtmp, check_backup_srt, check_low_rtmp, relay_fixture
 from installed_live_captions import check_live_captions
 from installed_library_recording import check_library_recording
@@ -62,6 +62,7 @@ live_modes.add_argument("--event-rtmp-relay", type=Path, metavar="MEDIAMTX", hel
 live_modes.add_argument("--event-backup-rtmp", type=Path, metavar="MEDIAMTX", help="Verify two independent Low-mode encoders and sticky failover")
 live_modes.add_argument("--event-backup-srt", action="store_true", help="Verify separate encrypted SRT inputs and sticky failover")
 live_modes.add_argument("--event-failsafe-dash", action="store_true", help="Verify delayed DASH delivery, upload interruption and protected replay")
+live_modes.add_argument("--event-failsafe-replay", action="store_true", help="Verify the local protected replay on its own")
 live_modes.add_argument("--event-api", action="store_true", help="Verify scoped event API and closed registered delivery")
 live_modes.add_argument("--event-attendance", action="store_true", help="Verify API enrollment and protected personal links")
 live_modes.add_argument("--event-webhooks", action="store_true", help="Verify signed lifecycle notifications and recorded replay")
@@ -97,7 +98,8 @@ if a.tested_package:
 if a.station_only and not a.station_package:
     p.error("--station-only requires --station-package")
 if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnostics or a.event_direct_low or
-        a.event_rtmp_relay or a.event_backup_rtmp or a.event_backup_srt or a.event_failsafe_dash or a.event_api or
+        a.event_rtmp_relay or a.event_backup_rtmp or a.event_backup_srt or a.event_failsafe_dash or
+        a.event_failsafe_replay or a.event_api or
         a.event_attendance or a.event_webhooks or a.event_attendee_watch or
         a.speakers_event or a.program_graphics or a.studio_slides or
         a.captions_event or a.replay_captions or a.library_replay or a.replay_playlist or a.event_waiting or a.event_controls or
@@ -287,6 +289,9 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                         base, keys, ffmpeg, relay["CUEPORCH_RTMP_PUBLISH_URL"], relay_certificate)
                 elif a.event_failsafe_dash:
                     evidence["event_delivery"] = check_failsafe_dash(base, keys, ffmpeg, root)
+                elif a.event_failsafe_replay:
+                    with sync_playwright() as playwright, chromium(playwright) as browser:
+                        evidence["event_delivery"] = {"replay": verify_replay(browser, base, keys["operator"], root, ffmpeg, None)}
                 elif a.program_event:
                     evidence["event_delivery"] = check_program_delivery(base, keys, ffmpeg, root)
                 elif a.registered_event:
