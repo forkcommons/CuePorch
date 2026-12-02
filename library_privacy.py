@@ -869,6 +869,20 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 and can_view_region(con, work["id"], regional_proxies)
                 and (root / "objects" / playback(work)["sha256"]).is_file())
 
+    def migrated_player_work(identity):
+        matches = [work for work in read_works() if work["provider"] == "vimeo" and work.get("source_id") == identity]
+        return matches[0] if len(matches) == 1 else None
+
+    @app.get("/embed/vimeo/<identity>")
+    def embedded_migrated_id(identity):
+        if not re.fullmatch(r"[1-9][0-9]{0,19}", identity):
+            abort(404)
+        work = migrated_player_work(identity)
+        with tx() as con:
+            if not switch_eligible(con, work, library_analytics.source_origin(request.referrer)):
+                abort(404)
+        return watch(work["id"], True, request.headers.get("Sec-Fetch-Dest") in ("iframe", "frame"))
+
     @app.post("/api/player/load-video")
     def resolve_player_video():
         request.max_content_length = 4096
@@ -891,9 +905,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if library_embed.WORK_ID.fullmatch(identity):
                 target = find_work(identity)
             elif re.fullmatch(r"[1-9][0-9]{0,19}", identity):
-                matches = [work for work in read_works()
-                           if work["provider"] == "vimeo" and work.get("source_id") == identity]
-                target = matches[0] if len(matches) == 1 else None
+                target = migrated_player_work(identity)
             else:
                 abort(404)
             if not switch_eligible(con, target, publisher):

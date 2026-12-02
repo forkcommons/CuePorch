@@ -5,6 +5,7 @@ const exports = {};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Player = exports.PLAYER_CHANNEL = void 0;
 exports.PLAYER_CHANNEL = "cueporch-player-v1";
+const sdkOrigin = new URL(document.currentScript.src).origin;
 class Player {
     origin;
     instance = crypto.getRandomValues(new Uint32Array(2)).join("-");
@@ -16,9 +17,24 @@ class Player {
     readySrc = "";
     closed = false;
     frame;
-    constructor(element) {
+    constructor(element, options) {
         const host = typeof element === "string" ? document.getElementById(element) : element;
-        const frame = host instanceof HTMLIFrameElement ? host : host?.querySelector("iframe");
+        let frame = host instanceof HTMLIFrameElement ? host : host?.querySelector("iframe");
+        if (host && !frame) {
+            const id = options?.id ?? host.dataset.vimeoId;
+            const source = String(id ?? "");
+            const numeric = /^[1-9][0-9]{0,19}$/.test(source) && (typeof id !== 'number' || Number.isSafeInteger(id));
+            if (!numeric && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(source)) {
+                throw new TypeError("Specify a CuePorch video ID or a migrated Vimeo numeric ID.");
+            }
+            frame = document.createElement("iframe");
+            frame.src = `${sdkOrigin}/embed/${numeric ? 'vimeo' : 'work'}/${source}?api=1`;
+            frame.title = "Video player";
+            frame.allow = "autoplay; fullscreen; picture-in-picture";
+            frame.allowFullscreen = true;
+            frame.referrerPolicy = "origin";
+            host.append(frame);
+        }
         if (!(frame instanceof HTMLIFrameElement))
             throw new TypeError("Supply a CuePorch iframe, its container or its element ID.");
         this.frame = frame;

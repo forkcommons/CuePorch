@@ -5,7 +5,8 @@ const source = new URL("node_modules/hls.js/", import.meta.url);
 const output = new URL("../static/vendor/", import.meta.url);
 await mkdir(output, {recursive: true});
 // The classic loader shares its implementation with the ES module SDK.
-const sdk = ts.transpileModule(await readFile(new URL("embed_player.ts", import.meta.url), "utf8"), {
+const sdkSource = await readFile(new URL("embed_player.ts", import.meta.url), "utf8");
+const sdk = ts.transpileModule(sdkSource.replace("import.meta.url", "document.currentScript.src"), {
   compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
 }).outputText;
 await writeFile(new URL("player-classic.js", output), [
