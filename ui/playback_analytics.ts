@@ -39,6 +39,7 @@ export function playbackObservation(endpoint: string, anonymous = false, hubspot
     }
 
     function sample(force = false) {
+      if (hubspot && !started && !video.paused && !video.seeking) return;
       const now = performance.now();
       const delta = video.currentTime - position;
       const expected = (now - last) / 1000 * Math.abs(video.playbackRate) + .25;
@@ -112,10 +113,15 @@ export function playbackObservation(endpoint: string, anonymous = false, hubspot
       }).catch(() => {});
     }
 
+    // The media clock can advance before the queued playing event reaches this observer.
+    // Capture from the play request onward, bounded by consent attachment and seek resets.
     video.addEventListener("playing", () => {
       started = true;
-      position = video.currentTime;
-      last = performance.now();
+      if (hubspot) sample();
+      else {
+        position = video.currentTime;
+        last = performance.now();
+      }
       audio = audioKey();
       caption = captionKey();
       if (!played) { played = true; send(); }
