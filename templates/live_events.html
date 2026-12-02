@@ -146,7 +146,7 @@
         <label>Caption language <select name="caption_language"><option value="en">English</option><option value="de">German</option><option value="fr">French</option><option value="es">Spanish</option><option value="it">Italian</option><option value="nl">Dutch</option><option value="pl">Polish</option></select></label>
         <label>Caption vocabulary <textarea name="caption_vocabulary" rows="3" maxlength="10250"
           aria-describedby="eventVocabularyHelp"></textarea></label>
-        <p id="eventVocabularyHelp">Use one name or phrase per line for spelling and capitalization. Enter <code>heard phrase =&gt; preferred phrase</code> to replace a recurring recognition error.</p>
+        <p id="eventVocabularyHelp">CuePorch applies these spellings after transcription. Enter one name or phrase per line, or use <code>heard phrase =&gt; preferred phrase</code> to replace a recurring recognition error.</p>
         <label><input name="qa" type="checkbox"> Enable audience Q&amp;A</label>
         <label><input name="qa_anonymous" type="checkbox"> Allow anonymous questions</label>
         <label><input name="qa_review" type="checkbox"> Review questions before publishing</label>
@@ -509,7 +509,7 @@
           </select></label>
           <label>Caption vocabulary for this date <textarea name="vocabulary" rows="3" maxlength="10250"
             aria-describedby="productionVocabularyHelp"></textarea></label>
-          <p id="productionVocabularyHelp">Use one name or phrase per line, or enter <code>heard phrase =&gt; preferred phrase</code>. Changes apply to newly generated live and replay captions for this date.</p>
+          <p id="productionVocabularyHelp">Enter one name or phrase per line, or use <code>heard phrase =&gt; preferred phrase</code>. CuePorch applies changes after transcription to new live and replay captions for this date.</p>
           <button type="submit">Save live caption settings</button>
           <button type="button" id="refreshLiveCaptions">Refresh caption status</button>
         </form>

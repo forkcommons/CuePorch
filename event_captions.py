@@ -16,7 +16,8 @@ import requests
 import ai_usage
 from browser_account_security import TOKEN, private, same_origin, secure_site, token_hash
 import event_peer
-from event_audio import LiveAudio
+from event_audio import LiveAudio, SEGMENT_MAX, caption_pcm
+from event_interpreter_timing import read_timeline
 import subtitles
 import team_ai_policy
 
@@ -37,6 +38,13 @@ CREATE TABLE IF NOT EXISTS live_caption_job(
 CREATE TABLE IF NOT EXISTS live_caption_cue(
  event TEXT NOT NULL, opens INTEGER NOT NULL, starts INTEGER NOT NULL, ends INTEGER NOT NULL, text TEXT NOT NULL,
  PRIMARY KEY(event,opens,starts));
+CREATE TABLE IF NOT EXISTS live_caption_station_progress(
+ event TEXT NOT NULL, opens INTEGER NOT NULL, clock TEXT NOT NULL, processed REAL NOT NULL,
+ PRIMARY KEY(event,opens,clock));
+CREATE TABLE IF NOT EXISTS live_caption_station_cue(
+ event TEXT NOT NULL, opens INTEGER NOT NULL, clock TEXT NOT NULL,
+ starts INTEGER NOT NULL, ends INTEGER NOT NULL, text TEXT NOT NULL,
+ PRIMARY KEY(event,opens,clock,starts));
 CREATE TABLE IF NOT EXISTS live_caption_contributor(
  event TEXT NOT NULL, opens INTEGER NOT NULL, digest TEXT, language TEXT NOT NULL,
  PRIMARY KEY(event,opens));
@@ -141,12 +149,28 @@ def approval_key(event, opens):
     return f"live-captions-{event}-{opens}"
 
 
+class StationProgramAudio:
+    def __init__(self, program):
+        self.directory = program.path
+
+    def fragments(self):
+        return read_timeline(self.directory, 0, allow_discontinuity=True)[1]
+
+    def pcm(self, fragment):
+        with (self.directory / fragment.name).open("rb") as stream:
+            payload = stream.read(SEGMENT_MAX + 1)
+        if len(payload) > SEGMENT_MAX:
+            raise ValueError("The station program segment exceeded the decoder limit.")
+        return caption_pcm(payload, fragment)
+
+
 class LiveCaptionJobs:
-    def __init__(self, tx, action, media, access, database):
+    def __init__(self, tx, action, media, access, database, station_program):
         self.tx = tx
         self.action = action
         self.media = media
         self.access = access
+        self.station_program = station_program
         self.lease_root = database.parent / "event-captions"
         self.stopping = Event()
         self.jobs = {}
@@ -184,7 +208,7 @@ class LiveCaptionJobs:
                            ON CONFLICT(event,opens) DO UPDATE SET state=excluded.state""", (*scope, language, state))
             return con.execute("SELECT processed FROM live_caption_job WHERE event=? AND opens=?", scope).fetchone()["processed"]
 
-    def ingest(self, stream, scope, first, language):
+    def ingest(self, stream, scope, first, language, clock=None):
         with stream:
             for line in stream:
                 try:
@@ -206,8 +230,12 @@ class LiveCaptionJobs:
                             and not generation_restriction(con, *scope, policy, job=approval_key(*scope))):
                         revised, = correct([{"text": text}], language, policy, configured)
                         self.action(con, approval_key(*scope), "caption", dict(event=scope[0], occurrence=scope[1]))
-                        con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
-                                    (*scope, start, end, revised["text"][:400]))
+                        if clock is None:
+                            con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
+                                        (*scope, start, end, revised["text"][:400]))
+                        else:
+                            con.execute("INSERT OR IGNORE INTO live_caption_station_cue VALUES(?,?,?,?,?,?)",
+                                        (*scope, clock, start, end, revised["text"][:400]))
                         ai_usage.record(con, approval_key(*scope), FEATURE, ai_usage.LIVE_BACKEND,
                                         event=scope[0], language=language)
 
@@ -227,28 +255,41 @@ class LiveCaptionJobs:
             self.update(scope, language, "engine_unavailable")
             return
         try:
-            raw = self.media.metadata(row["origin"], row["remote"])
-            if event_peer.status(raw)["state"] != "live":
-                return
-            playlist = next(entry["playlistUrl"] for entry in raw["streamingPlaylists"] if entry["type"] == 1)
-            audio = LiveAudio(self.media, row["origin"], row["remote"], playlist)
+            program = self.station_program(*scope)
+            if program is not None:
+                if not program.live():
+                    return
+                audio = StationProgramAudio(program)
+            else:
+                raw = self.media.metadata(row["origin"], row["remote"])
+                if event_peer.status(raw)["state"] != "live":
+                    return
+                playlist = next(entry["playlistUrl"] for entry in raw["streamingPlaylists"] if entry["type"] == 1)
+                audio = LiveAudio(self.media, row["origin"], row["remote"], playlist)
             watermark = self.update(scope, language, "listening")
-            self.read_program(scope, audio, runtime, watermark, language)
+            if program is not None:
+                with self.tx() as con:
+                    last = con.execute("SELECT processed FROM live_caption_station_progress WHERE event=? AND opens=? AND clock=?",
+                                       (*scope, program.identity)).fetchone()
+                watermark = last["processed"] if last else 0
+            self.read_program(scope, audio, runtime, watermark, language, program)
             self.update(scope, language, "stopped")
         except (StopIteration, OSError, ValueError, KeyError, subprocess.TimeoutExpired, requests.RequestException):
             self.update(scope, language, "media_or_engine_unavailable")
 
-    def read_program(self, scope, audio, runtime, watermark, language):
+    def read_program(self, scope, audio, runtime, watermark, language, program=None):
         worker = reader = None
+        clock = program.identity if program is not None else None
         last_end = None
         activity = monotonic()
         try:
-            while not self.stopping.is_set() and self.allowed(scope):
+            while not self.stopping.is_set() and self.allowed(scope) and self.station_program(*scope) is program:
                 done = False
                 for chunk in audio.fragments():
                     if chunk.start < watermark - 0.05:
                         continue
-                    if self.stopping.is_set() or not self.allowed(scope):
+                    if (self.stopping.is_set() or self.station_program(*scope) is not program
+                            or not self.allowed(scope)):
                         return
                     if last_end is not None and abs(chunk.start - last_end) > 0.2:
                         return  # A different HLS discontinuity needs a new sample-clock anchor.
@@ -259,13 +300,17 @@ class LiveCaptionJobs:
                         args, env = runtime
                         worker = subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                   stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                        reader = Thread(target=self.ingest, args=(worker.stdout, scope, chunk.start, language), daemon=True)
+                        reader = Thread(target=self.ingest, args=(worker.stdout, scope, chunk.start, language, clock), daemon=True)
                         reader.start()
                     worker.stdin.write(pcm)
                     worker.stdin.flush()
                     watermark = last_end = chunk.start + chunk.duration
                     with self.tx() as con:
-                        con.execute("UPDATE live_caption_job SET processed=? WHERE event=? AND opens=?", (watermark, *scope))
+                        if clock is None:
+                            con.execute("UPDATE live_caption_job SET processed=? WHERE event=? AND opens=?", (watermark, *scope))
+                        else:
+                            con.execute("INSERT OR REPLACE INTO live_caption_station_progress VALUES(?,?,?,?)",
+                                        (*scope, clock, watermark))
                     activity = monotonic()
                     done = True
                 if not done:
@@ -299,7 +344,8 @@ class LiveCaptionJobs:
             thread.join(timeout=24)
 
 
-def register(app, tx, staff, operator_access, audience_access, ai_actor, action, caption_slot, operator_close, origin):
+def register(app, tx, staff, operator_access, audience_access, ai_actor, action, caption_slot, operator_close, origin,
+             station_program):
     @app.route("/api/live-events/<event>/<int:opens>/captions", methods=["GET", "PUT"])
     def event_caption_settings(event, opens):
         staff()
@@ -323,7 +369,9 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor, action,
                 con.execute("INSERT OR REPLACE INTO live_caption_setting VALUES(?,?,?,?)", (event, opens, body["enabled"], body["language"]))
                 set_requester(con, event, opens, member)
                 prior = settings(con, event, opens)
-            available = con.execute("SELECT count(*) FROM live_caption_cue WHERE event=? AND opens=?", (event, opens)).fetchone()[0]
+            available = con.execute("""SELECT (SELECT count(*) FROM live_caption_cue WHERE event=? AND opens=?) +
+                                               (SELECT count(*) FROM live_caption_station_cue WHERE event=? AND opens=?)""",
+                                    (event, opens, event, opens)).fetchone()[0]
             blocked = generation_restriction(con, event, opens, job=approval_key(event, opens)) is not None
             return dict(enabled=bool(prior and prior["enabled"]), language=prior["language"] if prior else "en",
                         status="blocked" if blocked else state["state"] if state else "waiting_for_stream",
@@ -424,11 +472,22 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor, action,
             row = settings(con, uid, opens)
             external = contributor(con, uid, opens)
             enabled = bool(external or row["enabled"])
+            clock = request.args.get("clock") if external is None else None
+            if clock:
+                program = station_program(uid, opens)
+                if program is None or program.identity != clock:
+                    abort(404)
             gate = con.execute("SELECT status FROM action WHERE id=?", (approval_key(uid, opens),)).fetchone()
             rows = []
             if gate and gate["status"] == "eligible" and enabled:
-                query = con.execute("""SELECT starts,ends,text FROM live_caption_cue WHERE event=? AND opens=?
-                                      AND starts>? ORDER BY starts LIMIT 1000""", (uid, opens, request.args.get("since", 0, type=int)))
+                since = request.args.get("since", 0, type=int)
+                if clock:
+                    query = con.execute("""SELECT starts,ends,text FROM live_caption_station_cue
+                                           WHERE event=? AND opens=? AND clock=? AND starts>?
+                                           ORDER BY starts LIMIT 1000""", (uid, opens, clock, since))
+                else:
+                    query = con.execute("""SELECT starts,ends,text FROM live_caption_cue WHERE event=? AND opens=?
+                                           AND starts>? ORDER BY starts LIMIT 1000""", (uid, opens, since))
                 rows = [dict(cue) for cue in query]
         value = dict(cues=rows, enabled=enabled, language=external["language"] if external else row["language"])
         if external:

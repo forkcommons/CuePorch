@@ -1837,9 +1837,14 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     event_scenes.register(app, tx, staff, root, read_works, operator_chat)
     event_slide_decks.register(app, tx, staff, database, operator_chat)
     event_speakers.register(app, tx, staff, speaker_access, database, start_voice, voice_audio)
+
+    def station_caption_program(uid, opens):
+        room = studio.interpreter_room(uid, opens)
+        return room.playback if room else None
+
     event_captions.register(app, tx, staff, operator_chat, audience_chat, ai_actor, action, caption_slot,
-                            caption_operator_close, mail_origin)
-    captions = event_captions.LiveCaptionJobs(tx, action, media, caption_access, database)
+                            caption_operator_close, mail_origin, station_caption_program)
+    captions = event_captions.LiveCaptionJobs(tx, action, media, caption_access, database, station_caption_program)
     event_replay_captions.register(app, tx, staff, action, operator_chat, audience_chat)
     def imported_caption_source(con, uid, opens, remote):
         _, event = read(con, uid)
@@ -2399,9 +2404,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             return None, None, False
         dash = event["latency"] == "fail-safe" and studio.dash_contribution(uid, opens)
         finished = bool(dash and dash.playback.audience_finished())
-        source = studio.playback(uid, opens) if (
-            not finished and (dash or (event["latency"] == "low" and not captioned))
-        ) else None
+        source = studio.playback(uid, opens) if not finished and (dash or event["latency"] == "low") else None
+        if captioned and not dash and source is not station_caption_program(uid, opens):
+            source = None
         return source, dash, finished
 
     @app.get("/api/live-events/<uid>/<int:opens>/health")
@@ -3051,6 +3056,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         address = None
         analytics_token = None
         transport = "hosted"
+        station_clock = None
         reporting_scope = reporting_token = None
         if analytics_allowed:
             origin = library_analytics.request_context(analytics_proxies)
@@ -3084,6 +3090,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             source, dash, finished = local_live_source(row["id"], shown["id"], event, delivery, automatic_captions, now)
             if source:
                 transport = f"local:{source.identity}"
+                if automatic_captions and not dash:
+                    station_clock = source.identity
                 mixer = None if dash else interpreters.audience(row["id"], shown["id"], source)
                 if mixer:
                     transport = f"{transport}:{mixer.identity}"
@@ -3132,7 +3140,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             if status == "Replay" and native_video:
                 caption_endpoint = url_for("audience_replay_captions", slug=slug, opens=playing["id"])
             elif captioned:
-                caption_endpoint = url_for("viewer_event_captions", slug=slug, opens=shown["id"])
+                caption_endpoint = url_for("viewer_event_captions", slug=slug, opens=shown["id"], clock=station_clock)
         if address:
             pre_live = None
         replay_audio = [dict(**track, src=address.removesuffix("replay.mp4") + track["digest"] + ".mp4")
@@ -3351,6 +3359,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         local = isinstance(gateway, str) and gateway.startswith("local:")
         if lan and (replay or gateway not in (0, 1, 2)):
             abort(404)
+        source_id, _, mix_id = gateway.removeprefix("local:").partition(":") if local else (None, None, None)
         if not local and not replay and not LIVE_FILE.fullmatch(filename):
             abort(404)
         library_asset = None
@@ -3370,13 +3379,17 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     library_path = root / "objects" / filename[:-4]
                 else:
                     abort(404)
-            if local and (replay or (not studio.dash_contribution(uid, opens) and event_captions.automatic_track(con, uid, opens))):
-                abort(404)
+            if local:
+                if replay:
+                    abort(404)
+                if not studio.dash_contribution(uid, opens) and event_captions.automatic_track(con, uid, opens):
+                    program = station_caption_program(uid, opens)
+                    if program is None or program.identity != source_id:
+                        abort(404)
         try:
             if library_asset is not None:
                 response = private(send_file(library_path, mimetype="video/mp4", conditional=True))
             elif local:
-                source_id, _, mix_id = gateway.removeprefix("local:").partition(":")
                 source = studio.playback(uid, opens, source_id)
                 if not source:
                     abort(404)
