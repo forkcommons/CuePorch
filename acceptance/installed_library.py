@@ -1,6 +1,7 @@
 """Drive the packaged operator's folder workflow with imported records."""
 
 import json
+from datetime import datetime
 from uuid import uuid4
 
 import requests
@@ -58,6 +59,20 @@ def check_folders(page, base, auth, works):
     columns = page.locator("#items .work-title")
     page.get_by_label("Sort").select_option("title-desc")
     expect(columns).to_have_text(sorted((work["title"] for work in works), reverse=True))
+    alphabetical = sorted(works, key=lambda work: work['title'].casefold())
+    for order, field in [('title', 'title'), ('added', 'added_at'), ('added-desc', 'added_at'),
+                         ('modified', 'modified_at'), ('modified-desc', 'modified_at'),
+                         ('short', 'duration_seconds'), ('long', 'duration_seconds')]:
+        known = [work for work in alphabetical if work.get(field) is not None]
+        unknown = [work for work in alphabetical if work.get(field) is None]
+        def sortable(work):
+            value = work[field]
+            return datetime.fromisoformat(value).timestamp() if field.endswith('_at') else value
+        expected = sorted(known, key=sortable, reverse=order.endswith('-desc') or order == 'long') + unknown
+        page.get_by_label('Sort').select_option(order)
+        expect(columns).to_have_text([work['title'] for work in expected])
+    page.get_by_label('Sort').select_option('title-desc')
+    expect(columns).to_have_text([work['title'] for work in reversed(alphabetical)])
     page.locator("#workBrowse").get_by_role("combobox", name="View", exact=True).select_option("grid")
     expect(page.locator("#workTable")).to_have_attribute("data-view", "grid")
 
@@ -135,6 +150,7 @@ def check_folders(page, base, auth, works):
         "authorization_and_cycle_check": True,
         "invalid_batch_rejected": True,
         "folder_type_filter_and_grid_navigation": True,
+        "sort_directions_checked": ["title", "date_added", "date_modified", "duration"],
         "decoded_authorized_hover_preview": True,
     }
 
