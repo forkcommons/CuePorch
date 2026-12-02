@@ -130,6 +130,8 @@ try {
     if ($Suite -eq 'full') {
         & $Python @base (Join-Path $evidence 'full.json') @common --review-push
         if ($LASTEXITCODE -ne 0) { throw 'Signed package full installed acceptance failed.' }
+        & $Python acceptance/installed_matrix.py $launcher $setup (Join-Path $evidence 'installed-workflows')
+        if ($LASTEXITCODE -ne 0) { throw 'Signed package isolated workflows failed.' }
     }
 } finally {
     try {

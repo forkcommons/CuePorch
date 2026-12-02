@@ -30,7 +30,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.suite == 'hosted' && '["ubuntu-24.04"]' || inputs.platform == 'all' && '["windows-2025","macos-15","ubuntu-24.04"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 95
     steps:
       - uses: actions/checkout@v4
         with:
@@ -153,6 +153,12 @@ jobs:
         run: |
           $setup = Get-ChildItem dist -Filter '*-Setup.exe' | Select-Object -ExpandProperty FullName
           python acceptance/installed_package.py $env:LAUNCHER . dist/extended-installed-tests.json --only fresh --review-push --windows-setup $setup
+      - name: Verify isolated workflows against the installed package
+        if: inputs.suite == 'full'
+        shell: pwsh
+        run: |
+          $package = if ($IsWindows) { (Get-Item dist/*-Setup.exe).FullName } else { $env:TESTED_PACKAGE }
+          python acceptance/installed_matrix.py $env:LAUNCHER $package dist/installed-workflows
       - name: Provision disposable PeerTube host
         if: (inputs.suite == 'full' || inputs.suite == 'hosted') && runner.os != 'Windows'
         shell: bash
@@ -221,6 +227,7 @@ jobs:
             dist/package-receipt.json
             dist/installed-tests.json
             dist/extended-installed-tests.json
+            dist/installed-workflows/*.json
             dist/hosted-playback.json
             dist/hosted-roles-recovery.json
             dist/host-image-digests.txt
