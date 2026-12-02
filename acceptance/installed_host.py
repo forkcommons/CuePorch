@@ -45,6 +45,7 @@ p.add_argument("origin")
 p.add_argument("report", type=Path)
 p.add_argument("--setup-timeout", type=int, default=45000, help="Browser setup response timeout in milliseconds")
 p.add_argument("--tested-package", type=Path, help="Bind the report to these exact installed package bytes")
+p.add_argument("--tested-package-source", help="Build commit pinned and verified by the exact-package retest workflow")
 p.add_argument("--ffmpeg-report-directory", type=Path, help="Capture FFmpeg diagnostics for local synthetic fixtures")
 p.add_argument("--station-package", type=Path, help="Use an actual CivicCast cable package for review defaults acceptance")
 modes = p.add_mutually_exclusive_group()
@@ -90,9 +91,11 @@ a = p.parse_args()
 if a.tested_package:
     package_receipt = json.loads(a.tested_package.with_name("package-receipt.json").read_text(encoding="utf8"))
     package_hash = checksum(a.tested_package)
+    test_commit = os.environ.get("GITHUB_SHA")
+    package_commit = a.tested_package_source or test_commit
     if (package_receipt["artifact"] != a.tested_package.name or package_receipt["sha256"] != package_hash
-            or package_receipt["source_dirty"] or package_receipt["commit"] != os.environ.get("GITHUB_SHA")):
-        p.error("The tested native package does not match this clean CI checkout and build receipt")
+            or package_receipt["source_dirty"] or package_receipt["commit"] != package_commit):
+        p.error("The tested native package does not match its pinned source and clean build receipt")
 if a.station_only and not a.station_package:
     p.error("--station-only requires --station-package")
 if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnostics or a.event_direct_low or
@@ -243,6 +246,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
             keys = json.loads((home / "operator.json").read_text())
             evidence = {"real_peertube": True}
             if a.tested_package:
+                evidence["acceptance_commit"] = test_commit
                 evidence.update(execution="installed", platform=package_receipt["platform"],
                                 machine=package_receipt["machine"], source_commit=package_receipt["commit"],
                                 product_version=package_receipt["version"], launcher_sha256=checksum(a.launcher),

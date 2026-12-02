@@ -381,7 +381,7 @@ jobs:
           docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > replay-evidence/host-image-digests.txt
           python -c "import socket; connection=socket.create_connection(('127.0.0.1', 11935), timeout=5); connection.close()"
           mkdir -p "$RUNNER_TEMP/replay-ffmpeg"
-      - name: Match authorized replay audio and video to Production studio, encrypted SRT and webhook recovery
+      - name: Verify production studio, encrypted SRT and webhook recovery
         env:
           PYTHONPATH: ${{ github.workspace }}
         shell: bash
@@ -389,6 +389,7 @@ jobs:
           export FFREPORT="file=$RUNNER_TEMP/replay-ffmpeg/%p-%t.log:level=32"
           python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 replay-evidence/installed-production-parity.json \
             --tested-package intake/dist/cueporch_0.3.0_amd64.deb \
+            --tested-package-source "$PACKAGE_SOURCE" \
             --live-rtmp-port 11935 --production-parity
       - name: Summarize media diagnostics without credentials
         if: always()
