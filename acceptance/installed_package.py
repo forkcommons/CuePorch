@@ -8,6 +8,7 @@ import requests
 from playwright.sync_api import expect, sync_playwright
 from demo_source import build_server
 from browser import chromium
+from installed_accessibility import check_first_use_accessibility
 from installed_library import check_bulk_library, check_folders
 from installed_trash import check_private
 from installed_cards import check_cards
@@ -97,6 +98,7 @@ if args.only == "0.2.0" and not args.windows_baseline_setup:
 if args.caption_generation_only and (args.only != "fresh" or not args.caption_speech):
     p.error("--caption-generation-only requires --only fresh and --caption-speech")
 results = []
+first_use_accessibility = None
 
 def streamed_sha256(path):
     with path.open("rb") as f:
@@ -109,6 +111,8 @@ def save_report():
         machine=platform.machine(),
         launcher_sha256=streamed_sha256(args.launcher),
     )
+    if first_use_accessibility is not None:
+        proof["first_use_accessibility"] = first_use_accessibility
 
     if args.source:
         repo = args.launcher.resolve().parent
@@ -456,6 +460,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
         for version in baselines:
             if args.only and args.only != (version or "fresh"):
                 continue
+            first_use_accessibility = None
             target = "source" if args.source else "installed"
             print(f"Running {target} rehearsal ({version or 'fresh'})", flush=True)
             upgrade = version is not None
@@ -503,17 +508,13 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     page.goto(desktop)
                     setup_seconds = None
                     if not upgrade:
-                        page.get_by_label("Institution name").fill("New station")
-                        started = time.monotonic()
-                        with page.expect_response(lambda event: event.url.endswith("/desktop/api/setup")) as setup_result:
-                            page.get_by_role("button", name="Save setup").click()
-                        response = setup_result.value
-                        setup_seconds = round(time.monotonic() - started, 3)
-                        if not response.ok:
-                            service_log = (home / "service.log").read_text(encoding="utf8", errors="replace")
-                            frames = [line for line in service_log.splitlines() if line.startswith(("  File ", "AssertionError", "Traceback"))]
-                            raise AssertionError(f"Desktop setup returned {response.status}\n" + "\n".join(frames[-14:]))
-                    page.get_by_role("link", name="Open operator console").click()
+                        first_use_accessibility = check_first_use_accessibility(
+                            page, desktop, home / "operator.json"
+                        )
+                        setup_seconds = first_use_accessibility["setup_seconds"]
+                    else:
+                        page.get_by_role("link", name="Open operator console").click()
+                        page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
                     if not upgrade and not args.caption_generation_only:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         approval_steps = check_approval_controls(browser, base, keys["operator"])
@@ -528,7 +529,6 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         shut_down(proc, base, desktop, home)
                         save_report()
                         continue
-                    page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
                     start_preview = time.monotonic()
                     page.get_by_role("button", name="Preview transfer").click()
                     page.wait_for_function(
