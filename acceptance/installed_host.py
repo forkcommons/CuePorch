@@ -26,6 +26,7 @@ from installed_event_controls import check_event_controls
 from installed_event_api import check_event_api
 from installed_event_attendance import check_event_attendance
 from installed_event_webhooks import check_event_webhooks, webhook_receiver
+from installed_live_parity import check_live_parity, live_parity_fixture
 from installed_attendee_watch import check_attendee_watch
 from installed_encoder_preview import check_encoder_preview
 from installed_waiting_replay import check_waiting_replay
@@ -64,6 +65,8 @@ live_modes.add_argument("--event-failsafe-dash", action="store_true", help="Veri
 live_modes.add_argument("--event-api", action="store_true", help="Verify scoped event API and closed registered delivery")
 live_modes.add_argument("--event-attendance", action="store_true", help="Verify API enrollment and protected personal links")
 live_modes.add_argument("--event-webhooks", action="store_true", help="Verify signed lifecycle notifications and recorded replay")
+live_modes.add_argument("--production-parity", action="store_true",
+                        help="Verify station limits, live scenes, scoped SRT and webhook rotation")
 live_modes.add_argument("--event-attendee-watch", action="store_true", help="Verify opt-in attendee watch time and withdrawal")
 live_modes.add_argument("--speakers-event", action="store_true", help="Verify browser guests and private speaker chat")
 live_modes.add_argument("--program-graphics", action="store_true", help="Verify audience graphics in real hosted video")
@@ -94,7 +97,7 @@ if a.station_only and not a.station_package:
     p.error("--station-only requires --station-package")
 if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnostics or a.event_direct_low or
         a.event_rtmp_relay or a.event_backup_rtmp or a.event_backup_srt or a.event_failsafe_dash or a.event_api or
-        a.event_attendance or a.event_webhooks or a.event_attendee_watch or
+        a.event_attendance or a.event_webhooks or a.production_parity or a.event_attendee_watch or
         a.speakers_event or a.program_graphics or a.studio_slides or
         a.captions_event or a.replay_captions or a.library_replay or a.replay_playlist or a.event_waiting or a.event_controls or
         a.waiting_replay or a.peer_event_report or a.simulcast_event or a.encoder_preview or
@@ -176,25 +179,48 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
         if a.event_webhooks:
             receiver = fixtures.enter_context(webhook_receiver(root))
             env.update(receiver[0])
+        if a.production_parity:
+            receiver = fixtures.enter_context(live_parity_fixture(root, env))
         if rtmp_sidecar:
             relay, relay_certificate = fixtures.enter_context(relay_fixture(root, port, rtmp_sidecar))
             env.update(relay)
         if a.ffmpeg_report_directory:
             env["FFREPORT"] = "file=ffmpeg-%t.log:level=48"
-        started = time.monotonic()
-        proc = subprocess.Popen(
-            [str(a.launcher.resolve()), "--data", str(home), "--headless"], env=env,
-            cwd=a.ffmpeg_report_directory,
-        )
-        try:
+        session_file = home / "desktop-session.json"
+        candidate = {}
+
+        def launch():
+            session_file.unlink(missing_ok=True)
+            process = subprocess.Popen(
+                [str(a.launcher.resolve()), "--data", str(home), "--headless"], env=env,
+                cwd=a.ffmpeg_report_directory,
+            )
+            candidate["process"] = process
             for _ in range(600):
-                if (home / "desktop-session.json").exists():
-                    break
-                if proc.poll() is not None:
+                if process.poll() is not None:
                     raise RuntimeError("Desktop startup failed")
+                if session_file.is_file():
+                    candidate["url"] = json.loads(session_file.read_text(encoding="utf-8"))["url"]
+                    return candidate["url"].split("/desktop")[0]
                 time.sleep(0.1)
-            url = json.loads((home / "desktop-session.json").read_text())["url"]
-            base = url.split("/desktop")[0]
+            raise RuntimeError("Desktop did not publish its session within 60 seconds")
+
+        def quit_candidate(base):
+            response = requests.post(
+                base + "/desktop/api/quit",
+                headers={"Authorization": "Bearer " + candidate["url"].split("#", 1)[1]}, timeout=10,
+            )
+            response.raise_for_status()
+            assert candidate["process"].wait(timeout=20) == 0, "The installed desktop did not exit cleanly"
+
+        def restart():
+            quit_candidate(base)
+            return launch()
+
+        started = time.monotonic()
+        try:
+            base = launch()
+            url = candidate["url"]
             with sync_playwright() as pw:
                 browser = chromium(pw)
                 pg = browser.new_page()
@@ -238,6 +264,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                     evidence["event_delivery"] = check_event_attendance(base, keys, ffmpeg)
                 elif a.event_webhooks:
                     evidence["event_delivery"] = check_event_webhooks(base, keys, ffmpeg, receiver)
+                elif a.production_parity:
+                    evidence["event_delivery"] = check_live_parity(base, keys, ffmpeg, receiver, restart=restart)
                 elif a.event_attendee_watch:
                     evidence["event_delivery"] = check_attendee_watch(base, keys, ffmpeg)
                 elif a.speakers_event:
@@ -324,12 +352,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                 )
             if a.station_package:
                 evidence["station_review"] = check_station_review(base, keys, a.station_package)
-            response = requests.post(
-                base + "/desktop/api/quit",
-                headers={"Authorization": "Bearer " + url.split("#")[1]},
-            )
-            response.raise_for_status()
-            assert proc.wait(timeout=20) == 0, "The installed desktop did not exit cleanly"
+            quit_candidate(candidate["url"].split("/desktop")[0])
             if a.roles_and_recovery:
                 evidence["portable_original_recovery"] = check_export(
                     a.launcher.resolve(), home, root / "archive", keys,
@@ -345,9 +368,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                         print(detail, flush=True)
             raise
         finally:
-            if proc.poll() is None:
-                for child in psutil.Process(proc.pid).children(recursive=True):
+            process = candidate.get("process")
+            if process is not None and process.poll() is None:
+                for child in psutil.Process(process.pid).children(recursive=True):
                     child.terminate()
-                proc.terminate()
-                proc.wait()
+                process.terminate()
+                process.wait()
             src.shutdown()
