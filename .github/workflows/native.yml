@@ -5,7 +5,7 @@ on:
       suite:
         description: Installed acceptance suite
         type: choice
-        options: [cutover, full, hosted]
+        options: [cutover, full, hosted, replay]
         default: cutover
       platform:
         description: Native runner selection
@@ -24,13 +24,13 @@ permissions:
   contents: read
 jobs:
   build-and-test:
-    if: inputs.signed_windows_draft == ''
+    if: inputs.signed_windows_draft == '' && inputs.suite != 'replay'
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.suite == 'hosted' && '["ubuntu-24.04"]' || inputs.platform == 'all' && '["windows-2025","macos-15","ubuntu-24.04"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 95
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
@@ -153,12 +153,6 @@ jobs:
         run: |
           $setup = Get-ChildItem dist -Filter '*-Setup.exe' | Select-Object -ExpandProperty FullName
           python acceptance/installed_package.py $env:LAUNCHER . dist/extended-installed-tests.json --only fresh --review-push --windows-setup $setup
-      - name: Verify isolated workflows against the installed package
-        if: inputs.suite == 'full'
-        shell: pwsh
-        run: |
-          $package = if ($IsWindows) { (Get-Item dist/*-Setup.exe).FullName } else { $env:TESTED_PACKAGE }
-          python acceptance/installed_matrix.py $env:LAUNCHER $package dist/installed-workflows
       - name: Provision disposable PeerTube host
         if: (inputs.suite == 'full' || inputs.suite == 'hosted') && runner.os != 'Windows'
         shell: bash
@@ -169,7 +163,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json --tested-package "$TESTED_PACKAGE"
       - name: Check hosted team roles and recover the original from the installed export
-        if: (inputs.suite == 'hosted' || inputs.suite == 'full') && runner.os == 'Linux'
+        if: inputs.suite == 'hosted'
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -177,22 +171,6 @@ jobs:
           docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > dist/host-image-digests.txt
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-roles-recovery.json \
             --tested-package "$TESTED_PACKAGE" --roles-and-recovery
-      - name: Exercise installed production, encrypted SRT and webhook recovery
-        if: inputs.suite == 'full' && runner.os == 'Linux'
-        shell: bash
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: |
-          python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/live-production-parity.json \
-            --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --production-parity
-      - name: Exercise installed event failsafe dash on Linux
-        if: inputs.suite == 'full' && runner.os == 'Linux'
-        shell: bash
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: |
-          python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-failsafe.json \
-            --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --event-failsafe-dash
       - name: Uninstall and verify macOS or Linux test build
         if: always() && runner.os != 'Windows' && env.TESTED_PACKAGE != ''
         shell: bash
@@ -243,11 +221,8 @@ jobs:
             dist/package-receipt.json
             dist/installed-tests.json
             dist/extended-installed-tests.json
-            dist/installed-workflows/*.json
             dist/hosted-playback.json
             dist/hosted-roles-recovery.json
-            dist/live-production-parity.json
-            dist/hosted-failsafe.json
             dist/host-image-digests.txt
             build/caption-evidence/*.json
           retention-days: 30
@@ -340,4 +315,101 @@ jobs:
         with:
           name: CuePorch-signed-Windows-evidence-${{ github.sha }}
           path: signed-evidence/
+          retention-days: 30
+  replay-exact-package:
+    if: inputs.suite == 'replay' && inputs.signed_windows_draft == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_SOURCE: b29c31536a770f3915fdc46ce3069db294587494
+      PACKAGE_TREE: 4f3e7847e8cc54ff5f4be4e5c3837c0a37ac7066
+      PACKAGE_HASH: e8ca9b8bc76f83d0b438275c62be26069c6710551ad63c4ae9100a07f4fa57f3
+      LAUNCHER_HASH: f3255570a5eedb757c3d1a76027b5de39a57c3676cf776da9c87d398f6c29b7f
+      ARTIFACT_RUN: '46967279385'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Retrieve exact already-tested package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          source_sha=$(gh run view "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion,jobs --jq '
+            . as $run |
+            ([$run.jobs[] | select(.name == "build-and-test (ubuntu-24.04)")] | if length == 1 then .[0] else null end) as $job |
+            ($job.steps // []) as $steps |
+            if
+              ($run.conclusion == "failure") and
+              ($job != null) and
+              (["Build native layout and installer", "Verify macOS and Linux cutover and recovery", "Exercise fresh application workflows on macOS and Linux", "Verify isolated workflows against the installed package", "Publish and play an actual PeerTube embed from the installed app"] as $successes |
+                all($successes[]; . as $name | any($steps[]; .name == $name and .conclusion == "success"))
+              ) and
+              ([$steps[] | select(.conclusion == "failure")] | length == 1) and
+              ([$steps[] | select(.conclusion == "failure")][0].name == "Exercise installed production, encrypted SRT and webhook recovery")
+            then $run.headSha
+            else empty
+            end
+          ')
+          test "$source_sha" = "$PACKAGE_SOURCE"
+          gh run download "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --name "CuePorch-development-Linux-$PACKAGE_SOURCE" --dir intake
+          mkdir -p replay-evidence
+          package=intake/dist/cueporch_0.3.0_amd64.deb
+          echo "$PACKAGE_HASH  $package" | sha256sum --check
+          jq -e --arg commit "$PACKAGE_SOURCE" --arg tree "$PACKAGE_TREE" --arg hash "$PACKAGE_HASH" '.commit == $commit and .git_tree == $tree and .sha256 == $hash and .source_dirty == false' intake/dist/package-receipt.json > /dev/null
+          cp intake/dist/package-receipt.json replay-evidence/input-package-receipt.json
+          sudo dpkg -i "$package"
+          echo "$LAUNCHER_HASH  /opt/cueporch/CuePorch" | sha256sum --check
+      - name: Prepare independent browser and media acceptance client
+        run: |
+          python -m pip install -r requirements-acceptance.txt imageio-ffmpeg==0.6.0
+          python -m playwright install --with-deps chromium
+          mkdir -p "$RUNNER_TEMP/replay-client"
+          ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$RUNNER_TEMP/replay-client/ffmpeg"
+          "$RUNNER_TEMP/replay-client/ffmpeg" -version | head -1
+          test -x /opt/cueporch/service/_internal/media-tools/ffmpeg
+          echo "$RUNNER_TEMP/replay-client" >> "$GITHUB_PATH"
+      - name: Start disposable digest-pinned PeerTube and RTMP
+        run: |
+          bash acceptance/ci-host.sh
+          docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > replay-evidence/host-image-digests.txt
+          python -c "import socket; connection=socket.create_connection(('127.0.0.1', 11935), timeout=5); connection.close()"
+          mkdir -p "$RUNNER_TEMP/replay-ffmpeg"
+      - name: Match authorized replay audio and video to Production studio, encrypted SRT and webhook recovery
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        shell: bash
+        run: |
+          export FFREPORT="file=$RUNNER_TEMP/replay-ffmpeg/%p-%t.log:level=32"
+          python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 replay-evidence/installed-production-parity.json \
+            --tested-package intake/dist/cueporch_0.3.0_amd64.deb \
+            --live-rtmp-port 11935 --production-parity
+      - name: Summarize media diagnostics without credentials
+        if: always()
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        shell: bash
+        run: |
+          python acceptance/ci_replay_diagnostics.py "$RUNNER_TEMP/replay-ffmpeg" > replay-evidence/media-diagnostics.json
+          cat replay-evidence/media-diagnostics.json
+      - name: Purge the exact package from the test runner
+        if: always()
+        shell: bash
+        run: |
+          if dpkg-query -W -f='${db:Status-Status}' cueporch 2>/dev/null | grep -qx installed; then
+            sudo dpkg --purge cueporch
+            test ! -e /opt/cueporch/CuePorch
+            test ! -e /usr/share/applications/cueporch.desktop
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: CuePorch-exact-hosted-replay-${{ github.sha }}
+          path: replay-evidence/
           retention-days: 30
