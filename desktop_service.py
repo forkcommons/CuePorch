@@ -189,7 +189,8 @@ def main():
 
     @shell.get("/desktop")
     def desktop():
-        return render_template("desktop.html")
+        return render_template("desktop.html", logo_bytes=team_branding.LOGO_BYTES,
+                               logo_mb=team_branding.LOGO_BYTES // 1_000_000)
 
     @shell.get("/desktop/api/status")
     def status():
@@ -205,7 +206,7 @@ def main():
     def setup():
         nonlocal institution, settings
         same_origin(False)
-        request.max_content_length = team_branding.CREATION_LOGO_BYTES + 65_536
+        request.max_content_length = team_branding.LOGO_BYTES + 65_536
         with mutation:
             if request.mimetype == "multipart/form-data":
                 body = request.form
@@ -248,7 +249,7 @@ def main():
                 )
                 logo = previous.get("logo")
                 if upload and upload.filename:
-                    mime, content = team_branding.logo_bytes(upload, team_branding.CREATION_LOGO_BYTES)
+                    mime, content = team_branding.logo_bytes(upload)
                     logo = dict(mime=mime, data=base64.b64encode(content).decode("ascii"))
                 keys["first_run_branding"] = dict(accent=accent, logo=logo)
                 save(owner, keys)
