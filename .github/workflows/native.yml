@@ -58,7 +58,7 @@ jobs:
           python -c 'from hashlib import sha256; from pathlib import Path; import sys; want = "07541ea8e6af094b9dd3835ea57ec9a4c7bab3d9d634df6c2d2d419b337bf848"; sys.exit(0 if sha256(Path(sys.argv[1]).read_bytes()).hexdigest() == want else "TextFlowKit wheel checksum mismatch")' "$wheel"
           python -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -m pip install "$wheel"
-          mkdir "$runtime/media" build/caption-evidence
+          mkdir -p "$runtime/media" build/caption-evidence
           ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$runtime/media/ffmpeg"
           export TEXTFLOWKIT_MODELS_DIR="$runtime/models" TEXTFLOWKIT_OFFLINE=1
           PATH="$runtime/media:$PATH" "$runtime/venv/bin/python" acceptance/textflowkit_preflight.py \
