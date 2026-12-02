@@ -167,7 +167,7 @@ jobs:
         if: inputs.suite == 'full' && runner.os != 'Windows'
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json --tested-package "$TESTED_PACKAGE"
+        run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json --tested-package "$TESTED_PACKAGE" --synthetic-station-package
       - name: Check hosted team roles and recover the original from the installed export
         if: (inputs.suite == 'hosted' || inputs.suite == 'full') && runner.os == 'Linux'
         shell: bash
