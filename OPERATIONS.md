@@ -257,6 +257,10 @@ Configure named editorial contacts with CUEPORCH_OPERATOR_KEYS and publish CUEPO
 
 The **Source cutover** workflow can also exercise the grouped feature rehearsal on macOS and Linux. Select **features** to exercise the Library, privacy, review, registration, analytics, creator and event workflows against the source service. Select **cutover** for the synthetic account move, rights checks and isolated restore. Each run attaches a receipt identified by scenario, operating system and checkout. The native package workflow covers installed behavior separately.
 
+### Verify native delivery against the pinned host
+
+Run the Native packages workflow with the `hosted` suite to rehearse the Linux installer against a disposable PeerTube service from the pinned Docker Compose configuration. The service is reachable only on the runner's loopback interface. The scenario publishes eligible migrated video, verifies that Contributor and Viewer access cannot publish the private hosted record, and checks a Viewer grant and revocation. It then uses the installed launcher's archive command, verifies the exported original against the source digest and decodes the recovered media in a separate installation profile with new credentials and no video-host connection. The receipt records the tested commit, installer hash and Compose image digests.
+
 ### Verify a second SAML provider
 
 Download and unpack the SimpleSAMLphp 2.4.13 full release into a disposable directory. Check the archive against SHA-256 `b65c31b28af901e6fac299b3f133eff6f3bdae4b01383a65e6c3e1fc93e9b503`. Use PHP with OpenSSL, mbstring and XML support. Set `CUEPORCH_TEST_SIMPLESAMLPHP` to the extracted directory and `CUEPORCH_TEST_PHP` to the PHP executable if it is outside PATH. Run `python -m pytest -q -o junit_family=xunit1 --junitxml=simplesamlphp.xml acceptance/test_simplesamlphp.py`. [SimpleSAMLphp full release](https://github.com/simplesamlphp/simplesamlphp/releases/tag/v2.4.13)

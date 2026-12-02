@@ -5,7 +5,7 @@ on:
       suite:
         description: Installed acceptance suite
         type: choice
-        options: [cutover, full]
+        options: [cutover, full, hosted]
         default: cutover
       platform:
         description: Native runner selection
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.platform == 'all' && '["windows-2025","macos-15","ubuntu-24.04"]' || format('["{0}"]', inputs.platform)) }}
+        os: ${{ fromJSON(inputs.suite == 'hosted' && '["ubuntu-24.04"]' || inputs.platform == 'all' && '["windows-2025","macos-15","ubuntu-24.04"]' || format('["{0}"]', inputs.platform)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     steps:
@@ -133,7 +133,7 @@ jobs:
           $setup = Get-ChildItem dist -Filter '*-Setup.exe' | Select-Object -ExpandProperty FullName
           python acceptance/installed_package.py $env:LAUNCHER . dist/installed-tests.json --only fresh --cutover-only --windows-setup $setup
       - name: Verify macOS and Linux cutover and recovery
-        if: runner.os != 'Windows'
+        if: inputs.suite != 'hosted' && runner.os != 'Windows'
         shell: bash
         run: python acceptance/installed_package.py "$LAUNCHER" . dist/installed-tests.json --only fresh --cutover-only --tested-package "$TESTED_PACKAGE"
       - name: Generate and play captions with the installed macOS or Linux package
@@ -154,12 +154,19 @@ jobs:
           $setup = Get-ChildItem dist -Filter '*-Setup.exe' | Select-Object -ExpandProperty FullName
           python acceptance/installed_package.py $env:LAUNCHER . dist/extended-installed-tests.json --only fresh --review-push --windows-setup $setup
       - name: Provision disposable PeerTube host
-        if: inputs.suite == 'full' && runner.os != 'Windows'
+        if: (inputs.suite == 'full' || inputs.suite == 'hosted') && runner.os != 'Windows'
         shell: bash
         run: bash acceptance/ci-host.sh
       - name: Publish and play an actual PeerTube embed from the installed app
         if: inputs.suite == 'full' && runner.os != 'Windows'
-        run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json
+        run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json --tested-package "$TESTED_PACKAGE"
+      - name: Check hosted team roles and recover the original from the installed export
+        if: inputs.suite == 'hosted'
+        shell: bash
+        run: |
+          docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > dist/host-image-digests.txt
+          python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-roles-recovery.json \
+            --tested-package "$TESTED_PACKAGE" --roles-and-recovery
       - name: Uninstall and verify macOS or Linux test build
         if: always() && runner.os != 'Windows' && env.TESTED_PACKAGE != ''
         shell: bash
@@ -211,6 +218,8 @@ jobs:
             dist/installed-tests.json
             dist/extended-installed-tests.json
             dist/hosted-playback.json
+            dist/hosted-roles-recovery.json
+            dist/host-image-digests.txt
             build/caption-evidence/*.json
           retention-days: 30
 
@@ -268,10 +277,15 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/acceptance-browser
         run: |
-          python -m pip install -r requirements-acceptance.txt
+          python -m pip install -r requirements-acceptance.txt imageio-ffmpeg==0.6.0
           if ($LASTEXITCODE -ne 0) { throw 'Acceptance dependencies failed to install.' }
           python -m playwright install chromium
           if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed.' }
+          $media = New-Item -ItemType Directory -Path build/media-tools -Force
+          $encoder = python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'
+          if ($LASTEXITCODE -ne 0) { throw 'The independent FFmpeg encoder is unavailable.' }
+          Copy-Item -LiteralPath $encoder -Destination (Join-Path $media.FullName 'ffmpeg.exe')
+          $media.FullName >> $env:GITHUB_PATH
       - name: Stage the pinned TextFlowKit caption runtime
         shell: pwsh
         continue-on-error: true
