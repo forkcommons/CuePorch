@@ -257,6 +257,12 @@ Configure named editorial contacts with CUEPORCH_OPERATOR_KEYS and publish CUEPO
 
 The **Source cutover** workflow can also exercise the grouped feature rehearsal on macOS and Linux. Select **features** to exercise the Library, privacy, review, registration, analytics, creator and event workflows against the source service. Select **cutover** for the synthetic account move, rights checks and isolated restore. Each run attaches a receipt identified by scenario, operating system and checkout. The native package workflow covers installed behavior separately.
 
+### Verify a second SAML provider
+
+Download and unpack the SimpleSAMLphp 2.4.13 full release into a disposable directory. Check the archive against SHA-256 `b65c31b28af901e6fac299b3f133eff6f3bdae4b01383a65e6c3e1fc93e9b503`. Use PHP with OpenSSL, mbstring and XML support. Set `CUEPORCH_TEST_SIMPLESAMLPHP` to the extracted directory and `CUEPORCH_TEST_PHP` to the PHP executable if it is outside PATH. Run `python -m pytest -q -o junit_family=xunit1 --junitxml=simplesamlphp.xml acceptance/test_simplesamlphp.py`. [SimpleSAMLphp full release](https://github.com/simplesamlphp/simplesamlphp/releases/tag/v2.4.13)
+
+The isolated browser fixture signs in through a real SimpleSAMLphp tenant and exercises signed group changes, protected media, workspace sign-out, denial of a deactivated provider user and revocation of that user's existing workspace session by the workspace administrator. SimpleSAMLphp supplies browser Redirect/POST logout in this test deployment. CuePorch's signed SOAP logout and SCIM provisioning are covered separately. [SimpleSAMLphp IdP documentation](https://simplesamlphp.org/docs/2.4/simplesamlphp-idp)
+
 ## Optional Widevine and PlayReady license proxies
 
 For a commercial protection profile, set **CUEPORCH_DRM_MIN_HDCP** to **1.4**, **2.2** or **2.3** to require a usable display path before the browser requests a license. An unsupported policy API or restricted display prevents playback. Configure the corresponding output restriction in the commercial license as well. A browser-side preflight provides earlier feedback. The content decryption module enforces license terms. [W3C Encrypted Media Extensions](https://www.w3.org/TR/encrypted-media-2/)
