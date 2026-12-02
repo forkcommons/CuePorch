@@ -132,6 +132,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Signed package full installed acceptance failed.' }
         & $Python acceptance/installed_matrix.py $launcher $setup (Join-Path $evidence 'installed-workflows')
         if ($LASTEXITCODE -ne 0) { throw 'Signed package isolated workflows failed.' }
+        & acceptance/run_installed_lan_edge.ps1 -Launcher $launcher -Python $Python -Report (Join-Path $evidence 'installed-lan-edge.xml')
     }
 } finally {
     try {

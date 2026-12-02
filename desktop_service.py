@@ -85,6 +85,9 @@ def main():
         os.environ["PATH"] = str(tools) + os.pathsep + os.environ.get("PATH", "")
     if len(sys.argv) > 1 and sys.argv[1] == "--dash-transmitter":
         raise SystemExit(dash_transmitter.main(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "--lan-edge":
+        import lan_edge
+        raise SystemExit(lan_edge.main(sys.argv[2:]))
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", required=True, type=Path)
     archive = parser.add_mutually_exclusive_group()
