@@ -3122,6 +3122,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             if replay_address and replay_status == "Replay":
                 address, analytics_token, status = replay_address, replay_measurement, replay_status
                 native_video, playing, preview_replay = native_replay, latest_slot, True
+                library_asset = latest_library_asset
                 if latest_library_asset is not None:
                     transport = f"library:{latest['remote']}"
                 elif archive is not None:
@@ -3134,16 +3135,21 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 caption_endpoint = url_for("viewer_event_captions", slug=slug, opens=shown["id"])
         if address:
             pre_live = None
+        replay_audio = [dict(**track, src=address.removesuffix("replay.mp4") + track["digest"] + ".mp4")
+                        for track in library_asset["audio"]] if (
+                            address and status == "Replay" and library_asset is not None and
+                            transport.startswith("library:")) else []
         branding = dict(logo=logo if address else None, byline=artwork["byline"] if address else "",
                         live_badge=status == "Live" and artwork["show_live_badge"],
                         viewers=viewers if status == "Live" else None)
         view = (dict(status=status, address=address, protected=protected, native_video=native_video, lobby_preview=pre_live,
-                     transport=transport,
+                     transport=transport, replay_audio=replay_audio,
                      captions=caption_endpoint, analytics_token=analytics_token, playlist=archives, occurrence=playing,
                      preview_replay=preview_replay, appearance=appearance, branding=branding)
                 if json_status
                 else render_template("live_event.html", event=event, occurrence=playing, audience_occurrence=shown,
                                      address=address, status=status, embed=embed, protected=protected, transport=transport,
+                                     replay_audio=replay_audio,
                                      native_video=native_video, caption_endpoint=caption_endpoint, lobby_preview=pre_live,
                                      preview_replay=preview_replay, appearance=appearance, branding=branding,
                                      landing=landing, landing_logo=logo, landing_poster=poster,
@@ -3352,17 +3358,23 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             delivery = delivered(con, uid, revision, opens, form_revision, remote, replay, embed,
                                  attendance[0] if attendance else None, lan=lan)
             if not delivery["origin"]:
-                if not replay or filename != "replay.mp4" or gateway != "library:" + remote:
+                if not replay or gateway != "library:" + remote:
                     abort(404)
                 _, event = read(con, uid)
                 library_asset = imported_source(con, event, delivery, uid, opens)
                 if library_asset is None:
                     abort(404)
+                if filename == "replay.mp4":
+                    library_path = library_asset["path"]
+                elif filename.endswith(".mp4") and any(track["digest"] == filename[:-4] for track in library_asset["audio"]):
+                    library_path = root / "objects" / filename[:-4]
+                else:
+                    abort(404)
             if local and (replay or (not studio.dash_contribution(uid, opens) and event_captions.automatic_track(con, uid, opens))):
                 abort(404)
         try:
             if library_asset is not None:
-                response = private(send_file(library_asset["path"], mimetype="video/mp4", conditional=True))
+                response = private(send_file(library_path, mimetype="video/mp4", conditional=True))
             elif local:
                 source_id, _, mix_id = gateway.removeprefix("local:").partition(":")
                 source = studio.playback(uid, opens, source_id)

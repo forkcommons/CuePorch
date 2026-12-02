@@ -5,12 +5,14 @@ import {measurePeerEventPlayback} from "./peer_event_playback.js";
 import {waitingPlayer, type BeforeEvent} from "./event_waiting.js";
 import {eventControls, type EventAppearance} from "./event_controls.js";
 import {bindEventAudio, type HlsAudioSource} from "./event_audio_tracks.js";
+import {createAudioControls} from "./archive_audio.js";
 
 const lobby = document.querySelector<HTMLElement>("#eventLobby")!;
 const eventStatus = document.querySelector<HTMLElement>("#eventStatus")!;
 const player = document.querySelector<HTMLElement>("#eventPlayer")!;
 const audioLabel = document.querySelector<HTMLLabelElement>("#eventAudioTrackLabel")!;
 const audioSelect = document.querySelector<HTMLSelectElement>("#eventAudioTrack")!;
+const replayAudioPanel = document.querySelector<HTMLElement>("#replayAudio")!;
 const branding = document.querySelector<HTMLElement>("#eventBranding")!;
 const logo = branding.querySelector("img")!;
 const byline = branding.querySelector<HTMLElement>(".event-byline")!;
@@ -38,6 +40,7 @@ const previous = document.querySelector<HTMLButtonElement>("#archivePrevious")!;
 const next = document.querySelector<HTMLButtonElement>("#archiveNext")!;
 interface ArchivePlaylist {entries: {id: number; label: string}[]; autoplay_next: boolean; loop: boolean;}
 interface EventBranding {logo: string | null; byline: string; live_badge: boolean; viewers: number | null;}
+interface ReplayAudio {key: string; language: string; label: string; src: string;}
 interface EventView {
   status: string; address: string | null; native_video: boolean; transport: string;
   captions: string | null; analytics_token: string | null;
@@ -46,6 +49,7 @@ interface EventView {
   preview_replay: boolean;
   appearance: EventAppearance;
   branding: EventBranding;
+  replay_audio: ReplayAudio[];
 }
 const waiting = waitingPlayer(lobby);
 const openingOccurrence = Number(lobby.dataset.occurrence) || null;
@@ -145,7 +149,8 @@ function viewArchive(opens: number, autoplayMuted?: boolean) {
   void checkStatus();
 }
 
-function renderVideo(address: string, phase: string, analytics: string, transport: string, video?: HTMLVideoElement) {
+function renderVideo(address: string, phase: string, analytics: string, transport: string,
+                     replayAudio: ReplayAudio[], video?: HTMLVideoElement) {
   const local = transport.startsWith("local:");
   const liveSegments = local ? 2 : liveSyncSegments.get(latencyMode) ?? 2;
   stopMeasuring?.();
@@ -200,7 +205,22 @@ function renderVideo(address: string, phase: string, analytics: string, transpor
       currentVideo.src = address;
       currentVideo.load();
     }
-    stopAudio = bindEventAudio(audioLabel, audioSelect, currentVideo, onAudioSelection);
+    if (replayAudio.length) {
+      const select = replayAudioPanel.querySelector("select")!;
+      select.replaceChildren(new Option("Original audio", "original"));
+      for (const track of replayAudio) {
+        const option = new Option(track.label, track.key);
+        option.dataset.src = track.src;
+        option.dataset.language = track.language;
+        select.append(option);
+      }
+      const audio = createAudioControls(replayAudioPanel, currentVideo, option => {
+        onAudioSelection(option.dataset.language ? `alternate:${option.dataset.language}` : "original:und");
+      });
+      stopAudio = audio.destroy;
+    } else {
+      stopAudio = bindEventAudio(audioLabel, audioSelect, currentVideo, onAudioSelection);
+    }
     captions.bind(currentVideo, replayDate, replay);
   } else if (Hls?.isSupported()) {
     const session = new Hls({
@@ -263,7 +283,7 @@ async function checkStatus() {
     if (!response.ok) return;
     const {status: next, address: src, native_video: native, transport, captions: captionPath, analytics_token: analytics,
       occurrence, playlist: archives, lobby_preview: before, preview_replay: fallback,
-      appearance, branding: brand}: EventView = await response.json();
+      appearance, branding: brand, replay_audio: replayAudio}: EventView = await response.json();
     if (requested !== location.href) return;
     const changedOccurrence = currentOccurrence !== (occurrence?.id ?? null);
     currentOccurrence = occurrence?.id ?? null;
@@ -287,10 +307,10 @@ async function checkStatus() {
     } else if (src && native) {
       const video = player.querySelector("video");
       if (!video || player.dataset.phase !== next || changedOccurrence) {
-        renderVideo(src, next, analytics || "", transport);
+        renderVideo(src, next, analytics || "", transport, replayAudio);
       } else if (player.dataset.transport !== transport) {
         const playing = !video.paused;
-        renderVideo(src, next, analytics || "", transport, video);
+        renderVideo(src, next, analytics || "", transport, replayAudio, video);
         if (playing) void video.play().catch(() => {});
       }
     } else if (src && (current?.getAttribute("src") !== src || eventStatus.textContent !== next)) {
@@ -340,6 +360,7 @@ const initial = player.querySelector("video");
 if (!playlist && !previewReplay && (eventStatus.textContent === "This occurrence was withdrawn" ||
     (!initial && eventStatus.textContent === "Replay"))) stopChecking();
 if (initial && player.dataset.address) renderVideo(player.dataset.address, eventStatus.textContent || "",
-  player.dataset.analytics || "", player.dataset.transport || "hosted", initial);
+  player.dataset.analytics || "", player.dataset.transport || "hosted",
+  JSON.parse(document.querySelector("#eventReplayAudioData")!.textContent || "[]"), initial);
 const initialFrame = player.querySelector("iframe");
 if (initialFrame) stopMeasuring = measurePeerEventPlayback(initialFrame, player.dataset.analytics || "");
