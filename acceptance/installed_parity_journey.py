@@ -305,9 +305,42 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
             expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible()
             for hidden in ("Manage team members", "Team settings", "Sharing restrictions", "Edit creator profile"):
                 expect(nav.get_by_role("link", name=hidden, exact=True)).to_have_count(0)
-        assert page.goto(base + "/help/requests?team=1").ok
+        assert page.goto(base + "/help?team=1").ok
+        expect(page.get_by_role("heading", name="Popular searches")).to_be_visible()
+        page.get_by_role("link", name="captions", exact=True).click()
+        expect(page.get_by_role("link", name="Captions and subtitles")).to_be_visible()
+        page.get_by_label("Search help").fill("unlisted password")
+        page.get_by_role("button", name="Search", exact=True).click()
+        expect(page.get_by_role("link", name="Video privacy and embeds")).to_be_visible()
+        page.get_by_label("Search help").fill("unmatchable-request-fixture")
+        page.get_by_role("button", name="Search", exact=True).click()
+        expect(page.get_by_text("No help topics match your search.")).to_be_visible()
+        page.get_by_role("link", name="Requests", exact=True).click()
         page.get_by_role("button", name="Installed help center request", exact=True).click()
         expect(page.get_by_text("Installed operator response.", exact=True)).to_be_visible()
+
+        ticket_url = base + "/api/team/support/requests/" + request.json()["id"]
+        assert other.request.get(ticket_url, headers=TEAM).status == 404
+        assert operator.get(ticket_url, headers=TEAM).status in (401, 403)
+        assert viewer.request.get(base + "/api/team/support/requests?view=inbox", headers=TEAM).status == 403
+        assert viewer.request.put(ticket_url, headers=TEAM, data={"revision": 2, "state": "resolved"}).status == 403
+        expect(page.get_by_label("Request view")).to_be_hidden()
+
+        assert admin_page.goto(base + "/help/requests?team=1").ok
+        admin_page.get_by_label("Request view").select_option("inbox")
+        admin_page.get_by_role("button", name="Installed help center request", exact=True).click()
+        expect(admin_page.get_by_text("Viewer question.", exact=True)).to_be_visible()
+        stale_revision = admin.request.get(ticket_url, headers=TEAM).json()["revision"]
+        admin_page.get_by_role("button", name="Resolve request").click()
+        expect(admin_page.locator("#helpState")).to_have_text("Resolved")
+        stale = admin.request.put(ticket_url, headers=TEAM, data={"revision": stale_revision, "state": "open"})
+        assert stale.status == 409, stale.text()
+        assert page.reload().ok
+        expect(page.locator("#helpState")).to_have_text("Resolved")
+        page.get_by_label("Reply", exact=True).fill("The viewer reopened this request.")
+        page.get_by_role("button", name="Send reply").click()
+        expect(page.locator("#helpState")).to_have_text("Open")
+        expect(page.get_by_text("You · Request reopened", exact=True)).to_be_visible()
 
         # Grant only the first viewer access, then test scoped feed, read state, age boundary and paging.
         grant_path = f"/api/team/members/{viewer_id}/works/{uid}"
@@ -389,6 +422,8 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
             navigation_destinations=navigation,
             role_appropriate_help_navigation=True,
             help_request_and_operator_reply=True,
+            help_search_and_popular_topics=True,
+            help_inbox_scope_resolution_reopen_and_stale_update=True,
             role_scoped_activity_and_private_content=True,
             live_event_setup_visible_to_admin=True,
             activity_age_boundary_days=30,
