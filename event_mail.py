@@ -12,6 +12,7 @@ from flask import abort, request
 
 from browser_account_security import private, secure_site
 import mail_relay
+from registration_locale import LANGUAGES
 from team_accounts import note
 
 
@@ -22,10 +23,41 @@ CREATE TABLE IF NOT EXISTS live_event_mail_job(
  link TEXT NOT NULL, kind TEXT NOT NULL, offset INTEGER NOT NULL, due INTEGER NOT NULL,
  state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(link,kind,offset));
 CREATE INDEX IF NOT EXISTS live_event_mail_due ON live_event_mail_job(state,due);
+CREATE TABLE IF NOT EXISTS live_event_mail_language(
+ link TEXT PRIMARY KEY REFERENCES live_attendance_link(id) ON DELETE CASCADE, language TEXT NOT NULL);
 """
 DEFAULT = dict(confirmation=False, reminder_minutes=[], follow_up_hours=None)
 RETRY_SECONDS = (15, 60, 300)
 WATCHABLE = ("public", "password", "unlisted")
+BRAND_FIELDS = {"from_name": 80, "footer": 1000}
+
+
+# Confirmation title, reminder title, follow-up title, join label and replay label.
+MESSAGES = {
+    "en": ("You're registered for {title}", "Reminder about {title}", "Thank you for registering for {title}",
+           "Your personal join link", "Watch the replay"),
+    "es": ("Te has registrado para {title}", "Recordatorio de {title}", "Gracias por registrarte para {title}",
+           "Tu enlace personal de acceso", "Ver la repetición"),
+    "fr": ("Votre inscription à {title} est confirmée", "Rappel pour {title}", "Merci de votre inscription à {title}",
+           "Votre lien d'accès personnel", "Voir le replay"),
+    "de": ("Deine Anmeldung für {title} ist bestätigt", "Erinnerung an {title}", "Vielen Dank für deine Anmeldung zu {title}",
+           "Dein persönlicher Teilnahmelink", "Aufzeichnung ansehen"),
+    "pt-BR": ("Sua inscrição para {title} foi confirmada", "Lembrete de {title}", "Obrigado por se inscrever para {title}",
+              "Seu link pessoal de acesso", "Assistir à gravação"),
+    "ko": ("{title} 등록이 완료되었습니다", "{title} 알림", "{title}에 등록해 주셔서 감사합니다",
+           "개인 참여 링크", "다시 보기"),
+    "ja": ("{title}への登録が完了しました", "{title}のリマインダー", "{title}にご登録いただきありがとうございます",
+           "個人用参加リンク", "録画を見る"),
+    "zh-Hans": ("您已注册参加{title}", "{title}提醒", "感谢您注册参加{title}",
+                "您的专属加入链接", "观看回放"),
+}
+
+
+def remember_language(con, link, form):
+    language = request.form.get("registration_language")
+    if language not in ("en", *form.get("translations", {})):
+        language = request.accept_languages.best_match(LANGUAGES) or "en"
+    con.execute("INSERT OR IGNORE INTO live_event_mail_language(link,language) VALUES(?,?)", (link, language))
 
 
 def settings(con, event):
@@ -48,7 +80,17 @@ def validate(config):
     follow_up = config.get("follow_up_hours")
     if follow_up is not None and (type(follow_up) is not int or not 0 <= follow_up <= 168):
         abort(422, "Set the follow-up delay to 0 through 168 hours, or leave it off.")
-    return dict(confirmation=config["confirmation"], reminder_minutes=sorted(intervals), follow_up_hours=follow_up)
+    result = dict(confirmation=config["confirmation"], reminder_minutes=sorted(intervals), follow_up_hours=follow_up)
+    for field, limit in BRAND_FIELDS.items():
+        if field not in config:
+            continue
+        value = config[field]
+        allowed_breaks = "\n\r\t" if field == "footer" else ""
+        if (not isinstance(value, str) or len(value) > limit
+                or any(ord(ch) < 32 and ch not in allowed_breaks for ch in value)):
+            abort(422, "Use a one-line sender name up to 80 characters and a footer up to 1,000 characters.")
+        result[field] = value.strip()
+    return result
 
 
 def schedule(con, link, opens, expires, config, now, confirmation=False):
@@ -74,28 +116,35 @@ def kind_enabled(config, kind, offset):
     return config["follow_up_hours"] == offset
 
 
-def message(origin, row, definition, signer, replay, unlisted_key):
+def message(origin, row, definition, signer, replay, unlisted_key, rules):
     title = " ".join(definition["title"].split())
     occurrence = datetime.fromtimestamp(row["opens"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     path = f"{origin}/events/{row['slug']}"
+    confirmation, reminder, follow_up, join_label, replay_label = MESSAGES.get(row["language"], MESSAGES["en"])
     if row["kind"] == "follow-up":
         watch = urlencode({"occurrence": row["opens"], **({"key": unlisted_key} if unlisted_key else {})})
-        replay_hint = f"\n\nWatch the replay\n{path}?{watch}" if replay else ""
-        return f"Thank you for registering for {title}", f"Thank you for registering for {title}.{replay_hint}"
-    subject = f"You're registered for {title}" if row["kind"] == "confirmation" else f"Reminder about {title}"
-    return subject, f"{title}\n{occurrence}\n\nYour personal join link\n{path}/join#{signer.dumps(row['link'])}"
+        replay_hint = f"\n\n{replay_label}\n{path}?{watch}" if replay else ""
+        subject = follow_up.format(title=title)
+        content = subject + "." + replay_hint
+    else:
+        subject = (confirmation if row["kind"] == "confirmation" else reminder).format(title=title)
+        content = f"{title}\n{occurrence}\n\n{join_label}\n{path}/join#{signer.dumps(row['link'])}"
+    if rules.get("footer"):
+        content += "\n\n" + rules["footer"]
+    return subject, content, rules.get("from_name")
 
 
 def next_job(con, now):
     return con.execute("""SELECT j.*,l.event,l.opens,l.expires,CASE WHEN l.revoked=1 OR EXISTS(SELECT 1 FROM live_event_hubspot_member m WHERE m.link=l.id AND m.removed=1) THEN 1 ELSE 0 END AS revoked,l.event_revision,l.form_revision,r.email,
                        e.slug,e.revision AS current_revision,e.settings AS event_settings,e.publication,
-                       f.revision AS current_form,o.delivery,a.status AS approval,x.link_key
+                       f.revision AS current_form,o.delivery,a.status AS approval,x.link_key,g.language
                        FROM live_event_mail_job j JOIN live_attendance_link l ON l.id=j.link
                        LEFT JOIN live_event e ON e.id=l.event LEFT JOIN action a ON a.id=e.publication
                        LEFT JOIN viewer_form f ON f.kind='event' AND f.subject=l.event
                        LEFT JOIN viewer_registrant r ON r.kind='event' AND r.subject=l.event AND r.email_key=l.email_key
                        LEFT JOIN live_occurrence o ON o.event=l.event AND o.opens=l.opens
                        LEFT JOIN live_event_access x ON x.event=l.event
+                       LEFT JOIN live_event_mail_language g ON g.link=l.id
                        WHERE j.state='queued' AND j.due<=? ORDER BY j.due,j.rowid LIMIT 1""", (now,)).fetchone()
 
 
@@ -113,7 +162,7 @@ def dispatch(con, row, now, origin, signer):
     if row["approval"] == "waiting":
         return "waiting", None
     key = row["link_key"] if definition["visibility"] == "unlisted" else None
-    return "ready", message(origin, row, definition, signer, row["delivery"] == "replay", key)
+    return "ready", message(origin, row, definition, signer, row["delivery"] == "replay", key, rules)
 
 
 def finish(con, row, state, due, attempts):
@@ -140,7 +189,9 @@ def start(app, tx, database, origin, signer):
                             if state != "ready":
                                 finish(con, row, "queued" if state == "waiting" else state, now + 15, row["attempts"])
                     if row and state == "ready":
-                        accepted = mail_relay.deliver(config, row["email"], *mail)
+                        subject, content, sender = mail
+                        mail_options = {"sender_name": sender} if sender else {}
+                        accepted = mail_relay.deliver(config, row["email"], subject, content, **mail_options)
                         attempts = row["attempts"] + 1
                         retry = not accepted and attempts <= len(RETRY_SECONDS)
                         due = int(time()) + RETRY_SECONDS[attempts - 1] if retry else row["due"]
@@ -185,6 +236,9 @@ def register(app, tx, database, origin, staff, read, signer):
                         abort(409, "These email settings changed. Reload them before saving.")
                     if enabled(updated) and (not ready or definition["visibility"] not in WATCHABLE):
                         abort(409, "Use a configured secure mail relay and a separate event watch page.")
+                    for field in BRAND_FIELDS:
+                        if field not in updated and field in current:
+                            updated[field] = current[field]
                     if current != updated:
                         con.execute("""INSERT INTO live_event_mail_setting VALUES(?,?,?) ON CONFLICT(event) DO UPDATE
                                        SET revision=excluded.revision,settings=excluded.settings""",
