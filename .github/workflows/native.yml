@@ -159,10 +159,14 @@ jobs:
         run: bash acceptance/ci-host.sh
       - name: Publish and play an actual PeerTube embed from the installed app
         if: inputs.suite == 'full' && runner.os != 'Windows'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
         run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json --tested-package "$TESTED_PACKAGE"
       - name: Check hosted team roles and recover the original from the installed export
         if: inputs.suite == 'hosted'
         shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
         run: |
           docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > dist/host-image-digests.txt
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-roles-recovery.json \
