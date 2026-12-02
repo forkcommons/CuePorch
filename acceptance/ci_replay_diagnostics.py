@@ -2,7 +2,9 @@
 
 import json
 from pathlib import Path
+import re
 import sys
+from collections import Counter
 
 
 PATTERNS = {
@@ -34,13 +36,43 @@ PATTERNS = {
 }
 
 
+RELAY_WORDS = frozenset("""
+    protocol rtmp rtmps tcp tls unknown option not found supported unsupported
+    opening output input mux muxer encoder decoder error invalid conversion failed
+    stream streams mapping video audio codec h264 aac libx264 copy format
+    filter frame parameters dimensions permission denied interrupted timeout
+    handshake refused connection reset closed broken pipe end of file header
+    address cannot could unable to write initialize tag compatible with flv
+    avio avformat sample rate channels eof abort nothing was written
+""".split())
+
+
+def relay_tail(transcript):
+    if "relay-master.m3u8" not in transcript:
+        return ""
+    _, separator, tail = transcript.rpartition("Input #0, hls")
+    if not separator:
+        return ""
+    summaries = []
+    for line in tail.splitlines():
+        words = [word for word in re.findall(r"[a-z0-9]+", line.lower()) if word in RELAY_WORDS]
+        if words:
+            summaries.append(" ".join(words[:20]))
+    return " / ".join(summaries[-4:])
+
+
 def main(directory):
     result = {"encoder_logs": 0, "combined_signal_counts": {name: 0 for name in PATTERNS}}
+    tails = Counter()
     for path in directory.glob("*.log"):
         result["encoder_logs"] += 1
         transcript = path.read_text(encoding="utf8", errors="replace")
+        summary = relay_tail(transcript)
+        if summary:
+            tails[summary] += 1
         for name, phrase in PATTERNS.items():
             result["combined_signal_counts"][name] += transcript.count(phrase)
+    result["relay_tail_counts"] = dict(tails.most_common(12))
     print(json.dumps(result, indent=2))
 
 
