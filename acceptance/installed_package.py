@@ -23,6 +23,7 @@ from installed_embed_builder import check_embed_builder
 from installed_file_links import check_file_links
 from installed_appearance import check_appearance
 from installed_languages import check_languages
+from installed_viewer_locales import check_viewer_locales
 from installed_audio_tracks import check_audio_tracks
 from installed_caption_generation import check_caption_generation, speech_video
 from installed_interactivity import check_chapters
@@ -793,6 +794,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     embed_builder = check_embed_builder(page, browser, base, auth)
                     appearance = check_appearance(page, browser, base, auth)
                     languages = check_languages(page, browser, base, auth, home / "collection")
+                    viewer_locales = check_viewer_locales(browser, base)
                     generated = check_caption_generation(page, browser, base, auth, caption_video) if caption_video else None
                     chapters = check_chapters(
                         page, browser, base, auth, source, museum, venue, replacement,
@@ -830,6 +832,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     migrated_privacy = check_migrated_privacy(page, browser, base, auth, src, museum, venue)
                     details.update(check_imported_video_details(base, auth))
                     batches = check_bulk_library(page, base, auth, replacement)
+                    installed_four_role_journey = check_four_role_journey(pw, browser, base, home, auth, root)
+                    section2_navigation_help_activity = check_section2_navigation_activity(
+                        pw, browser, base, home, auth, root,
+                    )
                     browser.close()
                     results.append(
                         dict(
@@ -853,6 +859,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             migrated_privacy=migrated_privacy,
                             video_details=details, workspace=workspace, embed_builder=embed_builder, appearance=appearance,
                             languages=languages, generated_captions=generated, chapters=chapters,
+                            viewer_locales=viewer_locales,
                             presentation=presentation, ratings=ratings, registration=registration,
                             analytics=analytics,
                             advanced_analytics=advanced_analytics,
@@ -867,6 +874,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             event_embed_policy=event_embed_policy,
                             restricted_events=restricted_events,
                             event_regions=event_regions,
+                            installed_four_role_journey=installed_four_role_journey,
+                            section2_navigation_help_activity=section2_navigation_help_activity,
                         )
                     )
                 shut_down(proc, base, desktop, home)

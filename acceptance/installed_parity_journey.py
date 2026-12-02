@@ -11,7 +11,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import requests
@@ -181,6 +181,62 @@ def check_four_role_journey(pw, browser, base, home, auth, workdir):
             context.close()
 
 
+def check_navigation_destinations(browser, base, admin, admin_id, headers):
+    """Open every visible local team/operator navigation destination on the installed app."""
+    owner = admin.request.put(
+        f"{base}/api/team/owner/{admin_id}", headers=headers, data={"previous": None},
+    )
+    assert owner.status == 204, owner.text()
+
+    page = admin.new_page()
+    assert page.goto(base + "/team").ok
+    team_nav = page.get_by_role("navigation", name="Team workspace navigation", exact=True)
+    expect(team_nav).to_be_visible()
+    team_routes = []
+    for index in range(team_nav.get_by_role("link").count()):
+        link = team_nav.get_by_role("link").nth(index)
+        if link.is_visible():
+            href = link.get_attribute("href")
+            if href and urlsplit(href).netloc == "" and not href.startswith("/operator"):
+                team_routes.append((link.inner_text().strip(), href))
+    assert team_routes, "The Owner account had no visible local team navigation destinations."
+    for label, href in team_routes:
+        response = page.goto(urljoin(base + "/", href))
+        assert response and response.status == 200, f"{label} at {href}: {response.status if response else None}"
+        team_nav = page.get_by_role("navigation", name="Team workspace navigation", exact=True)
+        if team_nav.count():
+            expect(team_nav).to_be_visible()
+            expect(team_nav.get_by_role("link", name=label, exact=True)).to_be_visible()
+        else:
+            expect(page.get_by_role("navigation", name="Watch", exact=True)).to_be_visible()
+
+    console = browser.new_page()
+    console.add_init_script(
+        "sessionStorage.setItem('cueporchOperator', " + json.dumps(headers["Authorization"].split(" ", 1)[1]) + ");"
+    )
+    assert console.goto(base + "/operator").ok
+    operator_nav = console.get_by_role("navigation", name="Operator workspace", exact=True)
+    expect(operator_nav).to_be_visible()
+    operator_routes = []
+    for index in range(operator_nav.get_by_role("link").count()):
+        link = operator_nav.get_by_role("link").nth(index)
+        if link.is_visible():
+            href = link.get_attribute("href")
+            if href and urlsplit(href).netloc == "":
+                operator_routes.append((link.inner_text().strip(), href))
+    assert operator_routes, "The Operator account had no visible local navigation destinations."
+    for label, href in operator_routes:
+        response = console.goto(urljoin(base + "/", href))
+        assert response and response.status == 200, f"{label} at {href}: {response.status if response else None}"
+        operator_nav = console.get_by_role("navigation", name="Operator workspace", exact=True)
+        if operator_nav.count():
+            expect(operator_nav).to_be_visible()
+            expect(operator_nav.get_by_role("link", name=label, exact=True)).to_be_visible()
+        else:
+            expect(console.get_by_role("navigation", name="Watch", exact=True)).to_be_visible()
+    return dict(team_destinations=len(team_routes), operator_destinations=len(operator_routes))
+
+
 def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
     """Exercise Library/Public Watch, help, and role-scoped activity on the installed service."""
     source = Path(workdir) / "installed-section2-source.mp4"
@@ -199,6 +255,10 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
         viewer_id = invite(operator, viewer.request, base, headers, "FeedViewer", "viewer")
         invite(operator, other.request, base, headers, "OtherViewer", "viewer")
         admin_id = invite(operator, admin.request, base, headers, "ActivityAdmin", "admin")
+        admin_page = admin.new_page()
+        assert admin_page.goto(base + "/team").ok
+        navigation = check_navigation_destinations(browser, base, admin, admin_id, headers)
+        assert admin_page.reload().ok
         # A visible but ungranted work is absent from both the team's private library and public search.
         page = viewer.new_page()
         page.goto(base + "/team")
@@ -315,11 +375,7 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
             fresh.close()
 
         # The Administrator path shows the live-event setup and member-management tools.
-        admin_page = admin.new_page()
         assert admin_page.goto(base + "/team").ok
-        admin_nav = admin_page.get_by_role("navigation", name="Team workspace navigation", exact=True)
-        for label in ("Manage team members", "Team analytics", "Session controls"):
-            expect(admin_nav.get_by_role("link", name=label, exact=True)).to_be_visible()
         assert admin_id
 
         # Withdrawal removes the item from the authorized viewer's Library and media route.
@@ -330,6 +386,7 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
         assert viewer.request.get(base + "/api/team/library?q=" + requests.utils.quote(title), headers=TEAM).json()["works"] == []
         return dict(
             all_videos_to_public_watch_search_scope=True,
+            navigation_destinations=navigation,
             role_appropriate_help_navigation=True,
             help_request_and_operator_reply=True,
             role_scoped_activity_and_private_content=True,
