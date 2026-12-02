@@ -1,4 +1,5 @@
 import {checked, teamRequest} from "./team_api.js";
+import {setupTeamLiveAnalytics} from "./team_live_analytics.js";
 
 interface ViewingRow extends MetricsRow {
   member: string; name: string; email: string; removed: number | null;
@@ -34,6 +35,8 @@ let selection: {key: "member" | "video"; id: string} | undefined;
 function call(path: string, method = "GET", body = {}) {
   return teamRequest(path, method, body, credential.value).then(checked);
 }
+
+const showLiveAnalytics = setupTeamLiveAnalytics(call);
 
 async function action(run: () => Promise<void>) {
   status.textContent = "";
@@ -146,6 +149,7 @@ async function loadSettings() {
   const state: {enabled: boolean} = await (await call("analytics/settings")).json();
   access.hidden = true;
   settings.hidden = false;
+  showLiveAnalytics();
   enabled.checked = state.enabled;
   report.hidden = !state.enabled;
   if (state.enabled) await loadReport();

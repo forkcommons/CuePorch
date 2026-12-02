@@ -1,0 +1,100 @@
+const states = {
+    ready: "Included", complete: "Complete", partial: "Partial", unavailable: "Unavailable",
+    grant_refused: "Grant expired or refused", origin_disabled: "Origin disabled", enrollment_changed: "Enrollment changed",
+};
+export function setupTeamLiveAnalytics(call) {
+    const panel = document.querySelector("#teamLiveAnalytics");
+    const form = panel.querySelector("#teamLiveAnalyticsFilter");
+    const status = panel.querySelector("#teamLiveAnalyticsStatus");
+    const result = panel.querySelector("#teamLiveAnalyticsResults");
+    const heading = panel.querySelector("#teamLiveAnalyticsGroup");
+    const rows = panel.querySelector("#teamLiveAnalyticsRows");
+    const scope = form.elements.namedItem("scope");
+    const from = form.elements.namedItem("from");
+    const to = form.elements.namedItem("to");
+    const download = form.querySelector("#teamLiveAnalyticsExport");
+    const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+    let loaded;
+    let request = 0;
+    function clear() {
+        request++;
+        loaded = undefined;
+        download.disabled = true;
+        result.hidden = true;
+        status.textContent = "";
+        rows.replaceChildren();
+    }
+    function addRows(name, metrics, state) {
+        for (const phase of ["live", "replay"]) {
+            const value = metrics?.[phase];
+            const row = rows.insertRow();
+            const numbers = value ? [value.loads, value.plays, value.watched_ms / 1000].map(item => number.format(item)) : ["—", "—", "—"];
+            for (const cell of [name, phase === "live" ? "Live" : "Replay", states[state] || state, ...numbers]) {
+                row.insertCell().textContent = cell;
+            }
+        }
+    }
+    function path(mode, period) {
+        const query = new URLSearchParams();
+        if (period.from)
+            query.set("from", period.from);
+        if (period.to)
+            query.set("to", period.to);
+        return `analytics/${mode}?${query}`;
+    }
+    async function load() {
+        clear();
+        const ticket = request;
+        const mode = scope.value;
+        status.textContent = "Loading live analytics…";
+        try {
+            const data = await (await call(path(mode, { from: from.value, to: to.value }))).json();
+            if (ticket !== request)
+                return;
+            from.value = data.from;
+            to.value = data.to;
+            if ("events" in data) {
+                heading.textContent = "Event";
+                for (const item of data.events)
+                    addRows(item.title, item.metrics, "");
+                status.textContent = data.events.length ? "" : "No measured event activity in this date range.";
+            }
+            else {
+                heading.textContent = "Workspace";
+                addRows("Organization", data.totals, data.complete ? "complete" : "partial");
+                for (const item of data.workspaces)
+                    addRows(item.name, item.metrics, item.state);
+                status.textContent = data.complete ? "All enrolled workspaces included." : "Partial report. Review each workspace’s status.";
+            }
+            loaded = { path: path(mode, data), filename: mode === "events" ? "team-live-events.csv" : "organization-live-analytics.csv" };
+            download.disabled = false;
+            result.hidden = !rows.rows.length;
+        }
+        catch (error) {
+            if (ticket === request)
+                status.textContent = error.message;
+        }
+    }
+    form.oninput = clear;
+    form.onsubmit = event => { event.preventDefault(); void load(); };
+    download.onclick = async () => {
+        const selection = loaded;
+        if (!selection)
+            return;
+        try {
+            const file = URL.createObjectURL(await (await call(selection.path + "&format=csv")).blob());
+            if (loaded === selection) {
+                const link = document.createElement("a");
+                link.href = file;
+                link.download = selection.filename;
+                link.click();
+            }
+            setTimeout(() => URL.revokeObjectURL(file), 1000);
+        }
+        catch (error) {
+            if (loaded === selection)
+                status.textContent = error.message;
+        }
+    };
+    return () => { panel.hidden = false; };
+}

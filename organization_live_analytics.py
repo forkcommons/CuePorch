@@ -13,7 +13,7 @@ from flask import abort, request
 import requests
 
 from analytics_reports import csv_download
-from browser_account_security import json_mutation, private, secure_site
+from browser_account_security import json_mutation, private, same_origin, secure_site
 import event_api
 from library_analytics import bounds, source_origin
 from library_registration import csv_cell
@@ -119,7 +119,7 @@ def describe(row):
     return {key: row[key] for key in ("id", "name", "origin", "revision")}
 
 
-def register(app, tx, origin, owner, signing_key):
+def register(app, tx, origin, owner, staff, signing_key):
     cipher = Fernet(urlsafe_b64encode(digest(signing_key.encode(), b"CuePorch organization reporting", "sha256")))
 
     def scoped(path, scope, view):
@@ -131,6 +131,30 @@ def register(app, tx, origin, owner, signing_key):
             return period | {"metrics": workspace_metrics(con, start, end)}
 
     scoped(WORKSPACE_REPORT, AGGREGATE_SCOPE, source_report)
+
+    @app.get("/api/team/analytics/events")
+    def workspace_events_report():
+        same_origin(secure_site(origin))
+        staff()
+        period, start, end = dates()
+        events = {}
+        with tx() as con:
+            rows = con.execute("""SELECT e.id, json_extract(e.settings, '$.title') AS title,
+                    p.phase, COUNT(*) AS loads, SUM(p.played) AS plays, SUM(p.watched) AS watched_ms
+                FROM live_playback p JOIN live_event e ON e.id=p.event
+                WHERE p.opens>=? AND p.opens<? AND p.phase IN ('live','replay')
+                GROUP BY e.id,p.phase ORDER BY title COLLATE NOCASE,e.id""", (start, end))
+            for row in rows:
+                if row["id"] not in events:
+                    events[row["id"]] = dict(id=row["id"], title=row["title"], metrics=empty_metrics())
+                events[row["id"]]["metrics"][row["phase"]] = {key: row[key] for key in COUNTS}
+        if request.args.get("format") == "csv":
+            return private(csv_download("team-live-events", ("from", "to", "event", "phase", *COUNTS), (
+                (period["from"], period["to"], csv_cell(row["title"]), phase,
+                 *(row["metrics"][phase][key] for key in COUNTS))
+                for row in events.values() for phase in PHASES
+            )))
+        return private(period | {"events": list(events.values())})
 
     def source(row, period):
         try:
@@ -177,8 +201,9 @@ def register(app, tx, origin, owner, signing_key):
     scoped(ORGANIZATION_REPORT, ORGANIZATION_SCOPE, combined_report)
 
     @app.get(ROSTER + "/report")
+    @app.get("/api/team/analytics/organization")
     def owner_live_report():
-        secure_site(origin)
+        same_origin(secure_site(origin))
         owner()
         return private(combined_report())
 
