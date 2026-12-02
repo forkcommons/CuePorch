@@ -572,16 +572,23 @@ def calendar_window():
     return first, last
 
 
-def overlapping(entries):
-    schedule = sorted((item["start"], item["end"], entry["id"])
+def overlapping(entries, capacity=None):
+    schedule = sorted((item["start"], item["end"], entry["id"], item["id"], item)
                       for entry in entries for item in entry["occurrences"] if item["delivery"] != "withdrawn")
     active = {}
     conflicts = set()
-    for start, end, uid in schedule:
-        active = {other: edge for other, edge in active.items() if edge > start}
+    for start, _, uid, opens, item in schedule:
+        active = {identity: prior for identity, prior in active.items() if prior["end"] > start}
         if active:
-            conflicts.update((*active, uid))
-        active[uid] = max(active.get(uid, ""), end)
+            conflicts.update(other for other, _ in active)
+            conflicts.add(uid)
+            item["schedule_conflict"] = True
+            for prior in active.values():
+                prior["schedule_conflict"] = True
+        active[uid, opens] = item
+        if capacity is not None and len(active) > capacity:
+            for prior in active.values():
+                prior["station_capacity_warning"] = True
     return sorted(conflicts)
 
 
@@ -773,8 +780,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 entries = [summary(con, row, json.loads(row["settings"]), first, last) for row in con.execute(
                     "SELECT * FROM live_event ORDER BY created DESC"
                 )]
-                result = dict(events=entries, overlaps=overlapping(entries), host_ready=event_peer.host_available(),
-                              direct_rtmp=bool(rtmp_config))
+                result = dict(events=entries, overlaps=overlapping(entries, studio.capacity),
+                              host_ready=event_peer.host_available(), direct_rtmp=bool(rtmp_config),
+                              station_capacity=studio.capacity, station_session_seconds=studio.duration)
                 if not g.get("event_api_credential"):
                     result["archive_folders"] = [dict(row) for row in visible_folders(con)]
                 return result
@@ -875,6 +883,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 supersede_publication(con, row["publication"])
                 con.execute("INSERT INTO live_deleted_event VALUES(?,?)", (uid, row["slug"]))
                 con.execute("DELETE FROM live_event WHERE id=?", (uid,))
+                con.execute("DELETE FROM live_local_session WHERE event=?", (uid,))
                 event_library_recordings.save_archive_folder(con, uid, None)
                 con.execute("UPDATE live_attendance_link SET revoked=1 WHERE event=?", (uid,))
                 event_webhooks.enqueue(con, "live-event-deleted", uid, marker=row["revision"])

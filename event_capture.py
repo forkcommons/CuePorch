@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
 from ipaddress import ip_address
+import logging
 import math
 import os
 from pathlib import Path
@@ -26,11 +27,12 @@ from event_dash_buffer import Buffer as DashBuffer, TARGET_DELAY
 
 
 CHUNK_BYTES = 3 * 1024 * 1024
-MAX_ROOMS = 4
 IDLE_SECONDS = 20
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_local_input(
  event TEXT NOT NULL, opens INTEGER NOT NULL, PRIMARY KEY(event, opens));
+CREATE TABLE IF NOT EXISTS live_local_session(
+ event TEXT NOT NULL, opens INTEGER NOT NULL, started REAL NOT NULL, PRIMARY KEY(event, opens));
 """
 
 
@@ -106,6 +108,7 @@ class LocalPlayback:
 class EncoderProgress:
     def __init__(self, args, stdin, cwd=None):
         self.latest = None
+        self.first_frame_at = None
         self.process = subprocess.Popen(
             ["ffmpeg", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "1", *args],
             cwd=cwd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -119,6 +122,8 @@ class EncoderProgress:
             values = {}
             for line in stream:
                 name, _, value = line.decode("ascii", errors="replace").strip().partition("=")
+                if name == "frame" and self.first_frame_at is None and value.isdecimal() and int(value) > 0:
+                    self.first_frame_at = time.time()
                 if name in ("fps", "bitrate", "drop_frames"):
                     try:
                         measured = float(value.removesuffix("kbits/s"))
@@ -675,12 +680,48 @@ class Studio:
     def __init__(self, database, tx):
         self.directory = database.parent / "event-browser"
         self.tx = tx
-        setting = os.environ.get("CUEPORCH_MAX_LIVE_INPUTS", str(MAX_ROOMS))
-        if not re.fullmatch(r"[1-9][0-9]{0,8}", setting):
-            raise ValueError("CUEPORCH_MAX_LIVE_INPUTS must be a positive whole number.")
-        self.capacity = int(setting)
+        self.capacity = self.limit("CUEPORCH_MAX_LIVE_INPUTS")
+        self.duration = self.limit("CUEPORCH_MAX_LIVE_SESSION_SECONDS")
         self.active = {}
         self.lock = Lock()
+
+    @staticmethod
+    def limit(name):
+        setting = os.environ.get(name, "").strip()
+        if not setting:
+            return None
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", setting):
+            raise ValueError(f"{name} must be a positive whole number.")
+        return int(setting)
+
+    def started(self, con, uid, opens):
+        row = con.execute("SELECT started FROM live_local_session WHERE event=? AND opens=?", (uid, opens)).fetchone()
+        return row["started"] if row else None
+
+    def limit_duration(self, uid, opens, room):
+        try:
+            with self.tx() as con:
+                started = self.started(con, uid, opens)
+            while started is None:
+                progress = room.progress
+                first_frame_at = progress.first_frame_at if progress is not None else None
+                if first_frame_at is not None:
+                    with self.tx() as con:
+                        con.execute("INSERT OR IGNORE INTO live_local_session VALUES(?,?,?)", (uid, opens, first_frame_at))
+                        started = self.started(con, uid, opens)
+                elif room.done.is_set():
+                    return
+                else:
+                    room.done.wait(.2)
+            while not room.stop.is_set() and not room.done.is_set():
+                remaining = started + self.duration - time.time()
+                if remaining <= 0:
+                    room.stop.set()
+                    return
+                room.done.wait(min(.5, remaining))
+        except Exception:
+            logging.getLogger(__name__).exception("Could not enforce the configured live session duration.")
+            room.stop.set()
 
     def lease(self, uid, opens):
         return FileLock(str(self.directory / f"{uid}-{opens}.lock"), timeout=0, thread_local=False)
@@ -691,6 +732,10 @@ class Studio:
         slot = InputSlot(self.lease(uid, opens))
         try:
             with self.tx() as con:
+                if self.duration is not None:
+                    started = self.started(con, uid, opens)
+                    if started is not None and time.time() >= started + self.duration:
+                        raise CapacityError(f"This occurrence reached its station live duration of {self.duration} seconds.")
                 # The encoder holds its lease until it drains. A process exit releases the lease.
                 active = set()
                 for item in con.execute("SELECT event,opens FROM live_local_input").fetchall():
@@ -702,7 +747,7 @@ class Studio:
                         active.add(identity)
                 if (uid, opens) in active:
                     raise BusyError("This occurrence already has a station input. Stop it before starting a different input.")
-                if len(active) >= self.capacity:
+                if self.capacity is not None and len(active) >= self.capacity:
                     raise CapacityError(f"The station has reached its live input limit of {self.capacity}. "
                                         "Stop a live input in another event or try again when it ends.")
                 try:
@@ -727,6 +772,9 @@ class Studio:
         with self.lock:
             self.active = {key: value for key, value in self.active.items() if not value.done.is_set()}
             self.active[uid, opens] = room
+        if self.duration is not None:
+            Thread(target=self.limit_duration, args=(uid, opens, room), name="CuePorch live session limit",
+                   daemon=True).start()
         return room
 
     def start(self, uid, opens, slot, encoder, playback_window=None):

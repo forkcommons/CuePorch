@@ -27,6 +27,19 @@ export function drawRecording(context, options, camera, screen) {
         context.fillStyle = options.color;
     }
     context.fillRect(0, 0, width, height);
+    if (options.layout === "camera") {
+        if (camera)
+            fit(context, camera, 0, 0, width, height);
+        return;
+    }
+    if (screen && camera && options.layout === "focus") {
+        const gap = width * .025;
+        const main = width * .70;
+        const rail = width - main - gap * 3;
+        fit(context, screen, gap, gap, main, height - gap * 2);
+        fit(context, camera, main + gap * 2, gap, rail, height - gap * 2);
+        return;
+    }
     if (screen && camera && options.layout === "side") {
         fit(context, screen, 0, 0, width / 2, height);
         fit(context, camera, width / 2, 0, width / 2, height);
