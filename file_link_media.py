@@ -8,7 +8,7 @@ from media_tools import LOCAL_FFMPEG, run_media, video_properties
 
 
 RECIPE = "h264-aac-1"
-LEVELS = ((1080, 5500), (720, 3000), (540, 1800), (360, 900), (240, 450))
+LEVELS = ((2160, 16000), (1440, 9500), (1080, 5500), (720, 3000), (540, 1800), (360, 900), (240, 450))
 
 
 def variants(source, destination, stopping):

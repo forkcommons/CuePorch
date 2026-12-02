@@ -807,7 +807,7 @@ Add two to four options to a poll and optionally choose one correct answer for a
 
 ### Direct video file links
 
-In a video's **File actions**, open **Video file links** and select **Prepare file links**. CuePorch offers HLS and DASH streaming links and progressive MP4 links at resolutions up to 1080p. The highest available resolution depends on the stored video. When downloads are enabled, the separate **Download MP4** links prompt the browser to save the file.
+In a video's **File actions**, open **Video file links** and select **Prepare file links**. CuePorch offers HLS and DASH streaming links and progressive MP4 links at resolutions up to 2160p (4K) for newly prepared media. Existing prepared links retain their original renditions. The highest available resolution depends on the stored video. When downloads are enabled, the separate **Download MP4** links prompt the browser to save the file.
 
 Direct links are available for locally retained public videos that allow embedding anywhere. Anyone with a link can access its media bytes. Share the watch page or CuePorch embed to enforce a password, registration or domain restriction. Direct links stay valid for the linked cut and sharing settings until you choose **Revoke file links** or the cut or access changes.
 
