@@ -155,11 +155,17 @@ def create_app(origin, token):
     return app
 
 
-if __name__ == "__main__":
+def main(argv=None):
     from waitress import serve
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=19002)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
     serve(create_app(os.environ["CUEPORCH_LAN_EDGE_ORIGIN"], os.environ["CUEPORCH_LAN_EDGE_TOKEN"]),
           host="127.0.0.1", port=args.port)
+
+
+if __name__ == "__main__":
+    main()
