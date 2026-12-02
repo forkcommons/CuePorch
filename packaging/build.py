@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from package_receipt import build_inputs, sha256, source_identity, write_json, write_package_receipt
+from linux_encoder import stage_linux_encoder
 from release_identity import ROOT
 from windows_signing import windows_signature
 
@@ -69,10 +70,16 @@ def build():
     )
     scratch = ROOT / "build/media-tools"
     scratch.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(
-        imageio_ffmpeg.get_ffmpeg_exe(),
-        scratch / ("ffmpeg.exe" if WINDOWS else "ffmpeg"),
-    )
+    if not WINDOWS and not MAC:
+        machine = platform.machine().lower()
+        if machine not in ("x86_64", "amd64"):
+            raise RuntimeError(f"Unsupported Linux architecture for bundled FFmpeg: {machine}")
+        stage_linux_encoder(scratch)
+    else:
+        shutil.copy2(
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            scratch / ("ffmpeg.exe" if WINDOWS else "ffmpeg"),
+        )
     run(
         sys.executable,
         "-m",
@@ -131,6 +138,8 @@ def build():
         APP / ("CuePorch.exe" if WINDOWS else "CuePorch"),
     )
     copy_companion_files(APP)
+    if not WINDOWS and not MAC:
+        shutil.copy2(scratch / "FFMPEG-LICENSE.txt", APP / "FFMPEG-LICENSE.txt")
     if source != source_identity(ROOT):
         raise RuntimeError("Source identity changed during the native build. Rebuild the layout.")
     write_json(LAYOUT_RECEIPT, {**source, **build_inputs(ROOT), "layout_sha256": layout_hash()})
