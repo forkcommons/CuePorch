@@ -52,8 +52,11 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
     throw 'A fresh standard-user desktop is required.'
 }
 if ($identity.Name -cnotmatch '\\cueporch-ci-[a-f0-9]{8}$') { throw 'Expected the disposable standard-user account.' }
-$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
+$env:APPDATA = [Environment]::GetFolderPath('ApplicationData', 'Create')
+if (!$env:LOCALAPPDATA -or !$env:APPDATA) {
+    throw 'Windows could not initialize the disposable user application-data directories.'
+}
 $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
@@ -90,7 +93,8 @@ function Assert-ReleaseSignature([string]$Executable) {
 if ((Test-Path -LiteralPath $launcher) -or (Test-Path -LiteralPath $textflow)) {
     throw 'Expected a Windows account with no pre-existing CuePorch or TextFlowKit.'
 }
-$proof = @{standard_user = $true; source_commit = $Commit; package_sha256 = $receipt.sha256; signatures = @()}
+$proof = @{standard_user = $true; source_commit = $receipt.commit; harness_commit = $Commit;
+    package_sha256 = $receipt.sha256; signatures = @()}
 try {
     $proof.signatures += Assert-ReleaseSignature $setup
     $base = @('acceptance/installed_package.py', $launcher, '.')
