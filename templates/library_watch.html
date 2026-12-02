@@ -10,8 +10,8 @@
   {% if title_font %}<style>@font-face { font-family: CuePorchTitle; src: url("{{ title_font }}"); }</style>{% endif %}
   <title>{{ title }} · CuePorch</title>
 </head>
-<body{% if appearance %}
-      class="themed-video-page" data-surface="{{ 'embed' if embed else 'watch' }}"
+<body{% if appearance or embed %} data-surface="{{ 'embed' if embed else 'watch' }}"{% endif %}{% if appearance %}
+      class="themed-video-page"
       data-theme="{{ appearance.theme }}" data-font="{{ appearance.font }}"
       style="--viewer-background:{{ appearance.background }};--viewer-text:{{ appearance.text }};--viewer-primary:{{ appearance.primary }};--viewer-accent:{{ appearance.accent }};--viewer-icon:{{ appearance.icon }}{% if title_font %};--viewer-title-font:CuePorchTitle{% endif %}"
       {% endif %}>
