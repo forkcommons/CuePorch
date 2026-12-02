@@ -43,6 +43,7 @@ ROUTES = (
     ("/<uid>/<int:opens>/analytics", "event_audience_analytics", {"GET": "read"}),
     ("/<uid>/<int:opens>/encoder", "prepare_external_encoder", {"POST": "produce"}),
     ("/<uid>/<int:opens>/rtmp", "event_rtmp_relay", {"POST": "produce", "DELETE": "produce"}),
+    ("/<uid>/<int:opens>/srt", "event_srt", {"POST": "produce", "DELETE": "produce"}),
     ("/<uid>/<int:opens>/dash", "event_dash_relay", {"POST": "produce", "DELETE": "produce"}),
     ("/<uid>/<int:opens>/preview", "encoder_preview", {"GET": "produce", "POST": "produce"}),
     ("/<uid>/<int:opens>/delivery", "withdraw_event", {"DELETE": "produce"}),

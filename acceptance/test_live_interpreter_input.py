@@ -208,6 +208,13 @@ class LiveInterpreterInputTest(unittest.TestCase):
             event = event_response.json()
             uid, opens = event["id"], event["occurrences"][0]["id"]
             path = f"{base}/api/live-events/{uid}/{opens}"
+            program_path, program_auth = path, auth
+            if srt:
+                key = requests.post(base + "/api/operator/live-api/credentials", headers=auth, timeout=8,
+                                    json={"name": "SRT encoder", "scopes": ["produce"]})
+                self.assertEqual(key.status_code, 201)
+                program_path = f"{base}/api/v1/live-events/{uid}/{opens}"
+                program_auth = {"Authorization": "Bearer " + key.json()["token"]}
             if live_captions:
                 requests.put(path + "/captions", headers=auth, timeout=8,
                              json={"enabled": True, "language": "en"}).raise_for_status()
@@ -224,7 +231,7 @@ class LiveInterpreterInputTest(unittest.TestCase):
                     "server": "rtmp://127.0.0.1:1/live", "key": "synthetic-primary",
                 }),
             ):
-                primary = prepare_program(path, auth, redundant, srt)
+                primary = prepare_program(program_path, program_auth, redundant, srt)
             self.assertEqual(primary.status_code, 200, primary.text if not primary.ok else None)
             denied = requests.get(route, timeout=8)
             self.assertIn(denied.status_code, (401, 403, 404))
@@ -319,7 +326,8 @@ class LiveInterpreterInputTest(unittest.TestCase):
                                     break
                                 sleep(.2)
                             self.assertGreaterEqual(latest, initial + 3)
-                        self.assert_srt_stopped(path, route, auth, receiver, team, page, source, certificate)
+                        self.assert_srt_stopped(program_path, program_auth, route, auth, receiver, team, page,
+                                                source, certificate)
                         offline = requests.ConnectionError("The fixture's connected host is offline.")
                         with patch("event_media.Gateway.metadata", side_effect=offline):
                             self.assert_replay(db, base, auth, stable, path, uid, opens, team, page, manual,
@@ -372,11 +380,11 @@ class LiveInterpreterInputTest(unittest.TestCase):
             with publish_tone(source["server"], source["key"], certificate, 440) as revoked:
                 self.assertNotEqual(revoked.wait(timeout=8), 0)
 
-    def assert_srt_stopped(self, path, route, auth, receiver, team, page, source, certificate):
+    def assert_srt_stopped(self, program_path, program_auth, route, auth, receiver, team, page, source, certificate):
         master = urljoin(page.url, page.locator("#eventPlayer").get_attribute("data-address"))
         signed = urljoin(master, "1.m3u8")
         self.assertEqual(team.request.get(signed).status, 200)
-        self.assertEqual(requests.delete(path + "/srt", headers=auth, timeout=8).status_code, 204)
+        self.assertEqual(requests.delete(program_path + "/srt", headers=program_auth, timeout=8).status_code, 204)
         self.assertTrue(receiver.done.wait(9))
         self.assertEqual(requests.get(route, headers=auth, timeout=8).json(), {"inputs": []})
         self.assertEqual(team.request.get(signed).status, 404)

@@ -148,8 +148,8 @@ Routes below are relative to `/api/v1/live-events`. The event ID and occurrence 
 | --- | --- | --- |
 | `read` | `GET` at the base path, `GET /{event}`, `GET /{event}/{opens}/health` | Read the calendar, current revision, playback URLs, occurrences and host health. |
 | `read` | `GET /{event}/{opens}/analytics` | Read CuePorch audience analytics for one live event or webinar occurrence. Use `?format=csv` for the operator report format. |
-| `schedule` | `POST` at the base path, `PUT /{event}` | Create or update the same event record as the operator console. The update body supplies the last returned `revision`. An older revision returns HTTP 409. |
-| `produce` | `POST /{event}/{opens}/encoder`, `POST or DELETE /{event}/{opens}/rtmp`, `POST or DELETE /{event}/{opens}/dash`, `GET or POST /{event}/{opens}/preview`, `GET or PUT /{event}/{opens}/program`, `DELETE /{event}/{opens}/delivery` | Prepare an encoder, start or stop the RTMP relay or MPEG-DASH contribution, inspect or release a private preview, configure a prerecorded program or withdraw delivery. Encoder credentials are sensitive. |
+| `schedule` | `POST` at the base path, `PUT or DELETE /{event}` | Manage the calendar. The update body supplies the last returned `revision`. An older revision returns HTTP 409. Withdraw prepared occurrences and scheduled programs before deleting the event. |
+| `produce` | `POST /{event}/{opens}/encoder`, `POST or DELETE /{event}/{opens}/rtmp`, `POST or DELETE /{event}/{opens}/srt`, `POST or DELETE /{event}/{opens}/dash`, `GET or POST /{event}/{opens}/preview`, `GET or PUT /{event}/{opens}/program`, `DELETE /{event}/{opens}/delivery` | Prepare an encoder, start or stop RTMP, SRT or MPEG-DASH contribution, inspect or release a private preview, configure a prerecorded program or withdraw delivery. Encoder credentials are sensitive. |
 | `read` | `GET /{event}/{opens}/library-recording` | Read the retention state for this occurrence. A ready recording includes its Library work ID. |
 | `produce` | `POST /{event}/{opens}/library-recording` | Request a Library copy. Enable replay and prepare the occurrence first. An unavailable recording returns HTTP 409. |
 | `registrations` | `GET or PUT /{event}/registration`, `GET /{event}/registration/export`, `POST /{event}/{opens}/registrants`, `DELETE /{event}/{opens}/registrants/{id}/join`, `GET /{event}/registrants/{id}` | Manage the form, export registrations, enroll for an occurrence, revoke its personal link or retrieve the attendee referenced by a webhook. Only give this scope to an application authorized to handle those records. |
@@ -179,6 +179,8 @@ Send `application/json` for writes. The event body includes a title, event type,
 ```
 
 The response supplies the accepted settings, publication state, stable event links and matching occurrences. Use its event ID to manage registration and its occurrence ID to prepare the encoder. To create a registered webinar, enable its form before preparing the encoder.
+
+For station-delivered SRT, prepare the occurrence with Low or Fail-safe latency. Send `interface` and `port` to its SRT route. Include `backup_port` for a redundant occurrence. Configure the encoder as a caller with the returned `server` address and `passphrase` and keep the passphrase in private storage. Delete the SRT route to close its listener.
 
 When station-delivered Low or Fail-safe playback is live, occurrence health returns `state: "live"`, `transport: "local"`, and the station’s `delivery_settings`. Use `hosted_state` to monitor the connected video host during direct playback. It can be `"waiting_for_encoder"` or `"unavailable"` while the station continues serving viewers.
 
@@ -217,7 +219,9 @@ Both endpoints accept `from` and `to` as ISO dates and report `loads`, `plays` a
 
 Set `CUEPORCH_EVENT_WEBHOOK_ORIGINS` to a space-separated list of exact HTTPS receiver origins, including a port when needed, and restart CuePorch. The receiver needs a TLS certificate trusted by CuePorch. Callback URLs may include a path. CuePorch rejects query strings, fragments and embedded credentials, and does not follow redirects.
 
-As workspace Owner, `POST /api/operator/live-api/webhooks` with `endpoint` and a `topics` array. Copy the `signing_secret` from the creation response into your receiver's secret storage. `GET` on the same path lists subscription IDs and supported topics. `GET /api/operator/live-api/webhooks/{id}` lists recent deliveries, attempt counts and HTTP status codes. `DELETE` at that path revokes the subscription and removes its delivery queue and history. To rotate the secret, create a replacement subscription and revoke the old one after switching the receiver.
+As workspace Owner, `POST /api/operator/live-api/webhooks` with `endpoint` and a `topics` array. Copy the `signing_secret` from the creation response into your receiver's secret storage. `GET` on the same path lists subscription IDs and supported topics. `GET /api/operator/live-api/webhooks/{id}` lists recent deliveries, attempt counts and HTTP status codes. `DELETE` at that path revokes the subscription and removes its delivery queue and history.
+
+To replace a signing secret, send `POST /api/operator/live-api/webhooks/{id}/rotate` as workspace Owner. The response contains the new `signing_secret` once. Update the receiver's secret storage promptly. Any delivery already in progress can finish before rotation returns. Future attempts use the new secret and retain their delivery ID, body and retry history. During the switch the receiver can return a retryable status until it has the new secret. If a delivery is still finishing and rotation returns HTTP 409, retry the rotation.
 
 | Topic | CuePorch sends it when |
 | --- | --- |
