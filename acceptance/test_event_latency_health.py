@@ -3,6 +3,9 @@
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 import secrets
+import sqlite3
+from contextlib import closing
+import event_analytics
 from types import SimpleNamespace
 import uuid
 
@@ -23,10 +26,10 @@ def test_event_health_tracks_local_playback_and_host_separately(monkeypatch, tmp
             if name.startswith("stop_") and callable(stop):
                 cleanup.callback(stop)
         client = app.test_client()
-        _check_modes(client, monkeypatch, operator)
+        _check_modes(client, monkeypatch, operator, tmp_path / "station.sqlite")
 
 
-def _check_modes(client, monkeypatch, operator):
+def _check_modes(client, monkeypatch, operator, database):
     origin = "http://localhost"
     api = "/api/v1/live-events"
 
@@ -83,6 +86,27 @@ def _check_modes(client, monkeypatch, operator):
         assert call("POST", occurrence + "/encoder", produce)["key"] == "fixture-input"
         assert list(remote_events.values())[-1]["latencyMode"] == mode_id
         assert call("GET", occurrence + "/health", read)["delivery_settings"]["latency"] == mode
+        assert call("GET", occurrence + "/health?source=relay", read)["program_delay_ms"] is None
+        if mode == "low":
+            opens = entry["occurrences"][0]["id"]
+            with closing(sqlite3.connect(database)) as db, db:
+                db.row_factory = sqlite3.Row
+                sample = dict(played=True, playing=True, watched=1000, sequence=2, program_delay_ms=4400)
+                event_analytics.record(db, entry["id"], opens, "live", "health-observer", sample)
+                event_analytics.record(db, entry["id"], opens, "live", "health-observer",
+                                       sample | dict(sequence=1, program_delay_ms=18))
+                db.execute("""INSERT INTO live_speaker(id,event,opens,name,expires,last_seen,on_air)
+                              VALUES('synthetic',?,?,'Private speaker',?,?,1)""",
+                           (entry["id"], opens, now.timestamp()+180, int(now.timestamp())))
+            health = call("GET", occurrence + "/health?source=relay", read)
+            assert health["program_delay_ms"] == 4400
+            assert health["speakers"] == dict(connected=1, on_air=1)
+            assert "Private speaker" not in str(health)
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("UPDATE live_program_delay SET observed=0")
+                db.execute("UPDATE live_speaker SET last_seen=0")
+            health = call("GET", occurrence + "/health?source=relay", read)
+            assert health["program_delay_ms"] is None and health["speakers"]["connected"] == 0
         if mode == "standard":
             assert call("GET", occurrence + "/health", read)["state"] == "waiting_for_encoder"
             peer_online = False

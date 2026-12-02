@@ -3,6 +3,7 @@
 from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import json
+import re
 import secrets
 from statistics import median
 import subprocess
@@ -14,15 +15,19 @@ from playwright.sync_api import expect, sync_playwright
 import requests
 
 from browser import chromium
+from installed_replay_fidelity import check_replay_fidelity
 from installed_rtmp_relay import DECODE_STAMPS
 
 
 @contextmanager
 def encoder(directory, ffmpeg, duration=None):
     stop = Event()
+    audio = "sine=frequency=550:sample_rate=48000"
+    if duration is not None:
+        audio += f":duration={duration}"
     command = [str(ffmpeg), "-nostdin", "-loglevel", "error",
                "-f", "rawvideo", "-pixel_format", "gray", "-video_size", "320x180", "-framerate", "12", "-i", "pipe:0",
-               "-f", "lavfi", "-i", "sine=frequency=550:sample_rate=48000",
+               "-f", "lavfi", "-i", audio,
                "-c:v", "libx264", "-threads", "2", "-filter_threads", "2", "-b:v", "600k",
                "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-g", "24", "-sc_threshold", "0",
                "-c:a", "aac", "-shortest", "-f", "dash", "-seg_duration", "2", "-window_size", "75",
@@ -218,6 +223,9 @@ def verify_replay(browser, base, operator, path, ffmpeg, certificate):
     client = requests.Session()
     client.verify = str(certificate) if certificate else True
     auth, operation, watch, password = create_event(base, operator, client, "Delayed program with replay", replay=True)
+    client.put(base + "/api/policy/replay", headers=auth, json={"required": True}, timeout=10).raise_for_status()
+    event, occurrence = operation.rsplit("/", 2)[-2:]
+    decision = f"{base}/api/actions/live-replay-{event}-{occurrence}"
     prepared = client.post(operation + "/dash", headers=auth, timeout=30)
     prepared.raise_for_status()
     connection = prepared.json()
@@ -249,13 +257,25 @@ def verify_replay(browser, base, operator, path, ffmpeg, certificate):
         player.evaluate("v => { v.muted = true; void v.play(); }")
         page.wait_for_function("document.querySelector('#eventPlayer video')?.videoWidth === 320", timeout=25000)
         old_hls = urljoin(base, page.locator("#eventPlayer").get_attribute("data-address"))
-        expect(status).to_have_text("Preparing the replay", timeout=35000)
+        # Hold release explicitly while asserting the old player drains. The
+        # automatic path may transition between two browser status polls.
+        expect(status).to_have_text(re.compile("Preparing the replay|The replay is awaiting release"), timeout=35000)
         variant = client.get(urljoin(old_hls, "0.m3u8"), timeout=10)
         variant.raise_for_status()
         assert "#EXT-X-ENDLIST" in variant.text and "chunk-stream0-00011.m4s" in variant.text
         page.wait_for_function(
             "document.querySelector('#eventPlayer video')?.currentTime >= 20", timeout=15000)
-        expect(status).to_have_text("Replay", timeout=390000)
+        deadline = monotonic() + 35
+        while monotonic() < deadline:
+            action = client.get(decision, headers=auth, timeout=8)
+            if action.ok and action.json()["status"] == "waiting":
+                break
+            assert action.ok or action.status_code == 404
+            Event().wait(.4)
+        else:
+            raise AssertionError("The finalized archive never reached the replay approval gate")
+        client.post(decision + "/decision", headers=auth, json={"decision": "approve"}, timeout=10).raise_for_status()
+        expect(status).to_have_text("Replay", timeout=35000)
         assert page.url == watch
         player.evaluate("v => { v.muted = true; void v.play(); }")
         page.wait_for_function("document.querySelector('#eventPlayer video')?.currentTime >= 1", timeout=30000)
@@ -266,10 +286,12 @@ def verify_replay(browser, base, operator, path, ffmpeg, certificate):
         assert "Event password" in unadmitted.text and 'id="eventPlayer"' not in unadmitted.text
         assert client.get(watch, headers={"Accept": "application/json"}, timeout=8).status_code == 404
         replay_hls = urljoin(base, page.locator("#eventPlayer").get_attribute("data-address"))
+        fidelity = check_replay_fidelity(ffmpeg, outgoing, replay_hls, duration * 12, 12, certificate)
         client.delete(operation + "/delivery", headers=auth, timeout=30).raise_for_status()
         assert client.get(replay_hls, timeout=8).status_code == 404
-    return dict(encoder_seconds=duration, replay=observed, final_retries_idempotent=True,
+    return dict(encoder_seconds=duration, replay=observed, exact_media_fidelity=fidelity, final_retries_idempotent=True,
                 finalized_feed_immutable=True, delayed_tail_played=True, same_protected_watch_url=True,
+                explicit_replay_approval_before_release=True,
                 old_live_grant_revoked=True, unadmitted_replay_denied=True, replay_withdrawal_revokes_grant=True)
 
 

@@ -1,13 +1,22 @@
+#ifndef CuePorchVersion
+  #error Pass the validated CuePorchVersion with packaging/build.py
+#endif
+#ifndef CuePorchLayout
+  #define CuePorchLayout "..\dist\layout"
+#endif
+
 [Setup]
 AppId={{0E4C2DB9-0C6C-45F3-8EC0-FE10E89A784E}
 AppName=CuePorch
-AppVersion=0.3.0
+AppVersion={#CuePorchVersion}
+VersionInfoVersion={#CuePorchVersion}
+VersionInfoProductVersion={#CuePorchVersion}
 AppPublisher=ForkCommons
 DefaultDirName={localappdata}\Programs\ForkCommons\CuePorch
 DefaultGroupName=ForkCommons
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=CuePorch-0.3.0-Windows-x64-Setup
+OutputBaseFilename=CuePorch-{#CuePorchVersion}-Windows-x64-Setup
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
@@ -17,10 +26,17 @@ Compression=lzma2/fast
 SolidCompression=yes
 #ifdef Signed
 SignTool=owner
+SignToolRetryCount=0
 SignedUninstaller=yes
 #endif
 [Files]
-Source: "..\dist\layout\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef Signed
+Source: "{#CuePorchLayout}\CuePorch.exe"; DestDir: "{app}"; Flags: ignoreversion signonce
+Source: "{#CuePorchLayout}\service\cueporch-service.exe"; DestDir: "{app}\service"; Flags: ignoreversion signonce
+Source: "{#CuePorchLayout}\*"; DestDir: "{app}"; Excludes: "\CuePorch.exe,\service\cueporch-service.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
+Source: "{#CuePorchLayout}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 [Icons]
 Name: "{group}\CuePorch"; Filename: "{app}\CuePorch.exe"; Parameters: "--data ""{code:DataDirectory}"""
 Name: "{autodesktop}\CuePorch"; Filename: "{app}\CuePorch.exe"; Parameters: "--data ""{code:DataDirectory}"""; Tasks: desktopicon

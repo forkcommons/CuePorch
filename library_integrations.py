@@ -513,6 +513,8 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
             browse_folders=False,
             meeting=False,
         ))
+        items.append(dict(id="frameio", name="Frame.io", category="Editing", configured=True, connected=False,
+                          description="Move an authorized original from Frame.io into the private Library."))
         items.append(dict(id="heygen", name="HeyGen", category="Editing",
                           description="Sync finished HeyGen videos to a Library folder.",
                           configured=heygen.configured, connected=heygen_watch.receipt()["enabled"]))
@@ -520,6 +522,28 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
                           description="Send upload, review and approval notices from a Library folder.",
                           configured=origin.startswith("https://"), connected=bool(slack),
                           browse_folders=False, meeting=False, manage_path="/operator/library"))
+        for key, name, category, method, path, description in (
+            ("premiere", "Adobe Premiere Pro", "Editing", "Panel", "/operator/premiere", "Link the Premiere panel to browse authorized media, work with timeline markers and replace a cut."),
+            ("media-encoder", "Adobe Media Encoder", "Editing", "File transfer", "#editorHandoffs", "Render an MP4 to the configured editor-export folder for private intake."),
+            ("adobe-express", "Adobe Express", "Editing", "Add-on", "#expressHandoff", "Authorize the transfer of a Library video to the Adobe Express add-on."),
+            ("canva", "Canva", "Editing", "File transfer", "#designHandoffs", "Transfer an authorized video file between Canva and the Library."),
+            ("figma", "Figma", "Editing", "Plugin", "#designHandoffs", "Use the Figma development plugin to export an animated selection for the Library."),
+            ("wordpress", "WordPress", "Commerce", "Plugin", "#wordpressHandoff", "Select an eligible Library video for a WordPress site."),
+            ("woocommerce", "WooCommerce", "Commerce", "Plugin", "#wordpressHandoff", "Place a CuePorch video on a WooCommerce product."),
+            ("wix", "Wix", "Websites", "Embed", "/operator/library", "Choose a Library video, open its embed code and follow the Wix instructions."),
+            ("godaddy", "GoDaddy", "Websites", "Embed", "/operator/library", "Use the website embed instructions for a Library video."),
+            ("asana", "Asana", "Collaboration", "Embed", "/operator/library", "Add an eligible video to a project’s embedded media view."),
+            ("patreon", "Patreon Live", "Live events", "Stream key", "/operator/live-events", "Send a station broadcast to an authorized Patreon streaming destination."),
+            ("instagram-live", "Instagram Live", "Live events", "Stream key", "/operator/live-events", "Configure an Instagram Live Producer destination for an occurrence."),
+            ("marketo", "Marketo", "Marketing", "Registration delivery", "/operator/library", "Configure the workspace connection and select the form’s opt-in delivery destination."),
+            ("hubspot-media-bridge", "HubSpot Media Bridge", "Marketing", "Media delivery", "/operator/library", "Send an eligible Library video using the workspace HubSpot connection."),
+        ):
+            items.append(dict(id=key, name=name, category=category, method=method, manage_path=path,
+                              description=description, configured=bool(marketo) if key == 'marketo' else True, connected=False))
+        for editor in ("Kapwing", "Lightworks", "ScreenFlow", "Powtoon"):
+            items.append(dict(id=editor.lower(), name=editor, category="Editing", method="File transfer",
+                              manage_path="#" + editor.lower() + "Handoff", configured=True, connected=False,
+                              description=f"Transfer an authorized MP4 between {editor} and the private Library."))
         return private(dict(integrations=items))
 
     @app.get("/api/integrations/youtube-live/channels")

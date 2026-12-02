@@ -2,6 +2,7 @@
 
 from array import array
 from contextlib import ExitStack, nullcontext
+from hashlib import sha256
 import re
 import secrets
 from threading import Event
@@ -43,7 +44,27 @@ def assert_tail(source, *options):
     assert len(samples) == 12000 and 160 <= crossings <= 170, (len(samples), crossings)
 
 
-def test_failsafe_replay_uses_full_finalized_contribution(tmp_path, monkeypatch):
+def decode_media(source, *options, audio_source=None):
+    frames = ffmpeg(*options, "-i", source, "-map", "0:v:0", "-pix_fmt", "yuv420p",
+                    "-f", "rawvideo", "-").stdout
+    samples = ffmpeg(*options, "-i", audio_source or source, "-map", "0:a:0", "-ac", "1",
+                     "-ar", "48000", "-f", "s16le", "-").stdout
+    return frames, samples
+
+
+def match_retained_audio(reference, retained):
+    # The MP4 edit list can expose one AAC priming frame and round the
+    # final edit by one sample. All common audible samples must match.
+    offset = retained[:8192 + 2048].find(reference[:8192])
+    assert 0 <= offset <= 2048 and offset % 2 == 0
+    aligned = retained[offset:]
+    assert abs(len(reference) - len(aligned)) <= 2
+    size = min(len(reference), len(aligned))
+    assert sha256(aligned[:size]).digest() == sha256(reference[:size]).digest()
+    return offset // 2, (len(reference) - len(aligned)) // 2
+
+
+def test_failsafe_replay_uses_full_finalized_contribution(tmp_path, monkeypatch, record_property):
     source = tmp_path / "encoder"
     source.mkdir()
     mpd = source / "feed.mpd"
@@ -157,7 +178,21 @@ def test_failsafe_replay_uses_full_finalized_contribution(tmp_path, monkeypatch)
         url = urljoin(base, replay["address"])
         assert client.get(old_hls, timeout=5).status_code == 404
         assert client.get(watch + "&status=1", headers={"Accept": "application/json"}, timeout=5).status_code == 404
-        assert_tail(url, "-protocol_whitelist", "http,tcp,crypto")
+        http_decoder = ("-protocol_whitelist", "http,tcp,crypto")
+        assert_tail(url, *http_decoder)
+        # Decode the original AAC fragments directly so the reference includes
+        # the final short fragment even when the DASH demuxer ends early.
+        encoder_audio = tmp_path / "encoder-audio.mp4"
+        audio_parts = [source / "init-stream1.m4s", *sorted(source.glob("chunk-stream1-*.m4s"))]
+        encoder_audio.write_bytes(b"".join(part.read_bytes() for part in audio_parts))
+        frames, samples = decode_media(mpd, audio_source=encoder_audio)
+        assert len(frames) == 22 * 4 * 320 * 180 * 3 // 2
+        assert 21.9 < len(samples) / (48000 * 2) <= 22.1
+        replay_frames, replay_samples = decode_media(url, *http_decoder)
+        video_hash = sha256(frames).hexdigest()
+        audio_hash = sha256(samples).hexdigest()
+        assert sha256(replay_frames).hexdigest() == video_hash
+        assert sha256(replay_samples).hexdigest() == audio_hash
         health = client.get(operation + "/health", headers=auth, timeout=8).json()
         assert abs(health["duration"] - 22) < .2
 
@@ -174,7 +209,17 @@ def test_failsafe_replay_uses_full_finalized_contribution(tmp_path, monkeypatch)
         assert item["source_privacy"] == "private" and item["watch"] is None
         assert client.get(base + "/watch/work/" + work, timeout=5).status_code == 404
         [asset] = item["files"]
-        assert_tail(str(root / "objects" / asset["sha256"]))
+        retained_media = root / "objects" / asset["sha256"]
+        assert_tail(str(retained_media))
+        retained_frames, retained_samples = decode_media(retained_media)
+        assert sha256(retained_frames).hexdigest() == video_hash
+        priming, tail_rounding = match_retained_audio(samples, retained_samples)
+        record_property("video_decoded_bytes", len(frames))
+        record_property("video_decoded_sha256", video_hash)
+        record_property("audio_decoded_bytes", len(samples))
+        record_property("audio_decoded_sha256", audio_hash)
+        record_property("retained_aac_priming_samples", priming)
+        record_property("retained_aac_rounded_tail_samples", tail_rounding)
         assert host_publications == [3]
         client.delete(operation + "/delivery", headers=auth, timeout=8).raise_for_status()
         assert client.get(url, timeout=5).status_code == 404

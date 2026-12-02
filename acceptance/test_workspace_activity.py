@@ -137,7 +137,8 @@ class WorkspaceActivity(unittest.TestCase):
                 team_link = scoped_nav.get_by_role("link", name="Team workspace", exact=True)
                 expect(team_link).to_have_attribute("href", "/team")
                 expect(team_link).to_have_attribute("aria-current", "page")
-                for label in ["Public Watch", "Help center", "What's New", "Account security", "My connected apps", "Channel curation"]:
+                for label in ["All videos", "Staff Picks", "Categories", "Channels", "Help center", "What's New",
+                              "Account security", "My connected apps", "Channel curation"]:
                     expect(scoped_nav.get_by_role("link", name=label, exact=True)).to_be_visible()
                 expect(scoped_nav.get_by_role("link", name="Admin", exact=False)).to_have_count(0)
                 nav_details.locator("summary").click()
@@ -149,7 +150,7 @@ class WorkspaceActivity(unittest.TestCase):
                 expect(scoped_nav).to_be_hidden()
                 nav_details.locator("summary").click()
                 expect(scoped_nav).to_be_visible()
-                public_watch = scoped_nav.get_by_role("link", name="Public Watch", exact=True)
+                public_watch = scoped_nav.get_by_role("link", name="All videos", exact=True)
                 expect(public_watch).to_be_visible()
                 public_watch_href = public_watch.get_attribute("href")
                 self.assertTrue(public_watch_href)

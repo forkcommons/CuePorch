@@ -57,10 +57,13 @@
           <p>Keep previously exported reports with this installation. Only the workspace Owner or installation operator can retrieve them. These records do not grant playback or enroll contacts.</p>
           <form id="sellerForm">
             <label>Report type <select name="kind"><option value="sales">Monthly sales and payouts</option><option value="fans">Previously exported opted-in fans</option><option value="analytics">VOD analytics</option></select></label>
+            <label>Original storefront (optional) <input name="storefront" maxlength="200"></label>
+            <label>Purchase or statement reference (optional) <input name="purchase_reference" maxlength="200"></label>
             <label>Storefront or report reference <input name="label" required maxlength="200"></label>
             <label>Exported CSV <input name="file" type="file" required accept=".csv,text/csv"></label>
             <button>Save private copy</button>
           </form>
           <button type="button" id="sellerRefresh">Show saved reports</button>
+          <button type="button" id="sellerClosure">Download transfer exceptions and retained report references</button>
           <ul id="sellerReports"></ul><p id="sellerStatus" role="status"></p>
         </details></main><script type="module" src="/static/ui/migration_screen.js"></script><script type="module" src="/static/ui/seller_exports.js"></script></body></html>

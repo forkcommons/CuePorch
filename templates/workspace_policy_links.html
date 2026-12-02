@@ -1,0 +1,3 @@
+{% for field, label in workspace_policy_labels.items() %}
+  {% if policies.get(field) %}<a href="{{ policies[field] }}" rel="noreferrer">{{ label }}</a>{% endif %}
+{% endfor %}

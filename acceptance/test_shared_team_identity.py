@@ -17,6 +17,7 @@ from cueporch import import_collection
 from installed_simulcast import free_port, tls_certificate
 from institution import create_app
 from test_team_saml import ISSUER, TEAM, SAML, Toolkit, saml_document, signing_material
+from team_workspaces import GROUP_POLICY, OWNER_POLICY
 
 
 CREW = "crew@station.example"
@@ -167,13 +168,15 @@ def test_shared_directory_scoped_switch_and_offboarding(tmp_path, monkeypatch):
     clip = tmp_path / "film.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=12:d=2",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], check=True)
-    tls = tls_certificate(tmp_path)
+    tls = tls_certificate(tmp_path, addresses=("127.0.0.1", "127.0.0.2"))
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(tls[0]))
     key, certificate = signing_material()
     observed = []
     with ExitStack() as cleanup:
         first = workspace(cleanup, monkeypatch, tmp_path / "Archive", "127.0.0.1", clip, tls)
         second = workspace(cleanup, monkeypatch, tmp_path / "Museum", "127.0.0.2", clip, tls)
         a, b = first[0], second[0]
+        monkeypatch.setenv("CUEPORCH_ORGANIZATION_POLICY_ORIGINS", b)
         idp_port = free_port()
         provider = f"https://localhost:{idp_port}"
         serve(cleanup, "127.0.0.1", idp_port, signed_provider((a, b), key, certificate, observed), tls)
@@ -209,8 +212,10 @@ def test_shared_directory_scoped_switch_and_offboarding(tmp_path, monkeypatch):
         screen.goto(a + "/team")
         sign_in(screen, provider, CREW, a)
         expect(screen.locator("#teamIdentity")).to_contain_text("Contributor Plus")
-        link = screen.get_by_role("link", name="Museum workspace")
+        screen.get_by_role("link", name="Account security").click()
+        link = screen.get_by_role("navigation", name="Switch workspace").get_by_role("link", name="Museum workspace")
         expect(link).to_have_attribute("href", b + "/team")
+        expect(outsider.get_by_role("navigation", name="Switch workspace")).to_be_hidden()
         with screen.expect_request(lambda entry: entry.url == b + "/team") as switched:
             link.click()
         headers = switched.value.all_headers()
@@ -230,6 +235,80 @@ def test_shared_directory_scoped_switch_and_offboarding(tmp_path, monkeypatch):
         assert set(origin for origin, _, _, _ in observed) == {a, b}
         assert all(params == {"SAMLRequest", "RelayState"} and cookie is None and auth is None
                    for _, params, cookie, auth in observed)
+
+        # The destination delegates one local group's membership, retaining its own permission policy.
+        private_folder = api.post(b + "/api/library/folders", headers=second_auth[0],
+                                  data={"name": "Organization material", "color": "#22555a"})
+        assert private_folder.ok, private_folder.text()
+        folder_id = private_folder.json()["id"]
+        placement = api.put(b + "/api/library/placement", headers=second_auth[0],
+                            data={"works": [second[3]], "folder": folder_id})
+        assert placement.ok, placement.text()
+        target_media = b + f"/team/video/{second[3]}/media"
+        assert crew.request.get(target_media).status == 404
+        local_policy = {"name": "Delegated organization crew", "members": [], "folders": [folder_id],
+                        "default_role": "contributor"}
+        target = api.post(b + "/api/team/groups", headers=second_auth[0], data=local_policy)
+        assert target.status == 201, target.text()
+        target_id = target.json()["id"]
+        grant_path = OWNER_POLICY + "/grants/" + target_id
+        assert crew.request.post(b + grant_path, headers=TEAM, data={"revision": target.json()["revision"]}).status == 403
+        target_page = admin.new_page()
+        target_page.goto(b + "/team/workspaces")
+        target_page.get_by_label("Operator credential").fill(second[1])
+        target_page.get_by_role("button", name="Open workspace links").click()
+        target_page.get_by_label("Empty local group").select_option(target_id)
+        target_page.get_by_role("button", name="Issue destination group grant").click()
+        token_field = target_page.get_by_label("Copy the new group grant")
+        expect(token_field).to_be_visible()
+        expect(token_field).not_to_have_value("")
+        token = token_field.input_value()
+        secret_header = {"Authorization": "Bearer " + token}
+        initial = api.get(b + GROUP_POLICY, headers=secret_header)
+        assert initial.ok, initial.status
+        assert set(initial.json()) == {"revision", "issuer"}
+        assert api.get(b + OWNER_POLICY, headers=secret_header).status == 403
+        assert api.get(b + GROUP_POLICY, headers=second_auth[1]).status == 401
+        assert api.get(a + GROUP_POLICY, headers=secret_header).status == 401
+
+        source_page = admin.new_page()
+        source_page.goto(a + "/team/workspaces")
+        source_page.get_by_label("Operator credential").fill(first[1])
+        source_page.get_by_role("button", name="Open workspace links").click()
+        source_page.get_by_label("Source directory group").select_option(first_group)
+        source_page.get_by_label("Destination workspace").select_option(created.json()["id"])
+        source_token = source_page.get_by_label("Destination group grant", exact=True)
+        source_token.fill(token)
+        source_page.get_by_role("button", name="Apply group membership").click()
+        expect(source_page.locator("#workspaceGroupPolicyStatus")).to_contain_text("1 matching members assigned")
+        expect(source_token).to_have_value("")
+        assert crew.request.get(b + "/api/team/account").json()["role"] == "contributor"
+        assert crew.request.get(target_media, headers={"Range": "bytes=0-31"}).status == 206
+        assert api.put(b + GROUP_POLICY, headers=secret_header, data=initial.json() | {"members": []}).status == 409
+
+        removed = api.patch(a + "/scim/v2/Groups/" + first_group, headers=first_auth[1], data={
+            "schemas": [PATCH], "Operations": [{"op": "Replace", "path": "members", "value": []}],
+        })
+        assert removed.ok, removed.text()
+        payload = {"workspace": created.json()["id"], "group": first_group, "token": token}
+        resync = api.post(a + OWNER_POLICY + "/apply", headers=first_auth[0], data=payload)
+        assert resync.ok and resync.json() == {"applied": 0, "unmatched": 0}, resync.text()
+        assert crew.request.get(b + "/api/team/account").json()["role"] == "viewer"
+        assert crew.request.get(target_media).status == 404
+
+        restored = api.patch(a + "/scim/v2/Groups/" + first_group, headers=first_auth[1], data={
+            "schemas": [PATCH], "Operations": [{"op": "Replace", "path": "members", "value": [{"value": first_member}]}],
+        })
+        assert restored.ok, restored.text()
+        assert api.post(a + OWNER_POLICY + "/apply", headers=first_auth[0], data=payload).json()["applied"] == 1
+        assert crew.request.get(b + "/api/team/account").json()["role"] == "contributor"
+        target_page.reload()
+        target_page.get_by_role("button", name="Revoke grant for Delegated organization crew").click()
+        expect(target_page.locator("#workspaceGroupPolicyStatus")).to_contain_text("Group grant revoked")
+        assert crew.request.get(b + "/api/team/account").json()["role"] == "viewer"
+        assert crew.request.get(target_media).status == 404
+        assert api.get(b + GROUP_POLICY, headers=secret_header).status == 401
+        assert api.post(a + OWNER_POLICY + "/apply", headers=first_auth[0], data=payload).status == 403
 
         # The shared directory dispatches the same disable to each independent SCIM app.
         for station, tokens, member in ((first, first_auth, first_member), (second, second_auth, second_member)):

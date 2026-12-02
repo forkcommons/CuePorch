@@ -9,6 +9,7 @@ import json
 import math
 import re
 import secrets
+from time import monotonic
 import uuid
 
 from filelock import FileLock, Timeout
@@ -22,6 +23,7 @@ from analytics_reports import csv_download
 from browser_account_security import private, same_origin, secure_site
 from event_media import (Gateway, HLS_PREFIXES, LIVE_FILE, PARENT_ENDPOINT, PARENT_RESPONSE, SegmentParent,
                          dash_hls, delivery_scope, local_hls, relay_token, root_path)
+import lan_edge
 import event_capture
 from event_capture import BusyError, CapacityError, CHUNK_BYTES, Studio, ingest_address, srt_endpoint
 import account_notices
@@ -570,16 +572,23 @@ def calendar_window():
     return first, last
 
 
-def overlapping(entries):
-    schedule = sorted((item["start"], item["end"], entry["id"])
+def overlapping(entries, capacity=None):
+    schedule = sorted((item["start"], item["end"], entry["id"], item["id"], item)
                       for entry in entries for item in entry["occurrences"] if item["delivery"] != "withdrawn")
     active = {}
     conflicts = set()
-    for start, end, uid in schedule:
-        active = {other: edge for other, edge in active.items() if edge > start}
+    for start, _, uid, opens, item in schedule:
+        active = {identity: prior for identity, prior in active.items() if prior["end"] > start}
         if active:
-            conflicts.update((*active, uid))
-        active[uid] = max(active.get(uid, ""), end)
+            conflicts.update(other for other, _ in active)
+            conflicts.add(uid)
+            item["schedule_conflict"] = True
+            for prior in active.values():
+                prior["schedule_conflict"] = True
+        active[uid, opens] = item
+        if capacity is not None and len(active) > capacity:
+            for prior in active.values():
+                prior["station_capacity_warning"] = True
     return sorted(conflicts)
 
 
@@ -591,6 +600,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     media = Gateway()
     segment_parent = SegmentParent.configured(signing_key)
     segment_parent_token = relay_token("CUEPORCH_LIVE_SEGMENT_SERVE_TOKEN", signing_key)
+    lan_token = relay_token("CUEPORCH_LAN_EDGE_TOKEN", signing_key)
+    if lan_token and lan_token in (segment_parent_token, getattr(segment_parent, "token", None)):
+        raise ValueError("Use separate LAN edge and live segment parent credentials.")
     studio = Studio(database, tx)
     rtmp_config = event_rtmp.configured()
     interpreters = InterpreterInputs(database)
@@ -768,8 +780,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 entries = [summary(con, row, json.loads(row["settings"]), first, last) for row in con.execute(
                     "SELECT * FROM live_event ORDER BY created DESC"
                 )]
-                result = dict(events=entries, overlaps=overlapping(entries), host_ready=event_peer.host_available(),
-                              direct_rtmp=bool(rtmp_config))
+                result = dict(events=entries, overlaps=overlapping(entries, studio.capacity),
+                              host_ready=event_peer.host_available(), direct_rtmp=bool(rtmp_config),
+                              station_capacity=studio.capacity, station_session_seconds=studio.duration)
                 if not g.get("event_api_credential"):
                     result["archive_folders"] = [dict(row) for row in visible_folders(con)]
                 return result
@@ -870,6 +883,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 supersede_publication(con, row["publication"])
                 con.execute("INSERT INTO live_deleted_event VALUES(?,?)", (uid, row["slug"]))
                 con.execute("DELETE FROM live_event WHERE id=?", (uid,))
+                con.execute("DELETE FROM live_local_session WHERE event=?", (uid,))
                 event_library_recordings.save_archive_folder(con, uid, None)
                 con.execute("UPDATE live_attendance_link SET revoked=1 WHERE event=?", (uid,))
                 event_webhooks.enqueue(con, "live-event-deleted", uid, marker=row["revision"])
@@ -1832,9 +1846,14 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     event_scenes.register(app, tx, staff, root, read_works, operator_chat)
     event_slide_decks.register(app, tx, staff, database, operator_chat)
     event_speakers.register(app, tx, staff, speaker_access, database, start_voice, voice_audio)
+
+    def station_caption_program(uid, opens):
+        room = studio.interpreter_room(uid, opens)
+        return room.playback if room else None
+
     event_captions.register(app, tx, staff, operator_chat, audience_chat, ai_actor, action, caption_slot,
-                            caption_operator_close, mail_origin)
-    captions = event_captions.LiveCaptionJobs(tx, action, media, caption_access, database)
+                            caption_operator_close, mail_origin, station_caption_program)
+    captions = event_captions.LiveCaptionJobs(tx, action, media, caption_access, database, station_caption_program)
     event_replay_captions.register(app, tx, staff, action, operator_chat, audience_chat)
     def imported_caption_source(con, uid, opens, remote):
         _, event = read(con, uid)
@@ -2394,9 +2413,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             return None, None, False
         dash = event["latency"] == "fail-safe" and studio.dash_contribution(uid, opens)
         finished = bool(dash and dash.playback.audience_finished())
-        source = studio.playback(uid, opens) if (
-            not finished and (dash or (event["latency"] == "low" and not captioned))
-        ) else None
+        source = studio.playback(uid, opens) if not finished and (dash or event["latency"] == "low") else None
+        if captioned and not dash and source is not station_caption_program(uid, opens):
+            source = None
         return source, dash, finished
 
     @app.get("/api/live-events/<uid>/<int:opens>/health")
@@ -2409,19 +2428,27 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             managed = private_delivery(con, event, uid, opens) or library_registration.active(con, "event", uid)
             asset = imported_source(con, event, target, uid, opens)
             captioned = event_captions.automatic_track(con, uid, opens)
+            now = datetime.now(timezone.utc).timestamp()
+            sample = con.execute("""SELECT milliseconds FROM live_program_delay
+                                    WHERE event=? AND opens=? AND observed>?""",
+                                 (uid, opens, now - event_analytics.WINDOW)).fetchone()
+            speakers = con.execute("""SELECT count(*) AS connected, count(*) FILTER (WHERE on_air=1) AS on_air
+                                      FROM live_speaker WHERE event=? AND opens=? AND expires>? AND last_seen>?""",
+                                   (uid, opens, int(now), int(now) - 15)).fetchone()
+            diagnostics = dict(program_delay_ms=sample[0] if sample else None, speakers=dict(speakers))
         local = studio.health(uid, opens)
         if request.args.get("source") == "relay":
-            return dict(encoder=local)
+            return dict(encoder=local, **diagnostics)
         if target and not target["origin"] and target["delivery"] in ("archive_pending", "replay"):
             if not asset:
-                return dict(state="unavailable", encoder=local)
+                return dict(state="unavailable", encoder=local, **diagnostics)
             released = target["delivery"] == "replay"
             with tx() as con:
                 viewers = event_analytics.current(con, uid, opens, "replay") if released else 0
             return dict(state="replay" if released else "preparing_replay", public=False,
-                        viewers=viewers, duration=asset["duration"], encoder=local)
+                        viewers=viewers, duration=asset["duration"], encoder=local, **diagnostics)
         if target is None or target["delivery"] not in DELIVERED:
-            return dict(state=target["delivery"] if target else "scheduled", encoder=local)
+            return dict(state=target["delivery"] if target else "scheduled", encoder=local, **diagnostics)
         archive = (event_replay_spool.available(recordings.replay_root, uid, opens, target["remote"])
                    if event["save_replay"] else None)
         if archive is not None and (managed or archive.dash):
@@ -2429,7 +2456,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             with tx() as con:
                 viewers = event_analytics.current(con, uid, opens, "replay") if released else 0
             return dict(state="replay" if released else "preparing_replay", public=False,
-                        viewers=viewers, duration=archive.duration, encoder=local)
+                        viewers=viewers, duration=archive.duration, encoder=local, **diagnostics)
         source, _, _ = local_live_source(uid, opens, event, target, captioned, datetime.now(timezone.utc))
         try:
             with event_peer.connected_host(target["origin"]) as host:
@@ -2445,7 +2472,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 viewers = event_analytics.current(con, uid, opens, "live")
             return dict(
                 result, state="live", hosted_state=result["state"], transport="local",
-                viewers=viewers, encoder=local,
+                viewers=viewers, encoder=local, **diagnostics,
                 delivery_settings=dict(latency=event["latency"], dvr_seconds=source.window),
             )
         if managed:
@@ -2455,7 +2482,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     result["viewers"] = event_analytics.current(con, uid, opens, phase)
             else:
                 result["viewers"] = 0
-        return dict(result, encoder=local)
+        return dict(result, encoder=local, **diagnostics)
 
     @app.delete("/api/live-events/<uid>/<int:opens>/delivery")
     def withdraw_event(uid, opens):
@@ -2636,9 +2663,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         except (BadSignature, ValueError, requests.RequestException):
             abort(404)
 
-    def playback_token(scope, delivery, replay, context, duration_ms, joined, sharing):
+    def playback_token(scope, delivery, replay, context, duration_ms, joined, sharing, *, peer_direct=False):
         return measurement.dumps([*scope, delivery["remote"], replay, uuid.uuid4().hex,
-                                  [*context, duration_ms], joined, sharing])
+                                  [*context, duration_ms], joined, sharing, peer_direct])
 
     def interpreted_archive(event, delivery, scope):
         if delivery and event["save_replay"] and delivery["delivery"] in DELIVERED:
@@ -2646,7 +2673,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         return None
 
     def viewer_playback(event, delivery, scope, native_video, host_private, analytics_scope, joined=None,
-                        sharing=None, archive=None, library_asset=None):
+                        sharing=None, archive=None, library_asset=None, lan=False):
         address = analytics_token = None
         status = "Scheduled"
         attendance = [joined] if joined else []
@@ -2680,7 +2707,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     gateway, filename = hls_manifest(delivery, raw, host_private)
                     replay = observed["state"] == "replay"
                     session = files.dumps(scope + [delivery["remote"], gateway, replay] + attendance)
-                    address = url_for("event_media_file", token=session, filename=filename)
+                    address = url_for("lan_event_media" if lan and not replay else "event_media_file",
+                                      token=session, filename=filename)
                     status = "Replay" if replay else "Live"
                 duration = raw.get("duration")
             else:
@@ -2693,7 +2721,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             if address and analytics_scope is not None:
                 duration_ms = (round(duration * 1000) if replay and type(duration) in (int, float)
                                and math.isfinite(duration) and .001 <= duration <= 7 * 86400 else None)
-                analytics_token = playback_token(scope, delivery, replay, analytics_scope, duration_ms, joined, sharing)
+                analytics_token = playback_token(scope, delivery, replay, analytics_scope, duration_ms, joined, sharing,
+                                                peer_direct=not native_video)
                 if not native_video:
                     address += "?api=1"
             if observed["state"] == "waiting_for_encoder":
@@ -3036,6 +3065,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         address = None
         analytics_token = None
         transport = "hosted"
+        station_clock = None
         reporting_scope = reporting_token = None
         if analytics_allowed:
             origin = library_analytics.request_context(analytics_proxies)
@@ -3051,7 +3081,10 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             reporting_scope = ["embed" if embed else "watch", *origin]
         protected = bool(form)
         host_private = protected or managed
-        native_video = host_private or captioned or replay_captioned or appearance["customize"] or viewers is not None
+        lan = bool(lan_token and delivery and delivery["delivery"] == "ready" and not protected
+                   and event["visibility"] == "public" and territories(event)["mode"] == "anywhere")
+        native_video = (lan or host_private or captioned or replay_captioned
+                        or appearance["customize"] or viewers is not None)
         can_participate = shown and not withdrawn and (not protected or grant)
         playing = shown
         preview_replay = False
@@ -3066,6 +3099,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             source, dash, finished = local_live_source(row["id"], shown["id"], event, delivery, automatic_captions, now)
             if source:
                 transport = f"local:{source.identity}"
+                if automatic_captions and not dash:
+                    station_clock = source.identity
                 mixer = None if dash else interpreters.audience(row["id"], shown["id"], source)
                 if mixer:
                     transport = f"{transport}:{mixer.identity}"
@@ -3091,7 +3126,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     native_video, transport = True, f"replay:{archive.identity}"
                 address, analytics_token, status = viewer_playback(
                     event, delivery, scope, native_video, host_private, reporting_scope, joined, sharing, archive,
-                    library_asset)
+                    library_asset, lan=lan)
         if not address and latest:
             replay_scope = [*scope[:2], latest["opens"], *scope[3:]]
             private_replay = protected or latest_managed
@@ -3104,6 +3139,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             if replay_address and replay_status == "Replay":
                 address, analytics_token, status = replay_address, replay_measurement, replay_status
                 native_video, playing, preview_replay = native_replay, latest_slot, True
+                library_asset = latest_library_asset
                 if latest_library_asset is not None:
                     transport = f"library:{latest['remote']}"
                 elif archive is not None:
@@ -3113,19 +3149,24 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             if status == "Replay" and native_video:
                 caption_endpoint = url_for("audience_replay_captions", slug=slug, opens=playing["id"])
             elif captioned:
-                caption_endpoint = url_for("viewer_event_captions", slug=slug, opens=shown["id"])
+                caption_endpoint = url_for("viewer_event_captions", slug=slug, opens=shown["id"], clock=station_clock)
         if address:
             pre_live = None
+        replay_audio = [dict(**track, src=address.removesuffix("replay.mp4") + track["digest"] + ".mp4")
+                        for track in library_asset["audio"]] if (
+                            address and status == "Replay" and library_asset is not None and
+                            transport.startswith("library:")) else []
         branding = dict(logo=logo if address else None, byline=artwork["byline"] if address else "",
                         live_badge=status == "Live" and artwork["show_live_badge"],
                         viewers=viewers if status == "Live" else None)
         view = (dict(status=status, address=address, protected=protected, native_video=native_video, lobby_preview=pre_live,
-                     transport=transport,
+                     transport=transport, replay_audio=replay_audio,
                      captions=caption_endpoint, analytics_token=analytics_token, playlist=archives, occurrence=playing,
                      preview_replay=preview_replay, appearance=appearance, branding=branding)
                 if json_status
                 else render_template("live_event.html", event=event, occurrence=playing, audience_occurrence=shown,
                                      address=address, status=status, embed=embed, protected=protected, transport=transport,
+                                     replay_audio=replay_audio,
                                      native_video=native_video, caption_endpoint=caption_endpoint, lobby_preview=pre_live,
                                      preview_replay=preview_replay, appearance=appearance, branding=branding,
                                      landing=landing, landing_logo=logo, landing_poster=poster,
@@ -3207,7 +3248,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
-    def delivered(con, uid, revision, opens, form_revision, remote, replay, embed=False, joined=None):
+    def delivered(con, uid, revision, opens, form_revision, remote, replay, embed=False, joined=None, lan=False):
         row, event = read(con, uid)
         delivery = occurrence(con, uid, opens)
         form = library_registration.active(con, "event", uid)
@@ -3220,6 +3261,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         if joined is not None and not event_attendance.active(con, joined, [uid, revision, opens, form_revision, embed]):
             abort(404)
         enforce_territories(event)
+        if lan and (not lan_token or replay or form or event["visibility"] != "public"
+                    or territories(event)["mode"] != "anywhere"):
+            abort(404)
         return delivery
 
     @app.post("/api/event-playback")
@@ -3236,7 +3280,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 delivered(con, uid, revision, opens, form_revision, remote, replay, embed, joined)
                 sample = request.get_json()
                 updated = event_analytics.record(con, uid, opens, "replay" if replay else "live", nonce, sample,
-                                                report_scope=reporting[0] if reporting else None, viewer_key=viewer_key)
+                                                report_scope=reporting[0] if reporting else None, viewer_key=viewer_key,
+                                                peer_direct=len(reporting) > 3 and reporting[3])
                 sharing = reporting[2] if len(reporting) > 2 else None
                 if updated and sharing and sample["played"] and event_registrants.sharing_active(con, sharing, uid, opens):
                     event_registrants.link_sample(con, nonce, sharing)
@@ -3261,7 +3306,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
 
     @app.after_request
     def protect_event_media_cache(response):
-        if request.endpoint == "event_media_file":
+        if request.endpoint in ("event_media_file", "lan_event_media"):
             response.cache_control.private = True
             response.cache_control.no_store = True
             if response.status_code in (403, 404):
@@ -3311,34 +3356,49 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             response.headers[PARENT_RESPONSE] = "1"
             return response
 
+    @app.get(lan_edge.PREFIX + "/<token>/<filename>", endpoint="lan_event_media")
     @app.get("/event-media/<token>/<filename>")
     def event_media_file(token, filename):
+        lan = request.endpoint == "lan_event_media"
         try:
             uid, revision, opens, form_revision, embed, remote, gateway, replay, *attendance = files.loads(
                 token, max_age=12 * 3600)
         except (BadSignature, ValueError):
             abort(404)
         local = isinstance(gateway, str) and gateway.startswith("local:")
+        if lan and (replay or gateway not in (0, 1, 2)):
+            abort(404)
+        source_id, _, mix_id = gateway.removeprefix("local:").partition(":") if local else (None, None, None)
         if not local and not replay and not LIVE_FILE.fullmatch(filename):
             abort(404)
         library_asset = None
         with tx() as con:
             delivery = delivered(con, uid, revision, opens, form_revision, remote, replay, embed,
-                                 attendance[0] if attendance else None)
+                                 attendance[0] if attendance else None, lan=lan)
             if not delivery["origin"]:
-                if not replay or filename != "replay.mp4" or gateway != "library:" + remote:
+                if not replay or gateway != "library:" + remote:
                     abort(404)
                 _, event = read(con, uid)
                 library_asset = imported_source(con, event, delivery, uid, opens)
                 if library_asset is None:
                     abort(404)
-            if local and (replay or (not studio.dash_contribution(uid, opens) and event_captions.automatic_track(con, uid, opens))):
-                abort(404)
+                if filename == "replay.mp4":
+                    library_path = library_asset["path"]
+                elif filename.endswith(".mp4") and any(track["digest"] == filename[:-4] for track in library_asset["audio"]):
+                    library_path = root / "objects" / filename[:-4]
+                else:
+                    abort(404)
+            if local:
+                if replay:
+                    abort(404)
+                if not studio.dash_contribution(uid, opens) and event_captions.automatic_track(con, uid, opens):
+                    program = station_caption_program(uid, opens)
+                    if program is None or program.identity != source_id:
+                        abort(404)
         try:
             if library_asset is not None:
-                response = private(send_file(library_asset["path"], mimetype="video/mp4", conditional=True))
+                response = private(send_file(library_path, mimetype="video/mp4", conditional=True))
             elif local:
-                source_id, _, mix_id = gateway.removeprefix("local:").partition(":")
                 source = studio.playback(uid, opens, source_id)
                 if not source:
                     abort(404)
@@ -3363,19 +3423,40 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     if filename not in manifests and not event_replay_spool.SEGMENT.fullmatch(filename):
                         abort(404)
                     response = local_hls(archive.directory, filename, manifests, playlist_limit=8 * 1024**2)
-            elif (not replay and gateway in (0, 1) and filename.endswith(".ts")
-                  and request.method == "GET" and not request.headers.get("Range")):
+            elif (not replay and (gateway in (0, 1) or lan) and filename.endswith(".ts")
+                  and not request.headers.get("Range")
+                  and (request.method == "GET" or (lan and lan_edge.trusted_request(request, lan_token)))):
                 origin = delivery["origin"]
 
                 def authorize_segment():
                     with tx() as con:
                         current = delivered(con, uid, revision, opens, form_revision, remote, replay, embed,
-                                            attendance[0] if attendance else None)
+                                            attendance[0] if attendance else None, lan=lan)
                         if current["origin"] != origin:
                             abort(404)
 
                 scope = (uid, revision, opens)
-                response = segment_parent.read(scope, origin, remote, gateway, filename) if segment_parent else None
+                if lan and lan_edge.trusted_request(request, lan_token):
+                    group = delivery_scope(scope, origin, remote, gateway, filename)
+                    if request.method == "HEAD":
+                        authorize_segment()
+                        response = make_response("", 204)
+                        current = media.active_representation((*scope, origin, remote, gateway, filename), origin)
+                    else:
+                        response = media.protected_live_segment(scope, origin, remote, gateway, filename, authorize_segment)
+                        current = getattr(response, "_live_representation", None)
+                    response.headers[lan_edge.GROUP_HEADER] = group
+                    if current and (lease := math.floor(current.expires - monotonic())) > 0:
+                        if request.method == "HEAD":
+                            response.status_code = 200
+                            response.mimetype = "video/mp2t"
+                            response.content_length = current.length
+                        response.headers[lan_edge.SCOPE_HEADER] = delivery_scope(
+                            (*scope, current.version, current.authorization.hex(), current.length),
+                            origin, remote, gateway, filename)
+                        response.headers[lan_edge.LEASE_HEADER] = str(lease)
+                    return media_bandwidth.measure(response, tx, uid, "live")
+                response = segment_parent.read(scope, origin, remote, gateway, filename) if segment_parent and not lan else None
                 if response is None:
                     response = media.protected_live_segment(scope, origin, remote, gateway, filename, authorize_segment)
                 else:

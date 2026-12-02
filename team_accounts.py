@@ -122,7 +122,7 @@ def current(con, secure):
     return current_digest(con, workspace_session("team", secure))
 
 
-def current_digest(con, digest):
+def current_digest(con, digest, *, touch=True):
     if not digest:
         return None
     now = team_sessions.clock()
@@ -133,7 +133,7 @@ def current_digest(con, digest):
         (? IS NULL OR s.last_active>?) AND
         (m.role<>'owner' OR NOT EXISTS(SELECT 1 FROM team_saml_session f WHERE f.token_hash=s.token_hash))""",
         (digest, now, idle, idle)).fetchone()
-    if row and idle is not None and not con.execute(
+    if touch and row and idle is not None and not con.execute(
         "UPDATE team_session SET last_active=max(last_active,?) WHERE token_hash=? AND expires>? AND last_active>?",
         (now, digest, now, idle),
     ).rowcount:
@@ -520,7 +520,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         secure = secure_site(origin)
         same_origin(secure)
         with tx() as con:
-            return private(dict(member(con, secure)))
+            row = member(con, secure)
+            return private(dict(row, workspaces=team_workspaces.linked_workspaces(con, row)))
 
     def account_editing(con, actor):
         from team_sharing_policy import account_editing_limited
@@ -888,6 +889,25 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                     note(con, actor, "retained_library_collected", uid, str(count))
             return private(dict(works=sorted(works, key=lambda work: work["title"].casefold()), collected=count))
 
+    @app.get("/api/team/media-activity.csv")
+    def media_activity_csv():
+        cutoff = time.time() - 30 * 86400
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(("Date (UTC)", "Operation", "Video or event ID", "Status", "Approval", "Action ID"))
+        with tx() as con:
+            actor = manager(con)
+            for row in con.execute("""SELECT id,step,status,decision,created,
+                    coalesce(json_extract(payload,'$.work'),json_extract(payload,'$.event'),'') AS resource
+                    FROM action WHERE created>=? ORDER BY created DESC,id""", (cutoff,)):
+                writer.writerow((datetime.fromtimestamp(row["created"], timezone.utc).isoformat(), row["step"],
+                                 spreadsheet_cell(str(row["resource"])), row["status"], row["decision"] or "",
+                                 spreadsheet_cell(row["id"])))
+            note(con, actor, "media_activity_exported", "media", "Last 30 days")
+        return private(Response(output.getvalue(), mimetype="text/csv", headers={
+            "Content-Disposition": "attachment; filename=cueporch-media-activity.csv",
+        }))
+
     @app.get("/api/team/audit")
     def team_audit():
         with tx() as con:
@@ -902,11 +922,14 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             members = [dict(row) for row in con.execute("""SELECT id,name,email FROM team_member
                 WHERE removed IS NULL ORDER BY name COLLATE NOCASE,email""")]
             folders = [dict(row) for row in visible_folders(con)]
-            groups = {row["id"]: dict(row, managed=bool(row["managed"]), members=[], folders=[], comment_folders=[], edit_folders=[], manage_folders=[]) for row in con.execute(
+            groups = {row["id"]: dict(row, managed=bool(row["managed"]), workspace_managed=bool(row["workspace_managed"]),
+                                      members=[], folders=[], comment_folders=[], edit_folders=[], manage_folders=[]) for row in con.execute(
                 """SELECT g.id,g.name,g.revision,defaults.role AS default_role,
-                           (scim.team_group IS NOT NULL OR saml.team_group IS NOT NULL) AS managed
+                           (scim.team_group IS NOT NULL OR saml.team_group IS NOT NULL OR grant.team_group IS NOT NULL) AS managed,
+                           grant.team_group IS NOT NULL AS workspace_managed
                     FROM team_group g LEFT JOIN team_scim_group scim ON scim.team_group=g.id
                     LEFT JOIN team_saml_group saml ON saml.team_group=g.id
+                    LEFT JOIN team_workspace_group_grant grant ON grant.team_group=g.id
                     LEFT JOIN team_group_role defaults ON defaults.team_group=g.id ORDER BY g.name COLLATE NOCASE""")}
             for group_id, member_id in con.execute("SELECT team_group,member FROM team_group_member"):
                 if group_id in groups:
@@ -935,22 +958,24 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         with tx() as con:
             actor = manager(con)
             managed = False
+            identity_managed = False
             if group:
                 current = con.execute("SELECT name,revision FROM team_group WHERE id=?", (uid,)).fetchone()
                 if current is None:
                     abort(404)
                 if body.get("revision") != current["revision"]:
                     abort(409, "This group changed. Reload it before saving.")
-                managed = con.execute("""SELECT 1 FROM team_scim_group WHERE team_group=?
+                identity_managed = con.execute("""SELECT 1 FROM team_scim_group WHERE team_group=?
                     UNION ALL SELECT 1 FROM team_saml_group WHERE team_group=?""", (uid, uid)).fetchone() is not None
+                managed = identity_managed or con.execute("SELECT 1 FROM team_workspace_group_grant WHERE team_group=?", (uid,)).fetchone() is not None
             if request.method == "DELETE":
                 if managed:
-                    abort(409, "Remove this group from the identity provider.")
+                    abort(409, "Remove the group from the identity provider or revoke its workspace group grant first.")
                 delete_group(con, uid)
                 note(con, actor, "group_removed", uid, current["name"])
                 return private("", 204)
             name = body.get("name")
-            if managed:
+            if identity_managed:
                 name = current["name"]
             elif not isinstance(name, str) or not 1 <= len(name.strip()) <= 64:
                 abort(400, "Enter a group name of up to 64 characters.")
@@ -1409,7 +1434,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             return private(apply_private_mode(con, active, enabled, revision) |
                            {"available": True, "confirmation": "password"})
 
-    team_workspaces.register(app, tx, origin, manager, note)
+    team_workspaces.register(app, tx, origin, manager, lambda con: team_saml.require_owner(con, operator_name, ownership), note)
     creator_profiles.register(app, tx, origin, member, mutation, public_listing, entry_payload, read_works,
                               title_for, note, viewing_preferences)
     return authorize_editor, access, can_edit

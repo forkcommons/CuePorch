@@ -232,6 +232,11 @@ const commands: Record<string, (value: unknown) => unknown> = {
   getChapters: () => chapters,
   getCurrentChapter: currentChapter,
   getVideoTitle: () => video.getAttribute("aria-label") || "",
+  getVideoId: () => {
+    const value = video.dataset.sdkId!;
+    return /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : value;
+  },
+  getVideoUrl: () => new URL(video.dataset.sdkWatch!, location.origin).href,
   getVideoWidth: async () => { await metadata(); return video.videoWidth; },
   getVideoHeight: async () => { await metadata(); return video.videoHeight; },
   getQualities: () => archiveQuality?.list() ?? [],

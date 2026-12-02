@@ -66,6 +66,7 @@ import community_analytics
 import creator_profiles
 import creator_private_mode
 import library_actions
+import premiere_link
 import library_appearance
 import library_caption_jobs
 import library_ai_drafts
@@ -76,6 +77,7 @@ import team_ai_policy
 import workspace_capacity
 import library_details
 import library_discovery
+import public_search_metadata
 import library_embed
 import library_events
 import library_folder_privacy
@@ -120,6 +122,7 @@ import adobe_express
 import social_publication
 import social_metrics
 import library_worker
+import cloudfront_bandwidth
 import media_bandwidth
 import registration_return
 import review_feedback
@@ -213,6 +216,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + library_share.SCHEMA
             + library_trash.SCHEMA
             + library_actions.SCHEMA
+            + premiere_link.SCHEMA
             + library_appearance.SCHEMA
             + library_caption_jobs.SCHEMA
             + library_ai_drafts.SCHEMA
@@ -267,6 +271,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + library_showcases.channel_protected.SCHEMA
             + library_analytics.SCHEMA
             + vimeo_analytics_history.SCHEMA
+            + cloudfront_bandwidth.SCHEMA
             + media_bandwidth.SCHEMA
             + library_timeline.SCHEMA
             + timeline_jobs.SCHEMA
@@ -303,11 +308,11 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     ).hex()[:32]
 
     @contextmanager
-    def tx():
+    def tx(*, write=True):
         con = sqlite3.connect(database, timeout=30)
         con.row_factory = sqlite3.Row
         try:
-            con.execute("BEGIN IMMEDIATE")
+            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield con
             con.commit()
         except BaseException:
@@ -374,6 +379,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             abort(403)
         return actor
 
+    cloudfront_bandwidth.register(app, tx, staff)
+
     def credential_owner():
         actor = staff()
         member = team_member()
@@ -384,7 +391,6 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     vimeo_seller_exports.register(app, tx, credential_owner, team_origin)
     workspace_brand = team_branding.register(app, tx, staff, institution, team_origin)
     ai_actor = team_ai_policy.register(app, tx, team_origin, operator_name, team_member)
-    workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member)
     sharing_access, enforce_sharing = team_sharing_policy.register(app, tx, team_origin, team_member, operator_name)
     workspace_preset_import.register(app, tx, staff, credential_owner, team_origin, enforce_sharing)
     workspace_help.register(app, tx, team_origin, team_member, operator_name,
@@ -1804,6 +1810,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             local = local_watch(slug, embed, frame)
             if local is not None:
                 return local
+        search_metadata = None
         with tx() as con:
             if (creator_private_mode.restricted(con, slug) or library_peer_handoff.get(con, slug)
                     or library_privacy.region_managed(con, slug)
@@ -1823,19 +1830,28 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                 )
                 if notice is not None:
                     return notice
+            indexable = bool(row and not embed and not library_privacy.blocked(con, slug)
+                             and library_privacy.unrestricted_for_search(con, slug))
+            if indexable:
+                search_metadata = public_search_metadata.metadata(
+                    team_origin, url_for("watch", kind=kind, slug=slug), row["description"] or slug,
+                )
         if not row:
             abort(404)
         if request.method == "POST":
             abort(405)
         if embed:
             return redirect(library_embed.peertube_address(row["destination"], request.args), code=302)
-        return library_discovery.no_store(render_template(
+        response = library_discovery.no_store(render_template(
             "watch.html",
             title=row["description"] or row["slug"],
             url=row["destination"],
             slug=slug, save_kind=kind if kind in ("work", "meeting") else None, save_slug=slug,
-            creator=creator,
+            creator=creator, search_metadata=search_metadata,
         ))
+        if not indexable:
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
 
     @app.get("/support")
     def support():
@@ -1941,6 +1957,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     def read_library_works():
         return json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
 
+    workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member, read_library_works)
+
     def public_listing(con, item=None):
         return library_discovery.listing(con, read_library_works, library_actions.title_for, vimeo_privacy.permits, item)
 
@@ -1953,7 +1971,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             return current_viewer(con, required=False)
 
     library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences,
-                               lambda con: team_sharing_policy.public_search_allowed(con, team_origin))
+                               lambda con: team_sharing_policy.public_search_allowed(con, team_origin), team_origin)
     protection = library_protected_media.ProtectedMedia(tx, root, database, operator, team_origin)
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,
@@ -1968,11 +1986,13 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     def remember_work(work):
         works[work["id"]] = work
 
-    start_editor, start_file_links, start_ai_drafts = library_actions.register(
+    start_editor, start_file_links, start_ai_drafts, replace_video = library_actions.register(
         app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
         authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
         team_member, recommendation_viewer,
     )
+    premiere_link.register(app, tx, team_origin, staff, team_member, sharing_access, operator_keys, root,
+                           read_library_works, library_actions.title_for, replace_video)
     analytics_reports.register(app, tx, staff, read_library_works)
     vimeo_analytics_history.register(app, tx, staff, read_library_works, simulation)
     hubspot = workspace_oauth.Connection(hubspot_crm.oauth_config(), tx, operator)
@@ -2055,7 +2075,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     event_series_pages.register(app, tx, staff, action, operator, enforce_sharing, team_origin)
     event_series_translation.register(app, tx, ai_actor, action)
     event_api.register(app, tx, team_origin, credential_owner)
-    organization_live_analytics.register(app, tx, team_origin, credential_owner, operator)
+    organization_live_analytics.register(app, tx, team_origin, credential_owner, staff, operator)
     app.extensions["stop_event_webhooks"] = event_webhooks.register(app, tx, team_origin, credential_owner, database)
 
     def questions_enabled(con):
@@ -2381,8 +2401,10 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         return render_template("timeline_studio.html", work=str(work))
 
     @app.get("/player.js")
+    @app.get("/api/player.js")
     def player_sdk():
-        response = app.send_static_file("ui/embed_player.js")
+        asset = "vendor/player-classic.js" if request.path == "/api/player.js" else "ui/embed_player.js"
+        response = app.send_static_file(asset)
         response.headers["Access-Control-Allow-Origin"] = "*"
         return response
 

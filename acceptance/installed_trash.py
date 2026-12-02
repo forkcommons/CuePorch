@@ -100,11 +100,33 @@ def check_private(page, base, auth, database, work, grant, existing_embed, downl
         == 410
     )
     assert requests.post(grant_url, headers=exhibitor, timeout=10).status_code == 403
+    folder = requests.post(base + "/api/library/folders", headers=auth,
+                           json={"name": "Temporary reel", "color": "#223344"}, timeout=10)
+    folder.raise_for_status()
+    requests.post(base + TRASH, headers=auth, json={"kind": "folder", "items": [folder.json()["id"]]},
+                  timeout=10).raise_for_status()
+    wait_for(base, auth, lambda rows: any(r["title"] == "Temporary reel" and r["state"] == "deleted" for r in rows))
+    target = next(r["id"] for r in records(base, auth) if r["title"] == "Temporary reel")
+    endpoint = base + TRASH + "/" + target
+    assert requests.delete(endpoint, timeout=10).status_code == 403
+    tree.get_by_role("button", name="Recently deleted").click()
+    purge = page.get_by_role("button", name="Purge Temporary reel", exact=True)
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    purge.click()
+    expect(purge).to_be_visible()
+    page.once("dialog", lambda dialog: dialog.accept())
+    purge.click()
+    expect(purge).to_have_count(0)
+    assert requests.post(endpoint + "/restore", headers=auth, timeout=10).status_code == 410
+    assert requests.delete(endpoint, headers=auth, timeout=10).status_code == 204
+    with closing(sqlite3.connect(database)) as con:
+        assert con.execute("SELECT actor FROM library_purge WHERE deletion=?", (target,)).fetchone()[0]
     return {
         "nested_folder_restored": True,
         "screening_blocked_in_trash": True,
         "download_ticket_revoked_on_delete": True,
         "expiry_enforced": True,
+        "confirmed_purge_with_audit": True,
     }
 
 

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ player_language }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -9,6 +9,7 @@
   {% endif %}
   {% if title_font %}<style>@font-face { font-family: CuePorchTitle; src: url("{{ title_font }}"); }</style>{% endif %}
   <title>{{ title }} · CuePorch</title>
+  {% include "public_search_metadata.html" %}
 </head>
 <body{% if appearance or embed %} data-surface="{{ 'embed' if embed else 'watch' }}"{% endif %}{% if appearance %}
       class="themed-video-page"
@@ -16,7 +17,7 @@
       style="--viewer-background:{{ appearance.background }};--viewer-text:{{ appearance.text }};--viewer-primary:{{ appearance.primary }};--viewer-accent:{{ appearance.accent }};--viewer-icon:{{ appearance.icon }}{% if title_font %};--viewer-title-font:CuePorchTitle{% endif %}"
       {% endif %}>
   {% if not embed %}
-    {% if appearance and appearance.show_chrome %}<nav aria-label="Video catalog"><a href="{{ url_for('catalog') }}">Video catalog</a></nav>{% endif %}
+    {% if appearance and appearance.show_chrome %}<nav aria-label="{{ watch_player.catalog }}"><a href="{{ url_for('catalog') }}">{{ watch_player.catalog }}</a></nav>{% endif %}
     <h1{% if appearance and not appearance.show_title %} class="visually-hidden"{% endif %}>{{ title }}</h1>
   {% endif %}
   {% if token %}
@@ -43,6 +44,7 @@
     {% if interactive %}<div class="interactive-player">{% endif %}
     {% if panorama %}<div class="panorama-stage" data-panorama="{{ panorama }}">{% endif %}
     <video controls playsinline preload="metadata" aria-label="{{ title }}"
+           {% if options.api %}data-sdk-id="{{ sdk_id }}" data-sdk-watch="/watch/work/{{ work }}"{% endif %}
            {% if options.api %}data-player-api{% endif %}{% if switch_grant %} data-player-switch="{{ switch_grant }}"{% endif %}{% if not options.autopause %} data-autopause="off"{% endif %}
            {% if not remote_playback %}disableremoteplayback x-webkit-airplay="deny"{% endif %}
            {% if remote_playback and not airplay %}x-webkit-airplay="deny"{% endif %}
@@ -109,7 +111,7 @@
     <script type="module" src="/static/ui/panorama_playback.js"></script>
     {% endif %}
     {% if chapters and engagement %}
-      <label data-chapter-menu hidden>Chapters <select aria-label="Chapters">
+      <label data-chapter-menu hidden>{{ watch_player.chapters }} <select aria-label="{{ watch_player.chapters }}">
         <option value="">Choose a chapter</option>
         {% for chapter in chapters %}
         <option value="{{ chapter.timecode }}"{% if chapter.picture %} data-picture="{{ url_for('shared_chapter_picture', token=token, digest=chapter.picture) }}"{% endif %}>{{ chapter.title }}</option>
@@ -127,16 +129,16 @@
     {% endif %}
     {% if viewer_share and engagement %}
       {% if not appearance or appearance.share %}
-        <details data-archive-copy><summary>Share video</summary>
-          <label>Video link <input type="url" readonly value="{{ request.host_url.rstrip('/') }}/watch/work/{{ work }}"></label>
-          <button type="button">Copy link</button>
+        <details data-archive-copy><summary>{{ watch_player.share_video }}</summary>
+          <label>{{ watch_player.video_link }} <input type="url" readonly value="{{ request.host_url.rstrip('/') }}/watch/work/{{ work }}"></label>
+          <button type="button">{{ watch_player.copy_link }}</button>
           <span role="status"></span>
         </details>
       {% endif %}
       {% if viewer_embed and (not appearance or appearance.embed_code) %}
         <details data-archive-copy><summary>Embed video</summary>
-          <label>Embed code <textarea readonly rows="2"><iframe title="{{ title | e | forceescape }}" src="{{ request.host_url.rstrip('/') }}/embed/work/{{ work }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></textarea></label>
-          <button type="button">Copy embed code</button>
+          <label>{{ watch_player.embed_code }} <textarea readonly rows="2"><iframe title="{{ title | e | forceescape }}" src="{{ request.host_url.rstrip('/') }}/embed/work/{{ work }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></textarea></label>
+          <button type="button">{{ watch_player.copy_embed }}</button>
           <span role="status"></span>
         </details>
       {% endif %}
@@ -148,7 +150,7 @@
       <div data-timed-registration="{{ timed_registration }}" data-registration-time="{{ registration_time }}"
            {% if not show_timed_registration %}hidden{% endif %}>
         {% include "viewer_registration.html" %}
-        <button type="button" data-timed-registration-dismiss>Dismiss registration</button>
+        <button type="button" data-timed-registration-dismiss>{{ watch_player.dismiss_registration }}</button>
       </div>
       <script type="module" src="/static/ui/timed_registration.js"></script>
     {% endif %}
@@ -191,8 +193,8 @@
     <form method="post">
       {% if wrong_password %}<p role="alert">The password did not match.</p>{% endif %}
       {% if unlock_token %}<input type="hidden" name="frame" value="{{ unlock_token }}">{% endif %}
-      <label>Video password <input type="password" name="password" maxlength="256" required></label>
-      <button type="submit">Watch video</button>
+      <label>{{ watch_player.video_password }} <input type="password" name="password" maxlength="256" required></label>
+      <button type="submit">{{ watch_player.watch_video }}</button>
     </form>
   {% endif %}
   {% if save_kind %}
@@ -205,6 +207,6 @@
       {% include "save_video.html" %}
     {% endwith %}
   {% endif %}
-  {% if not embed %}<p><a href="{{ url_for('support', work=work) }}">Report an issue or appeal</a></p>{% endif %}
+  {% if not embed %}<p><a href="{{ url_for('support', work=work) }}">{{ watch_player.support }}</a></p>{% endif %}
 </body>
 </html>

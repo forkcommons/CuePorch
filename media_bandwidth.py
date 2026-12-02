@@ -46,7 +46,8 @@ def measure(response, tx, item, kind="vod"):
     return response
 
 
-def report(con, first, last, selected, group, titles, events):
+def report(con, first, last, selected, group, titles, events, *, edge=False):
+    table = "cdn_bandwidth" if edge else "media_bandwidth"
     where = "WHERE day BETWEEN ? AND ?"
     params = [first.isoformat(), last.isoformat()]
     if selected:
@@ -56,15 +57,15 @@ def report(con, first, last, selected, group, titles, events):
     def totals(row):
         return dict(live_bytes=row["live"], vod_bytes=row["vod"], total_bytes=row["live"] + row["vod"])
 
-    overall = totals(con.execute(f"SELECT {COUNTS} FROM media_bandwidth {where}", params).fetchone())
+    overall = totals(con.execute(f"SELECT {COUNTS} FROM {table} {where}", params).fetchone())
     if group == "video":
-        videos = con.execute(f"""SELECT item,{COUNTS} FROM media_bandwidth {where}
+        videos = con.execute(f"""SELECT item,{COUNTS} FROM {table} {where}
                                  GROUP BY item ORDER BY live+vod DESC,item""", params)
         rows = [dict(label=titles.get(row["item"], events.get(row["item"], row["item"])),
                      item=row["item"], video=row["item"] if row["item"] in titles else None, **totals(row))
                 for row in videos]
     else:
-        months = con.execute(f"""SELECT substr(day,1,7) AS bucket,{COUNTS} FROM media_bandwidth {where}
+        months = con.execute(f"""SELECT substr(day,1,7) AS bucket,{COUNTS} FROM {table} {where}
                                 GROUP BY bucket ORDER BY bucket""", params)
         rows = [dict(label=row["bucket"], video=None, item=None, **totals(row)) for row in months]
     return dict(group=group, totals=overall, rows=rows)

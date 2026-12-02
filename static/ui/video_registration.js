@@ -47,6 +47,7 @@ export function setupRegistration(call, download, credential, saved, registratio
     const showPreview = form.querySelector("#showRegistrationPreview");
     const presets = form.querySelector("[name=preset]");
     const attendeeAnalytics = form.querySelector("[name=attendance_analytics]");
+    const showWatchTime = Boolean(form.querySelector("[data-registration-watch]"));
     const timing = form.querySelector('select[name="timing"]');
     const timeSeconds = form.querySelector('input[name="time_seconds"]');
     const registrationTime = form.querySelector("#registrationTime");
@@ -242,6 +243,10 @@ export function setupRegistration(call, download, credential, saved, registratio
             row.insertCell().textContent = [person.answers.first_name, person.answers.last_name].filter(Boolean).join(" ");
             row.insertCell().textContent = person.email;
             row.insertCell().textContent = new Date(person.registered * 1000).toLocaleString();
+            if (showWatchTime) {
+                row.insertCell().textContent = person.watch_seconds == null
+                    ? "—" : person.watch_seconds.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " s";
+            }
         }
         if (mailchimp && endpoint !== undefined)
             void mailchimp(endpoint + "/mailchimp/outbound", state.settings);

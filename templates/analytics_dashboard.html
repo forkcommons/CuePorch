@@ -93,6 +93,7 @@
             <option value="day">Day</option><option value="week">Week</option>
             <option value="month">Month</option><option value="year">Year</option>
           </select></label>
+          <label data-bandwidth-filter hidden>Bandwidth source <select name="bandwidth_source" disabled><option value="local">CuePorch response body bytes</option><option value="cloudfront">CloudFront viewer bytes including headers</option></select></label>
           <label data-bandwidth-filter hidden>Bandwidth by <select name="bandwidth_group" disabled>
             <option value="month">Month</option><option value="video">Content</option>
           </select></label>
@@ -154,7 +155,8 @@
       </div>
     </section>
     <section id="bandwidthReport" aria-labelledby="bandwidthHeading" hidden>
-      <h2 id="bandwidthHeading">Media delivered by CuePorch</h2>
+      <h2 id="bandwidthHeading">Media bandwidth</h2>
+      {% if not team_folder %}<details><summary>Import CloudFront delivery log</summary><label>CloudFront standard log (plain text, up to 1 MB) <input id="cdnLogFile" type="file"></label><button type="button" id="importCdnLog">Import delivery log</button><p role="status" id="cdnLogStatus"></p></details>{% endif %}
       <p>Gigabytes use the decimal definition. The CSV gives exact response bytes.</p>
       <div class="analytics-table">
         <table><thead><tr><th id="bandwidthLabel" scope="col">Month (UTC)</th><th scope="col">Live GB</th>

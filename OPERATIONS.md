@@ -26,7 +26,9 @@ For same-link replacement on an existing PeerTube server, verify that `video_fil
 
 ## Live and replay
 
-CuePorch allows four concurrent station-produced live inputs by default. Set `CUEPORCH_MAX_LIVE_INPUTS` to a positive whole number before starting the station to match its encoder capacity. All CuePorch processes serving the same station should use the same setting and database directory. Browser broadcasts, station RTMP/SRT/DASH relays and scheduled prerecorded programs each occupy one slot per occurrence, including a primary and backup configured as one relay. Opening or editing a future event does not reserve a slot. If all slots are in use, stop an active studio input or wait for it to drain before retrying. A scheduled prerecorded program retries within its normal start window and reports when capacity prevents it from starting. Direct connections from an encoder to PeerTube and outgoing simulcast destinations use their separately configured capacity.
+CuePorch has no preset limit on concurrent station-produced live inputs. Set `CUEPORCH_MAX_LIVE_INPUTS` to a positive whole number before starting the station to match its encoder capacity. All CuePorch processes serving the same station should use the same setting and database directory. Browser broadcasts, station RTMP/SRT/DASH relays and scheduled prerecorded programs each occupy one slot per occurrence, including a primary and backup configured as one relay. Opening or editing a future event does not reserve a slot. If all slots are in use, stop an active studio input or wait for it to drain before retrying. A scheduled prerecorded program retries within its normal start window and reports when capacity prevents it from starting. The event calendar flags overlapping occurrences that could exceed a configured limit if they all use station production. Direct connections from an encoder to PeerTube and outgoing simulcast destinations use their separately configured capacity.
+
+To run a time-limited station, set `CUEPORCH_MAX_LIVE_SESSION_SECONDS` to a positive whole number before starting it. For example, use `600` for 10-minute demo broadcasts. An occurrence’s time starts at the first encoded video frame that the station observes. A restart or a switch between station inputs for that occurrence uses the same deadline. Leaving the variable unset allows the station to stream for its usual event window. Direct PeerTube input uses the host’s policies.
 
 For scheduled events, connect a live-enabled PeerTube instance and open the event's production controls. The provisioned Compose host listens on the same RTMP port inside and outside the container so the returned encoder address uses the configured port. The local default is 11935. Existing hosts must advertise a reachable ingest hostname and port. Remote encoders need operator-controlled ingest routing.
 
@@ -118,6 +120,20 @@ For optional reuse across CuePorch gateway processes, give the parent process a 
 
 Use gateways with current authoritative event and access state for the same installation. CuePorch does not replicate account or live-event state across independent installations. Each viewer gateway enforces access and territory before contacting the parent and again before serving its response. A scope or credential refusal fails closed. An unreachable parent falls back to that gateway's configured protected origin. A transfer interrupted after sending response headers requires a new client request. The parent still applies the same short immutable lease and resource limits. This option reduces duplicate reads at the source where the origin qualifies. Site selection, network provisioning and viewer egress remain operational responsibilities.
 
+### Institution LAN edge
+
+An institution can run a site-local edge for public live events available anywhere without registration. The site shares complete, immutable MPEG-TS segments across LAN viewers. Each request still reaches central CuePorch for authorization, occurrence and revision validation. A warm segment is unavailable as soon as central CuePorch refuses access or becomes unreachable. Private events, registration, geographic restrictions, local production feeds and replays use their regular delivery paths. Range requests go to the central gateway without reading or populating the LAN cache.
+
+1. On central CuePorch and the site edge, configure the same dedicated random URL-safe `CUEPORCH_LAN_EDGE_TOKEN` of 43 to 128 characters. Use a different value from operator and parent-gateway credentials.
+2. On the LAN host, set `CUEPORCH_LAN_EDGE_ORIGIN` to central CuePorch's HTTPS origin. Install the Python requirements from the same CuePorch revision and run `python lan_edge.py`. It listens on the LAN host's loopback port 19002 for the institution's HTTPS reverse proxy.
+3. On the viewer-facing site proxy, route only `/lan-event-media/<ticket>/<digits>-<digits>.ts` to port 19002. Route playlists and all other paths to central CuePorch as usual. Serve both routes under the same viewer hostname and keep the loopback port private. A Caddy matcher for the local route is `path_regexp edge ^/lan-event-media/[.A-Za-z0-9_-]+/[0-9]+-[0-9]+[.]ts$`.
+
+The site cache holds at most 32 MiB, 128 segments, 2 MiB per segment and five seconds of origin-declared freshness. Measure central bearer-authorized segment body bytes separately from the LAN proxy's viewer egress. A reused segment reduces central body traffic while both viewers still receive a full segment. Central authorization traffic continues on each request. Use the site's own logs for total LAN egress.
+
+Run `python -m pytest -q -o junit_family=xunit1 --junitxml=lan-edge.xml acceptance/test_lan_edge.py` to verify two independent clients, decoded playback, byte counts, range isolation, withdrawal and denial when the central authority is unreachable. The fixture uses loopback by default. Set `CUEPORCH_TEST_LAN_EDGE_BIND` to a dedicated LAN interface address for a site-network rehearsal.
+
+Set `CUEPORCH_TEST_LAN_EDGE_CAPACITY=1` for the bounded reference load. It fetches eight two-second H.264 and AAC segments with batches of 32 simultaneous HTTP clients, interrupts the central authorization route during a warm-cache batch, and repeats that batch after recovery. The XML records successful and denied responses, wall time, request latency percentiles, and central and viewer media bytes. Use a dedicated test interface and host when drawing site-specific capacity conclusions.
+
 For a bounded source rehearsal, run the focused local gateway check with FFmpeg available. It creates 12 separate viewer sessions and two short MPEG-TS segments. The report records cold and post-revocation delivery, upstream reads, elapsed time and the workspace bandwidth total that the client responses reconcile to. The fixture uses a loopback origin and small media payloads, so use its results for functional checks on that host.
 
 ```bash
@@ -134,8 +150,8 @@ Routes below are relative to `/api/v1/live-events`. The event ID and occurrence 
 | --- | --- | --- |
 | `read` | `GET` at the base path, `GET /{event}`, `GET /{event}/{opens}/health` | Read the calendar, current revision, playback URLs, occurrences and host health. |
 | `read` | `GET /{event}/{opens}/analytics` | Read CuePorch audience analytics for one live event or webinar occurrence. Use `?format=csv` for the operator report format. |
-| `schedule` | `POST` at the base path, `PUT /{event}` | Create or update the same event record as the operator console. The update body supplies the last returned `revision`. An older revision returns HTTP 409. |
-| `produce` | `POST /{event}/{opens}/encoder`, `POST or DELETE /{event}/{opens}/rtmp`, `POST or DELETE /{event}/{opens}/dash`, `GET or POST /{event}/{opens}/preview`, `GET or PUT /{event}/{opens}/program`, `DELETE /{event}/{opens}/delivery` | Prepare an encoder, start or stop the RTMP relay or MPEG-DASH contribution, inspect or release a private preview, configure a prerecorded program or withdraw delivery. Encoder credentials are sensitive. |
+| `schedule` | `POST` at the base path, `PUT or DELETE /{event}` | Manage the calendar. The update body supplies the last returned `revision`. An older revision returns HTTP 409. Withdraw prepared occurrences and scheduled programs before deleting the event. |
+| `produce` | `POST /{event}/{opens}/encoder`, `POST or DELETE /{event}/{opens}/rtmp`, `POST or DELETE /{event}/{opens}/srt`, `POST or DELETE /{event}/{opens}/dash`, `GET or POST /{event}/{opens}/preview`, `GET or PUT /{event}/{opens}/program`, `DELETE /{event}/{opens}/delivery` | Prepare an encoder, start or stop RTMP, SRT or MPEG-DASH contribution, inspect or release a private preview, configure a prerecorded program or withdraw delivery. Encoder credentials are sensitive. |
 | `read` | `GET /{event}/{opens}/library-recording` | Read the retention state for this occurrence. A ready recording includes its Library work ID. |
 | `produce` | `POST /{event}/{opens}/library-recording` | Request a Library copy. Enable replay and prepare the occurrence first. An unavailable recording returns HTTP 409. |
 | `registrations` | `GET or PUT /{event}/registration`, `GET /{event}/registration/export`, `POST /{event}/{opens}/registrants`, `DELETE /{event}/{opens}/registrants/{id}/join`, `GET /{event}/registrants/{id}` | Manage the form, export registrations, enroll for an occurrence, revoke its personal link or retrieve the attendee referenced by a webhook. Only give this scope to an application authorized to handle those records. |
@@ -165,6 +181,8 @@ Send `application/json` for writes. The event body includes a title, event type,
 ```
 
 The response supplies the accepted settings, publication state, stable event links and matching occurrences. Use its event ID to manage registration and its occurrence ID to prepare the encoder. To create a registered webinar, enable its form before preparing the encoder.
+
+For station-delivered SRT, prepare the occurrence with Low or Fail-safe latency. Send `interface` and `port` to its SRT route. Include `backup_port` for a redundant occurrence. Configure the encoder as a caller with the returned `server` address and `passphrase` and keep the passphrase in private storage. Delete the SRT route to close its listener.
 
 When station-delivered Low or Fail-safe playback is live, occurrence health returns `state: "live"`, `transport: "local"`, and the station’s `delivery_settings`. Use `hosted_state` to monitor the connected video host during direct playback. It can be `"waiting_for_encoder"` or `"unavailable"` while the station continues serving viewers.
 
@@ -203,7 +221,9 @@ Both endpoints accept `from` and `to` as ISO dates and report `loads`, `plays` a
 
 Set `CUEPORCH_EVENT_WEBHOOK_ORIGINS` to a space-separated list of exact HTTPS receiver origins, including a port when needed, and restart CuePorch. The receiver needs a TLS certificate trusted by CuePorch. Callback URLs may include a path. CuePorch rejects query strings, fragments and embedded credentials, and does not follow redirects.
 
-As workspace Owner, `POST /api/operator/live-api/webhooks` with `endpoint` and a `topics` array. Copy the `signing_secret` from the creation response into your receiver's secret storage. `GET` on the same path lists subscription IDs and supported topics. `GET /api/operator/live-api/webhooks/{id}` lists recent deliveries, attempt counts and HTTP status codes. `DELETE` at that path revokes the subscription and removes its delivery queue and history. To rotate the secret, create a replacement subscription and revoke the old one after switching the receiver.
+As workspace Owner, `POST /api/operator/live-api/webhooks` with `endpoint` and a `topics` array. Copy the `signing_secret` from the creation response into your receiver's secret storage. `GET` on the same path lists subscription IDs and supported topics. `GET /api/operator/live-api/webhooks/{id}` lists recent deliveries, attempt counts and HTTP status codes. `DELETE` at that path revokes the subscription and removes its delivery queue and history.
+
+To replace a signing secret, send `POST /api/operator/live-api/webhooks/{id}/rotate` as workspace Owner. The response contains the new `signing_secret` once. Update the receiver's secret storage promptly. Any delivery already in progress can finish before rotation returns. Future attempts use the new secret and retain their delivery ID, body and retry history. During the switch the receiver can return a retryable status until it has the new secret. If a delivery is still finishing and rotation returns HTTP 409, retry the rotation.
 
 | Topic | CuePorch sends it when |
 | --- | --- |
@@ -243,7 +263,19 @@ Configure named editorial contacts with CUEPORCH_OPERATOR_KEYS and publish CUEPO
 
 The **Source cutover** workflow can also exercise the grouped feature rehearsal on macOS and Linux. Select **features** to exercise the Library, privacy, review, registration, analytics, creator and event workflows against the source service. Select **cutover** for the synthetic account move, rights checks and isolated restore. Each run attaches a receipt identified by scenario, operating system and checkout. The native package workflow covers installed behavior separately.
 
+### Verify native delivery against the pinned host
+
+Run the Native packages workflow with the `hosted` suite to rehearse the Linux installer against a disposable PeerTube service from the pinned Docker Compose configuration. The service is reachable only on the runner's loopback interface. The scenario publishes eligible migrated video, verifies that Contributor and Viewer access cannot publish the private hosted record, and checks a Viewer grant and revocation. It then uses the installed launcher's archive command, verifies the exported original against the source digest and decodes the recovered media in a separate installation profile with new credentials and no video-host connection. The receipt records the tested commit, installer hash and Compose image digests.
+
+### Verify a second SAML provider
+
+Download and unpack the SimpleSAMLphp 2.4.13 full release into a disposable directory. Check the archive against SHA-256 `b65c31b28af901e6fac299b3f133eff6f3bdae4b01383a65e6c3e1fc93e9b503`. Use PHP with OpenSSL, mbstring and XML support. Set `CUEPORCH_TEST_SIMPLESAMLPHP` to the extracted directory and `CUEPORCH_TEST_PHP` to the PHP executable if it is outside PATH. Run `python -m pytest -q -o junit_family=xunit1 --junitxml=simplesamlphp.xml acceptance/test_simplesamlphp.py`. [SimpleSAMLphp full release](https://github.com/simplesamlphp/simplesamlphp/releases/tag/v2.4.13)
+
+The isolated browser fixture signs in through a real SimpleSAMLphp tenant and exercises signed group changes, protected media, workspace sign-out, denial of a deactivated provider user and revocation of that user's existing workspace session by the workspace administrator. SimpleSAMLphp supplies browser Redirect/POST logout in this test deployment. CuePorch's signed SOAP logout and SCIM provisioning are covered separately. [SimpleSAMLphp IdP documentation](https://simplesamlphp.org/docs/2.4/simplesamlphp-idp)
+
 ## Optional Widevine and PlayReady license proxies
+
+For a commercial protection profile, set **CUEPORCH_DRM_MIN_HDCP** to **1.4**, **2.2** or **2.3** to require a usable display path before the browser requests a license. An unsupported policy API or restricted display prevents playback. Configure the corresponding output restriction in the commercial license as well. A browser-side preflight provides earlier feedback. The content decryption module enforces license terms. [W3C Encrypted Media Extensions](https://www.w3.org/TR/encrypted-media-2/)
 
 CuePorch supports one protection profile per current retained H.264/AAC rendition in MPEG CENC (AES-CTR). Clear Key remains the default. Set `CUEPORCH_WIDEVINE_PROXY_URL` or `CUEPORCH_PLAYREADY_PROXY_URL` on the server to the fixed HTTPS endpoint of the corresponding license proxy you operate or trust. Use a trusted server certificate. The URL uses a fixed path with no credentials, query or fragment. CuePorch connects directly and rejects redirects. Reprovision the rendition if the endpoint URL changes.
 
@@ -274,6 +306,16 @@ Use the same Owner-controlled provisioning endpoint and rendition digest as abov
 The current rendition uses modern `com.apple.fps` EME with native HLS. Playback requires a compatible Safari client. The playlist and its segments use a short-lived grant bound to the viewing session's cookie. Keep these playback URLs out of access-log exports and cache them only according to their private, no-store response headers. License unavailability, unsupported browsers and withdrawal block playback without a clear fallback. Historical review cuts require the Clear Key profile.
 
 Set `CUEPORCH_TEST_FAIRPLAY_PACKAGER` to the executable path and run `python -m pytest -q acceptance/test_fairplay_proxy.py` in the source acceptance environment. This exercises real local CBCS media and a controlled HTTPS SPC/CKC relay with simulated native HLS and CDM events in Chromium. Production proof requires an Apple-approved application certificate, the corresponding licensed KSM, and successful playback on the intended Safari versions and devices. [Apple FairPlay deployment credentials and SDK](https://developer.apple.com/streaming/fps/)
+
+### Set up local captions on Windows
+
+CuePorch uses a separate TextFlowKit installation for automatic captions on videos, live events and replays. On a fresh Windows x64 account, obtain the 0.1.19 setup executable and `WINDOWS-SHA256SUMS` from the TextFlowKit release. The published Setup is unsigned. Compare its SHA-256 against the release checksum before installing. Choose the default location under the account that runs CuePorch. The Windows package supplies the Python runtime, bundled FFmpeg, Whistle model and streaming engine. [TextFlowKit Windows release](https://github.com/scottconverse/textflowkit/releases/tag/v0.1.19)
+
+Confirm that `%LOCALAPPDATA%\Programs\TextFlowKit\runtime\python.exe` and `%LOCALAPPDATA%\Programs\TextFlowKit\models\whistle.cact` exist, then restart CuePorch. To check the runtime, use TextFlowKit's `doctor` command and confirm it reports a cached Whistle model. In CuePorch, upload a short known recording and set its original language with subtitle generation enabled. Confirm that the track has timed text and the expected words. If caption approval is enabled, approve the pending job before checking the generated track. Translation requires a separately configured loopback model.
+
+On Linux x64 or Apple Silicon, install the TextFlowKit 0.1.19 wheel in a separate Python environment. Set `CUEPORCH_TEXTFLOWKIT` to that environment's `bin/textflowkit` and `CUEPORCH_TEXTFLOWKIT_PYTHON` to its `bin/python` before starting CuePorch. TextFlowKit verifies the platform-specific Needle executable and the Whistle model before use. Run an initial local-file transcription to seed the model cache, then set `TEXTFLOWKIT_OFFLINE=1` and optionally `TEXTFLOWKIT_MODELS_DIR` for a dedicated cache. The published Whistle dependency for this release supports Apple Silicon and the Linux runners used here. [TextFlowKit installation instructions](https://github.com/scottconverse/textflowkit/tree/v0.1.19#quick-start)
+
+The full macOS and Linux native workflow runs a separate offline TextFlowKit preflight before the package build. It uses a synthetic reading of “The council is now in public session. The meeting is open.” generated with Windows System.Speech and encoded as a lossless FLAC. The installed CuePorch check uses a fresh operator workspace, checks the generated timed transcript and custom vocabulary, exercises the approval control, and decodes guest playback. The workflow retains both the standalone runtime and installed-package receipts.
 
 ### Rehearse concurrent live production
 

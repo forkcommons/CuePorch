@@ -8,6 +8,7 @@ import requests
 from playwright.sync_api import expect, sync_playwright
 from demo_source import build_server
 from browser import chromium
+from installed_accessibility import check_first_use_accessibility
 from installed_library import check_bulk_library, check_folders
 from installed_trash import check_private
 from installed_cards import check_cards
@@ -22,6 +23,7 @@ from installed_embed_builder import check_embed_builder
 from installed_file_links import check_file_links
 from installed_appearance import check_appearance
 from installed_languages import check_languages
+from installed_viewer_locales import check_viewer_locales
 from installed_audio_tracks import check_audio_tracks
 from installed_caption_generation import check_caption_generation, speech_video
 from installed_interactivity import check_chapters
@@ -39,12 +41,14 @@ from installed_team_accounts import PASSWORD as TEAM_PASSWORD, TEAM, check_team_
 from installed_workspaces import check_workspaces
 from installed_regions import PROXY_ADDRESS
 from installed_editing import check_editing, fixture as editor_fixture
+from installed_approval_controls import check_approval_controls
 from installed_events import check_event_calendar, check_event_chat, check_event_embed_policy, check_event_engagement, check_event_setup
 from installed_events import check_event_regions, check_restricted_events
 from installed_recording import check_recording, check_voice_prompter
 from installed_showcases import check_showcases, check_transferred_showcase
 from installed_timeline import check_timeline, timeline_fixtures
 from installed_brand_kits import check_brand_kits, check_studio_brand_kits
+from installed_parity_journey import check_four_role_journey, check_section2_navigation_activity
 
 p = argparse.ArgumentParser()
 p.add_argument("launcher", type=Path)
@@ -73,10 +77,16 @@ focused.add_argument("--audio-tracks-only", action="store_true", help="Test migr
 focused.add_argument("--team-only", action="store_true", help="Test migration and team access on the installed package")
 focused.add_argument("--cutover-only", action="store_true", help="Test Vimeo migration, team access and embed replacement")
 focused.add_argument("--creator-only", action="store_true", help="Test recording, timeline editing and render recovery")
+focused.add_argument("--editor-design-only", action="store_true", help="Render template, text and canvas projects")
+focused.add_argument("--catalog-scale-only", action="store_true", help="Reopen and search a 25,002-record catalog")
 focused.add_argument("--library-batch-only", action="store_true", help="Test bulk Library operations and individual playback")
 focused.add_argument("--panorama-only", action="store_true", help="Test migration and browser panoramic video playback")
 focused.add_argument("--brand-kits-only", action="store_true", help="Test branding in the player and the timeline")
 focused.add_argument("--event-setup-only", action="store_true", help="Test event presets, reuse, calendar and audience settings")
+focused.add_argument("--caption-generation-only", action="store_true",
+                     help="Test real local TextFlowKit captions and their approval gate after fresh setup")
+focused.add_argument("--parity-journeys-only", action="store_true",
+                     help="Test the installed four-role parity journey and section 2 navigation/help/activity")
 p.add_argument("--analytics-region-proxy", action="store_true",
                help="Exercise the trusted region source and tracking opt-outs using a second loopback IP")
 p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real ranged and full media responses")
@@ -91,7 +101,12 @@ if args.windows_baseline_setup and not args.windows_setup:
     p.error("--windows-baseline-setup requires --windows-setup")
 if args.only == "0.2.0" and not args.windows_baseline_setup:
     p.error("--only 0.2.0 requires --windows-baseline-setup")
+if args.caption_generation_only and (args.only != "fresh" or not args.caption_speech):
+    p.error("--caption-generation-only requires --only fresh and --caption-speech")
+if args.parity_journeys_only and args.only != "fresh":
+    p.error("--parity-journeys-only requires --only fresh")
 results = []
+first_use_accessibility = None
 
 def streamed_sha256(path):
     with path.open("rb") as f:
@@ -104,6 +119,8 @@ def save_report():
         machine=platform.machine(),
         launcher_sha256=streamed_sha256(args.launcher),
     )
+    if first_use_accessibility is not None:
+        proof["first_use_accessibility"] = first_use_accessibility
 
     if args.source:
         repo = args.launcher.resolve().parent
@@ -156,8 +173,15 @@ def save_report():
         if package:
             proof["installer_sha256"] = streamed_sha256(package)
             proof["installer_name"] = package.name
-        if tested_commit := os.environ.get("GITHUB_SHA"):
-            proof["source_commit"] = tested_commit
+            receipt_path = package.with_name('package-receipt.json')
+            if receipt_path.is_file():
+                receipt = json.loads(receipt_path.read_text(encoding='utf8'))
+                if (receipt['artifact'], receipt['sha256']) != (package.name, proof['installer_sha256']):
+                    raise ValueError('The build receipt does not identify the tested package.')
+                proof.update(source_commit=receipt['commit'], source_tree=receipt['git_tree'],
+                             source_dirty=receipt['source_dirty'], product_version=receipt['version'])
+        if harness_commit := os.environ.get("GITHUB_SHA"):
+            proof["harness_commit"] = harness_commit
 
     args.report.write_text(
         json.dumps([dict(row, **proof) for row in results], indent=2),
@@ -432,13 +456,14 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
 
         push_fixture = setup.enter_context(push_receiver(root))
     replacement = generate_replacement(root / "replacement.mp4")
+    caption_video = speech_video(args.caption_speech, root / "caption-speech.mp4") if args.caption_speech else None
     if not (args.analytics_only or args.discovery_only or args.audience_accounts_only or args.audio_tracks_only
-            or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only or args.event_setup_only):
+            or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
+            or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
         review_update = generate_replacement(root / "review-update.mp4", width=192)
-        caption_video = speech_video(args.caption_speech, root / "caption-speech.mp4") if args.caption_speech else None
     src = build_server(root / "fixture")
     source = serve(src)
     museum = ThreadingHTTPServer(("127.0.0.1", 0), Museum)
@@ -450,6 +475,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
         for version in baselines:
             if args.only and args.only != (version or "fresh"):
                 continue
+            first_use_accessibility = None
             target = "source" if args.source else "installed"
             print(f"Running {target} rehearsal ({version or 'fresh'})", flush=True)
             upgrade = version is not None
@@ -497,18 +523,27 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     page.goto(desktop)
                     setup_seconds = None
                     if not upgrade:
-                        page.get_by_label("Institution name").fill("New station")
-                        started = time.monotonic()
-                        with page.expect_response(lambda event: event.url.endswith("/desktop/api/setup")) as setup_result:
-                            page.get_by_role("button", name="Save setup").click()
-                        response = setup_result.value
-                        setup_seconds = round(time.monotonic() - started, 3)
-                        if not response.ok:
-                            service_log = (home / "service.log").read_text(encoding="utf8", errors="replace")
-                            frames = [line for line in service_log.splitlines() if line.startswith(("  File ", "AssertionError", "Traceback"))]
-                            raise AssertionError(f"Desktop setup returned {response.status}\n" + "\n".join(frames[-14:]))
-                    page.get_by_role("link", name="Open operator console").click()
-                    page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
+                        first_use_accessibility = check_first_use_accessibility(
+                            page, desktop, home / "operator.json"
+                        )
+                        setup_seconds = first_use_accessibility["setup_seconds"]
+                    else:
+                        page.get_by_role("link", name="Open operator console").click()
+                        page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
+                    if not upgrade and not args.caption_generation_only:
+                        keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
+                        approval_steps = check_approval_controls(browser, base, keys["operator"])
+                        results.append(dict(approval_controls_default_off_and_switchable=approval_steps))
+                    if args.caption_generation_only:
+                        keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
+                        auth = {"Authorization": "Bearer " + keys["operator"]}
+                        results.append(dict(generated_captions=check_caption_generation(
+                            page, browser, base, auth, caption_video,
+                        )))
+                        browser.close()
+                        shut_down(proc, base, desktop, home)
+                        save_report()
+                        continue
                     start_preview = time.monotonic()
                     page.get_by_role("button", name="Preview transfer").click()
                     page.wait_for_function(
@@ -616,6 +651,22 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         shut_down(proc, base, desktop, home)
                         save_report()
                         continue
+                    if args.parity_journeys_only:
+                        try:
+                            journey = check_four_role_journey(pw, browser, base, home, auth, root)
+                            section2 = check_section2_navigation_activity(pw, browser, base, home, auth, root)
+                            results.append(dict(
+                                upgrade=upgrade,
+                                baseline=version,
+                                installed_four_role_journey=journey,
+                                section2_navigation_help_activity=section2,
+                            ))
+                            shut_down(proc, base, desktop, home)
+                            save_report()
+                        finally:
+                            browser.close()
+                            stop_candidate(proc)
+                        continue
                     if args.team_only or args.cutover_only:
                         team, contributor_email = check_team_accounts(page, browser, base, auth, replacement, copy)
                         results.append(dict(upgrade=upgrade, baseline=version, inventory=3, missing_media=1,
@@ -694,6 +745,26 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         shut_down(proc, base, desktop, home)
                         save_report()
                         continue
+                    if args.catalog_scale_only:
+                        from installed_catalog_scale import prepare_scale_catalog, check_catalog_scale
+                        shut_down(proc, base, desktop, home)
+                        ids = prepare_scale_catalog(home)
+                        proc = start_candidate(home, candidate_env)
+                        desktop = wait_for_desktop(proc, home)
+                        scale = check_catalog_scale(page, base, auth, ids)
+                        results.append(dict(catalog_scale=scale, migrated_playback_width=width))
+                        browser.close()
+                        shut_down(proc, base, desktop, home)
+                        save_report()
+                        continue
+                    if args.editor_design_only:
+                        from installed_editor_design import check_editor_design
+                        design = check_editor_design(page, base, auth, root / 'editor-design')
+                        results.append(dict(editor_design=design, migrated_playback_width=width))
+                        browser.close()
+                        shut_down(proc, base, desktop, home)
+                        save_report()
+                        continue
                     if args.creator_only:
                         recording = check_recording(pw, base, auth, timeline_green)
                         if args.caption_speech:
@@ -752,6 +823,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     embed_builder = check_embed_builder(page, browser, base, auth)
                     appearance = check_appearance(page, browser, base, auth)
                     languages = check_languages(page, browser, base, auth, home / "collection")
+                    viewer_locales = check_viewer_locales(browser, base)
                     generated = check_caption_generation(page, browser, base, auth, caption_video) if caption_video else None
                     chapters = check_chapters(
                         page, browser, base, auth, source, museum, venue, replacement,
@@ -789,6 +861,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     migrated_privacy = check_migrated_privacy(page, browser, base, auth, src, museum, venue)
                     details.update(check_imported_video_details(base, auth))
                     batches = check_bulk_library(page, base, auth, replacement)
+                    installed_four_role_journey = check_four_role_journey(pw, browser, base, home, auth, root)
+                    section2_navigation_help_activity = check_section2_navigation_activity(
+                        pw, browser, base, home, auth, root,
+                    )
                     browser.close()
                     results.append(
                         dict(
@@ -812,6 +888,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             migrated_privacy=migrated_privacy,
                             video_details=details, workspace=workspace, embed_builder=embed_builder, appearance=appearance,
                             languages=languages, generated_captions=generated, chapters=chapters,
+                            viewer_locales=viewer_locales,
                             presentation=presentation, ratings=ratings, registration=registration,
                             analytics=analytics,
                             advanced_analytics=advanced_analytics,
@@ -826,6 +903,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             event_embed_policy=event_embed_policy,
                             restricted_events=restricted_events,
                             event_regions=event_regions,
+                            installed_four_role_journey=installed_four_role_journey,
+                            section2_navigation_help_activity=section2_navigation_help_activity,
                         )
                     )
                 shut_down(proc, base, desktop, home)

@@ -42,9 +42,10 @@ class Authenticator:
         return con.execute("SELECT seed,last_step FROM account_authenticator WHERE scope=? AND account=?",
                            (self.scope, account)).fetchone()
 
-    def forget(self, con, account):
+    def forget(self, con, account, *, keep_recovery=False):
         con.execute("DELETE FROM account_authenticator WHERE scope=? AND account=?", (self.scope, account))
-        con.execute("DELETE FROM account_recovery_code WHERE scope=? AND account=?", (self.scope, account))
+        if not keep_recovery:
+            con.execute("DELETE FROM account_recovery_code WHERE scope=? AND account=?", (self.scope, account))
 
     def recovery_hash(self, account, value):
         return hmac.digest(self.key, (account + ":" + value.replace("-", "").lower()).encode(), "sha256")
@@ -171,7 +172,7 @@ def register(app, tx, scope, signing_key, scheme, mutation, account_for, throttl
                 if not state:
                     abort(409, "The authenticator is already disabled.")
                 authenticator.check(con, current["id"], code)
-                authenticator.forget(con, current["id"])
+                authenticator.forget(con, current["id"], keep_recovery=email_factor_enabled(con, scope, current["id"]))
                 result = {"enabled": False}
             token = rotate(con, current["id"], secure)
             if audit:

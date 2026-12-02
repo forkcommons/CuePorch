@@ -1,6 +1,7 @@
 /** CuePorch iframe playback API for websites that host the surrounding page. */
 
 export const PLAYER_CHANNEL = "cueporch-player-v1";
+const sdkOrigin = new URL(import.meta.url).origin;
 export type PlayerEvent = keyof PlayerEvents;
 export interface PlaybackEvent {
   seconds: number;
@@ -95,7 +96,28 @@ export class Player {
   private readySrc = "";
   private closed = false;
 
-  constructor(private readonly frame: HTMLIFrameElement) {
+  private readonly frame: HTMLIFrameElement;
+
+  constructor(element: HTMLElement | string, options?: {id?: VideoIdentity}) {
+    const host = typeof element === "string" ? document.getElementById(element) : element;
+    let frame = host instanceof HTMLIFrameElement ? host : host?.querySelector("iframe");
+    if (host && !frame) {
+      const id = options?.id ?? host.dataset.vimeoId;
+      const source = String(id ?? "");
+      const numeric = /^[1-9][0-9]{0,19}$/.test(source) && (typeof id !== 'number' || Number.isSafeInteger(id));
+      if (!numeric && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(source)) {
+        throw new TypeError("Specify a CuePorch video ID or a migrated Vimeo numeric ID.");
+      }
+      frame = document.createElement("iframe");
+      frame.src = `${sdkOrigin}/embed/${numeric ? 'vimeo' : 'work'}/${source}?api=1`;
+      frame.title = "Video player";
+      frame.allow = "autoplay; fullscreen; picture-in-picture";
+      frame.allowFullscreen = true;
+      frame.referrerPolicy = "origin";
+      host.append(frame);
+    }
+    if (!(frame instanceof HTMLIFrameElement)) throw new TypeError("Supply a CuePorch iframe, its container or its element ID.");
+    this.frame = frame;
     this.origin = new URL(frame.src, document.baseURI).origin;
     window.addEventListener("message", this.receive);
     frame.addEventListener("load", this.resetReady);
@@ -265,6 +287,23 @@ export class Player {
   getChapters() { return this.invoke<Chapter[]>("getChapters"); }
   getCurrentChapter() { return this.invoke<Chapter | null>("getCurrentChapter"); }
   getVideoTitle() { return this.invoke<string>("getVideoTitle"); }
+  getVideoId() { return this.invoke<VideoIdentity>("getVideoId"); }
+  getVideoUrl() { return this.invoke<string>("getVideoUrl"); }
+  async getVideoEmbedCode() {
+    const watch = new URL(await this.getVideoUrl());
+    watch.pathname = watch.pathname.replace("/watch/work/", "/embed/work/");
+    watch.searchParams.set("api", "1");
+    const frame = document.createElement("iframe");
+    frame.src = watch.href;
+    frame.title = await this.getVideoTitle();
+    frame.allowFullscreen = true;
+    return frame.outerHTML;
+  }
+
+  async destroy() {
+    this.disconnect();
+    this.frame.remove();
+  }
   getVideoWidth() { return this.invoke<number>("getVideoWidth"); }
   getVideoHeight() { return this.invoke<number>("getVideoHeight"); }
   getQualities() { return this.invoke<QualityInfo[]>("getQualities"); }

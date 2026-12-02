@@ -2,6 +2,9 @@ import {checked, teamRequest} from "./team_api.js";
 
 interface WorkspaceLink {id: string; name: string; origin: string; revision: string; groups: string[]}
 interface Directory {workspaces: WorkspaceLink[]; groups: {id: string; name: string}[]}
+interface PolicyGroup {id: string; name: string; revision: string}
+interface Policies {available: boolean; groups: PolicyGroup[]; grants: PolicyGroup[];
+  sources: {id: string; name: string}[]; destinations: {id: string; name: string; origin: string}[]}
 
 const access = document.querySelector<HTMLFormElement>("#workspaceLinkAccess")!;
 const key = access.querySelector<HTMLInputElement>("input")!;
@@ -13,7 +16,19 @@ const title = editor.querySelector<HTMLInputElement>("[name=name]")!;
 const origin = editor.querySelector<HTMLInputElement>("[name=origin]")!;
 const groups = document.querySelector<HTMLElement>("#workspaceLinkGroups")!;
 const remove = document.querySelector<HTMLButtonElement>("#deleteWorkspaceLink")!;
+const policy = document.querySelector<HTMLElement>("#workspaceGroupPolicy")!;
+const policyStatus = document.querySelector<HTMLElement>("#workspaceGroupPolicyStatus")!;
+const issue = document.querySelector<HTMLFormElement>("#workspaceIssueGroupGrant")!;
+const apply = document.querySelector<HTMLFormElement>("#workspaceApplyGroupGrant")!;
+const newGrant = document.querySelector<HTMLElement>("#workspaceGrantCreated")!;
+const grantValue = newGrant.querySelector("input")!;
+const targetGroup = issue.elements.namedItem("group") as HTMLSelectElement;
+const sourceGroup = apply.elements.namedItem("group") as HTMLSelectElement;
+const destination = apply.elements.namedItem("workspace") as HTMLSelectElement;
+const token = apply.elements.namedItem("token") as HTMLInputElement;
+const activeGrants = document.querySelector<HTMLUListElement>("#workspaceGroupGrants")!;
 let data: Directory;
+let policies: Policies;
 let working = false;
 
 function current() {
@@ -49,7 +64,76 @@ async function load(id = selector.value) {
   show();
   directory.hidden = false;
   access.hidden = true;
+  await loadPolicy();
 }
+
+async function policyCall(path = "", method = "GET", body = {}) {
+  return checked(await teamRequest("workspace-policy" + path, method, body, key.value));
+}
+
+async function policyAction(action: () => Promise<string>) {
+  policy.inert = true;
+  policyStatus.textContent = "";
+  try {
+    policyStatus.textContent = await action();
+  } catch (error) {
+    policyStatus.textContent = (error as Error).message;
+  } finally {
+    policy.inert = false;
+  }
+}
+
+async function loadPolicy() {
+  const response = await teamRequest("workspace-policy", "GET", {}, key.value);
+  policy.hidden = response.status === 403;
+  if (policy.hidden) return;
+  policies = await (await checked(response)).json();
+  for (const [select, entries] of [[targetGroup, policies.groups], [sourceGroup, policies.sources],
+    [destination, policies.destinations]] as const) {
+    select.replaceChildren(new Option("Choose…", ""), ...entries.map(item => new Option(item.name, item.id)));
+  }
+  issue.hidden = !policies.available || !policies.groups.length;
+  apply.hidden = !policies.available || !policies.sources.length || !policies.destinations.length;
+  policyStatus.textContent = policies.available ? "" : "Enable SAML and SCIM on the workspace HTTPS address to manage organization groups.";
+  activeGrants.replaceChildren(...policies.grants.map(grant => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = `Revoke grant for ${grant.name}`;
+    button.onclick = () => void policyAction(async () => {
+      await policyCall(`/grants/${grant.id}`, "DELETE", {revision: grant.revision});
+      newGrant.hidden = true;
+      grantValue.value = "";
+      await loadPolicy();
+      return "Group grant revoked and assigned membership removed.";
+    });
+    item.append(button);
+    return item;
+  }));
+}
+
+issue.onsubmit = event => {
+  event.preventDefault();
+  const group = policies.groups.find(value => value.id === targetGroup.value);
+  if (!group) return;
+  void policyAction(async () => {
+    const result = await (await policyCall(`/grants/${group.id}`, "POST", {revision: group.revision})).json();
+    await loadPolicy();
+    newGrant.hidden = false;
+    grantValue.value = result.token;
+    return "Group grant issued. Copy it before leaving this page.";
+  });
+};
+
+apply.onsubmit = event => {
+  event.preventDefault();
+  const body = {group: sourceGroup.value, workspace: destination.value, token: token.value};
+  token.value = "";
+  void policyAction(async () => {
+    const {applied, unmatched} = await (await policyCall("/apply", "POST", body)).json();
+    return `${applied} matching members assigned. ${unmatched} members are not active in the destination directory.`;
+  });
+};
 
 async function run(action: () => Promise<void>, done = "") {
   if (working) return;

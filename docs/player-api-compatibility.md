@@ -19,6 +19,16 @@ player.off("play", onPlay);
 player.disconnect();
 ```
 
+To keep an existing publisher page that creates its player from a migrated numeric Vimeo ID, load the classic script from your own CuePorch host. The player uses that host for playback. Your video’s privacy and allowed embedding domains still apply.
+
+```html
+<div id="film" data-vimeo-id="76979871"></div>
+<script src="https://video.example.org/api/player.js"></script>
+<script>const film = new Vimeo.Player('film');</script>
+```
+
+You can also pass the ID explicitly with `new Vimeo.Player('film', {id: 76979871})`. Use the generated sharing iframe for videos that need a password or an unlisted link.
+
 ## Methods
 
 Every row is exercised by the [cross-origin source acceptance](../acceptance/test_embed_player_api.py) with a real browser, application server, publisher site and retained MP4. The API applies to CuePorch-hosted video embeds with `api=1`.

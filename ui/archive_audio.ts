@@ -1,17 +1,19 @@
 import type { AudioTrackInfo } from "./embed_player.js";
 
 const panel = document.querySelector<HTMLElement>("[data-archive-audio]");
-export const archiveAudio = panel ? createAudioControls(panel) : null;
+export const archiveAudio = panel ? createAudioControls(panel, document.querySelector<HTMLVideoElement>("video")!) : null;
 
-function createAudioControls(panel: HTMLElement) {
+export function createAudioControls(panel: HTMLElement, video: HTMLVideoElement,
+                                    onSelection?: (option: HTMLOptionElement) => void) {
   const choice = panel.querySelector<HTMLSelectElement>("select")!;
   const notice = panel.querySelector<HTMLElement>("[data-audio-status]")!;
-  const video = document.querySelector<HTMLVideoElement>("video")!;
   const download = document.querySelector<HTMLAnchorElement>("[data-audio-download]");
   const originalDownload = download?.href;
   const original = new URL(video.src);
   original.hash = "";
   let selected = choice.options[0];
+  const lifetime = new AbortController();
+  const {signal} = lifetime;
 
   function source(option: HTMLOptionElement) {
     return option.dataset.src || original.href;
@@ -21,8 +23,14 @@ function createAudioControls(panel: HTMLElement) {
     return new Promise<void>((resolve, reject) => {
       const listeners = new AbortController();
       const wait = window.setTimeout(() => fail(), 15_000);
-      const cleanup = () => { window.clearTimeout(wait); listeners.abort(); };
+      const cleanup = () => {
+        window.clearTimeout(wait);
+        listeners.abort();
+        signal.removeEventListener("abort", fail);
+      };
       const fail = () => { cleanup(); reject(new Error("Audio playback could not load.")); };
+      if (signal.aborted) { fail(); return; }
+      signal.addEventListener("abort", fail, {once: true});
       video.addEventListener(event, () => { cleanup(); resolve(); }, {signal: listeners.signal, once: true});
       video.addEventListener("error", fail, {signal: listeners.signal, once: true});
       try { change(); } catch { fail(); }
@@ -53,6 +61,7 @@ function createAudioControls(panel: HTMLElement) {
         await ready("seeked", () => { video.currentTime = destination; });
       }
       selected = option;
+      onSelection?.(option);
       video.dataset.audioTrack = option.value;
       video.dataset.analyticsAudioTrack = option.dataset.analyticsTrack || "original";
       if (download) {
@@ -68,6 +77,7 @@ function createAudioControls(panel: HTMLElement) {
       await load(next);
       notice.textContent = "";
     } catch {
+      if (signal.aborted) return;
       failure = new Error("The requested audio track could not load.");
       try {
         await load(selected);
@@ -76,12 +86,14 @@ function createAudioControls(panel: HTMLElement) {
         notice.textContent = "Audio could not load. Reopen the video to try again.";
       }
     } finally {
-      choice.value = selected.value;
-      video.dispatchEvent(new Event("cueporch-audio-change"));
-      if (playing && video.readyState >= HTMLMediaElement.HAVE_METADATA) {
-        await video.play().catch(() => { notice.textContent ||= "Select Play to resume."; });
+      if (!signal.aborted) {
+        choice.value = selected.value;
+        video.dispatchEvent(new Event("cueporch-audio-change"));
+        if (playing && video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+          await video.play().catch(() => { notice.textContent ||= "Select Play to resume."; });
+        }
+        if (!signal.aborted) choice.disabled = false;
       }
-      choice.disabled = false;
     }
     if (failure) throw failure;
   }
@@ -106,6 +118,13 @@ function createAudioControls(panel: HTMLElement) {
   };
   panel.hidden = false;
   return {
+    destroy: () => {
+      lifetime.abort();
+      panel.hidden = true;
+      choice.disabled = false;
+      choice.onchange = null;
+      notice.textContent = "";
+    },
     list: () => Array.from(choice.options, describe),
     current: () => describe(selected),
     defaultTrack: () => describe(choice.options[0]),

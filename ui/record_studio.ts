@@ -411,6 +411,9 @@ async function start() {
     recorder.ondataavailable = ({data}) => {
       if (!data.size) return;
       const sequence = session.sequence++;
+      if (sequence === 0 && !broadcast && active === session && recorder.state === "recording") {
+        status.textContent = persisted ? "Recording." : "Recording. Save this take before leaving Studio.";
+      }
       session.broadcast?.add(data.type ? data : new Blob([data], {type: "video/webm"}));
       session.persistence = session.persistence.then(async () => {
         if (session.store && !session.storageError) {
@@ -433,7 +436,7 @@ async function start() {
     active = session;
     prompter.start();
     status.textContent = broadcast ? "Sending the live broadcast and keeping a local recording."
-      : persisted ? "Recording." : "Recording. Save this take before leaving Studio.";
+      : "Starting recording…";
   } catch (error) {
     capturing = false;
     void broadcast?.close();

@@ -755,6 +755,28 @@ class WebsiteEmbeds(unittest.TestCase):
         from playwright.sync_api import expect
 
         page = browser.new_page()
+        page.goto(base)
+        # A busy browser can advance its media clock before dispatching `playing`.
+        observed = page.evaluate("""async () => {
+          const {playbackObservation} = await import('/static/ui/playback_analytics.js');
+          const send = window.fetch;
+          const seen = [];
+          try {
+            window.fetch = async (_, options) => { seen.push(JSON.parse(options.body)); return new Response(); };
+            const result = [];
+            for (const consentAt of [0, 0.75]) {
+              const video = Object.assign(new EventTarget(), {currentTime: consentAt, paused: true,
+                playbackRate: 1, dataset: {}, textTracks: new EventTarget(), querySelectorAll: () => []});
+              const disconnect = playbackObservation('/observation', true, true)(video, true);
+              video.paused = false; video.currentTime += .02;
+              video.dispatchEvent(new Event('timeupdate')); video.dispatchEvent(new Event('playing'));
+              video.currentTime = 1; video.dispatchEvent(new Event('ended'));
+              result.push(seen.at(-1).intervals); disconnect(false);
+            }
+            return result;
+          } finally { window.fetch = send; }
+        }""")
+        assert observed == [[[0, 1000]], [[750, 1000]]]
         api = page.context.request
         h = {"Authorization": f"Bearer {operator}"}
         r = api.post(

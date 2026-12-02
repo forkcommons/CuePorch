@@ -184,12 +184,11 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
         secure = scheme()
         session = browser_session(secure)
         body = mutation(secure) if request.method == "PUT" else None
-        if isinstance(body, dict) and "autoplay" in body:
-            autoplay = body["autoplay"]
-            if autoplay is not None and type(autoplay) is not bool:
-                abort(400)
-        if isinstance(body, dict) and "language" in body:
-            language = body["language"]
+        if body is not None:
+            for name in ("autoplay", "muted"):
+                if body.get(name) is not None and type(body[name]) is not bool:
+                    abort(400)
+            language = body.get("language")
             if language is not None and (not isinstance(language, str) or language not in viewer_locale.LANGUAGES):
                 abort(400, "Choose a supported language.")
         settings = content_rating.validate_preference(body) if request.method == "PUT" else None
@@ -198,7 +197,7 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
             if settings is None:
                 return private(account_preferences(con, account))
             existing = account_preferences(con, account)
-            for name in ("autoplay", "language"):
+            for name in ("autoplay", "muted", "language"):
                 value = body.get(name, existing.get(name))
                 if value is not None:
                     settings[name] = value

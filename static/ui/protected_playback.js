@@ -95,6 +95,13 @@ async function enable(video, settings, message) {
     async function attachKeys(configuration) {
         const access = await navigator.requestMediaKeySystemAccess(settings.keySystem, [configuration]);
         const keys = await access.createMediaKeys();
+        if (settings.minHdcpVersion) {
+            const output = keys;
+            if (!["1.4", "2.2", "2.3"].includes(settings.minHdcpVersion) || !output.getStatusForPolicy ||
+                await output.getStatusForPolicy({ minHdcpVersion: settings.minHdcpVersion }) !== "usable") {
+                throw new Error("The current display cannot meet the required output protection.");
+            }
+        }
         if (fairplay && (!settings.certificate ||
             !await keys.setServerCertificate(await (await load(settings.certificate)).arrayBuffer()))) {
             throw new Error("The FairPlay application certificate is unavailable.");
@@ -107,6 +114,13 @@ async function enable(video, settings, message) {
             licensed = true;
             try {
                 const session = keys.createSession("temporary");
+                if (settings.minHdcpVersion)
+                    session.addEventListener("keystatuseschange", () => {
+                        session.keyStatuses.forEach(value => {
+                            if (value === "output-restricted" || value === "output-downscaled")
+                                fail();
+                        });
+                    });
                 session.addEventListener("message", async (message) => {
                     if (message.messageType !== "license-request" && message.messageType !== "license-renewal") {
                         fail();

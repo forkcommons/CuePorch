@@ -188,9 +188,13 @@ function showGroup() {
     const group = selectedGroup();
     groupName.value = group?.name ?? "";
     groupRole.value = group?.default_role ?? "";
-    groupName.readOnly = Boolean(group?.managed);
+    groupName.readOnly = Boolean(group?.managed && !group.workspace_managed);
     deleteGroup.disabled = !group || Boolean(group.managed);
-    document.querySelector("#teamGroupManagement").hidden = !group?.managed;
+    const management = document.querySelector("#teamGroupManagement");
+    management.hidden = !group?.managed;
+    management.textContent = group?.workspace_managed
+        ? "A destination group grant controls membership. This workspace controls the group role and folder permissions."
+        : "The identity provider manages this group’s name and membership. Set the group role and folder permissions here.";
     groupMembers.replaceChildren(...groupOptions.members.map(member => checkbox("members", member.id, `${member.name} · ${member.email}`, group?.members.includes(member.id) ?? false, group?.managed)));
     groupFolders.replaceChildren(...[...groupOptions.folders, ...(group?.unavailable_folders ?? [])].map(folder => {
         let value = "";
@@ -359,17 +363,21 @@ if (reminderPolicy && automaticReminders)
             await call("invitation-reminders", "PUT", { enabled });
         }, "Reminder settings saved.");
     };
-document.querySelector("#downloadTeamRoster").onclick = () => void task(async () => {
-    const response = await call("roster.csv");
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "cueporch-team-roster.csv";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (activity.open)
-        await loadActivity();
-}, "Roster downloaded.");
+function downloadReport(selector, path, filename, message) {
+    document.querySelector(selector).onclick = () => void task(async () => {
+        const response = await call(path);
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (activity.open)
+            await loadActivity();
+    }, message);
+}
+downloadReport("#downloadTeamRoster", "roster.csv", "cueporch-team-roster.csv", "Roster downloaded.");
+downloadReport("#downloadMediaActivity", "media-activity.csv", "cueporch-media-activity.csv", "Media activity downloaded.");
 async function createInvitation(body) {
     const { path, url, delivery } = await (await call("invitations", "POST", body)).json();
     await loadMembers();

@@ -2,8 +2,9 @@
 
 import json
 import uuid
+from xml.etree import ElementTree as xml
 
-from flask import abort, make_response, render_template, request, send_file, url_for
+from flask import Response, abort, make_response, render_template, request, send_file, url_for
 
 import library_details
 import library_showcases
@@ -11,7 +12,8 @@ import content_rating
 import creator_private_mode
 import viewer_locale
 import team_branding
-from library_privacy import playback
+import public_search_metadata
+from library_privacy import playback, unrestricted_for_search
 from library_thumbnail import selected_thumbnail, thumbnail_type
 
 SCHEMA = """
@@ -19,6 +21,9 @@ CREATE TABLE IF NOT EXISTS public_staff_picks(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, items TEXT NOT NULL);
 """
 PAGE_SIZE = 24
+SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
+SITEMAP_LIMIT = 50_000
+CATALOG_SECTIONS = (None, "picks", "categories", "channels")
 
 
 def listing(con, read_works, title_for, permits, item=None):
@@ -98,7 +103,45 @@ def no_store(body):
     return response
 
 
-def register(app, tx, staff, public_listing, root, institution, viewing_preferences, public_search_allowed):
+def register(app, tx, staff, public_listing, root, institution, viewing_preferences, public_search_allowed, origin):
+    @app.get("/robots.txt")
+    def robots():
+        address = public_search_metadata.origin_url(origin, url_for("sitemap"))
+        rules = f"Disallow:\nSitemap: {address}" if address else "Disallow: /"
+        return Response(f"User-agent: *\n{rules}\n", mimetype="text/plain")
+
+    @app.get("/sitemap.xml")
+    @app.get("/sitemap-<int:page>.xml")
+    def sitemap(page=None):
+        if not origin.startswith("https://"):
+            abort(404)
+        paths = [url_for("catalog", section=section) for section in CATALOG_SECTIONS]
+        with tx(write=False) as con:
+            for kind, uid in sorted(public_listing(con)):
+                if kind in ("work", "meeting", "channel") and unrestricted_for_search(con, uid):
+                    paths.append(url_for("watch", kind=kind, slug=uid))
+            for row in con.execute("SELECT * FROM video_showcase ORDER BY slug"):
+                values = library_showcases.state(row)
+                if library_showcases.search_indexable(con, row, values):
+                    paths.append(library_showcases.search_path(row, values))
+        if page is None and len(paths) > SITEMAP_LIMIT:
+            document = xml.Element("sitemapindex", xmlns=SITEMAP_NAMESPACE)
+            count = (len(paths) + SITEMAP_LIMIT - 1) // SITEMAP_LIMIT
+            for number in range(1, count + 1):
+                entry = xml.SubElement(document, "sitemap")
+                xml.SubElement(entry, "loc").text = origin + url_for("sitemap", page=number)
+        else:
+            start = ((page or 1) - 1) * SITEMAP_LIMIT
+            if page is not None and (page < 1 or start >= len(paths) or len(paths) <= SITEMAP_LIMIT):
+                abort(404)
+            document = xml.Element("urlset", xmlns=SITEMAP_NAMESPACE)
+            for path in paths[start:start + SITEMAP_LIMIT]:
+                entry = xml.SubElement(document, "url")
+                xml.SubElement(entry, "loc").text = origin + path
+        response = no_store(xml.tostring(document, encoding="UTF-8", xml_declaration=True))
+        response.mimetype = "application/xml"
+        return response
+
     @app.get("/")
     @app.get("/watch")
     @app.get("/watch/<any(picks,categories,channels):section>")
@@ -118,13 +161,13 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
                     settings = library_showcases.state(row)
                     if not library_showcases.channel_visible(settings):
                         continue
-                    category = settings["channel_category"]
+                    channel_category = settings["channel_category"]
                     entries[("native-channel", row["id"])] = dict(
                         kind="channel",
                         slug=row["slug"],
                         title=settings["title"],
                         description=settings["description"],
-                        categories=[category] if category else [],
+                        categories=[channel_category] if channel_category else [],
                         tags=[],
                         added=row["created"],
                         image=None,
@@ -169,13 +212,28 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
             return url_for("catalog", section=None if section == "explore" else section,
                            page=number, q=query or None, category=category or None)
 
-        return no_store(render_template(
+        indexable = not query and not category and not request.args.get("page")
+        language = viewer_locale.template_context(preference)
+        page_title = {
+            "explore": language["viewer_labels"]["public_videos"],
+            "picks": language["viewer_labels"]["staff_picks"],
+            "categories": language["viewer_labels"]["categories"],
+            "channels": language["viewer_labels"]["channels"],
+        }[section]
+        response = no_store(render_template(
             "catalog.html", brand=brand, public_search=public_search, section=section, q=query, category=category, categories=categories,
+            search_metadata=public_search_metadata.metadata(
+                origin, url_for("catalog", section=None if section == "explore" else section),
+                f"{page_title} · {brand['label']}",
+            ) if indexable else None,
             rows=[entry_payload(entry) for entry in videos[start:start + PAGE_SIZE]],
             featured=[entry_payload(entry) for entry in featured[:6]] if show_spotlight else [],
             previous=page_link(page - 1) if page > 1 else None, next_page=page_link(page + 1) if page < count else None,
-            **viewer_locale.template_context(preference),
+            **language,
         ))
+        if not indexable:
+            response.headers["X-Robots-Tag"] = "noindex, follow"
+        return response
 
     @app.get("/watch-cover/<kind>/<slug>/<digest>")
     def discovery_cover(kind, slug, digest):

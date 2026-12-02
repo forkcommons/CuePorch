@@ -13,6 +13,7 @@ from werkzeug.serving import make_server
 
 from browser import chromium
 import event_analytics
+import event_registrants
 from institution import create_app
 from installed_simulcast import tls_certificate
 from organization_live_analytics import ORGANIZATION_REPORT, ROSTER, WORKSPACE_REPORT
@@ -83,9 +84,9 @@ def test_enrolled_workspaces_report_only_aggregate_data(tmp_path, monkeypatch):
                     for phase, ms in observations:
                         event_analytics.record(con, uid, opens, phase, token_hex(12),
                                                {"sequence": 1, "played": bool(ms), "playing": False, "watched": ms})
-            return uid
+            return uid, opens
 
-        record(alpha, "alpha-rehearsal", [("live", 4250), ("replay", 2000)])
+        alpha_event, alpha_opens = record(alpha, "alpha-rehearsal", [("live", 4250), ("replay", 2000)])
         record(alpha, "out-of-range", [("live", 91_000)], offset=timedelta(days=-1))
         record(beta, "beta-rehearsal", [("live", 1250), ("live", 0)])
         alpha_id, alpha_share = issue(alpha, "analytics_share")
@@ -93,6 +94,54 @@ def test_enrolled_workspaces_report_only_aggregate_data(tmp_path, monkeypatch):
         _, ordinary_read = issue(alpha, "read")
         org_id, org_read = issue(hub, "organization_analytics")
         _, hub_read = issue(hub, "read")
+        team_events = "/api/team/analytics/events"
+        team_organization = "/api/team/analytics/organization"
+        roster_path = f"/api/live-events/{alpha_event}/{alpha_opens}"
+        assert call(alpha, "GET", team_events + period, alpha_share).status_code == 403
+        assert call(hub, "GET", team_organization + period, org_read).status_code == 403
+        assert call(alpha, "GET", roster_path + "/registrants", {}).status_code == 403
+        invite = call(alpha, "POST", "/api/team/invitations", json={"email": "admin@fixture.test", "role": "admin"})
+        assert invite.status_code == 201
+        admin = alpha[0].application.test_client()
+        team_session = {"Authorization": "Bearer team-session", "X-CuePorch-Team": "1"}
+        joined = admin.post("/api/team/join", headers=team_session, base_url=alpha[1], json={
+            "invitation": invite.json["path"].split("#", 1)[1], "name": "Test admin", "password": "Fixture strong phrase 92!",
+        })
+        assert joined.status_code == 201
+        assert admin.get(team_events + period, headers=team_session, base_url=alpha[1]).status_code == 200
+        assert admin.get(team_organization + period, headers=team_session, base_url=alpha[1]).status_code == 403
+        local_report = call(alpha, "GET", team_events + period).json
+        assert local_report["events"] == [{"id": alpha_event, "title": "Synthetic webinar", "metrics": {
+            "live": {"loads": 1, "plays": 1, "watched_ms": 4250},
+            "replay": {"loads": 1, "plays": 1, "watched_ms": 2000},
+        }}]
+        local_csv = list(csv.DictReader(StringIO(call(alpha, "GET", team_events + period + "&format=csv").text)))
+        assert [(row["event"], row["phase"], row["watched_ms"]) for row in local_csv] == [
+            ("Synthetic webinar", "live", "4250"), ("Synthetic webinar", "replay", "2000"),
+        ]
+        with closing(sqlite3.connect(alpha[3])) as con, con:
+            con.row_factory = sqlite3.Row
+            sessions = dict(con.execute("SELECT phase,id FROM live_playback WHERE event=?", (alpha_event,)))
+            for phase in ("live", "replay", "unshared"):
+                registrant, _ = event_registrants.record(con, alpha_event, alpha_opens, phase + "@fixture.test", {}, "api")
+                if phase in sessions:
+                    share = event_registrants.share(con, registrant)
+                    event_registrants.link_sample(con, sessions[phase], share)
+                    if phase == "live":
+                        live_share = share
+        summary = call(alpha, "GET", roster_path + "/registrants?email=replay").json
+        assert summary["total"] == 1 and summary["attendance"] == {
+            "registered": 3, "confirmed_live": 1, "live_attendance_fraction": 1 / 3,
+        }
+        summary_csv = call(alpha, "GET", roster_path + "/registration/export?summary=1")
+        [summary_row] = csv.DictReader(StringIO(summary_csv.text))
+        assert float(summary_row["live_attendance_fraction"]) == summary["attendance"]["live_attendance_fraction"]
+        assert "@fixture.test" not in summary_csv.text
+        with closing(sqlite3.connect(alpha[3])) as con, con:
+            event_registrants.stop_sharing(con, live_share)
+        assert call(alpha, "GET", roster_path + "/registrants").json["attendance"] == {
+            "registered": 3, "confirmed_live": 0, "live_attendance_fraction": None,
+        }
         assert call(alpha, "GET", WORKSPACE_REPORT + period, ordinary_read).status_code == 403
         assert call(alpha, "GET", "/api/v1/live-events", alpha_share).status_code == 403
         assert call(beta, "GET", WORKSPACE_REPORT + period, alpha_share).status_code == 401
@@ -139,6 +188,30 @@ def test_enrolled_workspaces_report_only_aggregate_data(tmp_path, monkeypatch):
                 panel.get_by_role("button", name="Download organization report CSV").click()
             exported = list(csv.DictReader(StringIO(downloaded.value.path().read_text(encoding="utf8"))))
             assert exported[0]["watched_ms"] == "5500" and exported[0]["state"] == "complete"
+
+            page.goto(hub[1] + "/team/analytics")
+            live = page.get_by_role("region", name="Live event analytics")
+            expect(live).to_be_visible()
+            live.get_by_role("combobox", name="Report", exact=True).select_option("organization")
+            live.get_by_label("From (UTC)").fill(when.date().isoformat())
+            live.get_by_label("To (UTC)").fill(when.date().isoformat())
+            live.get_by_role("button", name="Load live report").click()
+            expect(live.get_by_role("row", name="Organization Live Complete 3 2 5.5")).to_be_visible()
+            expect(live.get_by_text("Synthetic webinar")).to_have_count(0)
+            with page.expect_download() as downloaded:
+                live.get_by_role("button", name="Download live CSV").click()
+            team_exported = list(csv.DictReader(StringIO(downloaded.value.path().read_text(encoding="utf8"))))
+            assert team_exported == exported
+
+            local = browser.new_page(ignore_https_errors=True)
+            local.goto(alpha[1] + "/team/analytics")
+            local.get_by_label("Operator credential").fill(alpha[2]["Authorization"][7:])
+            local.get_by_role("button", name="Open team analytics").click()
+            live = local.get_by_role("region", name="Live event analytics")
+            live.get_by_label("From (UTC)").fill(when.date().isoformat())
+            live.get_by_label("To (UTC)").fill(when.date().isoformat())
+            live.get_by_role("button", name="Load live report").click()
+            expect(live.get_by_role("row", name="Synthetic webinar Live 1 1 4.25")).to_be_visible()
 
         report = call(hub, "GET", ORGANIZATION_REPORT + period, org_read)
         assert report.status_code == 200

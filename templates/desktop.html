@@ -29,6 +29,11 @@
     <h2 id="org"></h2>
     <p id="hosting"></p>
     <a href="/operator">Open operator console</a>
+    <details><summary>More workspaces on this computer</summary>
+      <form id="newWorkspace"><label>New workspace name <input name="workspace" maxlength="32" required></label>
+        <button>Create workspace</button></form>
+      <ul id="workspaceList"></ul>
+    </details>
   </section>
   <p role="status" id="message"></p>
   <p id="data"></p>

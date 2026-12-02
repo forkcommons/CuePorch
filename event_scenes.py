@@ -27,7 +27,10 @@ TEMPLATES = (
     dict(title="Presenter", layout="screen", background="solid", color="#203235", subtitle=""),
     dict(title="Presentation and camera", layout="inset", background="solid", color="#244b4d", subtitle=""),
     dict(title="Side by side", layout="side", background="solid", color="#203235", subtitle=""),
+    dict(title="Camera only", layout="camera", background="solid", color="#203235", subtitle=""),
+    dict(title="Presentation focus", layout="focus", background="solid", color="#244b4d", subtitle=""),
 )
+LAYOUTS = frozenset(template["layout"] for template in TEMPLATES)
 
 
 def images(con, works):
@@ -103,7 +106,7 @@ def settings(body, choices, playable, presentations, fonts=()):
             abort(422, "Enter valid scene details.")
         identifier, layout, background = scene.get("id"), scene.get("layout"), scene.get("background")
         if (not isinstance(identifier, str) or not ID.fullmatch(identifier) or identifier in seen
-                or layout not in ("title", "screen", "inset", "side") or background not in ("solid", "gradient")):
+                or not isinstance(layout, str) or layout not in LAYOUTS or background not in ("solid", "gradient")):
             abort(422, "Choose a distinct scene using an available layout and background.")
         seen.add(identifier)
         clip = scene.get("clip")
@@ -115,6 +118,8 @@ def settings(body, choices, playable, presentations, fonts=()):
             abort(422, "Choose a presentation added to this event.")
         if presentation and clip:
             abort(422, "Choose a scene video or presentation as the primary source.")
+        if layout == "camera" and (presentation or clip):
+            abort(422, "Use a presentation layout to include a video or slides.")
         scenes.append(dict(id=identifier, layout=layout, background=background, color=color(scene.get("color")),
                            title=text_field(scene.get("title"), "a scene title", 72, True),
                            subtitle=text_field(scene.get("subtitle", ""), "a title subtitle", 120),

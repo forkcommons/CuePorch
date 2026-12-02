@@ -21,7 +21,7 @@ from browser import chromium
 from installed_events import play_event, send_signal, wait_for_delivery
 
 
-def tls_certificate(root):
+def tls_certificate(root, *, addresses=("127.0.0.1",)):
     certificate = root / "simulcast-test-ca.pem"
     keyfile = root / "simulcast-test-key.pem"
     key = ec.generate_private_key(ec.SECP256R1())
@@ -30,7 +30,7 @@ def tls_certificate(root):
     cert = (x509.CertificateBuilder().issuer_name(name).subject_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
             .not_valid_after(now + timedelta(hours=1)).add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(IPv4Address("127.0.0.1"))]), False)
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(IPv4Address(address)) for address in addresses]), False)
             .sign(key, SHA256()))
     certificate.write_bytes(cert.public_bytes(Encoding.PEM))
     keyfile.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))

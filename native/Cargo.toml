@@ -3,3 +3,6 @@ name = "cueporch"
 version = "0.3.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
+
+[build-dependencies]
+embed-resource = "3.0.12"

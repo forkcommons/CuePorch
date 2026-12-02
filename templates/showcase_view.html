@@ -10,8 +10,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{ 'Protected showcase' if locked else settings.seo_title or settings.title }} · CuePorch</title>
-  {% if not locked and not internal and not embed and settings.visibility == 'public' and settings.indexable %}
-    {% if settings.seo_description or settings.description %}<meta name="description" content="{{ settings.seo_description or settings.description }}">{% endif %}
+  {% include "public_search_metadata.html" %}
+  {% if indexable %}
+    {% if not search_metadata and (settings.seo_description or settings.description) %}<meta name="description" content="{{ settings.seo_description or settings.description }}">{% endif %}
     {% if settings.seo_keywords %}<meta name="keywords" content="{{ settings.seo_keywords }}">{% endif %}
   {% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
@@ -129,6 +130,11 @@
       {% endif %}
       <script type="application/json" id="showcaseContents">{{ entries | tojson }}</script>
       {% else %}<p>No videos are available in this showcase.</p>{% endif %}
+    {% endif %}
+    {% if watch_sharing %}
+    <button type="button" id="showcaseStopWatchSharing"
+            data-endpoint="{{ url_for('stop_showcase_watch_sharing', token=watch_sharing) }}">Stop sharing watch time</button>
+    <p id="showcaseWatchSharingStatus" role="status"></p>
     {% endif %}
     {% if settings.copy_link and not internal and not embed %}
     <button type="button" id="showcaseCopy">Copy showcase link</button>

@@ -157,10 +157,17 @@ def register(app, tx, authorize_editor, root, get_work, title_for, save_title):
     @app.route("/api/library/work/<uid>/details", methods=["GET", "PUT"])
     def video_details(uid):
         with tx() as con:
-            authorize_editor(con, uid)
+            team_editor = authorize_editor(con, uid)
             work = get_work(con, uid)
             if work.get("asset_type", "video") != "video":
                 abort(404)
+            # A member can be granted one video without access to its containing folders.
+            folder_path = [] if team_editor else [dict(id=row[0], name=row[1]) for row in con.execute("""
+                WITH RECURSIVE location(id,name,parent,depth) AS (
+                  SELECT f.id,f.name,f.parent,0 FROM library_placement p JOIN library_folder f ON f.id=p.folder
+                  WHERE p.work=? UNION ALL SELECT f.id,f.name,f.parent,l.depth+1
+                  FROM location l JOIN library_folder f ON f.id=l.parent
+                ) SELECT id,name FROM location ORDER BY depth DESC""", (uid,))]
             saved_pages = con.execute("SELECT pages FROM library_embed_pages WHERE work=?", (uid,)).fetchone()
             embed_pages = json.loads(saved_pages[0]) if saved_pages else work.get("known_embed_pages", [])
             if not isinstance(embed_pages, list):
@@ -218,7 +225,7 @@ def register(app, tx, authorize_editor, root, get_work, title_for, save_title):
         measured = video_properties(root / "objects" / media["sha256"]) if media else {}
         rendered = video_properties(root / "objects" / rendition["sha256"]) if rendition and rendition != media else {}
         return private(dict(
-            **state, title=title, embed_pages=embed_pages,
+            **state, title=title, embed_pages=embed_pages, folder_path=folder_path,
             media=dict(**measured, format=media["format"], bytes=media["bytes"]) if media else None,
             playback_dynamic_range=rendered.get("dynamic_range"),
             duration_seconds=work.get("duration_seconds"),

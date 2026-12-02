@@ -72,7 +72,7 @@ def runtime():
     return (origin, model) if origin and local_model_name(model) else None
 
 
-def generate(prompt, schema):
+def generate(prompt, schema, *, images=None):
     configured = runtime()
     if not configured:
         raise ModelError("Configure a local Ollama model before using generation or video questions.")
@@ -83,6 +83,7 @@ def generate(prompt, schema):
         try:
             with session.post(origin + "/api/generate", json={
                 "model": model, "prompt": prompt, "format": schema, "stream": False,
+                **({"images": images} if images else {}),
                 "options": {"temperature": 0, "num_predict": 2400},
             }, timeout=(4, 120), allow_redirects=False, stream=True) as response:
                 if response.status_code != 200:

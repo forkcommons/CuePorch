@@ -171,13 +171,14 @@ def register_audience(app, tx, viewer, mutation, listing, entry_payload, ordered
             if not profile or not profile["visible"]:
                 abort(404)
             member = profile["member"]
+            blocked = creator_blocks.blocked(con, member, account)
             if request.method == "PUT":
-                if creator_blocks.blocked(con, member, account):
+                if blocked:
                     abort(403, "You cannot follow this creator.")
                 con.execute("INSERT OR IGNORE INTO audience_creator_follow VALUES(?,?)", (account, member))
             following = con.execute("SELECT 1 FROM audience_creator_follow WHERE account=? AND member=?",
                                     (account, member)).fetchone() is not None
-            return private(dict(following=following, followers=follower_count(con, member)))
+            return private(dict(following=following, followers=follower_count(con, member), can_follow=not blocked))
 
     @app.put("/api/viewer/feed/creator/<handle>")
     def viewer_feed_creator(handle):
@@ -607,9 +608,14 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
             avatar = (url_for("creator_public_avatar", handle=handle, digest=display["avatar"])
                       if display["avatar"] else None)
             followers = follower_count(con, row["member"])
+            likes = con.execute("""SELECT count(*) FROM json_each(?) visible
+                JOIN audience_like l ON l.kind='work' AND l.slug=visible.value
+                LEFT JOIN library_video_details d ON d.work=l.slug
+                WHERE coalesce(json_extract(d.metadata,'$.hide_stats'),0)=0""",
+                (json.dumps(list(videos)),)).fetchone()[0]
         response = make_response(render_template("creator_profile.html", name=row["name"], bio=row["bio"],
                                                  handle=row["handle"], links=json.loads(row["links"]),
                                                  cover=cover, cover_embed=cover_embed, featured=featured, video_count=len(videos),
-                                                 followers=followers, location=display["location"], avatar=avatar))
+                                                 followers=followers, likes=likes, location=display["location"], avatar=avatar))
         response.cache_control.no_store = True
         return response

@@ -21,6 +21,24 @@ function copyLink(id, makeLink, confirmation) {
 }
 const galleryLink = () => new URL(location.pathname, location.origin);
 copyLink("showcaseCopy", galleryLink, "Showcase link copied.");
+const stopSharing = document.querySelector("#showcaseStopWatchSharing");
+if (stopSharing) {
+    const status = document.querySelector("#showcaseWatchSharingStatus");
+    stopSharing.onclick = async () => {
+        stopSharing.disabled = true;
+        try {
+            const response = await fetch(stopSharing.dataset.endpoint, { method: "DELETE" });
+            if (!response.ok)
+                throw new Error();
+            status.textContent = "Watch-time sharing stopped.";
+            stopSharing.hidden = true;
+        }
+        catch {
+            status.textContent = "Could not stop sharing. Try again.";
+            stopSharing.disabled = false;
+        }
+    };
+}
 function videoLink(id) {
     const link = galleryLink();
     link.searchParams.set("video", id);

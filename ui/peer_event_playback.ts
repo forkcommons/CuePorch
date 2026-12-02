@@ -1,14 +1,31 @@
 import {eventObservation} from "./event_playback.js";
 
 interface PlaybackSample {position: number; at: number; state: string;}
+interface CaptionRequest {id: number; at: number; delta: number;}
+
+function selectedCaption(result: unknown) {
+  if (!Array.isArray(result) || !result.every(track => track &&
+    ["disabled", "hidden", "showing"].includes(track.mode))) return "unknown";
+  const showing = result.filter(track => track.mode === "showing");
+  if (!showing.length) return "none";
+  // PeerTube assigns the caption language to the TextTrack ID.
+  const id = showing[0].id;
+  return showing.length === 1 && typeof id === "string" && id.length <= 53 &&
+    /^[a-z]{2,8}(?:-[a-z0-9]{1,8}){0,5}$/i.test(id) ? `captions:${id.toLowerCase()}` : "unknown";
+}
 
 export function measurePeerEventPlayback(frame: HTMLIFrameElement, token: string) {
   if (!token) return undefined;
   const origin = new URL(frame.src).origin;
-  const report = eventObservation(token);
+  const captions = new Map<string, number>();
+  const report = eventObservation(token, () => Array.from(captions, ([caption, time]) =>
+    ["unknown", caption, Math.round(time * 1000)]));
   const listeners = new AbortController();
   const {signal} = listeners;
   let previous: PlaybackSample | undefined;
+  let previousCaption = "unknown";
+  let pending: CaptionRequest | undefined;
+  let requestId = Math.floor(Math.random() * 1_000_000);
   let loaded = false;
   let played = false;
   let playing = false;
@@ -22,11 +39,25 @@ export function measurePeerEventPlayback(frame: HTMLIFrameElement, token: string
   }
 
   function stop() {
+    settle("unknown");
     previous = undefined;
     if (playing) {
       playing = false;
       send();
     }
+  }
+
+  function count(delta: number, caption: string) {
+    if (!delta) return;
+    if (!captions.has(caption) && captions.size >= 255) caption = "unknown";
+    captions.set(caption, (captions.get(caption) ?? 0) + delta);
+    watched += delta;
+  }
+
+  function settle(caption: string) {
+    if (pending) count(pending.delta, previousCaption === caption ? caption : "unknown");
+    pending = undefined;
+    previousCaption = caption;
   }
 
   // PeerTube uses JSChannel to deliver the Embed API's notifications.
@@ -39,9 +70,13 @@ export function measurePeerEventPlayback(frame: HTMLIFrameElement, token: string
   window.addEventListener("message", event => {
     if (event.origin !== origin || event.source !== frame.contentWindow ||
         typeof event.data !== "string" || event.data.length > 8192) return;
-    let message: {method?: string; params?: unknown} | null;
+    let message: {method?: string; params?: unknown; id?: number; result?: unknown} | null;
     try { message = JSON.parse(event.data); } catch { return; }
     if (!message) return;
+    if (pending && !message.method && message.id === pending.id) {
+      settle(performance.now() - pending.at <= 1000 ? selectedCaption(message.result) : "unknown");
+      return;
+    }
     const {method, params} = message;
     if (method === "peertube::__ready") {
       if ((params as {type?: string} | null)?.type === "publish-request") handshake("publish-reply");
@@ -58,11 +93,16 @@ export function measurePeerEventPlayback(frame: HTMLIFrameElement, token: string
     const delta = previous ? position - previous.position : 0;
     const advanced = !!previous && previous.state === "playing" &&
       delta > 0 && delta <= (now - previous.at) / 500 + .2;
+    if (pending || !previous || now - previous.at > 1000) settle("unknown");
     previous = {position, state, at: now};
-    if (advanced) {
-      played = true;
-      watched += delta;
+    if (state === "playing") {
+      pending = {id: ++requestId, at: now, delta: advanced ? delta : 0};
+      frame.contentWindow?.postMessage(JSON.stringify({method: "peertube::getCaptions", id: pending.id}), origin);
+    } else {
+      if (advanced) count(delta, "unknown");
+      previousCaption = "unknown";
     }
+    played ||= advanced;
     const finished = !completed && played && state === "ended";
     completed ||= finished;
     const active = state === "playing" && (playing || advanced);
@@ -72,7 +112,7 @@ export function measurePeerEventPlayback(frame: HTMLIFrameElement, token: string
       send();
     }
   }, {signal});
-  frame.addEventListener("load", () => handshake("publish-request"), {signal});
+  frame.addEventListener("load", () => { stop(); handshake("publish-request"); }, {signal});
   window.addEventListener("pagehide", stop, {signal});
   handshake("publish-request");
   return () => { stop(); listeners.abort(); };

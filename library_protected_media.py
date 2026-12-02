@@ -292,6 +292,8 @@ class ProtectedMedia:
             key_system = PROVIDERS[provider].KEY_SYSTEM
         grant = self.signer.dumps([surface, review, token, work, generation, token_hash(cookie)])
         player = dict(keySystem=key_system, grant=grant, license=url_for(f"protected_dash_{surface}_license", **route))
+        if key_system != "org.w3.clearkey" and os.environ.get("CUEPORCH_DRM_MIN_HDCP"):
+            player["minHdcpVersion"] = os.environ["CUEPORCH_DRM_MIN_HDCP"]
         if key_system == fairplay_proxy.KEY_SYSTEM:
             if not self.fairplay_certificate:
                 return None

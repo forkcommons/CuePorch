@@ -1,4 +1,4 @@
-import {sessionMarker, teamRequest, type Member} from "./team_api.js";
+import {sessionMarker, teamRequest, type Member, type WorkspaceLink} from "./team_api.js";
 
 const navigation = document.querySelector<HTMLDetailsElement>(".operator-navigation");
 if (navigation) {
@@ -14,6 +14,21 @@ if (navigation) {
   }
 }
 
+export function showWorkspaceSwitcher(workspaces: WorkspaceLink[]) {
+  const linked = navigation?.querySelector<HTMLElement>("#linkedWorkspaces");
+  if (!linked) return;
+  linked.querySelector("ul")!.replaceChildren(...workspaces.map(workspace => {
+    const item = document.createElement("li");
+    const link = document.createElement("a");
+    link.href = new URL("/team", workspace.origin).href;
+    link.rel = "noreferrer";
+    link.textContent = workspace.name;
+    item.append(link);
+    return item;
+  }));
+  linked.hidden = workspaces.length === 0;
+}
+
 export function showTeamNavigation(member?: Member, operator = false, identity = false) {
   const owner = member?.role === "owner";
   const access: Record<string, boolean> = {
@@ -25,6 +40,7 @@ export function showTeamNavigation(member?: Member, operator = false, identity =
   for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-team-navigation] a[data-access]")) {
     link.hidden = !access[link.dataset.access!];
   }
+  if (member?.workspaces || !member) showWorkspaceSwitcher(member?.workspaces ?? []);
 }
 
 export async function refreshTeamNavigation() {

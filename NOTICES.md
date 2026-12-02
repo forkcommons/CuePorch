@@ -1,6 +1,6 @@
 # Source and notices
 
-**CuePorch by ForkCommons · Version 0.2.0**
+**CuePorch by ForkCommons**
 
 ForkCommons offers the CuePorch software in this directory under the GNU Affero General Public License, version 3 or later. The complete license is in LICENSE. The LPM media, captions, test data from third parties and linked documentation retain their respective rights. An operator should distribute software and demonstration media separately.
 

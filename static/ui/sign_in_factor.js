@@ -3,8 +3,10 @@ export function requestSignInCode(form, status, challenge = {}) {
     const code = field.querySelector("input");
     const resend = form.querySelector("[data-send-email-factor]");
     const mailed = challenge.method === "email";
-    if (resend)
-        resend.hidden = !mailed;
+    if (resend) {
+        resend.hidden = !mailed && !challenge.email_available;
+        resend.textContent = mailed ? "Send another code" : "Use email instead";
+    }
     if (challenge.email_ticket)
         form.dataset.emailTicket = challenge.email_ticket;
     field.hidden = code.disabled = false;

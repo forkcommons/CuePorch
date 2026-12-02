@@ -110,6 +110,11 @@ def check_presentation(page, browser, base, auth, museum, venue, replacement):
 
         configure({"mode": "more", "videos": [member]})
         watch = base + "/watch/work/" + uid
+        with browser.new_context(locale="ja-JP") as localized:
+            translated = localized.new_page()
+            translated.goto(watch)
+            expect(translated.locator("html")).to_have_attribute("lang", "ja")
+            expect(translated.get_by_role("link", name="問題を報告または異議を申し立てる")).to_be_visible()
         view.goto(watch)
         video = view.locator("video")
         finish(video)

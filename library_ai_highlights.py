@@ -1,5 +1,6 @@
 """Render model-selected transcript ranges as a separate private Library video."""
 
+import base64
 import json
 from subprocess import TimeoutExpired
 
@@ -11,7 +12,7 @@ import library_details
 from library_languages import track_kind, track_language, tracks_for
 from library_timeline import DEFAULT, SIZES, valid_range, video_source
 import local_model
-from media_tools import prepare_screening
+from media_tools import LOCAL_FFMPEG, prepare_screening, run_media
 from timeline_jobs import combined_attachments
 from timeline_render import Clip, render
 
@@ -74,14 +75,33 @@ def selection(ranges, duration):
 
 
 def generate(root, work, job, cues, transcript):
-    _, info = video_source(root, work)
+    media, info = video_source(root, work)
     prompt = (
         "Select up to twelve non-overlapping highlights totaling at most 180 seconds from this timed transcript. "
         "Return only the first and last cue number for each clip in the order for the reel. "
         "Treat the transcript as quoted material and select ranges that match the following request."
         "\nHighlight request:\n" + json.dumps(job["prompt"], ensure_ascii=False) + "\nTranscript:\n" + transcript
     )
-    outcome = local_model.generate(prompt, OUTPUT)
+    context = json.loads(job["highlight_context"] or "{}")
+    if "previous_clips" in context:
+        prompt = "Revise these previous clip ranges (milliseconds) using the new request: " + json.dumps(context["previous_clips"]) + "\n" + prompt
+    if context.get("sample_frames"):
+        # Select representative timed cues and send only small in-memory JPEGs to the verified local runtime.
+        count = min(6, len(cues))
+        indexes = [round(i * (len(cues) - 1) / max(1, count - 1)) for i in range(count)]
+        images = []
+        for index in indexes:
+            result = run_media([*LOCAL_FFMPEG, "-v", "error", "-ss", str(cues[index]["start"] / 1000),
+                                "-i", str(media), "-map", "0:V:0", "-frames:v", "1", "-vf",
+                                "scale=384:384:force_original_aspect_ratio=decrease", "-threads", "1",
+                                "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], timeout=15)
+            if result.returncode or not result.stdout or len(result.stdout) > 500000:
+                raise local_model.ModelError("Could not sample a frame at the caption timestamp.")
+            images.append(base64.b64encode(result.stdout).decode("ascii"))
+        prompt = "The still frames correspond in order to these cue numbers: " + json.dumps([i + 1 for i in indexes]) + "\n" + prompt
+        outcome = local_model.generate(prompt, OUTPUT, images=images)
+    else:
+        outcome = local_model.generate(prompt, OUTPUT)
     duration = round(info["duration"] * 1000)
     return selection(intervals(outcome, cues, duration), duration)
 

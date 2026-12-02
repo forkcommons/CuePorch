@@ -1,6 +1,7 @@
 name: Acceptance CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches:
@@ -40,6 +41,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Check release identity
+        run: python packaging/release_identity.py
 
       - name: Install Python dependencies
         run: |

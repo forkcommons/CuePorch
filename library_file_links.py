@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS video_file_link(
  id TEXT PRIMARY KEY, work TEXT NOT NULL UNIQUE, version TEXT NOT NULL,
  privacy TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL,
  renditions TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS cdn_link_history(id TEXT PRIMARY KEY, work TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS cdn_link_deleted AFTER DELETE ON video_file_link BEGIN
+ INSERT OR IGNORE INTO cdn_link_history VALUES(OLD.id,OLD.work);
+END;
+CREATE TRIGGER IF NOT EXISTS cdn_link_rotated AFTER UPDATE OF id ON video_file_link WHEN OLD.id<>NEW.id BEGIN
+ INSERT OR IGNORE INTO cdn_link_history VALUES(OLD.id,OLD.work);
+END;
 """
 FILES = re.compile(r"(?:[0-9]+p\.mp4|hls\.m3u8|dash\.mpd|media_[0-9]+\.m3u8|"
                    r"(?:init-stream[0-9]+|chunk-stream[0-9]+-[0-9]+)\.m4s)")

@@ -3,6 +3,7 @@
 import argparse, json, os, socket, subprocess, tempfile, threading, time
 from contextlib import ExitStack
 from pathlib import Path
+from cueporch import checksum
 import requests
 from playwright.sync_api import expect, sync_playwright
 from browser import chromium
@@ -25,6 +26,7 @@ from installed_event_controls import check_event_controls
 from installed_event_api import check_event_api
 from installed_event_attendance import check_event_attendance
 from installed_event_webhooks import check_event_webhooks, webhook_receiver
+from installed_live_parity import check_live_parity, live_parity_fixture
 from installed_attendee_watch import check_attendee_watch
 from installed_encoder_preview import check_encoder_preview
 from installed_waiting_replay import check_waiting_replay
@@ -34,6 +36,7 @@ from installed_replay_captions import check_replay_captions
 from installed_simulcast import check_simulcast, tls_certificate
 from installed_speakers import check_speaker_delivery
 from installed_studio_slides import check_studio_slides
+from installed_host_recovery import check_export, check_roles
 import psutil
 
 p = argparse.ArgumentParser()
@@ -41,11 +44,13 @@ p.add_argument("launcher", type=Path)
 p.add_argument("origin")
 p.add_argument("report", type=Path)
 p.add_argument("--setup-timeout", type=int, default=45000, help="Browser setup response timeout in milliseconds")
+p.add_argument("--tested-package", type=Path, help="Bind the report to these exact installed package bytes")
 p.add_argument("--ffmpeg-report-directory", type=Path, help="Capture FFmpeg diagnostics for local synthetic fixtures")
 p.add_argument("--station-package", type=Path, help="Use an actual CivicCast cable package for review defaults acceptance")
 modes = p.add_mutually_exclusive_group()
 modes.add_argument("--privacy-handoff-only", action="store_true", help="Exercise public-to-private PeerTube handoff with a corrected subtitle")
 modes.add_argument("--station-only", action="store_true", help="Exercise station review intake on the installed application")
+modes.add_argument("--roles-and-recovery", action="store_true", help="Verify hosted role isolation and recover the original archive")
 modes.add_argument("--live-rtmp-port", type=int, help="Exercise event production on an isolated local RTMP listener")
 live_modes = p.add_mutually_exclusive_group()
 live_modes.add_argument("--registered-event", action="store_true", help="Test an audience-registration event instead")
@@ -60,6 +65,8 @@ live_modes.add_argument("--event-failsafe-dash", action="store_true", help="Veri
 live_modes.add_argument("--event-api", action="store_true", help="Verify scoped event API and closed registered delivery")
 live_modes.add_argument("--event-attendance", action="store_true", help="Verify API enrollment and protected personal links")
 live_modes.add_argument("--event-webhooks", action="store_true", help="Verify signed lifecycle notifications and recorded replay")
+live_modes.add_argument("--production-parity", action="store_true",
+                        help="Verify station limits, live scenes, scoped SRT and webhook rotation")
 live_modes.add_argument("--event-attendee-watch", action="store_true", help="Verify opt-in attendee watch time and withdrawal")
 live_modes.add_argument("--speakers-event", action="store_true", help="Verify browser guests and private speaker chat")
 live_modes.add_argument("--program-graphics", action="store_true", help="Verify audience graphics in real hosted video")
@@ -80,11 +87,17 @@ p.add_argument("--caption-speech", type=Path, help="Use a spoken audio fixture f
 live_modes.add_argument("--srt-event", action="store_true", help="Test encrypted SRT through the installed production controls")
 live_modes.add_argument("--program-event", action="store_true", help="Test an unattended prerecorded event from installed CuePorch")
 a = p.parse_args()
+if a.tested_package:
+    package_receipt = json.loads(a.tested_package.with_name("package-receipt.json").read_text(encoding="utf8"))
+    package_hash = checksum(a.tested_package)
+    if (package_receipt["artifact"] != a.tested_package.name or package_receipt["sha256"] != package_hash
+            or package_receipt["source_dirty"] or package_receipt["commit"] != os.environ.get("GITHUB_SHA")):
+        p.error("The tested native package does not match this clean CI checkout and build receipt")
 if a.station_only and not a.station_package:
     p.error("--station-only requires --station-package")
 if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnostics or a.event_direct_low or
         a.event_rtmp_relay or a.event_backup_rtmp or a.event_backup_srt or a.event_failsafe_dash or a.event_api or
-        a.event_attendance or a.event_webhooks or a.event_attendee_watch or
+        a.event_attendance or a.event_webhooks or a.production_parity or a.event_attendee_watch or
         a.speakers_event or a.program_graphics or a.studio_slides or
         a.captions_event or a.replay_captions or a.library_replay or a.replay_playlist or a.event_waiting or a.event_controls or
         a.waiting_replay or a.peer_event_report or a.simulcast_event or a.encoder_preview or
@@ -166,31 +179,54 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
         if a.event_webhooks:
             receiver = fixtures.enter_context(webhook_receiver(root))
             env.update(receiver[0])
+        if a.production_parity:
+            receiver = fixtures.enter_context(live_parity_fixture(root, env))
         if rtmp_sidecar:
             relay, relay_certificate = fixtures.enter_context(relay_fixture(root, port, rtmp_sidecar))
             env.update(relay)
         if a.ffmpeg_report_directory:
             env["FFREPORT"] = "file=ffmpeg-%t.log:level=48"
-        started = time.monotonic()
-        proc = subprocess.Popen(
-            [str(a.launcher.resolve()), "--data", str(home), "--headless"], env=env,
-            cwd=a.ffmpeg_report_directory,
-        )
-        try:
+        session_file = home / "desktop-session.json"
+        candidate = {}
+
+        def launch():
+            session_file.unlink(missing_ok=True)
+            process = subprocess.Popen(
+                [str(a.launcher.resolve()), "--data", str(home), "--headless"], env=env,
+                cwd=a.ffmpeg_report_directory,
+            )
+            candidate["process"] = process
             for _ in range(600):
-                if (home / "desktop-session.json").exists():
-                    break
-                if proc.poll() is not None:
+                if process.poll() is not None:
                     raise RuntimeError("Desktop startup failed")
+                if session_file.is_file():
+                    candidate["url"] = json.loads(session_file.read_text(encoding="utf-8"))["url"]
+                    return candidate["url"].split("/desktop")[0]
                 time.sleep(0.1)
-            url = json.loads((home / "desktop-session.json").read_text())["url"]
-            base = url.split("/desktop")[0]
+            raise RuntimeError("Desktop did not publish its session within 60 seconds")
+
+        def quit_candidate(base):
+            response = requests.post(
+                base + "/desktop/api/quit",
+                headers={"Authorization": "Bearer " + candidate["url"].split("#", 1)[1]}, timeout=10,
+            )
+            response.raise_for_status()
+            assert candidate["process"].wait(timeout=20) == 0, "The installed desktop did not exit cleanly"
+
+        def restart():
+            quit_candidate(base)
+            return launch()
+
+        started = time.monotonic()
+        try:
+            base = launch()
+            url = candidate["url"]
             with sync_playwright() as pw:
                 browser = chromium(pw)
                 pg = browser.new_page()
                 pg.goto(url)
                 pg.get_by_label("Institution name").fill("Hosted rehearsal")
-                pg.locator("summary").click()
+                pg.get_by_text("Connect a PeerTube video host", exact=True).click()
                 pg.get_by_label("Video host address").fill(a.origin)
                 pg.get_by_label("Publishing account").fill(user)
                 pg.get_by_label("Password", exact=True).fill(password)
@@ -206,6 +242,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                 browser.close()
             keys = json.loads((home / "operator.json").read_text())
             evidence = {"real_peertube": True}
+            if a.tested_package:
+                evidence.update(execution="installed", platform=package_receipt["platform"],
+                                machine=package_receipt["machine"], source_commit=package_receipt["commit"],
+                                product_version=package_receipt["version"], launcher_sha256=checksum(a.launcher),
+                                installer_sha256=package_hash, installer_name=a.tested_package.name)
             if a.live_rtmp_port:
                 tool = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
                 ffmpeg = a.launcher.resolve().parent / "service/_internal/media-tools" / tool
@@ -223,6 +264,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                     evidence["event_delivery"] = check_event_attendance(base, keys, ffmpeg)
                 elif a.event_webhooks:
                     evidence["event_delivery"] = check_event_webhooks(base, keys, ffmpeg, receiver)
+                elif a.production_parity:
+                    evidence["event_delivery"] = check_live_parity(base, keys, ffmpeg, receiver, restart=restart)
                 elif a.event_attendee_watch:
                     evidence["event_delivery"] = check_attendee_watch(base, keys, ffmpeg)
                 elif a.speakers_event:
@@ -273,6 +316,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                     evidence["event_delivery"] = check_registered_live(base, a.origin, keys, home, ffmpeg, a.live_rtmp_port)
                 else:
                     evidence["event_delivery"] = check_live_delivery(base, a.origin, keys, home, ffmpeg, a.live_rtmp_port)
+            elif a.roles_and_recovery:
+                transfer, first = walkthrough(base, keys, started)
+                evidence.update(transfer_seconds=round(transfer, 2), first_embed_seconds=round(first, 2))
+                evidence["hosted_roles"] = check_roles(base, a.origin, keys, user, password)
+                a.report.write_text(json.dumps(evidence, indent=2), encoding="utf8")
             elif a.privacy_handoff_only:
                 transfer, first = walkthrough(base, keys, started)
                 auth = {"Authorization": "Bearer " + keys["operator"]}
@@ -304,12 +352,13 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                 )
             if a.station_package:
                 evidence["station_review"] = check_station_review(base, keys, a.station_package)
-            response = requests.post(
-                base + "/desktop/api/quit",
-                headers={"Authorization": "Bearer " + url.split("#")[1]},
-            )
-            response.raise_for_status()
-            assert proc.wait(timeout=20) == 0, "The installed desktop did not exit cleanly"
+            quit_candidate(candidate["url"].split("/desktop")[0])
+            if a.roles_and_recovery:
+                evidence["portable_original_recovery"] = check_export(
+                    a.launcher.resolve(), home, root / "archive", keys,
+                    evidence["hosted_roles"]["original_export_work"],
+                    root / "fixture/meeting.mp4", env,
+                )
             a.report.write_text(json.dumps(evidence, indent=2), encoding="utf8")
         except Exception:
             log = home / "service.log"
@@ -319,9 +368,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                         print(detail, flush=True)
             raise
         finally:
-            if proc.poll() is None:
-                for child in psutil.Process(proc.pid).children(recursive=True):
+            process = candidate.get("process")
+            if process is not None and process.poll() is None:
+                for child in psutil.Process(process.pid).children(recursive=True):
                     child.terminate()
-                proc.terminate()
-                proc.wait()
+                process.terminate()
+                process.wait()
             src.shutdown()

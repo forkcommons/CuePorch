@@ -23,6 +23,23 @@ def check_video_details(page, browser, base, auth):
     expect(page.get_by_role("heading", level=1)).to_have_text(name)
     expect(page.locator("#videoFacts")).to_contain_text("256 × 144")
     expect(page.locator("#videoFacts")).to_contain_text("24 fps")
+    data = requests.get(api, headers=auth, timeout=10).json()
+    location = page.get_by_role('navigation', name='Video location')
+    assert [folder['name'] for folder in data['folder_path']] == ['Station programs']
+    folder_link = location.get_by_role('link', name='Station programs')
+    expect(folder_link).to_have_attribute(
+        'href', '/operator/library?folder=' + data['folder_path'][-1]['id'])
+    for label in ('Format', 'File size', 'Frame rate', 'Audio', 'Added'):
+        expect(page.locator('#videoFacts').get_by_text(label, exact=True)).to_be_visible()
+    expect(page.locator('#videoFacts')).to_contain_text('No audio stream detected')
+    folder_link.click()
+    expect(page.locator('#items').get_by_text(name, exact=True)).to_be_visible()
+    page.go_back()
+    expect(location).to_be_visible()
+    limit_title = 'v' * 128
+    assert requests.put(api, headers=auth, json=data | {'title': limit_title}, timeout=10).status_code == 200
+    assert requests.put(api, headers=auth, json=data | {'title': limit_title + 'x'}, timeout=10).status_code == 400
+    assert requests.get(api, headers=auth, timeout=10).json()['title'] == limit_title
     title = "Institutional video details"
     description = "A recording with <script>window.disclosureTampered = true</script> in its text."
     form = page.locator("#videoMeta")

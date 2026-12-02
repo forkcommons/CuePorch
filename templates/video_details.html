@@ -21,6 +21,7 @@
   </form>
   <p id="detailsStatus" role="status"></p>
   <main id="videoDetails" hidden>
+    <nav aria-label="Video location"><a href="{{ '/team' if team_editor else '/operator/library' }}">Library</a><span id="videoLocation"></span></nav>
     {% set tour_steps = [
       ("#previewTitle", "Preview the video", "Check the copy people can play before making changes."),
       ("#videoMetaTitle", "Describe the video", "Edit the title, description, tags and credits. Choose Save video details to apply your changes."),
@@ -133,6 +134,7 @@
       <form data-ai-step="ai_highlights">
         <label for="highlightPrompt">Describe the highlight reel</label>
         <textarea id="highlightPrompt" name="prompt" maxlength="1200" rows="3" required></textarea>
+        <label><input type="checkbox" name="sampleFrames"> Use sampled video frames with a local vision model</label>
         <button type="button" data-generate>Suggest highlight ranges</button>
         <p data-state role="status"></p>
         <fieldset data-result hidden>

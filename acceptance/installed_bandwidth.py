@@ -24,12 +24,14 @@ def check_bandwidth(page, base, auth, uid):
     title = "Bandwidth fixture"
     referrer = "https://programs.example.org"
 
-    def media_url(path, headers):
+    def player_links(path, headers):
         html = requests.get(base + path, headers=headers, timeout=10)
         html.raise_for_status()
-        return base + unescape(re.search(r'<video\b[^>]*\bsrc="([^"]+)"', html.text).group(1))
+        playback = re.search(r'<video\b[^>]*\bsrc="([^"]+)"', html.text).group(1)
+        download = re.search(r'<a data-audio-download href="([^"]+)"', html.text).group(1)
+        return base + unescape(playback), base + unescape(download)
 
-    media = media_url(f"/watch/work/{uid}", {"Referer": referrer + "/screening", "User-Agent": "Mozilla/5.0 (Windows)"})
+    media, attachment = player_links(f"/watch/work/{uid}", {"Referer": referrer + "/screening", "User-Agent": "Mozilla/5.0 (Windows)"})
     assert bandwidth(base, auth, uid)["totals"]["total_bytes"] == 0
     head = requests.head(media, timeout=10)
     head.raise_for_status()
@@ -38,7 +40,7 @@ def check_bandwidth(page, base, auth, uid):
     assert requests.get(media, headers={"Range": f"bytes={size}-"}, timeout=10).status_code == 416
     part = requests.get(media, headers={"Range": "bytes=20-99"}, timeout=10)
     assert part.status_code == 206 and len(part.content) == 80
-    download = requests.get(media + "?download=1", timeout=10)
+    download = requests.get(attachment, timeout=10)
     assert download.status_code == 200 and len(download.content) == size
     assert download.headers.get("Content-Disposition", "").startswith("attachment")
     assert part.content == download.content[20:100]
@@ -78,17 +80,16 @@ def check_bandwidth(page, base, auth, uid):
         return response.json()
 
     after_full = video_report()["totals"]
-    assert after_full["downloads"] == 1 and after_full["impressions"] == after_full["views"] == 0
-    attachment = media + "?download=1"
+    assert after_full["downloads"] == 1 and after_full["impressions"] == after_full["views"] == 0, after_full
     assert requests.head(attachment, timeout=10).status_code == 200
     for byte_range, status in (("bytes=50-99", 206), (f"bytes={size}-", 416), ("bytes=0-99", 206)):
         assert requests.get(attachment, headers={"Range": byte_range}, timeout=10).status_code == status
     assert requests.get(attachment, headers={"DNT": "1"}, timeout=10).status_code == 200
-    quiet_embed = media_url(f"/embed/work/{uid}?dnt=1", {"Sec-Fetch-Dest": "iframe", "Referer": referrer})
-    assert requests.get(quiet_embed + "?download=1", timeout=10).status_code == 200
+    _, quiet_download = player_links(f"/embed/work/{uid}?dnt=1", {"Sec-Fetch-Dest": "iframe", "Referer": referrer})
+    assert requests.get(quiet_download, timeout=10).status_code == 200
     assert video_report(surface="embed")["totals"]["downloads"] == 0
-    measured_embed = media_url(f"/embed/work/{uid}", {"Sec-Fetch-Dest": "iframe", "Referer": referrer})
-    assert requests.get(measured_embed + "?download=1", timeout=10).status_code == 200
+    _, measured_download = player_links(f"/embed/work/{uid}", {"Sec-Fetch-Dest": "iframe", "Referer": referrer})
+    assert requests.get(measured_download, timeout=10).status_code == 200
     assert video_report(surface="embed")["totals"]["downloads"] == 1
     filtered = video_report(group="source", surface="watch", source=referrer, device="Desktop", region="Unknown")
     assert filtered["totals"]["downloads"] == 2 and filtered["totals"]["impressions"] == 0

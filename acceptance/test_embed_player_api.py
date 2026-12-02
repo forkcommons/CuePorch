@@ -236,6 +236,17 @@ def test_player_api_cross_origin(tmp_path, monkeypatch, record_property):
         player = page.frame_locator("#player")
         video = player.locator("video")
         expect(video).to_be_visible()
+        page.add_script_tag(url=base + "/api/player.js")
+        classic = page.evaluate("""async () => {
+          const client = new Vimeo.Player('player');
+          try {
+            await client.ready();
+            return [await client.getVideoId(), await client.getVideoUrl(), await client.getVideoEmbedCode(),
+                    CuePorch.Player === Vimeo.Player];
+          } finally { client.disconnect(); }
+        }""")
+        assert classic[0] and classic[1].startswith(base + "/watch/work/")
+        assert "/embed/work/" in classic[2] and "api=1" in classic[2] and classic[3]
         page.evaluate("""async (base) => {
             const {Player, PLAYER_CHANNEL} = await import(base + '/player.js');
             window.channel = PLAYER_CHANNEL;
@@ -592,6 +603,16 @@ def test_load_video_switches_public_works_and_enforces_current_grants(tmp_path, 
         def rejection(target, value):
             return target.evaluate("id => sdk.loadVideo(id).catch(error => [error.name, error.message])", value)
 
+        page.add_script_tag(url=base + '/api/player.js')
+        assert page.evaluate("""async () => {
+            const el = document.createElement('div');
+            el.dataset.vimeoId = '71'; document.body.append(el);
+            const client = new Vimeo.Player(el);
+            try { await client.ready(); return [await client.getVideoId(), await client.getVideoTitle()]; }
+            finally { await client.destroy(); el.remove(); }
+        }""") == [71, 'Station meeting']
+        assert client.get('/embed/vimeo/71').status_code == 404
+        assert client.get('/embed/vimeo/99999999', headers={'Referer': site}).status_code == 404
         connect(page)
         video = page.frame_locator("#player").locator("video")
         playable = "async v => { await v.play(); await new Promise(done => v.requestVideoFrameCallback(done)); return v.videoWidth; }"

@@ -17,6 +17,7 @@ from filelock import FileLock, Timeout
 from flask import Flask, abort, jsonify, render_template, request
 from waitress import create_server, wasyncore
 
+import desktop_workspaces
 import dash_transmitter
 import team_branding
 from browser_account_security import same_origin
@@ -308,6 +309,8 @@ def main():
             institution = activate()
             return jsonify(ok=True)
 
+    stop_workspaces = desktop_workspaces.register(shell, home, lambda: institution is not None, save, same_origin)
+
     @shell.post("/desktop/api/quit")
     def quit_app():
         threading.Timer(0.3, stopping.set).start()
@@ -332,6 +335,9 @@ def main():
         ),
     )
     try:
+        if port == 0:
+            port = int(server.effective_port)
+            base = "http://127.0.0.1:" + str(port)
         url = base + "/desktop#" + token
         save(handle, {"url": url})
         print(url, flush=True)
@@ -343,8 +349,11 @@ def main():
             wasyncore.close_all(server._map)
         finally:
             try:
-                if institution:
-                    _stop_app(institution)
+                try:
+                    stop_workspaces()
+                finally:
+                    if institution:
+                        _stop_app(institution)
             finally:
                 try:
                     handle.unlink(missing_ok=True)

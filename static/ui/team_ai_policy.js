@@ -131,3 +131,15 @@ usage.onclick = async () => {
     }
 };
 void open();
+document.getElementById("appendVocabulary").onclick = () => {
+    const fields = ["vocabularyLanguage", "vocabularySource", "vocabularyPreferred"].map(id => document.getElementById(id));
+    const values = fields.map(field => field.value.trim());
+    if (values.some(value => !value || /[\t\r\n]/.test(value))) {
+        status.textContent = "Enter a language, a phrase to replace and a preferred spelling.";
+        return;
+    }
+    dictionary.value = [dictionary.value.trimEnd(), values.join("\t")].filter(Boolean).join("\n");
+    fields[1].value = "";
+    fields[2].value = "";
+    status.textContent = "Phrase added. Save AI settings to use it for new captions.";
+};

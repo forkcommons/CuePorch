@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import secrets
 import shutil
 import sqlite3
@@ -29,6 +30,12 @@ class EditorExports(unittest.TestCase):
 
     def test_independent_editor_file_handoffs(self):
         self.run_service(self.independent_editor_handoffs)
+
+    def test_premiere_panel_exports_to_private_library(self):
+        self.run_service(self.premiere_panel_handoff)
+
+    def test_premiere_linked_private_library(self):
+        self.run_service(self.premiere_linked_library)
 
     def run_service(self, exercise):
         with ExitStack() as cleanup:
@@ -115,6 +122,133 @@ class EditorExports(unittest.TestCase):
             with sync_playwright() as playwright, chromium(playwright) as browser:
                 exercise(browser, base, operator, clip, export_dir, restart)
 
+    def compile_premiere_panel(self, clip):
+        repository = Path(__file__).resolve().parents[1]
+        compiled = clip.parent / "premiere-panel"
+        subprocess.run([
+            "node", str(repository / "ui/node_modules/typescript/bin/tsc"),
+            "--strict", "--target", "ES2022", "--module", "commonjs", "--outDir", str(compiled),
+            "integrations/premiere/panel.ts",
+        ], cwd=repository, check=True, timeout=20)
+        return compiled
+
+    def premiere_panel_handoff(self, browser, base, operator, clip, export_dir, _restart):
+        compiled = self.compile_premiere_panel(clip)
+        page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+        page.goto(base + "/operator/integrations")
+        page.get_by_role("button", name="Manage editor exports").click()
+        page.get_by_role("button", name="Watch for exports").click()
+        expect(page.locator("#dropboxWatchStatus")).to_contain_text("Watching the configured export folder.")
+        result = subprocess.run([
+            "node", str(Path(__file__).with_name("premiere_export_host.cjs")),
+            str(compiled), str(clip), str(export_dir),
+        ], check=True, capture_output=True, text=True, timeout=15)
+        name = result.stdout
+        auth = {"Authorization": "Bearer " + operator}
+        watch = base + "/api/integrations/editor-exports/watch"
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            jobs = page.request.get(watch, headers=auth).json()["jobs"]
+            if jobs and jobs[0]["state"] == "imported":
+                break
+            time.sleep(.1)
+        else:
+            self.fail(f"Premiere export was not imported: {jobs}")
+        job, = jobs
+        assert job["name"] == name
+        assert page.request.get(f"{base}/watch/work/{job['work']}").status == 404
+        page.get_by_role("button", name="Refresh watch status").click()
+        page.locator("#dropboxWatch").get_by_role("link", name=name).click()
+        assert page.locator("#workspacePreview").evaluate(
+            "async v => { v.muted = true; await v.play(); return v.videoWidth; }"
+        ) == 320
+
+    def premiere_linked_library(self, browser, base, operator, clip, _export_dir, _restart):
+        from uuid import uuid4
+
+        compiled = self.compile_premiere_panel(clip)
+        page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(operator)})")
+        page.goto(base + "/operator/integrations")
+        page.get_by_role("link", name="Link Premiere Pro to your workspace").click()
+        api = page.request
+        admin = {"Authorization": "Bearer " + operator}
+        link_page = base + "/api/operator/premiere/link"
+        endpoint = base + "/api/integrations/premiere"
+        assert api.get(endpoint + "/videos").status == 401
+
+        created = api.post(base + "/api/library/uploads", headers=admin, multipart={
+            "upload_id": str(uuid4()),
+            "file": {"name": "Private rehearsal.mp4", "mimeType": "video/mp4", "buffer": clip.read_bytes()},
+        })
+        assert created.status == 201, created.text()
+        uid = created.json()["id"]
+        work = base + "/api/library/work/" + uid
+        versions = work + "/versions"
+        before, = api.get(versions, headers=admin).json()
+        expected = next(asset["sha256"] for asset in before["video_files"] if asset["role"] == "playback")
+
+        page.get_by_role("button", name="Create link code").click()
+        readonly = page.get_by_label("Link code")
+        expect(readonly).to_have_value(re.compile(r"^cp_premiere_"))
+        read_token = readonly.input_value()
+        read_access = {"Authorization": "Bearer " + read_token}
+        listed = api.get(endpoint + "/videos?q=private", headers=read_access)
+        assert "no-store" in listed.headers["cache-control"]
+        assert listed.json()["videos"] == [
+            {"id": uid, "title": "Private rehearsal", "current": before["key"], "replace": False}]
+        assert api.get(base + "/api/library", headers=read_access).status == 403
+        assert api.get(base + "/watch/work/" + uid).status == 404
+        replace_path = f"{endpoint}/videos/{uid}/replace"
+        assert api.post(replace_path, headers=read_access).status == 403
+
+        page.get_by_label("Allow replacing videos in this workspace").check()
+        page.get_by_role("button", name="Create link code").click()
+        expect(readonly).to_have_value(re.compile(r"^cp_premiere_"))
+        token = readonly.input_value()
+        grant = {"Authorization": "Bearer " + token}
+        assert token != read_token
+        assert api.get(endpoint + "/videos", headers=read_access).status == 401
+        assert api.get(f"{endpoint}/videos/{uid}/media?current=old-cut", headers=grant).status == 409
+
+        replacement = clip.parent / "Replacement.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x180:d=1",
+                        "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(replacement)],
+                       check=True, timeout=15)
+        result = subprocess.run([
+            "node", str(Path(__file__).with_name("premiere_link_host.cjs")), str(compiled), str(clip.parent)
+        ], check=False, capture_output=True, text=True, timeout=35, input=json.dumps(dict(
+            origin=base, token=token, replacement=str(replacement), expectedMedia=str(clip.parent / "objects" / expected),
+        )))
+        assert result.returncode == 0, result.stderr
+        current, archived = api.get(versions, headers=admin).json()
+        assert current["current"] and current["key"] != before["key"] and archived["key"] == before["key"]
+        assert current["video_files"][0]["sha256"] == hashlib.sha256(replacement.read_bytes()).hexdigest()
+        assert api.get(endpoint + "/videos", headers=grant).status == 401
+        assert api.get(base + "/watch/work/" + uid).status == 404
+        assert api.delete(link_page, headers=admin).status == 204
+
+        mutation = {"X-CuePorch-Team": "1"}
+        invitation = api.post(base + "/api/team/invitations", headers=admin | mutation,
+                              data={"email": "premiere-admin@example.invalid", "role": "admin"})
+        assert invitation.status == 201, invitation.text()
+        with browser.new_context() as teammate:
+            joined = teammate.request.post(base + "/api/team/join", headers=mutation, data={
+                "invitation": invitation.json()["path"].split("#", 1)[1],
+                "name": "Premiere admin", "password": "fixture-admin-password",
+            })
+            assert joined.status == 201, joined.text()
+            team_link = teammate.request.post(link_page, headers=mutation | {"Authorization": "Bearer team-session"},
+                                              data={"replace": True})
+            assert team_link.status == 201, team_link.text()
+            team_grant = {"Authorization": "Bearer " + team_link.json()["token"]}
+            assert api.get(endpoint + "/videos", headers=team_grant).json()["videos"][0]["replace"]
+            assert api.put(base + f"/api/team/members/{joined.json()['id']}", headers=admin | mutation,
+                           data={"role": "viewer"}).status == 204
+            assert api.get(endpoint + "/videos", headers=team_grant).status == 403
+            assert api.post(replace_path, headers=team_grant).status == 403
+
     def independent_editor_handoffs(self, browser, base, operator, clip, export_dir, _restart):
         from installed_cards import select_action
 
@@ -163,6 +297,25 @@ class EditorExports(unittest.TestCase):
         for name in ("Kapwing", "Lightworks", "ScreenFlow", "Powtoon"):
             controls.locator("#editorHandoffs summary").get_by_text(name, exact=True).click()
         expect(controls.get_by_text("MP4 export requires a paid subscription", exact=False)).to_be_visible()
+        controls.get_by_label("Find an integration").fill("Frame.io")
+        controls.get_by_role("link", name="Frame.io transfer instructions").click()
+        expect(controls.locator("#frameioHandoff").get_by_text("Download → Original")).to_be_visible()
+        directory = api.get(base + '/api/integrations', headers=auth).json()['integrations']
+        by_id = {item['id']: item for item in directory}
+        assert len(by_id) == len(directory)
+        expected = {'media-encoder', 'premiere', 'adobe-express', 'figma', 'canva', 'kapwing', 'powtoon',
+                    'lightworks', 'screenflow', 'wordpress', 'woocommerce', 'wix', 'godaddy', 'asana', 'patreon',
+                    'instagram-live', 'marketo', 'hubspot-media-bridge'}
+        for key in expected:
+            path = by_id[key]['manage_path']
+            if path.startswith('#'):
+                expect(controls.locator(path)).to_have_count(1)
+            else:
+                assert path.startswith('/operator/') and api.get(base + path).ok
+        controls.get_by_label('Find an integration').fill('Lightworks')
+        controls.get_by_role('link', name='Open Lightworks workflow').click()
+        expect(controls.locator('#lightworksHandoff')).to_have_attribute('open', '')
+        controls.get_by_label("Find an integration").clear()
         controls.get_by_role("button", name="Manage editor exports").click()
         controls.get_by_label("Library destination", exact=True).select_option(folder)
         controls.get_by_role("button", name="Watch for exports").click()
@@ -172,7 +325,8 @@ class EditorExports(unittest.TestCase):
 
         outputs = {}
         editor = Flask("file-handoff-fixture")
-        for name, color in (("Kapwing", "red"), ("Lightworks", "green"), ("ScreenFlow", "blue"), ("Powtoon", "purple")):
+        for name, color in (("Kapwing", "red"), ("Lightworks", "green"), ("ScreenFlow", "blue"),
+                            ("Powtoon", "purple"), ("Frame.io", "yellow")):
             output = clip.parent / f"{name} finished.mp4"
             subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:d=1",
@@ -186,7 +340,7 @@ class EditorExports(unittest.TestCase):
             """<!doctype html><label>Source MP4 <input type=file></label>
                <input type=url aria-label="Public MP4 link"><button type=button>Fetch MP4</button>
                <video muted playsinline></video><p role=status></p>
-               <a href="/{{ name }}.mp4">Download fixture export</a>
+               <a href="/{{ name }}.mp4">{{ 'Download original' if name == 'Frame.io' else 'Download fixture export' }}</a>
                <script>
                const video = document.querySelector('video');
                document.querySelector('[type=file]').onchange = e => {
@@ -203,12 +357,14 @@ class EditorExports(unittest.TestCase):
             viewer = independent.new_page()
             for name, original in outputs.items():
                 viewer.goto(f"http://localhost:{service.server_port}/{name}")
-                viewer.get_by_label("Source MP4").set_input_files(local)
-                assert viewer.locator("video").evaluate(
-                    "async v => { await v.play(); return v.videoWidth; }"
-                ) == 320
+                if name != "Frame.io":
+                    viewer.get_by_label("Source MP4").set_input_files(local)
+                    assert viewer.locator("video").evaluate(
+                        "async v => { await v.play(); return v.videoWidth; }"
+                    ) == 320
                 with viewer.expect_download() as received:
-                    viewer.get_by_role("link", name="Download fixture export").click()
+                    viewer.get_by_role("link", name="Download original" if name == "Frame.io"
+                                       else "Download fixture export").click()
                 target = (clip.parent / "manual" if name == "Powtoon" else export_dir) / original.name
                 received.value.save_as(target)
                 assert hashlib.sha256(target.read_bytes()).digest() == hashlib.sha256(original.read_bytes()).digest()
@@ -237,7 +393,7 @@ class EditorExports(unittest.TestCase):
 
         controls.goto(base + guide)
         controls.get_by_role("button", name="Manage editor exports").click()
-        expected = {outputs[name].name for name in ("Kapwing", "Lightworks", "ScreenFlow")}
+        expected = {outputs[name].name for name in ("Kapwing", "Lightworks", "ScreenFlow", "Frame.io")}
         deadline = time.monotonic() + 15
         jobs = []
         while time.monotonic() < deadline:
@@ -246,7 +402,7 @@ class EditorExports(unittest.TestCase):
                 break
             time.sleep(0.1)
         else:
-            self.fail(f"Expected the three finished exports, received {jobs!r}")
+            self.fail(f"Expected the finished exports, received {jobs!r}")
         controls.get_by_role("button", name="Refresh watch status").click()
         for name in expected:
             expect(controls.locator("#dropboxWatch").get_by_role("link", name=name)).to_be_visible()
@@ -268,7 +424,7 @@ class EditorExports(unittest.TestCase):
             assert preview.evaluate(
                 "async v => {v.muted=true; await v.play(); return v.videoWidth;}"
             ) == 320
-        print("Four independent editor handoffs preserved exact exports, private folder placement, and 320px playback.")
+        print("Five independent editor handoffs preserved exact exports, private folder placement, and 320px playback.")
 
     def exercise(self, browser, base, operator, clip, export_dir, restart):
         page = browser.new_page()

@@ -42,6 +42,13 @@
       </fieldset>
     </fieldset>
     <label><input type="checkbox" id="enableViewerQuestions"> Allow authorized viewers to ask questions about videos</label>
+    <fieldset id="aiVocabulary">
+      <legend>Add a subtitle vocabulary entry</legend>
+      <label>Vocabulary language <input id="vocabularyLanguage" maxlength="40" value="en"></label>
+      <label>Phrase to replace <input id="vocabularySource" maxlength="100"></label>
+      <label>Preferred spelling <input id="vocabularyPreferred" maxlength="100"></label>
+      <button type="button" id="appendVocabulary">Add phrase to dictionary</button>
+    </fieldset>
     <label for="aiDictionary">Subtitle dictionary</label>
     <p id="dictionaryHelp">Enter up to {{ max_terms }} lines as language code, original phrase and preferred phrase,
       separated by tabs. Use * for all languages. CuePorch applies replacements to newly generated tracks.</p>

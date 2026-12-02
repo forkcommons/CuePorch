@@ -47,3 +47,13 @@ form.onsubmit = event => {
     status.textContent = duplicate ? "This report was already saved." : "Private report saved.";
   });
 };
+
+document.getElementById("sellerClosure")!.onclick = () => perform(async () => {
+  const response = await checked(await fetch(path + "/closure.json", {headers: auth()}));
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "cueporch-vod-closure.json";
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});

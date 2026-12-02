@@ -7,8 +7,10 @@ import math
 import re
 import uuid
 
+from catalog import video_version_key
 import event_program
 import event_webhooks
+from library_audio import KINDS
 from library_privacy import playback
 
 
@@ -42,7 +44,15 @@ def source(root, work, digest=None):
         duration = cut.get("duration_seconds")
         if type(duration) not in (int, float) or not math.isfinite(duration) or not .001 <= duration <= 7 * 86400:
             duration = None
-        return dict(path=path, digest=sha, duration=duration)
+        audio = []
+        edit = work.get("language_edits", {}).get(video_version_key(cut), {})
+        for track in edit.get("audio", []):
+            rendition = track["rendition"]["sha256"]
+            if DIGEST.fullmatch(rendition) and (root / "objects" / rendition).is_file():
+                kind, language = track["kind"], track["language"]
+                audio.append(dict(digest=rendition, key=f"{kind}:{language}", language=language,
+                                  label=f"{language} · {KINDS[kind]}"))
+        return dict(path=path, digest=sha, duration=duration, audio=audio)
     return None
 
 

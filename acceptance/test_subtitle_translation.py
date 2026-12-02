@@ -1,12 +1,14 @@
 """Restore, translate and play a saved subtitle track using the installed TextFlowKit adapter."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import csv
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,6 +25,7 @@ from browser import chromium
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import caption_adapter
+from export_institution import export
 from cueporch import import_collection
 from institution import create_app
 import local_model
@@ -269,6 +272,35 @@ class SubtitleTranslation(unittest.TestCase):
         expect(dialog.get_by_text("Station captions · Waiting for approval")).to_be_visible()
         expect(dialog.get_by_text("Nested interview · Skipped · This cut has no subtitle track in the source language.")).to_be_visible()
         self.assertNotIn("fr-ca", calls)
+        # The portable exit must reflect the permission gate at snapshot time.
+        root = vtt.parent
+        portable = root / "portable-exit"
+        export(root / "library", root / "institution.sqlite", portable)
+        rights = json.loads((portable / "rights-and-routes.json").read_text(encoding="utf8"))
+        exported, = (item for item in rights["subtitle_translation_batches"] if item["target"] == "fr-ca")
+        self.assertEqual(exported["folder"], parent)
+        self.assertEqual({item["work"]: item["state"] for item in exported["items"]},
+                         {work: "waiting", nested: "skipped"})
+        self.assertEqual(exported, api.get(path + "/" + exported["id"], headers=headers).json())
+
+        # Reopen the media and a consistent private database snapshot under a new operator.
+        recovery = root / 'recovered-workspace'
+        shutil.copytree(portable / 'collection', recovery / 'collection')
+        database = recovery / 'institution.sqlite'
+        with closing(sqlite3.connect(root / 'institution.sqlite')) as source_db, closing(sqlite3.connect(database)) as target_db:
+            source_db.backup(target_db)
+        recovery_key = secrets.token_urlsafe(32)
+        with ExitStack() as restored_services:
+            app = create_app(recovery / 'collection', database, recovery_key, 'station')
+            for name, stop in app.extensions.items():
+                if name.startswith('stop_') and callable(stop):
+                    restored_services.callback(stop)
+            client = app.test_client()
+            route = '/api/library/subtitle-translations/' + exported['id']
+            self.assertEqual(client.get(route).status_code, 403)
+            self.assertEqual(client.get(route, headers={'Authorization': 'Bearer ' + recovery_key}).json, exported)
+            self.assertNotIn('fr-ca', calls)
+
         self.assertTrue(api.put(gate, headers=headers, data={"required": False}).ok)
         expect(status).to_have_text("1 of 2 complete.", timeout=15000)
 

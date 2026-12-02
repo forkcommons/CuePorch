@@ -156,6 +156,14 @@ def test_private_profile_edits_public_updates_and_portable_assets(tmp_path, monk
             assert visitor.request.post(origin + "/api/viewer/signup", headers=marker, data={
                 "name": "Profile visitor", "email": "cover-viewer@example.test", "password": "Local fixture password",
             }).status == 201
+            assert visitor.request.put(origin + '/api/viewer/likes/work/' + public, headers=marker, data={}).ok
+            visitor.reload()
+            expect(visitor.get_by_text('1 like on public videos with visible stats')).to_be_visible()
+            with closing(sqlite3.connect(database)) as con, con:
+                con.execute("""INSERT INTO library_video_details VALUES(?, '{"hide_stats":true}')
+                    ON CONFLICT(work) DO UPDATE SET metadata=json_set(metadata,'$.hide_stats',1)""", (public,))
+            visitor.reload()
+            expect(visitor.get_by_text('0 likes on public videos with visible stats')).to_be_visible()
             assert visitor.request.put(preferences, headers=marker,
                                        data={"mode": "custom", "excluded": ["unrated"]}).ok
             visitor.reload()

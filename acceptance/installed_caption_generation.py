@@ -40,7 +40,7 @@ def check_caption_generation(page, browser, base, auth, video):
         expect(page.get_by_label("Generate subtitles when setting the original language")).to_be_checked()
         page.get_by_label("Original language", exact=True).fill("en")
         page.get_by_role("button", name="Set original language").click()
-        expect(page.get_by_role("status")).to_have_text("Original language saved.")
+        expect(page.locator("#languagesStatus")).to_have_text("Original language saved.")
         return f"{base}/api/library/work/{uid}"
 
     def captions(endpoint):
@@ -60,6 +60,13 @@ def check_caption_generation(page, browser, base, auth, video):
     initial = requests.get(first_endpoint + "/languages", headers=auth, timeout=10).json()
     assert initial["tracks"][0]["provenance"] == "TextFlowKit machine-generated"
 
+    page.get_by_role("link", name="Add to custom vocabulary (workspace owner)").click()
+    expect(page.get_by_label("Subtitle dictionary")).to_be_visible()
+    page.get_by_label("Phrase to replace").fill("public session")
+    page.get_by_label("Preferred spelling").fill("public session of the arts council")
+    page.get_by_role("button", name="Add phrase to dictionary").click()
+    page.get_by_role("button", name="Save AI settings").click()
+    expect(page.locator("#aiStatus")).to_have_text("AI settings saved.")
     set_gate(True)
     try:
         second = upload("Meeting with caption approval")
@@ -68,7 +75,9 @@ def check_caption_generation(page, browser, base, auth, video):
         assert requests.get(second_endpoint + "/languages/en", headers=auth, timeout=10).status_code == 404
     finally:
         set_gate(False)
-    assert len(captions(second_endpoint)) == len(real_cues)
+    corrected = captions(second_endpoint)
+    assert len(corrected) == len(real_cues)
+    assert any("public session of the arts council" in cue["text"].lower() for cue in corrected)
 
     guest = browser.new_context()
     try:
@@ -85,6 +94,6 @@ def check_caption_generation(page, browser, base, auth, video):
         assert "council" in player.evaluate("v=>v.textTracks[0].cues[0].text.toLowerCase()")
     finally:
         guest.close()
-    return dict(actual_textflowkit_engine=True, automatic_metadata_trigger=True,
+    return dict(custom_vocabulary_in_generated_cues=True, actual_textflowkit_engine=True, automatic_metadata_trigger=True,
                 holds_generation_with_optional_approval=True, disabling_approval_resumes_same_job=True,
                 rendered_timed_synthetic_speech_cues=len(real_cues), decoded_guest_video_width=256)

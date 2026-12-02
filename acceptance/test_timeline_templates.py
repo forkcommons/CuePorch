@@ -373,7 +373,8 @@ def check_timeline_camera(page, base, auth, uid, root):
     rec.get_by_role("button", name="Connect camera and microphone").click()
     rec.get_by_role("button", name="Start recording").click()
 
-    expect(rec.locator("#recordTime")).to_have_text("0:01", timeout=20000)
+    expect(rec.locator("#recordTime")).not_to_have_text("0:00", timeout=20000)
+    expect(rec.locator("#recordStatus")).to_have_text("Recording.", timeout=20000)
     rec.get_by_role("button", name="Stop", exact=True).click()
     expect(rec.locator("#recordStatus")).to_contain_text(
         "Recording ready.", timeout=20000
@@ -401,12 +402,11 @@ def check_timeline_camera(page, base, auth, uid, root):
     expect(page.locator("#timelineClips > li")).to_have_count(len(clips), timeout=30000)
     page.locator("#timelineScaleClips button").last.click()
     video = page.locator("#timelinePreview")
-    expect(video).to_be_visible(timeout=15000)
-    assert video.evaluate("""async video => {
-        video.muted = true;
-        await video.play();
-        return video.videoWidth === 720 && video.videoHeight === 720;
-    }""")
+    play = page.get_by_role("button", name="Play selected clip")
+    expect(play).to_be_enabled(timeout=15000)
+    assert video.evaluate("video => video.videoWidth === 720 && video.videoHeight === 720")
+    video.evaluate("video => { video.muted = true; }")
+    play.click()
     page.wait_for_function("document.querySelector('#timelinePreview').currentTime > 0.2")
 def check_timeline_templates(page, base, auth, uid, tmp):
     work = f"{base}/api/library/work/{uid}"

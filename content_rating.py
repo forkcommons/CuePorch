@@ -72,5 +72,6 @@ def screening_notice(title, preference, values):
                                              continue_url=request.path + "?" + urlencode(query, doseq=True)))
     response.cache_control.private = True
     response.cache_control.no_store = True
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
     response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
     return response

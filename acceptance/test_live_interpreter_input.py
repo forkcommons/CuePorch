@@ -3,6 +3,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import unittest
 from array import array
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -26,6 +27,21 @@ from installed_rtmp_relay import CHECK_COLOUR, free_port, marked_feed, relay_fix
 from institution import create_app
 from test_private_live_event import TEAM, hear_frequency
 from test_drive_import import QuietHandler, service_worker
+
+
+CAPTION_FIXTURE = """
+import array, json, sys
+
+# This deterministic stand-in for TextFlowKit recognizes the actual program tone.
+at = 0
+while pcm := sys.stdin.buffer.read(32000):
+    samples = array.array('h', pcm)
+    frequency = sum((a < 0) != (b < 0) for a, b in zip(samples, samples[1:])) / 2
+    if 400 < frequency < 480:
+        cue = {'committed_delta': 'Program audio caption', 'words': [{'start': at, 'end': at + .98}]}
+        print(json.dumps({'type': 'cue', 'event': cue}), flush=True)
+    at += 1
+"""
 
 
 @contextmanager
@@ -170,7 +186,12 @@ class LiveInterpreterInputTest(unittest.TestCase):
     def test_interpreter_audio_on_encrypted_srt_failover(self):
         self.exercise_interpreter(manual=True, redundant=True, srt=True)
 
-    def exercise_interpreter(self, manual, redundant=False, *, srt=False):
+    def test_interpreter_and_automatic_caption_use_same_station_clock(self):
+        runtime = ([sys.executable, "-u", "-c", CAPTION_FIXTURE], os.environ.copy())
+        with patch("event_captions.live_runtime", return_value=runtime):
+            self.exercise_interpreter(manual=False, live_captions=True)
+
+    def exercise_interpreter(self, manual, redundant=False, *, srt=False, live_captions=False):
         with interpreter_fixture(os.environ["CUEPORCH_TEST_MEDIAMTX"]) as (app, base, auth, certificate, db):
             now = datetime.now(timezone.utc)
             event_response = requests.post(base + "/api/live-events", headers=auth, timeout=8, json={
@@ -187,6 +208,16 @@ class LiveInterpreterInputTest(unittest.TestCase):
             event = event_response.json()
             uid, opens = event["id"], event["occurrences"][0]["id"]
             path = f"{base}/api/live-events/{uid}/{opens}"
+            program_path, program_auth = path, auth
+            if srt:
+                key = requests.post(base + "/api/operator/live-api/credentials", headers=auth, timeout=8,
+                                    json={"name": "SRT encoder", "scopes": ["produce"]})
+                self.assertEqual(key.status_code, 201)
+                program_path = f"{base}/api/v1/live-events/{uid}/{opens}"
+                program_auth = {"Authorization": "Bearer " + key.json()["token"]}
+            if live_captions:
+                requests.put(path + "/captions", headers=auth, timeout=8,
+                             json={"enabled": True, "language": "en"}).raise_for_status()
             route = path + "/interpreters"
             selected = {"language": "es", "name": "Spanish"}
             self.assertEqual(requests.post(route, headers=auth, json=selected, timeout=8).status_code, 409)
@@ -200,7 +231,7 @@ class LiveInterpreterInputTest(unittest.TestCase):
                     "server": "rtmp://127.0.0.1:1/live", "key": "synthetic-primary",
                 }),
             ):
-                primary = prepare_program(path, auth, redundant, srt)
+                primary = prepare_program(program_path, program_auth, redundant, srt)
             self.assertEqual(primary.status_code, 200, primary.text if not primary.ok else None)
             denied = requests.get(route, timeout=8)
             self.assertIn(denied.status_code, (401, 403, 404))
@@ -249,6 +280,21 @@ class LiveInterpreterInputTest(unittest.TestCase):
                     hear_frequency(page, 440)
                     track.select_option(label="Spanish")
                     hear_frequency(page, 880)
+                    if live_captions:
+                        caption_button = page.get_by_role("button", name="Show live captions")
+                        expect(caption_button).to_be_enabled(timeout=12000)
+                        caption_button.click()
+                        page.wait_for_function("""() => Array.from(document.querySelector('video').textTracks).some(track =>
+                          track.mode === 'showing' && Array.from(track.activeCues || []).some(cue =>
+                            cue.text === 'Program audio caption'))""", timeout=12000)
+                        hear_frequency(page, 880)
+                        caption_path = team.request.get(stable, headers={"Accept": "application/json"}).json()["captions"]
+                        self.assertIn("?clock=" + receiver.mixer.primary.identity, caption_path)
+                        self.assertEqual(404, requests.get(urljoin(stable, caption_path), timeout=8).status_code)
+                        caption_url = urljoin(stable, caption_path.split("?", 1)[0])
+                        self.assertEqual([], team.request.get(caption_url).json()["cues"])
+                        self.assertEqual(404, team.request.get(caption_url + "?clock=other-program").status)
+                        return
                     if not redundant and not srt:
                         spool = receiver.mixer.recording
                         seen = set()
@@ -280,7 +326,8 @@ class LiveInterpreterInputTest(unittest.TestCase):
                                     break
                                 sleep(.2)
                             self.assertGreaterEqual(latest, initial + 3)
-                        self.assert_srt_stopped(path, route, auth, receiver, team, page, source, certificate)
+                        self.assert_srt_stopped(program_path, program_auth, route, auth, receiver, team, page,
+                                                source, certificate)
                         offline = requests.ConnectionError("The fixture's connected host is offline.")
                         with patch("event_media.Gateway.metadata", side_effect=offline):
                             self.assert_replay(db, base, auth, stable, path, uid, opens, team, page, manual,
@@ -333,11 +380,11 @@ class LiveInterpreterInputTest(unittest.TestCase):
             with publish_tone(source["server"], source["key"], certificate, 440) as revoked:
                 self.assertNotEqual(revoked.wait(timeout=8), 0)
 
-    def assert_srt_stopped(self, path, route, auth, receiver, team, page, source, certificate):
+    def assert_srt_stopped(self, program_path, program_auth, route, auth, receiver, team, page, source, certificate):
         master = urljoin(page.url, page.locator("#eventPlayer").get_attribute("data-address"))
         signed = urljoin(master, "1.m3u8")
         self.assertEqual(team.request.get(signed).status, 200)
-        self.assertEqual(requests.delete(path + "/srt", headers=auth, timeout=8).status_code, 204)
+        self.assertEqual(requests.delete(program_path + "/srt", headers=program_auth, timeout=8).status_code, 204)
         self.assertTrue(receiver.done.wait(9))
         self.assertEqual(requests.get(route, headers=auth, timeout=8).json(), {"inputs": []})
         self.assertEqual(team.request.get(signed).status, 404)
@@ -457,15 +504,25 @@ class LiveInterpreterInputTest(unittest.TestCase):
         self.assertAlmostEqual(duration, archive.duration, delta=.5)
         hear_frequency(page, 440)
         track = page.get_by_role("combobox", name="Audio track")
-        track.select_option(label="Spanish")
         if redundant:
+            track.select_option(label="Spanish")
             self.assert_replay_switches(page, team, replay, media, archive.duration)
         else:
-            page.locator("#eventPlayer video").evaluate("(video, at) => { video.currentTime = at; }", interpretation_at)
+            # Let Hls.js complete the program seek before flushing and filling its
+            # audio buffer for the alternate rendition. Keep the tone window paused
+            # until the requested language is selected.
+            page.locator("#eventPlayer video").evaluate(
+                "(video, at) => { video.pause(); video.currentTime = at; }", interpretation_at,
+            )
             page.wait_for_function(
-                "() => { const v = document.querySelector('#eventPlayer video'); return v && !v.seeking && v.readyState >= 2; }",
+                """at => {
+                  const v = document.querySelector('#eventPlayer video');
+                  return v && !v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - at) < .1;
+                }""",
+                arg=interpretation_at,
                 timeout=5000,
             )
+            track.select_option(label="Spanish")
             hear_frequency(page, 880)
         alternate = urljoin(replay, "1.m3u8")
         self.assertEqual(requests.get(alternate, timeout=8).status_code, 404)

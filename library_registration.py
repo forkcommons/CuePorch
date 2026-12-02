@@ -36,6 +36,13 @@ CREATE TABLE IF NOT EXISTS viewer_registration_import_entry(
  token TEXT NOT NULL, registrant_rowid INTEGER NOT NULL, registered REAL NOT NULL,
  email_digest TEXT NOT NULL, answers_digest TEXT NOT NULL,
  PRIMARY KEY(token,registrant_rowid));
+CREATE TABLE IF NOT EXISTS viewer_showcase_watch_permission(
+ id TEXT PRIMARY KEY, showcase TEXT NOT NULL, email_key TEXT NOT NULL,
+ registered REAL NOT NULL, UNIQUE(showcase,email_key));
+CREATE TABLE IF NOT EXISTS viewer_showcase_watch_sample(
+ session TEXT PRIMARY KEY REFERENCES video_analytics_session(id) ON DELETE CASCADE,
+ permission TEXT NOT NULL REFERENCES viewer_showcase_watch_permission(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS viewer_showcase_watch_sample_permission ON viewer_showcase_watch_sample(permission);
 """
 UTM_FIELDS = ("utm_source", "utm_campaign", "utm_term", "utm_content", "utm_medium")
 DEFAULT = dict(enabled=False, heading="Register to watch", description="", privacy_url="",
@@ -75,7 +82,7 @@ def validation(body, kind="video"):
     analytics = body.get("attendance_analytics", False)
     if type(analytics) is not bool:
         abort(422, "Choose whether to offer attendee watch-time sharing.")
-    result["attendance_analytics"] = kind == "event" and analytics
+    result["attendance_analytics"] = kind in ("event", "showcase") and analytics
     for field in ("first_name", "last_name"):
         if body.get(field) not in ("off", "optional", "required"):
             abort(422, "Choose which name fields to ask for.")
@@ -326,7 +333,7 @@ def undo_import(con, kind, subject, token):
             'SELECT registrant_rowid,registered,email_digest,answers_digest '
             'FROM viewer_registration_import_entry WHERE token=?', (token,)):
         row = con.execute(
-            'SELECT rowid,email,registered,answers FROM viewer_registrant '
+            'SELECT rowid,email_key,email,registered,answers FROM viewer_registrant '
             'WHERE rowid=? AND kind=? AND subject=? AND registered=?',
             (entry['registrant_rowid'], kind, subject, entry['registered'])).fetchone()
         if row is None:
@@ -338,6 +345,12 @@ def undo_import(con, kind, subject, token):
             'DELETE FROM viewer_registrant '
             'WHERE rowid=? AND kind=? AND subject=? AND registered=? AND email=? AND answers=?',
             (row['rowid'], kind, subject, row['registered'], row['email'], row['answers']))
+        if kind == "showcase":
+            permission = con.execute("""SELECT id FROM viewer_showcase_watch_permission
+                WHERE showcase=? AND email_key=? AND registered=?""",
+                                     (subject, row["email_key"], row["registered"])).fetchone()
+            if permission:
+                revoke_showcase_watch_permission(con, permission["id"])
         removed += 1
     con.execute('DELETE FROM viewer_registration_import_entry WHERE token=?', (token,))
     return dict(removed=removed)
@@ -348,6 +361,53 @@ def registrant_rows(con, kind, subject, limit=-1):
         """SELECT email,registered,answers FROM viewer_registrant WHERE kind=? AND subject=?
            ORDER BY registered DESC,email_key LIMIT ?""", (kind, subject, limit),
     )
+
+
+def showcase_watch_permission(con, showcase, email_key, allowed):
+    registered = con.execute("""SELECT registered FROM viewer_registrant
+        WHERE kind='showcase' AND subject=? AND email_key=?""", (showcase, email_key)).fetchone()[0]
+    prior = con.execute("SELECT id,registered FROM viewer_showcase_watch_permission WHERE showcase=? AND email_key=?",
+                        (showcase, email_key)).fetchone()
+    if prior and (not allowed or prior["registered"] != registered):
+        revoke_showcase_watch_permission(con, prior["id"])
+        prior = None
+    if not allowed:
+        return None
+    if prior:
+        return prior["id"]
+    permission = uuid.uuid4().hex
+    con.execute("INSERT INTO viewer_showcase_watch_permission VALUES(?,?,?,?)",
+                (permission, showcase, email_key, registered))
+    return permission
+
+
+def add_showcase_watch_sample(con, showcase, permission, session):
+    con.execute("""INSERT OR IGNORE INTO viewer_showcase_watch_sample(session,permission)
+        SELECT v.id,p.id FROM viewer_showcase_watch_permission p
+        JOIN viewer_registrant r ON r.kind='showcase' AND r.subject=p.showcase
+           AND r.email_key=p.email_key AND r.registered=p.registered
+        JOIN video_analytics_session v ON v.id=? AND v.played=1
+        WHERE p.showcase=? AND p.id=?""", (session, showcase, permission))
+
+
+def revoke_showcase_watch_permission(con, permission):
+    con.execute("DELETE FROM viewer_showcase_watch_sample WHERE permission=?", (permission,))
+    con.execute("DELETE FROM viewer_showcase_watch_permission WHERE id=?", (permission,))
+
+
+def clear_showcase_watch_permissions(con, showcase):
+    con.execute("""DELETE FROM viewer_showcase_watch_sample WHERE permission IN
+        (SELECT id FROM viewer_showcase_watch_permission WHERE showcase=?)""", (showcase,))
+    con.execute("DELETE FROM viewer_showcase_watch_permission WHERE showcase=?", (showcase,))
+
+
+def showcase_watch_totals(con, showcase):
+    return dict(con.execute("""SELECT r.email, sum(v.watched)/1000.0 FROM viewer_showcase_watch_permission p
+        JOIN viewer_registrant r ON r.kind='showcase' AND r.subject=p.showcase
+           AND r.email_key=p.email_key AND r.registered=p.registered
+        JOIN viewer_showcase_watch_sample s ON s.permission=p.id
+        JOIN video_analytics_session v ON v.id=s.session
+        WHERE p.showcase=? GROUP BY r.email""", (showcase,)))
 
 
 def csv_cell(value):
@@ -444,6 +504,8 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
         if name:
             save_preset(con, name, updated)
         if config != updated:
+            if kind == "showcase" and (not updated["enabled"] or not updated["attendance_analytics"]):
+                clear_showcase_watch_permissions(con, uid)
             if kind in ("video","showcase") and current_app.extensions.get("mailchimp_form_consent"):
                 import library_mailchimp_forms
                 library_mailchimp_forms.stop(con,kind,uid)
@@ -454,11 +516,13 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
             config = updated
             con.execute("""INSERT INTO viewer_form VALUES(?,?,?,?) ON CONFLICT(kind,subject) DO UPDATE SET
                            revision=excluded.revision,settings=excluded.settings""", (kind, uid, revision, json.dumps(config)))
+    watch = showcase_watch_totals(con, uid) if kind == "showcase" else {}
     return dict(revision=revision, settings=config, protected_public=protected_public, vimeo_source=vimeo_source,
                 presets={row["name"]: configured(json.loads(row["settings"])) for row in con.execute(
                     "SELECT name,settings FROM viewer_form_preset ORDER BY name"
                 )},
-                registrants=[dict(email=row["email"], registered=row["registered"], answers=json.loads(row["answers"]))
+                registrants=[dict(email=row["email"], registered=row["registered"], answers=json.loads(row["answers"]),
+                                  **({"watch_seconds": watch.get(row["email"])} if kind == "showcase" else {}))
                              for row in registrant_rows(con, kind, uid, limit=100)])
 
 
@@ -469,10 +533,13 @@ def export(con, kind, uid):
     keys += sorted({key for _, _, values in entries for key in values if key.startswith("field_")})
     output = StringIO()
     csv_data = csv.writer(output)
-    csv_data.writerow(["email", "registration_date_utc", *keys])
+    watch = showcase_watch_totals(con, uid) if kind == "showcase" else None
+    csv_data.writerow(["email", "registration_date_utc", *keys, *(["watch_seconds"] if watch is not None else [])])
     for email, registered, answers in entries:
         row = [email, datetime.fromtimestamp(registered, timezone.utc).isoformat()]
         row += [answers.get(key, "") for key in keys]
+        if watch is not None:
+            row.append(watch.get(email, ""))
         csv_data.writerow(csv_cell(value) for value in row)
     return Response(output.getvalue(), mimetype="text/csv", headers={
         "Cache-Control": "no-store",

@@ -32,24 +32,43 @@
     {% if not personal %}
     <section id="editorHandoffs" aria-labelledby="editorHandoffsHeading" tabindex="-1">
       <h2 id="editorHandoffsHeading">Editor file workflows</h2>
+      <details id="expressHandoff">
+        <summary>Open a private Adobe Express transfer</summary>
+        <p>Open the CuePorch add-on inside Adobe Express and start the transfer there. In the workspace picker select your video and approve the named destination. The link is specific to that request.</p>
+      </details>
+      <details id="wordpressHandoff">
+        <summary>Place a video on WordPress or WooCommerce</summary>
+        <p>Install the CuePorch Video plugin in WordPress, then insert its block in a post or choose a video for a WooCommerce product. Open the Library picker from the editor so the selection returns to the correct site.</p>
+      </details>
+      <details id="designHandoffs">
+        <summary>Transfer design files from Canva or Figma</summary>
+        <p>Export an MP4 from Canva or from the CuePorch Figma development plugin. Select the destination folder in the Library and upload the file, or save it in the configured editor-export folder for automatic private intake.</p>
+      </details>
+      <p><a href="/operator/premiere">Link Premiere Pro to your workspace</a></p>
       <p>Start with <strong>Download</strong> on a Library video. When you finish in the editor, save its MP4 to the watched editor-export folder, or <a href="/operator/library">open the Library</a> and upload the file into your chosen folder.</p>
-      <details>
+      <details id="frameioHandoff">
+        <summary>Frame.io</summary>
+        <p>In your Frame.io project or player, open the finished video's menu and choose <strong>Download → Original</strong> when the project grants download access. Open the CuePorch Library and upload the downloaded copy into your destination folder, or save the completed file to the watched editor-export folder for private intake.</p>
+        <p>CuePorch uses your workspace's existing upload and publication settings. Review and approval records stay in Frame.io.</p>
+        <p><a href="https://help.frame.io/en/articles/9101084-how-can-i-download-files" rel="noreferrer">Frame.io download guide</a></p>
+      </details>
+      <details id="kapwingHandoff">
         <summary>Kapwing</summary>
         <p>In Kapwing Studio, choose <strong>Upload</strong> and select your MP4. For a video approved for public download, you can paste its CuePorch <strong>Download MP4</strong> link instead. Use a workspace address Kapwing can reach. Revoking the link stops future fetches. A copy already added to Kapwing stays there.</p>
         <p>Choose <strong>Export Project</strong>, select MP4, and download the finished video. Kapwing applies the account’s export limits and watermark settings.</p>
         <p><a href="https://www.kapwing.com/help/getting-started-with-the-kapwing-studio/" rel="noreferrer">Kapwing Studio guide</a> · <a href="https://www.kapwing.com/help/save-to-device/" rel="noreferrer">Kapwing export guide</a></p>
       </details>
-      <details>
+      <details id="lightworksHandoff">
         <summary>Lightworks</summary>
         <p>Open <strong>Import</strong> and select your MP4 under <strong>This Computer</strong>. Choose a file export using MP4 and H.264 under <strong>Export</strong>, then set the output folder. The available presets and resolution depend on your Lightworks licence. Its free tier limits output to 720p.</p>
         <p><a href="https://lwks.com/lightworks-knowledge-base/importing-media" rel="noreferrer">Lightworks import guide</a> · <a href="https://lwks.com/lightworks-knowledge-base/export-overview" rel="noreferrer">Lightworks export guide</a></p>
       </details>
-      <details>
+      <details id="screenflowHandoff">
         <summary>ScreenFlow</summary>
         <p>On a Mac, open the Media Bin, then choose <strong>Add File</strong> and select the MP4. To return the finished video, choose <strong>File → Export</strong> and an H.264/AAC MPEG-4 preset. ScreenFlow watermarks exports from its unlicensed version.</p>
         <p><a href="https://support.telestream.net/s/article/Importing-File-to-a-ScreenFlow-Document" rel="noreferrer">ScreenFlow import guide</a> · <a href="https://www.telestream.net/pdfs/user-guides/ScreenFlow-10-User-Guide.pdf#page=96" rel="noreferrer">ScreenFlow export guide</a></p>
       </details>
-      <details>
+      <details id="powtoonHandoff">
         <summary>Powtoon</summary>
         <p>In Create mode, choose <strong>Upload Media → Video → Upload</strong> and select the MP4. Powtoon asks you to trim inputs longer than three minutes. To return the finished video, choose <strong>Export/Publish → Download MP4</strong>, then use the download link in the confirmation email. MP4 export requires a paid subscription.</p>
         <p><a href="https://support.powtoon.com/how-to-upload-a-video-to-my-videos-in-powtoon-studio" rel="noreferrer">Powtoon upload guide</a> · <a href="https://support.powtoon.com/cant-export-a-powtoon-to-mp4" rel="noreferrer">Powtoon export requirements</a></p>

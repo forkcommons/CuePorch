@@ -233,3 +233,15 @@ PLAYER_CORE = {
     "ko": ("동영상 컨트롤", "재생", "일시정지", "위치", "음소거", "음소거 해제", "볼륨", "자막", "꺼짐", "속도", "화면 속 화면", "전체 화면"),
     "ja": ("動画コントロール", "再生", "一時停止", "位置", "ミュート", "ミュート解除", "音量", "字幕", "オフ", "速度", "ピクチャー イン ピクチャー", "全画面表示"),
 }
+
+WATCH_PLAYER_KEYS = ("catalog", "chapters", "share_video", "video_link", "copy_link", "embed_code", "copy_embed",
+                     "dismiss_registration", "video_password", "watch_video", "support")
+WATCH_PLAYER = {
+    "en": ("Video catalog", "Chapters", "Share video", "Video link", "Copy link", "Embed code", "Copy embed code", "Dismiss registration", "Video password", "Watch video", "Report an issue or appeal"),
+    "es": ("Catálogo de vídeos", "Capítulos", "Compartir vídeo", "Enlace al vídeo", "Copiar enlace", "Código de inserción", "Copiar código de inserción", "Cerrar registro", "Contraseña del vídeo", "Ver vídeo", "Informar de un problema o presentar una apelación"),
+    "fr": ("Catalogue vidéo", "Chapitres", "Partager la vidéo", "Lien de la vidéo", "Copier le lien", "Code d’intégration", "Copier le code d’intégration", "Fermer l’inscription", "Mot de passe de la vidéo", "Regarder la vidéo", "Signaler un problème ou faire appel"),
+    "de": ("Videokatalog", "Kapitel", "Video teilen", "Videolink", "Link kopieren", "Einbettungscode", "Einbettungscode kopieren", "Anmeldung schließen", "Videopasswort", "Video ansehen", "Problem melden oder Einspruch einlegen"),
+    "pt-BR": ("Catálogo de vídeos", "Capítulos", "Compartilhar vídeo", "Link do vídeo", "Copiar link", "Código de incorporação", "Copiar código de incorporação", "Fechar cadastro", "Senha do vídeo", "Assistir ao vídeo", "Informar um problema ou recorrer"),
+    "ko": ("동영상 목록", "챕터", "동영상 공유", "동영상 링크", "링크 복사", "삽입 코드", "삽입 코드 복사", "등록 닫기", "동영상 비밀번호", "동영상 보기", "문제 신고 또는 이의 제기"),
+    "ja": ("動画カタログ", "チャプター", "動画を共有", "動画リンク", "リンクをコピー", "埋め込みコード", "埋め込みコードをコピー", "登録を閉じる", "動画のパスワード", "動画を見る", "問題を報告または異議を申し立てる"),
+}

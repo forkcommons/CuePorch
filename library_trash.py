@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS library_deletion(
  id TEXT PRIMARY KEY, kind TEXT NOT NULL, item TEXT NOT NULL,
  title TEXT NOT NULL, actor TEXT NOT NULL, deleted_at REAL NOT NULL,
  state TEXT NOT NULL, error TEXT, attempted_at REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS library_purge(deletion TEXT PRIMARY KEY, actor TEXT NOT NULL, purged_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS library_deleted_item(
  kind TEXT NOT NULL, item TEXT NOT NULL, deletion TEXT NOT NULL
  REFERENCES library_deletion(id), PRIMARY KEY(kind,item));
@@ -163,7 +164,7 @@ def register(app, tx, staff, read_works):
                 dict(row)
                 for row in con.execute(
                     """SELECT id,kind,title,actor,deleted_at,state,error
-                       FROM library_deletion WHERE deleted_at>? OR state!='deleted'
+                       FROM library_deletion WHERE state!='purged' AND (deleted_at>? OR state!='deleted')
                        ORDER BY deleted_at DESC,id""",
                     (time.time() - RECOVERY_SECONDS,),
                 )
@@ -176,6 +177,24 @@ def register(app, tx, staff, read_works):
         with tx() as con:
             return remove(con, actor, body, read_works)
 
+    @app.delete("/api/library/recently-deleted/<deletion>")
+    def purge_recovery_entry(deletion):
+        actor = staff()
+        with tx() as con:
+            row = con.execute("SELECT state FROM library_deletion WHERE id=?", (deletion,)).fetchone()
+            if not row:
+                abort(404)
+            if row["state"] == "purged":
+                return "", 204
+            if row["state"] != "deleted":
+                abort(409, "Wait for withdrawal to finish before purging.")
+            works = con.execute("SELECT item FROM library_deleted_item WHERE deletion=? AND kind='work'", (deletion,))
+            if any(designated_public_record(con, item) for (item,) in works):
+                abort(409, "A designated public record cannot be purged.")
+            con.execute("INSERT INTO library_purge VALUES(?,?,?)", (deletion, actor, time.time()))
+            con.execute("UPDATE library_deletion SET state='purged' WHERE id=?", (deletion,))
+        return "", 204
+
     @app.post("/api/library/recently-deleted/<deletion>/restore")
     def restore_library_item(deletion):
         staff()
@@ -185,6 +204,8 @@ def register(app, tx, staff, read_works):
             ).fetchone()
             if not row:
                 abort(404)
+            if row["state"] == "purged":
+                abort(410, "This recovery entry was permanently removed.")
             if row["state"] == "restoring":
                 return "", 202
             if row["deleted_at"] <= time.time() - RECOVERY_SECONDS:

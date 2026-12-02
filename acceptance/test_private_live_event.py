@@ -634,13 +634,21 @@ class PrivateLiveEventTest(unittest.TestCase):
             row = operator.locator("#eventRosterRows tr")
             expect(row.get_by_role("cell", name="personal@example.test")).to_be_visible()
             expect(row.get_by_role("cell", name="1", exact=True)).to_be_visible()
+            expect(operator.locator("#eventAttendanceSummary")).to_contain_text(
+                "1 of 1 registrations had confirmed live attendance (100%)"
+            )
             with operator.expect_download() as downloaded:
                 operator.get_by_role("button", name="Download occurrence CSV").click()
             self.assertTrue(downloaded.value.suggested_filename.endswith(".csv"))
+            with operator.expect_download() as downloaded:
+                operator.get_by_role("button", name="Download live attendance summary CSV").click()
+            [attendance] = csv.DictReader(StringIO(downloaded.value.path().read_text(encoding="utf8")))
+            self.assertEqual(1.0, float(attendance["live_attendance_fraction"]))
 
             revoked = self.client.delete(f"{roster}/{join['id']}/join", headers=self.auth)
             self.assertEqual(204, revoked.status_code, revoked.text)
             self.assertIsNone(self.client.get(roster, headers=self.auth).json["attendees"][0]["watch_time"])
+            self.assertIsNone(self.client.get(roster, headers=self.auth).json["attendance"]["live_attendance_fraction"])
             late = page.request.post(response.url, headers={
                 "X-CuePorch-Playback": response.request.headers["x-cueporch-playback"],
             }, data={**measured, "sequence": measured["sequence"] + 1})
