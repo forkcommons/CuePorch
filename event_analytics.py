@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS live_playback(
  sequence INTEGER NOT NULL, played INTEGER NOT NULL, playing INTEGER NOT NULL,
  watched INTEGER NOT NULL, seen REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS live_playback_active ON live_playback(event,opens,phase,playing,seen);
+CREATE TABLE IF NOT EXISTS live_program_delay(
+ event TEXT NOT NULL, opens INTEGER NOT NULL, observed REAL NOT NULL, milliseconds INTEGER NOT NULL,
+ PRIMARY KEY(event,opens));
 CREATE TABLE IF NOT EXISTS live_playback_peak(
  event TEXT NOT NULL, opens INTEGER NOT NULL, phase TEXT NOT NULL, peak INTEGER NOT NULL,
  PRIMARY KEY(event,opens,phase));
@@ -71,6 +74,10 @@ def record(con, uid, opens, phase, nonce, body, *, report_scope=None, viewer_key
            playing=excluded.playing, watched=max(watched,excluded.watched), seen=excluded.seen""",
         (nonce, uid, opens, phase, sequence, played, playing, watched, now),
     )
+    delay = body.get("program_delay_ms")
+    if phase == "live" and playing and type(delay) is int and 0 <= delay <= 24 * 3600 * 1000:
+        con.execute("""INSERT OR REPLACE INTO live_program_delay(event,opens,observed,milliseconds)
+                       VALUES(?,?,?,?)""", (uid, opens, now, delay))
     if report_scope is not None:
         surface, source, device, region, duration_ms = report_scope
         if prior is None:

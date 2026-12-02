@@ -2409,19 +2409,27 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             managed = private_delivery(con, event, uid, opens) or library_registration.active(con, "event", uid)
             asset = imported_source(con, event, target, uid, opens)
             captioned = event_captions.automatic_track(con, uid, opens)
+            now = datetime.now(timezone.utc).timestamp()
+            sample = con.execute("""SELECT milliseconds FROM live_program_delay
+                                    WHERE event=? AND opens=? AND observed>?""",
+                                 (uid, opens, now - event_analytics.WINDOW)).fetchone()
+            speakers = con.execute("""SELECT count(*) AS connected, count(*) FILTER (WHERE on_air=1) AS on_air
+                                      FROM live_speaker WHERE event=? AND opens=? AND expires>? AND last_seen>?""",
+                                   (uid, opens, int(now), int(now) - 15)).fetchone()
+            diagnostics = dict(program_delay_ms=sample[0] if sample else None, speakers=dict(speakers))
         local = studio.health(uid, opens)
         if request.args.get("source") == "relay":
-            return dict(encoder=local)
+            return dict(encoder=local, **diagnostics)
         if target and not target["origin"] and target["delivery"] in ("archive_pending", "replay"):
             if not asset:
-                return dict(state="unavailable", encoder=local)
+                return dict(state="unavailable", encoder=local, **diagnostics)
             released = target["delivery"] == "replay"
             with tx() as con:
                 viewers = event_analytics.current(con, uid, opens, "replay") if released else 0
             return dict(state="replay" if released else "preparing_replay", public=False,
-                        viewers=viewers, duration=asset["duration"], encoder=local)
+                        viewers=viewers, duration=asset["duration"], encoder=local, **diagnostics)
         if target is None or target["delivery"] not in DELIVERED:
-            return dict(state=target["delivery"] if target else "scheduled", encoder=local)
+            return dict(state=target["delivery"] if target else "scheduled", encoder=local, **diagnostics)
         archive = (event_replay_spool.available(recordings.replay_root, uid, opens, target["remote"])
                    if event["save_replay"] else None)
         if archive is not None and (managed or archive.dash):
@@ -2429,7 +2437,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             with tx() as con:
                 viewers = event_analytics.current(con, uid, opens, "replay") if released else 0
             return dict(state="replay" if released else "preparing_replay", public=False,
-                        viewers=viewers, duration=archive.duration, encoder=local)
+                        viewers=viewers, duration=archive.duration, encoder=local, **diagnostics)
         source, _, _ = local_live_source(uid, opens, event, target, captioned, datetime.now(timezone.utc))
         try:
             with event_peer.connected_host(target["origin"]) as host:
@@ -2445,7 +2453,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 viewers = event_analytics.current(con, uid, opens, "live")
             return dict(
                 result, state="live", hosted_state=result["state"], transport="local",
-                viewers=viewers, encoder=local,
+                viewers=viewers, encoder=local, **diagnostics,
                 delivery_settings=dict(latency=event["latency"], dvr_seconds=source.window),
             )
         if managed:
@@ -2455,7 +2463,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                     result["viewers"] = event_analytics.current(con, uid, opens, phase)
             else:
                 result["viewers"] = 0
-        return dict(result, encoder=local)
+        return dict(result, encoder=local, **diagnostics)
 
     @app.delete("/api/live-events/<uid>/<int:opens>/delivery")
     def withdraw_event(uid, opens):
