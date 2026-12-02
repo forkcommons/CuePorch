@@ -171,13 +171,17 @@ class Player {
             throw new Error("The player returned an invalid video path.");
         }
         const destination = new URL(path, this.origin);
-        const marker = crypto.getRandomValues(new Uint32Array(4)).join("-");
         destination.searchParams.set("api", "1");
         for (const option of ["autoplay", "muted", "loop", "autopause", "dnt"]) {
             const value = old.searchParams.get(option);
             if (value !== null)
                 destination.searchParams.set(option, value);
         }
+        await this.navigateFrame(destination);
+        return id;
+    }
+    async navigateFrame(destination) {
+        const marker = crypto.getRandomValues(new Uint32Array(4)).join("-");
         destination.searchParams.set("player_load", marker);
         this.frame.src = destination.href;
         this.resetReady();
@@ -187,7 +191,25 @@ class Player {
             throw new DOMException("The embed changed before the video loaded.", "AbortError");
         }
         this.readySrc = destination.href;
-        return id;
+    }
+    async unload() {
+        if (this.loading) {
+            throw new DOMException("The player is already loading a video.", "InvalidStateError");
+        }
+        const destination = new URL(this.frame.src, document.baseURI);
+        const resetting = this.ready().then(() => {
+            if (this.closed || this.frame.src !== destination.href) {
+                throw new DOMException("The embed changed before it could be reset.", "AbortError");
+            }
+            return this.navigateFrame(destination);
+        });
+        this.loading = resetting;
+        try {
+            await resetting;
+        }
+        finally {
+            this.loading = undefined;
+        }
     }
     getVersion() { return this.invoke("getVersion"); }
     play() { return this.invoke("play"); }
