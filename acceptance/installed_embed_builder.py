@@ -75,13 +75,21 @@ def check_embed_builder(page, browser, base, auth):
                       muted: await player.getMuted(),
                       remainingCues: (await player.getCuePoints()).length,
                    };
+                   const restrictedRemote = {
+                      availability: await player.getRemotePlaybackAvailability(),
+                      state: await player.getRemotePlaybackState(),
+                      promptError: await player.remotePlaybackPrompt().catch(error => error.name),
+                   };
                    player.disconnect();
-                   return {sought, duration, volume, looping, event, reset};
+                   return {sought, duration, volume, looping, event, reset, restrictedRemote};
                 }""", base,
             )
             assert abs(values["sought"] - .8) <= .02 and values["duration"] > 1
             assert abs(values["volume"] - .4) <= .01 and not values["looping"] and values["event"]["muted"]
             assert values["reset"] == {"sameFrame": True, "loop": True, "muted": True, "remainingCues": 0}
+            assert values["restrictedRemote"] == {
+                "availability": "unavailable", "state": "disconnected", "promptError": "NotFoundError",
+            }
             assert video.evaluate("v => v.videoWidth") == 256
             denied = base + f"/embed/work/{uid}?api=1&autoplay=1"
             assert requests.get(denied, timeout=10, headers={"Sec-Fetch-Dest": "iframe",
@@ -92,4 +100,5 @@ def check_embed_builder(page, browser, base, auth):
             server.join(timeout=4)
     return dict(responsive_and_fixed_markup=True, native_muted_autoplay_and_loop=True,
                 cross_origin_verified_api=True, installed_sdk_resets_embed=True,
+                restricted_embed_remote_playback_denied=True,
                 frame_host_rules_still_enforced=True, video_width=256)

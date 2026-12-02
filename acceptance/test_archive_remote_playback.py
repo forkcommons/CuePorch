@@ -100,7 +100,7 @@ def test_archive_casting_controls_and_rights(tmp_path, monkeypatch):
             })
         assert alternate.status_code == 200
         watch = f"/watch/work/{uid}"
-        embed = f"{base}/embed/work/{uid}"
+        embed = f"{base}/embed/work/{uid}?api=1"
         publisher.code = f'<iframe src="{embed}" allow="autoplay" referrerpolicy="origin"></iframe>'
         appearance = work + "/appearance/embed"
         settings = client.get(appearance, headers=auth).get_json()["settings"]
@@ -146,19 +146,47 @@ def test_archive_casting_controls_and_rights(tmp_path, monkeypatch):
         cast = frame.get_by_role("button", name="Cast", include_hidden=True)
         status = frame.locator("[data-remote-status]")
         expect(cast).to_be_hidden()
+        await_api = """async (url) => {
+            const {Player} = await import(url);
+            window.castPlayer = new Player(document.querySelector("iframe"));
+            window.castEvents = [];
+            for (const name of ["remoteplaybackavailabilitychange", "remoteplaybackconnecting",
+                                "remoteplaybackconnect", "remoteplaybackdisconnect"]) {
+                castPlayer.on(name, value => castEvents.push([name, value]));
+            }
+            await castPlayer.ready();
+            return [await castPlayer.getRemotePlaybackAvailability(), await castPlayer.getRemotePlaybackState()];
+        }"""
+        assert page.evaluate(await_api, base + "/player.js") == ["unavailable", "disconnected"]
+        assert page.evaluate("""() => castPlayer.remotePlaybackPrompt().catch(error => error.name)""") == "NotFoundError"
         assert video.evaluate("() => receiverFixture.watches") == 1
         video.evaluate("() => receiverFixture.available(true)")
         expect(cast).to_be_visible()
         assert video.evaluate("() => receiverFixture.prompts") == []
+        assert page.evaluate("() => castPlayer.getRemotePlaybackAvailability()") == "available"
+        page.wait_for_function("castEvents.some(e => e[0] === 'remoteplaybackavailabilitychange' && e[1] === true)")
+        # A trusted interaction in the player lets the publisher call its device picker.
+        video.click()
+        page.evaluate("() => castPlayer.remotePlaybackPrompt()")
+        expected_prompt = {"target": True, "args": [], "activated": True}
+        assert video.evaluate("() => receiverFixture.prompts") == [expected_prompt]
         cast.click()
-        assert video.evaluate("() => receiverFixture.prompts") == [{"target": True, "args": [], "activated": True}]
+        assert video.evaluate("() => receiverFixture.prompts") == [expected_prompt, expected_prompt]
+        video.evaluate("() => receiverFixture.connection('connecting', 'connecting')")
+        assert page.evaluate("() => castPlayer.getRemotePlaybackState()") == "connecting"
         video.evaluate("() => receiverFixture.connection('connected', 'connect')")
+        assert page.evaluate("() => castPlayer.getRemotePlaybackState()") == "connected"
         expect(cast).to_have_attribute("aria-pressed", "true")
         video.evaluate("""() => {
             receiverFixture.available(false);
             receiverFixture.connection('disconnected', 'disconnect');
         }""")
         expect(cast).to_be_hidden()
+        assert page.evaluate("() => castPlayer.getRemotePlaybackState()") == "disconnected"
+        assert page.evaluate("() => castEvents.map(e => e[0])") == [
+            "remoteplaybackavailabilitychange", "remoteplaybackconnecting", "remoteplaybackconnect",
+            "remoteplaybackavailabilitychange", "remoteplaybackdisconnect",
+        ]
         video.evaluate("""() => {
             receiverFixture.available(true);
             receiverFixture.failure = 'NotAllowedError';
@@ -228,6 +256,8 @@ def test_archive_casting_controls_and_rights(tmp_path, monkeypatch):
         page.reload()
         blocked_cast()
         assert client.get(urlsplit(playback).path, headers={"Range": "bytes=0-63"}).status_code == 404
+        assert page.evaluate(await_api, base + "/player.js") == ["unavailable", "disconnected"]
+        assert page.evaluate("""() => castPlayer.remotePlaybackPrompt().catch(error => error.name)""") == "NotFoundError"
         unlisted = client.put(work + "/privacy", headers=auth, json=privacy | {"visibility": "unlisted"})
         assert unlisted.status_code == 200
         hidden_watch = client.get(unlisted.get_json()["watch"]).get_data(as_text=True)
