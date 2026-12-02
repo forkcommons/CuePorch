@@ -169,7 +169,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-playback.json --tested-package "$TESTED_PACKAGE"
       - name: Check hosted team roles and recover the original from the installed export
-        if: inputs.suite == 'hosted'
+        if: (inputs.suite == 'hosted' || inputs.suite == 'full') && runner.os == 'Linux'
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -177,6 +177,14 @@ jobs:
           docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > dist/host-image-digests.txt
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-roles-recovery.json \
             --tested-package "$TESTED_PACKAGE" --roles-and-recovery
+      - name: Exercise installed production, encrypted SRT and webhook recovery
+        if: inputs.suite == 'full' && runner.os == 'Linux'
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/live-production-parity.json \
+            --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --production-parity
       - name: Uninstall and verify macOS or Linux test build
         if: always() && runner.os != 'Windows' && env.TESTED_PACKAGE != ''
         shell: bash
@@ -230,6 +238,7 @@ jobs:
             dist/installed-workflows/*.json
             dist/hosted-playback.json
             dist/hosted-roles-recovery.json
+            dist/live-production-parity.json
             dist/host-image-digests.txt
             build/caption-evidence/*.json
           retention-days: 30
