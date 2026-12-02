@@ -21,7 +21,6 @@ CREATE TABLE IF NOT EXISTS team_branding(
 """
 ACCENT = re.compile(r"#[0-9a-f]{6}")
 LOGO_BYTES = 5_000_000
-CREATION_LOGO_BYTES = 2_000_000
 DEFAULT_ACCENT = "#005b50"
 TYPES = {"PNG": "image/png", "JPEG": "image/jpeg"}
 POLICY_LABELS = {
@@ -57,10 +56,10 @@ def identity_fields(name, accent):
     return name.strip(), accent.lower()
 
 
-def logo_bytes(upload, limit=LOGO_BYTES):
-    content = upload.read(limit + 1)
-    if len(content) > limit:
-        abort(413, f"Use a JPEG or PNG image up to {limit // 1_000_000} MB.")
+def logo_bytes(upload):
+    content = upload.read(LOGO_BYTES + 1)
+    if len(content) > LOGO_BYTES:
+        abort(413, f"Use a JPEG or PNG image up to {LOGO_BYTES // 1_000_000} MB.")
     try:
         with Image.open(BytesIO(content), formats=("PNG", "JPEG")) as image:
             mime = TYPES[image.format]
@@ -98,7 +97,7 @@ def register(app, tx, staff, institution, origin):
     @app.get("/team/settings")
     def workspace_settings_page():
         secure_site(origin)
-        return private(render_template("team_settings.html"))
+        return private(render_template("team_settings.html", logo_mb=LOGO_BYTES // 1_000_000))
 
     @app.get("/team/brand/<digest>")
     def workspace_logo(digest):

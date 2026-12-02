@@ -17,7 +17,7 @@
     <label>Accent color <input type="color" name="accent" required></label>
     <img id="workspaceLogoPreview" alt="Current workspace logo" hidden>
     <label>Upload workspace logo <input name="logo" type="file" accept="image/jpeg,image/png"></label>
-    <p>JPEG or PNG, up to 5 MB.</p>
+    <p>JPEG or PNG, up to {{ logo_mb }} MB.</p>
     <label id="removeWorkspaceLogo" hidden><input type="checkbox" name="remove_logo" value="yes"> Remove current logo</label>
     <fieldset>
       <legend>Workspace policies</legend>

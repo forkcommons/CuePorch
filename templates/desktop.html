@@ -11,8 +11,8 @@
     <fieldset id="setupBranding">
       <legend>Workspace branding</legend>
       <label>Accent color <input id="setupAccent" name="accent" type="color" value="#005b50"></label>
-      <label>Workspace logo (optional, JPEG or PNG up to 2 MB)
-        <input id="setupLogo" name="logo" type="file" accept="image/jpeg,image/png">
+      <label>Workspace logo (optional, JPEG or PNG up to {{ logo_mb }} MB)
+        <input id="setupLogo" name="logo" type="file" accept="image/jpeg,image/png" data-max-bytes="{{ logo_bytes }}">
       </label>
     </fieldset>
     <label><input type="checkbox" id="localHost" name="localHost" value="yes"> Set up a local video host (requires a running Docker-compatible engine)</label>

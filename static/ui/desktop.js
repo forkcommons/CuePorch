@@ -33,9 +33,11 @@ async function refresh() {
 }
 setup.onsubmit = async (event) => {
     event.preventDefault();
-    const logo = field("setupLogo").files?.[0];
-    if (!branding.disabled && logo && logo.size > 2_000_000) {
-        message.textContent = "Use a JPEG or PNG image up to 2 MB.";
+    const logoInput = field("setupLogo");
+    const logo = logoInput.files?.[0];
+    const logoLimit = Number(logoInput.dataset.maxBytes);
+    if (!branding.disabled && logo && logo.size > logoLimit) {
+        message.textContent = `Use a JPEG or PNG image up to ${logoLimit / 1_000_000} MB.`;
         return;
     }
     submit.disabled = true;
