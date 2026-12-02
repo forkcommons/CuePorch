@@ -4,6 +4,7 @@ param(
     [string]$MediaTools,
     [string]$Commit,
     [string]$SetupName,
+    [string]$ProfilePath,
     [ValidateSet('cutover', 'full')][string]$Suite = 'cutover'
 )
 
@@ -21,6 +22,22 @@ if (!$StandardUser) {
     $password = ConvertTo-SecureString ('Cp!r9' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
     $user = New-LocalUser -Name $account -Password $password
     try {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CuePorchTestProfile {
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int CreateProfile(string sid, string userName, StringBuilder path, uint size);
+}
+'@
+        $profileDirectory = [Text.StringBuilder]::new(260)
+        $profileResult = [CuePorchTestProfile]::CreateProfile($user.SID.Value, $account, $profileDirectory, $profileDirectory.Capacity)
+        if ($profileResult -ne 0) { [Runtime.InteropServices.Marshal]::ThrowExceptionForHR($profileResult) }
+        $profilePath = $profileDirectory.ToString()
+        if (!(Test-Path -LiteralPath (Join-Path $profilePath 'NTUSER.DAT'))) {
+            throw 'The disposable Windows user profile did not initialize.'
+        }
         $users = Get-LocalGroup -SID 'S-1-5-32-545'
         if (!(Get-LocalGroupMember -Group $users | Where-Object SID -EQ $user.SID)) {
             Add-LocalGroupMember -Group $users -Member $user
@@ -32,10 +49,12 @@ if (!$StandardUser) {
         $arguments = @(
             '-NoProfile', '-NonInteractive', '-File', ('"{0}"' -f $PSCommandPath),
             '-StandardUser', '-Python', ('"{0}"' -f $Python), '-MediaTools', ('"{0}"' -f $MediaTools),
+            '-ProfilePath', ('"{0}"' -f $profilePath),
             '-Commit', $env:GITHUB_SHA, '-SetupName', $env:SIGNED_SETUP_NAME, '-Suite', $env:CUEPORCH_SIGNED_TEST_SUITE
         )
         $credential = [PSCredential]::new(".\$account", $password)
-        $worker = Start-Process -FilePath powershell.exe -Credential $credential -LoadUserProfile `
+        $shell = Join-Path $PSHOME 'pwsh.exe'
+        $worker = Start-Process -FilePath $shell -Credential $credential -LoadUserProfile `
             -WorkingDirectory $root -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru `
             -RedirectStandardOutput (Join-Path $evidence 'standard-user.log') `
             -RedirectStandardError (Join-Path $evidence 'standard-user-errors.log')
@@ -52,12 +71,28 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
     throw 'A fresh standard-user desktop is required.'
 }
 if ($identity.Name -cnotmatch '\\cueporch-ci-[a-f0-9]{8}$') { throw 'Expected the disposable standard-user account.' }
-$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+if (!$ProfilePath -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$($identity.User.Value)")) {
+    throw 'The disposable Windows user registry hive is not loaded.'
+}
+$registeredProfile = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($identity.User.Value)" -Name ProfileImagePath
+if ([Environment]::ExpandEnvironmentVariables($registeredProfile) -ine $ProfilePath) {
+    throw 'The process profile does not match the disposable user registration.'
+}
+# Start-Process can pass the runner's environment to the new identity. Set the
+# Windows defaults from the verified profile and its own loaded registry hive.
+$env:USERPROFILE = $ProfilePath
+$env:LOCALAPPDATA = Join-Path $ProfilePath 'AppData\Local'
+$env:APPDATA = Join-Path $ProfilePath 'AppData\Roaming'
+New-Item -ItemType Directory -Path $env:LOCALAPPDATA, $env:APPDATA -Force | Out-Null
+$shellFolders = "Registry::HKEY_USERS\$($identity.User.Value)\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+if (!(Test-Path -LiteralPath $shellFolders)) { New-Item -Path $shellFolders -Force | Out-Null }
+New-ItemProperty -Path $shellFolders -Name 'Local AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Local' -Force | Out-Null
+New-ItemProperty -Path $shellFolders -Name 'AppData' -PropertyType ExpandString -Value '%USERPROFILE%\AppData\Roaming' -Force | Out-Null
 $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
-$env:PATH = $MediaTools + [IO.Path]::PathSeparator + $env:PATH
+$runnerPath = $env:PATH
+$env:PATH = $MediaTools + [IO.Path]::PathSeparator + $runnerPath
 $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $root 'acceptance-browser'
 $env:GITHUB_SHA = $Commit
 $env:TEXTFLOWKIT_OFFLINE = '1'
@@ -81,7 +116,7 @@ function Assert-ReleaseSignature([string]$Executable) {
     $proved = @($receipt.windows_signing.executables | Where-Object { $_.azure.signed_sha256 -ceq $hash })
     if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $proved.Count -ne 1 -or
         ($signature.SignerCertificate.Subject -split ',', 2)[0] -cne 'CN=Scott Converse') {
-        throw "Signature or Azure provenance check failed: $Executable"
+        throw "Signature or Azure provenance check failed: $Executable ($($signature.Status): $($signature.StatusMessage); matching receipt count $($proved.Count))"
     }
     @{file = Split-Path -Leaf $Executable; sha256 = $hash; publisher = $signature.SignerCertificate.Subject;
         timestamp = $signature.TimeStamperCertificate.Subject; status = [string]$signature.Status}
@@ -90,7 +125,8 @@ function Assert-ReleaseSignature([string]$Executable) {
 if ((Test-Path -LiteralPath $launcher) -or (Test-Path -LiteralPath $textflow)) {
     throw 'Expected a Windows account with no pre-existing CuePorch or TextFlowKit.'
 }
-$proof = @{standard_user = $true; source_commit = $Commit; package_sha256 = $receipt.sha256; signatures = @()}
+$proof = @{standard_user = $true; source_commit = $receipt.commit; harness_commit = $Commit;
+    package_sha256 = $receipt.sha256; signatures = @()}
 try {
     $proof.signatures += Assert-ReleaseSignature $setup
     $base = @('acceptance/installed_package.py', $launcher, '.')
@@ -104,7 +140,8 @@ try {
         throw 'TextFlowKit runtime or offline Whistle model is missing.'
     }
     $env:TEXTFLOWKIT_MODELS_DIR = Join-Path $textflow 'models'
-    $env:PATH = (Join-Path $textflow 'bin') + [IO.Path]::PathSeparator + $env:PATH
+    # TextFlowKit's decoder does not provide libx264 for acceptance fixtures.
+    $env:PATH = @($MediaTools, (Join-Path $textflow 'bin'), $runnerPath) -join [IO.Path]::PathSeparator
     $proof.textflowkit = @{
         version = (& $runtime -c "from importlib.metadata import version; print(version('textflowkit'))")
         model_sha256 = (Get-FileHash -LiteralPath $model).Hash.ToLowerInvariant()
@@ -134,6 +171,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Signed package isolated workflows failed.' }
         & acceptance/run_installed_lan_edge.ps1 -Launcher $launcher -Python $Python -Report (Join-Path $evidence 'installed-lan-edge.xml')
     }
+} catch {
+    $proof.error = $_.Exception.Message
+    Write-Warning "Signed acceptance failed before cleanup: $($proof.error)"
+    throw
 } finally {
     try {
         $app = Split-Path -Parent $launcher
@@ -146,8 +187,8 @@ try {
         if (Test-Path -LiteralPath (Join-Path $textflow 'unins000.exe')) {
             Run-QuietSetup (Join-Path $textflow 'unins000.exe')
         }
-        $proof.uninstalled = !(Test-Path -LiteralPath $launcher) -and !(Test-Path -LiteralPath $runtime)
-        if (!$proof.uninstalled -or $proof.signatures.Count -ne 4) { throw 'Installed signatures or uninstall evidence is incomplete.' }
+        $proof.uninstalled = $proof.signatures.Count -eq 4 -and !(Test-Path -LiteralPath $launcher) -and !(Test-Path -LiteralPath $runtime)
+        if (!$proof.uninstalled -and !$proof.error) { throw 'Installed signatures or uninstall evidence is incomplete.' }
     } finally {
         [IO.File]::WriteAllText(
             (Join-Path $evidence 'signed-acceptance.json'),
