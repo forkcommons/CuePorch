@@ -2,6 +2,7 @@
 
 import base64
 import csv
+import hashlib
 from io import StringIO
 import json
 from urllib.parse import urlsplit
@@ -33,7 +34,7 @@ def check_transferred_showcase(page, base, auth, works):
                 idempotent_private_transfer=True)
 
 
-def check_roku_feed(base, auth, eligible, restricted, clip):
+def check_roku_feed(base, auth, eligible, restricted):
     collection = base + '/api/showcases'
     created = requests.post(collection, headers=auth, timeout=10)
     created.raise_for_status()
@@ -51,14 +52,18 @@ def check_roku_feed(base, auth, eligible, restricted, clip):
     assert entry['id'] == eligible and feed.json()['providerName'] == 'Station'
     movie, = entry['content']['videos']
     assert movie['videoType'] == 'MP4'
+    files = requests.get(base + '/api/library/work/' + eligible, headers=auth, timeout=10).json()['files']
+    full = requests.get(movie['url'], timeout=15)
+    full.raise_for_status()
+    assert hashlib.sha256(full.content).hexdigest() in {f['sha256'] for f in files if f['format'] == 'mp4'}
     media = requests.get(movie['url'], headers={'Range': 'bytes=0-127'}, timeout=10)
-    assert media.status_code == 206 and media.content == clip.read_bytes()[:128]
+    assert media.status_code == 206 and media.content == full.content[:128]
     private = requests.put(endpoint, headers=auth, json=gallery | {'settings': settings | {'visibility': 'private'}}, timeout=15)
     private.raise_for_status()
     assert requests.get(gallery['roku'], timeout=10).status_code == 404
     assert requests.get(movie['url'], headers={'Range': 'bytes=0-127'}, timeout=10).status_code == 404
     requests.delete(endpoint, headers=auth, timeout=10).raise_for_status()
-    return dict(eligible_video=eligible, restricted_video_excluded=True, verified_original_range_bytes=128,
+    return dict(eligible_video=eligible, restricted_video_excluded=True, verified_rendition_range_bytes=128,
                 withdrawn_feed_and_old_media_denied=True)
 
 
@@ -77,7 +82,7 @@ def check_showcases(page, browser, base, auth, museum, venue, clip):
 
     first = upload("Museum Opening", "public", "anywhere")
     second = upload("Theater Encore", "public", "domains", [allowed_site])
-    roku = check_roku_feed(base, auth, first, second, clip)
+    roku = check_roku_feed(base, auth, first, second)
     upload("Private Collection Work", "private")
     list_api = base + "/api/showcases"
     initial = requests.get(list_api, headers=auth, timeout=10).json()

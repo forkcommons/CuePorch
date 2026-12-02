@@ -173,8 +173,15 @@ def save_report():
         if package:
             proof["installer_sha256"] = streamed_sha256(package)
             proof["installer_name"] = package.name
-        if tested_commit := os.environ.get("GITHUB_SHA"):
-            proof["source_commit"] = tested_commit
+            receipt_path = package.with_name('package-receipt.json')
+            if receipt_path.is_file():
+                receipt = json.loads(receipt_path.read_text(encoding='utf8'))
+                if (receipt['artifact'], receipt['sha256']) != (package.name, proof['installer_sha256']):
+                    raise ValueError('The build receipt does not identify the tested package.')
+                proof.update(source_commit=receipt['commit'], source_tree=receipt['git_tree'],
+                             source_dirty=receipt['source_dirty'], product_version=receipt['version'])
+        if harness_commit := os.environ.get("GITHUB_SHA"):
+            proof["harness_commit"] = harness_commit
 
     args.report.write_text(
         json.dumps([dict(row, **proof) for row in results], indent=2),
