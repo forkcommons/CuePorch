@@ -44,6 +44,7 @@ const pageNumber = document.querySelector("#migrationPageNumber");
 const previousPage = document.querySelector("#migrationPreviousPage");
 const nextPage = document.querySelector("#migrationNextPage");
 let currentPage = 1;
+let migrationFocusReturn = null;
 const mediaIssueLabels = {
     incomplete_media: "Incomplete download",
     invalid_source_checksum: "Invalid Vimeo checksum",
@@ -80,6 +81,7 @@ function updateRestoreCatalog() {
     undoCatalog.disabled = cutover.hidden || catalogBusy || !Object.keys(selectedUndoRevisions()).length;
 }
 async function run(dry) {
+    migrationFocusReturn = dry ? inventory : transfer;
     inventory.disabled = transfer.disabled = true;
     cutover.hidden = true;
     creatorProfile.hidden = true;
@@ -101,13 +103,18 @@ async function run(dry) {
         await poll();
     }
     catch (error) {
-        failed(error);
+        failed(error, migrationFocusReturn);
     }
 }
 const statusBox = document.querySelector("p#status");
-function failed(error) {
+function failed(error, returnFocus = migrationFocusReturn) {
     inventory.disabled = transfer.disabled = false;
     statusBox.textContent = error instanceof Error ? error.message : String(error);
+    if (returnFocus?.isConnected && !returnFocus.disabled &&
+        (document.activeElement === document.body || document.activeElement === document.documentElement)) {
+        returnFocus.focus();
+    }
+    migrationFocusReturn = null;
 }
 function renderSeries(items) {
     seriesList.replaceChildren(...items.map(item => {
@@ -157,6 +164,14 @@ async function poll(page = currentPage) {
     const data = await r.json();
     const active = data.state === "running" || data.state === "waiting";
     inventory.disabled = transfer.disabled = active;
+    if (!active && migrationFocusReturn) {
+        const returnFocus = migrationFocusReturn;
+        migrationFocusReturn = null;
+        if (!returnFocus.disabled &&
+            (document.activeElement === document.body || document.activeElement === document.documentElement)) {
+            returnFocus.focus();
+        }
+    }
     cutover.hidden = data.state !== "transferred";
     catalogColumn.hidden = cutover.hidden;
     creatorProfile.hidden = !data.profile_available;
@@ -459,7 +474,7 @@ async function poll(page = currentPage) {
         liveEventList.append(details);
     }
     if (active)
-        setTimeout(() => void poll().catch(failed), 750);
+        setTimeout(() => void poll().catch(error => failed(error)), 750);
 }
 inventory.onclick = () => run(true);
 transfer.onclick = () => run(false);

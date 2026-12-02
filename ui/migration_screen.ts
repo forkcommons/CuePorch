@@ -46,6 +46,7 @@ const pageNumber = document.querySelector<HTMLElement>("#migrationPageNumber")!;
 const previousPage = document.querySelector<HTMLButtonElement>("#migrationPreviousPage")!;
 const nextPage = document.querySelector<HTMLButtonElement>("#migrationNextPage")!;
 let currentPage = 1;
+let migrationFocusReturn: HTMLButtonElement | null = null;
 const mediaIssueLabels: Record<string, string> = {
   incomplete_media: "Incomplete download",
   invalid_source_checksum: "Invalid Vimeo checksum",
@@ -83,6 +84,7 @@ function updateRestoreCatalog() {
   undoCatalog.disabled = cutover.hidden || catalogBusy || !Object.keys(selectedUndoRevisions()).length;
 }
 async function run(dry: boolean) {
+  migrationFocusReturn = dry ? inventory : transfer;
   inventory.disabled = transfer.disabled = true;
   cutover.hidden = true;
   creatorProfile.hidden = true;
@@ -102,13 +104,18 @@ async function run(dry: boolean) {
     if (!response.ok) throw new Error(`Request failed (${response.status})`);
     await poll();
   } catch (error) {
-    failed(error);
+    failed(error, migrationFocusReturn);
   }
 }
 const statusBox = document.querySelector("p#status")!;
-function failed(error: unknown) {
+function failed(error: unknown, returnFocus: HTMLButtonElement | null = migrationFocusReturn) {
   inventory.disabled = transfer.disabled = false;
   statusBox.textContent = error instanceof Error ? error.message : String(error);
+  if (returnFocus?.isConnected && !returnFocus.disabled &&
+      (document.activeElement === document.body || document.activeElement === document.documentElement)) {
+    returnFocus.focus();
+  }
+  migrationFocusReturn = null;
 }
 interface SeriesMapping {
   source_id: string;
@@ -163,6 +170,14 @@ async function poll(page = currentPage) {
   const data = await r.json();
   const active = data.state === "running" || data.state === "waiting";
   inventory.disabled = transfer.disabled = active;
+  if (!active && migrationFocusReturn) {
+    const returnFocus = migrationFocusReturn;
+    migrationFocusReturn = null;
+    if (!returnFocus.disabled &&
+        (document.activeElement === document.body || document.activeElement === document.documentElement)) {
+      returnFocus.focus();
+    }
+  }
   cutover.hidden = data.state !== "transferred";
   catalogColumn.hidden = cutover.hidden;
   creatorProfile.hidden = !data.profile_available;
@@ -456,7 +471,7 @@ async function poll(page = currentPage) {
     }
     liveEventList.append(details);
   }
-  if (active) setTimeout(() => void poll().catch(failed), 750);
+  if (active) setTimeout(() => void poll().catch(error => failed(error)), 750);
 }
 inventory.onclick = () => run(true);
 transfer.onclick = () => run(false);
