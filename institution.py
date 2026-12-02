@@ -121,6 +121,7 @@ import adobe_express
 import social_publication
 import social_metrics
 import library_worker
+import cloudfront_bandwidth
 import media_bandwidth
 import registration_return
 import review_feedback
@@ -268,6 +269,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + library_showcases.channel_protected.SCHEMA
             + library_analytics.SCHEMA
             + vimeo_analytics_history.SCHEMA
+            + cloudfront_bandwidth.SCHEMA
             + media_bandwidth.SCHEMA
             + library_timeline.SCHEMA
             + timeline_jobs.SCHEMA
@@ -374,6 +376,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         if not actor:
             abort(403)
         return actor
+
+    cloudfront_bandwidth.register(app, tx, staff)
 
     def credential_owner():
         actor = staff()

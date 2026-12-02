@@ -468,8 +468,11 @@ def report_response(con, works, kind, *, scope=None):
         group = options.get("bandwidth_group", "month")
         if group not in ("month", "video"):
             abort(422, "Group bandwidth by month or content.")
+        source = options.get("bandwidth_source", "local")
+        if source not in ("local", "cloudfront"):
+            abort(422, "Choose a bandwidth source.")
         result = media_bandwidth.report(con, first, last, content_selection(options, include_events=True),
-                                        group, catalog(con, works), event_titles(con))
+                                        group, catalog(con, works), event_titles(con), edge=source == "cloudfront")
     else:
         result = rating_summary(con, options, catalog(con, works))
     if request.args.get("format") != "csv":

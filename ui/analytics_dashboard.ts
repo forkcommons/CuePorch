@@ -777,3 +777,20 @@ document.querySelector<HTMLButtonElement>("#downloadReport")!.onclick = async ()
   }
 };
 if (folderReportBase || key.value) void open().catch(showError);
+
+document.getElementById("importCdnLog")?.addEventListener("click", async () => {
+  const input = document.querySelector<HTMLInputElement>("#cdnLogFile")!;
+  const message = document.getElementById("cdnLogStatus")!;
+  const file = input.files?.[0];
+  if (!file || file.size > 1_000_000) {
+    message.textContent = "Choose a plain text log up to 1 MB.";
+    return;
+  }
+  try {
+    const result = await (await call("cloudfront-import", {log: await file.text()})).json();
+    message.textContent = result.added + " new requests, " + result.duplicates + " duplicates, " + result.skipped + " skipped.";
+    await apply();
+  } catch (error) {
+    message.textContent = error instanceof Error ? error.message : "Unable to import the log.";
+  }
+});
