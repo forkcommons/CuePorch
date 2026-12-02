@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import requests
 from playwright.sync_api import expect
+from installed_trash import wait_for
 
 
 def check_folders(page, base, auth, works):
@@ -234,6 +235,36 @@ def check_bulk_library(page, base, auth, clip):
     assert call("POST", showcase_path, json=payload) == {"showcases": 2, "added": 96}
     assert call("POST", showcase_path, json=payload) == {"showcases": 2, "added": 0}
     assert call("GET", f"/api/showcases/{first['id']}")["settings"]["videos"] == batch
+    privacy_path = "/api/library/privacy"
+    # A copied record can retain third-party rights. Use operator uploads for publication.
+    owned = [public]
+    for index in range(49):
+        with clip.open('rb') as stream:
+            row = call('POST', '/api/library/uploads', files={'file': (f'Owned {index}.mp4', stream, 'video/mp4')},
+                       data={'upload_id': str(uuid4())})
+        owned.append(row['id'])
+    private = dict(works=owned, visibility="private", embed="disabled", download=False)
+    public_settings = private | dict(visibility="public", embed="anywhere")
+    assert call("PUT", privacy_path, json=public_settings) == dict(updated=50, pending=0)
+    guest_watch = base + f"/watch/work/{public}"
+    assert requests.get(guest_watch, timeout=10).status_code == 200
+    invalid = requests.put(base + privacy_path, headers=auth, timeout=20,
+                           json=private | {"works": [*owned, "missing"]})
+    assert invalid.status_code == 404 and requests.get(guest_watch, timeout=10).status_code == 200
+    assert call("PUT", privacy_path, json=private) == dict(updated=50, pending=0)
+    for uid in owned:
+        assert requests.get(base + f"/watch/work/{uid}", timeout=10).status_code == 404
+    trash_path = "/api/library/recently-deleted"
+    prior = {item['id'] for item in call("GET", trash_path)}
+    assert call("POST", trash_path, json=dict(kind="work", items=owned)) == {"queued": 50}
+
+    def withdrawn(records):
+        added = [row for row in records if row['id'] not in prior]
+        return len(added) == len(owned) and all(row['state'] == 'deleted' for row in added)
+
+    wait_for(base, auth, withdrawn)
+    assert set(owned).isdisjoint(item['id'] for item in call("GET", "/api/library"))
     return dict(multi_showcase_and_rating_actions=True, public_showcase_respects_source_privacy=True,
                 selected_rating_records_a_real_vote=True, retained_votes_after_rating_change=True,
+                public_to_private_denials=len(owned), recoverable_withdrawals=len(owned),
                 validated_single_transaction_and_retry=50)
