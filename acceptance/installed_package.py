@@ -77,6 +77,7 @@ focused.add_argument("--audio-tracks-only", action="store_true", help="Test migr
 focused.add_argument("--team-only", action="store_true", help="Test migration and team access on the installed package")
 focused.add_argument("--cutover-only", action="store_true", help="Test Vimeo migration, team access and embed replacement")
 focused.add_argument("--creator-only", action="store_true", help="Test recording, timeline editing and render recovery")
+focused.add_argument("--editor-design-only", action="store_true", help="Render template, text and canvas projects")
 focused.add_argument("--library-batch-only", action="store_true", help="Test bulk Library operations and individual playback")
 focused.add_argument("--panorama-only", action="store_true", help="Test migration and browser panoramic video playback")
 focused.add_argument("--brand-kits-only", action="store_true", help="Test branding in the player and the timeline")
@@ -732,6 +733,14 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                                             missing_media=1, repeat_ids_unique=True, anonymous_denied=True,
                                             playback_width=width, setup_seconds=setup_seconds,
                                             advanced_analytics=advanced))
+                        browser.close()
+                        shut_down(proc, base, desktop, home)
+                        save_report()
+                        continue
+                    if args.editor_design_only:
+                        from installed_editor_design import check_editor_design
+                        design = check_editor_design(page, base, auth, root / 'editor-design')
+                        results.append(dict(editor_design=design, migrated_playback_width=width))
                         browser.close()
                         shut_down(proc, base, desktop, home)
                         save_report()

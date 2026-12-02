@@ -13,6 +13,7 @@ CASES = {
     'alternate-audio': ['--audio-tracks-only'],
     'panorama': ['--panorama-only'],
     'brand-kits': ['--brand-kits-only'],
+    'editor-design': ['--editor-design-only'],
 }
 
 
