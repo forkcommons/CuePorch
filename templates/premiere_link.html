@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Link Premiere Pro · CuePorch</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+</head>
+<body>
+<main>
+  <h1>Link Premiere Pro</h1>
+  <p>Paste the workspace URL and a 30-minute link code into CuePorch Review in Premiere. Creating a new code replaces your earlier link.</p>
+  <p>Workspace URL <output id="premiereWorkspace"></output></p>
+  <p><a href="/team">Sign in to the workspace</a></p>
+  <form id="premiereLink">
+    <label>Operator credential (if signing in as an operator) <input id="premiereOperator" type="password" autocomplete="off"></label>
+    <label><input id="premiereReplace" type="checkbox"> Allow replacing videos in this workspace</label>
+    <button type="submit">Create link code</button>
+    <button type="button" id="premiereRevoke">Revoke Premiere link</button>
+  </form>
+  <p id="premiereCodeRow" hidden><label>Link code <input id="premiereCode" readonly autocomplete="off"></label></p>
+  <p id="premiereNotice" role="status"></p>
+</main>
+<script type="module" src="{{ url_for('static', filename='ui/premiere_link.js') }}"></script>
+</body>
+</html>

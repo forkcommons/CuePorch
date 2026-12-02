@@ -122,7 +122,7 @@ def current(con, secure):
     return current_digest(con, workspace_session("team", secure))
 
 
-def current_digest(con, digest):
+def current_digest(con, digest, *, touch=True):
     if not digest:
         return None
     now = team_sessions.clock()
@@ -133,7 +133,7 @@ def current_digest(con, digest):
         (? IS NULL OR s.last_active>?) AND
         (m.role<>'owner' OR NOT EXISTS(SELECT 1 FROM team_saml_session f WHERE f.token_hash=s.token_hash))""",
         (digest, now, idle, idle)).fetchone()
-    if row and idle is not None and not con.execute(
+    if touch and row and idle is not None and not con.execute(
         "UPDATE team_session SET last_active=max(last_active,?) WHERE token_hash=? AND expires>? AND last_active>?",
         (now, digest, now, idle),
     ).rowcount:
