@@ -245,3 +245,31 @@ WATCH_PLAYER = {
     "ko": ("동영상 목록", "챕터", "동영상 공유", "동영상 링크", "링크 복사", "삽입 코드", "삽입 코드 복사", "등록 닫기", "동영상 비밀번호", "동영상 보기", "문제 신고 또는 이의 제기"),
     "ja": ("動画カタログ", "チャプター", "動画を共有", "動画リンク", "リンクをコピー", "埋め込みコード", "埋め込みコードをコピー", "登録を閉じる", "動画のパスワード", "動画を見る", "問題を報告または異議を申し立てる"),
 }
+
+VIEWING_CONTROL_KEYS = ('playback_quality', 'standard_sdr', 'dolby_compatible', 'panorama_canvas', 'panorama_hint',
+                        'panorama_reset', 'watch_flat', 'explore_panorama', 'panorama_unavailable')
+VIEWING_CONTROL_LABELS = {
+    'en': ('Playback quality', 'Standard (SDR)', 'Dolby Vision (compatible devices)', 'Panoramic view',
+           'Drag or use arrow keys to look around.', 'Reset view', 'Watch flat', 'Explore panorama',
+           'Panoramic rendering is unavailable. Flat playback is available.'),
+    'es': ('Calidad de reproducción', 'Estándar (SDR)', 'Dolby Vision (dispositivos compatibles)', 'Vista panorámica',
+           'Arrastra o usa las teclas de flecha para mirar alrededor.', 'Restablecer vista', 'Ver en plano',
+           'Explorar panorama', 'La renderización panorámica no está disponible. La reproducción plana está disponible.'),
+    'fr': ('Qualité de lecture', 'Standard (SDR)', 'Dolby Vision (appareils compatibles)', 'Vue panoramique',
+           'Faites glisser ou utilisez les touches fléchées pour regarder autour.', 'Réinitialiser la vue',
+           'Regarder à plat', 'Explorer le panorama',
+           'Le rendu panoramique est indisponible. La lecture à plat est disponible.'),
+    'de': ('Wiedergabequalität', 'Standard (SDR)', 'Dolby Vision (kompatible Geräte)', 'Panoramaansicht',
+           'Ziehen oder Pfeiltasten verwenden, um sich umzusehen.', 'Ansicht zurücksetzen', 'Flach ansehen',
+           'Panorama erkunden', 'Panoramadarstellung ist nicht verfügbar. Flache Wiedergabe ist verfügbar.'),
+    'pt-BR': ('Qualidade de reprodução', 'Padrão (SDR)', 'Dolby Vision (dispositivos compatíveis)',
+              'Visualização panorâmica', 'Arraste ou use as teclas de seta para olhar ao redor.',
+              'Redefinir visualização', 'Assistir em plano', 'Explorar panorama',
+              'A renderização panorâmica não está disponível. A reprodução plana está disponível.'),
+    'ko': ('재생 품질', '표준 (SDR)', 'Dolby Vision (호환 기기)', '파노라마 보기',
+           '주변을 보려면 드래그하거나 화살표 키를 사용하세요.', '보기 재설정', '평면으로 보기',
+           '파노라마 탐색', '파노라마 렌더링을 사용할 수 없습니다. 평면 재생을 사용할 수 있습니다.'),
+    'ja': ('再生品質', '標準 (SDR)', 'Dolby Vision (対応デバイス)', 'パノラマビュー',
+           '周囲を見るにはドラッグするか矢印キーを使用してください。', '表示をリセット', '平面で見る',
+           'パノラマを探索', 'パノラマレンダリングは利用できません。平面再生は利用可能です。'),
+}

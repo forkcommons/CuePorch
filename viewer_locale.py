@@ -64,6 +64,7 @@ def player_context(preferences):
         player_language=language,
         watch_player=dict(zip(labels.WATCH_PLAYER_KEYS, labels.WATCH_PLAYER[language], strict=True)),
         player_labels=dict(zip(labels.PLAYER_CORE_KEYS, labels.PLAYER_CORE[language], strict=True)),
+        viewing_controls=dict(zip(labels.VIEWING_CONTROL_KEYS, labels.VIEWING_CONTROL_LABELS[language], strict=True)),
     )
 
 

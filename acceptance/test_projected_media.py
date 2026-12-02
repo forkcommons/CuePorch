@@ -136,6 +136,17 @@ def test_apmp_upload_watch_and_embed(tmp_path, monkeypatch):
                     expect(canvas).to_be_visible()
                     detect_color(canvas, color)
                     if mode == "360-mono":
+                        with browser.new_context(locale="fr-FR") as french:
+                            french_page = french.new_page()
+                            french_page.goto(base + watch)
+                            french_canvas = french_page.get_by_label("Vue panoramique")
+                            expect(french_canvas).to_be_visible()
+                            french_page.get_by_role("button", name="Regarder à plat").focus()
+                            french_page.keyboard.press("Enter")
+                            expect(french_canvas).to_be_hidden()
+                            french_page.get_by_role("button", name="Explorer le panorama").focus()
+                            french_page.keyboard.press("Enter")
+                            expect(french_canvas).to_be_visible()
                         for _ in range(12):
                             canvas.press("ArrowRight")
                         detect_color(canvas, "blue")

@@ -67,10 +67,10 @@
     <div data-archive-quality{% if hdr_token %} data-archive-hdr="{{ url_for('shared_hdr', token=hdr_token) }}"{% endif %}
          {% if dolby_token %}data-archive-dolby="{{ url_for('shared_hdr', token=dolby_token) }}"{% endif %}
          {% if high_sdr_token %}data-archive-sdr="{{ url_for('shared_sdr', token=high_sdr_token) }}"{% endif %} hidden>
-      <label>Playback quality <select>
-        <option value="sdr">Standard (SDR)</option>
+      <label>{{ viewing_controls.playback_quality }} <select>
+        <option value="sdr">{{ viewing_controls.standard_sdr }}</option>
         {% if hdr_token %}<option value="hdr">HDR</option>{% endif %}
-        {% if dolby_token %}<option value="dolby">Dolby Vision (compatible devices)</option>{% endif %}
+        {% if dolby_token %}<option value="dolby">{{ viewing_controls.dolby_compatible }}</option>{% endif %}
         {% if high_sdr_token %}<option value="high" data-quality-id="{{ high_sdr_height }}p">{{ high_sdr_height }}p (SDR)</option>{% endif %}
       </select></label>
       <span role="status"></span>
@@ -81,7 +81,7 @@
     {% include "protected_player_config.html" %}
     {% endif %}
     {% if panorama %}
-      <canvas tabindex="0" aria-label="Panoramic view" aria-describedby="panoramaHint" hidden></canvas>
+      <canvas tabindex="0" aria-label="{{ viewing_controls.panorama_canvas }}" aria-describedby="panoramaHint" hidden></canvas>
       <p class="panorama-captions" data-panorama-captions hidden></p>
     </div>
     {% endif %}
@@ -102,10 +102,13 @@
       {% if remote_playback %}{% include "archive_remote_playback.html" %}{% endif %}
     {% endif %}
     {% if panorama %}
-    <div class="panorama-controls" data-panorama-controls hidden>
-      <span id="panoramaHint">Drag or use arrow keys to look around.</span>
-      <button type="button" data-panorama-reset>Reset view</button>
-      <button type="button" data-panorama-toggle>Watch flat</button>
+    <div class="panorama-controls" data-panorama-controls hidden
+         data-watch-flat="{{ viewing_controls.watch_flat|e }}"
+         data-explore-panorama="{{ viewing_controls.explore_panorama|e }}"
+         data-panorama-unavailable="{{ viewing_controls.panorama_unavailable|e }}">
+      <span id="panoramaHint">{{ viewing_controls.panorama_hint }}</span>
+      <button type="button" data-panorama-reset>{{ viewing_controls.panorama_reset }}</button>
+      <button type="button" data-panorama-toggle>{{ viewing_controls.watch_flat }}</button>
       <span role="status"></span>
     </div>
     <script type="module" src="/static/ui/panorama_playback.js"></script>
