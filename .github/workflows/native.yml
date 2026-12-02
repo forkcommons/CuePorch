@@ -185,6 +185,14 @@ jobs:
         run: |
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/live-production-parity.json \
             --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --production-parity
+      - name: Exercise installed event failsafe dash on Linux
+        if: inputs.suite == 'full' && runner.os == 'Linux'
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-failsafe.json \
+            --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --event-failsafe-dash
       - name: Uninstall and verify macOS or Linux test build
         if: always() && runner.os != 'Windows' && env.TESTED_PACKAGE != ''
         shell: bash
@@ -239,6 +247,7 @@ jobs:
             dist/hosted-playback.json
             dist/hosted-roles-recovery.json
             dist/live-production-parity.json
+            dist/hosted-failsafe.json
             dist/host-image-digests.txt
             build/caption-evidence/*.json
           retention-days: 30
