@@ -95,7 +95,13 @@ export class Player {
   private readySrc = "";
   private closed = false;
 
-  constructor(private readonly frame: HTMLIFrameElement) {
+  private readonly frame: HTMLIFrameElement;
+
+  constructor(element: HTMLElement | string) {
+    const host = typeof element === "string" ? document.getElementById(element) : element;
+    const frame = host instanceof HTMLIFrameElement ? host : host?.querySelector("iframe");
+    if (!(frame instanceof HTMLIFrameElement)) throw new TypeError("Supply a CuePorch iframe, its container or its element ID.");
+    this.frame = frame;
     this.origin = new URL(frame.src, document.baseURI).origin;
     window.addEventListener("message", this.receive);
     frame.addEventListener("load", this.resetReady);
@@ -265,6 +271,23 @@ export class Player {
   getChapters() { return this.invoke<Chapter[]>("getChapters"); }
   getCurrentChapter() { return this.invoke<Chapter | null>("getCurrentChapter"); }
   getVideoTitle() { return this.invoke<string>("getVideoTitle"); }
+  getVideoId() { return this.invoke<VideoIdentity>("getVideoId"); }
+  getVideoUrl() { return this.invoke<string>("getVideoUrl"); }
+  async getVideoEmbedCode() {
+    const watch = new URL(await this.getVideoUrl());
+    watch.pathname = watch.pathname.replace("/watch/work/", "/embed/work/");
+    watch.searchParams.set("api", "1");
+    const frame = document.createElement("iframe");
+    frame.src = watch.href;
+    frame.title = await this.getVideoTitle();
+    frame.allowFullscreen = true;
+    return frame.outerHTML;
+  }
+
+  async destroy() {
+    this.disconnect();
+    this.frame.remove();
+  }
   getVideoWidth() { return this.invoke<number>("getVideoWidth"); }
   getVideoHeight() { return this.invoke<number>("getVideoHeight"); }
   getQualities() { return this.invoke<QualityInfo[]>("getQualities"); }

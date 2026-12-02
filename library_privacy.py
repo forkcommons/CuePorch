@@ -1150,6 +1150,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         )
         response = make_response(
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
+                            sdk_id=work.get("source_id") if work.get("provider") == "vimeo" and str(work.get("source_id", "")).isdigit() else uid,
                             search_metadata=search_metadata,
                             save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,
                             allow_follow=engagement and not group_scope and alias_slug is None,

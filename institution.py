@@ -2397,8 +2397,10 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         return render_template("timeline_studio.html", work=str(work))
 
     @app.get("/player.js")
+    @app.get("/api/player.js")
     def player_sdk():
-        response = app.send_static_file("ui/embed_player.js")
+        asset = "vendor/player-classic.js" if request.path == "/api/player.js" else "ui/embed_player.js"
+        response = app.send_static_file(asset)
         response.headers["Access-Control-Allow-Origin"] = "*"
         return response
 

@@ -376,6 +376,8 @@ For a Videos tab or placement among classic WooCommerce product gallery images, 
 
 CuePorch’s own embedded player offers an optional JavaScript API. Select **Include player API script** to turn it on for the generated iframe. Import the `Player` class from your CuePorch host and pass the iframe element. The API supports playback, seek, media ranges, speed, volume, mute, loop, captions, alternate audio and playback events. See [Player API compatibility](docs/player-api-compatibility.md) for methods, events and guidance for replacing Vimeo embeds.
 
+For sites using classic script tags, point the script URL to **https://your-video-host/api/player.js** and point the iframe to the migrated CuePorch embed with **api=1**. Existing calls such as **new Vimeo.Player("film-player")** and **player.on("timeupdate", listener)** then use the CuePorch player. The same constructor is available as **CuePorch.Player**. It accepts an iframe, its container, or its HTML element ID. **getVideoId()** returns the original numeric ID for imported Vimeo works and the local ID for native works. **getVideoUrl()**, **getVideoEmbedCode()** and **destroy()** are also supported.
+
 ```javascript
 import { Player } from "https://video.example.org/player.js";
 
