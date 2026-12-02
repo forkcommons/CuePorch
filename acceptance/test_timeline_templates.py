@@ -374,6 +374,7 @@ def check_timeline_camera(page, base, auth, uid, root):
     rec.get_by_role("button", name="Start recording").click()
 
     expect(rec.locator("#recordTime")).not_to_have_text("0:00", timeout=20000)
+    expect(rec.locator("#recordStatus")).to_have_text("Recording.", timeout=20000)
     rec.get_by_role("button", name="Stop", exact=True).click()
     expect(rec.locator("#recordStatus")).to_contain_text(
         "Recording ready.", timeout=20000
