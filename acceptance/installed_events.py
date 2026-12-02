@@ -1168,7 +1168,7 @@ def check_srt_delivery(base, keys, ffmpeg):
             assert link == f"srt://127.0.0.1:{port}" and len(secret) >= 20
             repeated = requests.post(endpoint, json=details, headers=auth, timeout=12)
             assert repeated.ok and repeated.json()["passphrase"] == secret
-            invalid = link + "?mode=caller&conntimeo=1000"
+            invalid = link + "?mode=caller&connect_timeout=1000"
             with send_signal(ffmpeg, invalid, None, 2, "mpegts") as rejected:
                 assert rejected.wait(timeout=8) != 0, "Unencrypted sender reached the protected SRT listener"
             caller = link + "?" + urlencode(dict(mode="caller", pbkeylen=16, passphrase=secret, pkt_size=1316))

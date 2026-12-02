@@ -270,7 +270,7 @@ def marked_feed(connection, key, ffmpeg, certificate, colour, dimensions, fps, t
     if connection.startswith("srt://"):
         container = "mpegts"
         destination = connection + "?" + urlencode({
-            "mode": "caller", "pbkeylen": 16, "passphrase": key, "pkt_size": 1316, "conntimeo": 1600,
+            "mode": "caller", "pbkeylen": 16, "passphrase": key, "pkt_size": 1316, "connect_timeout": 1600,
         })
     else:
         container = "flv"
