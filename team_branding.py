@@ -24,6 +24,14 @@ LOGO_BYTES = 5_000_000
 CREATION_LOGO_BYTES = 2_000_000
 DEFAULT_ACCENT = "#005b50"
 TYPES = {"PNG": "image/png", "JPEG": "image/jpeg"}
+POLICY_LABELS = {
+    "terms": "Terms of use",
+    "privacy": "Privacy policy",
+    "privacy_choices": "Your Privacy Choices",
+    "us_state_privacy": "U.S. State Privacy",
+    "copyright": "Copyright",
+    "cookies": "Cookies",
+}
 
 
 def policy_links(con):
@@ -80,6 +88,8 @@ def save_identity(con, label, accent, image, logo=None):
 
 
 def register(app, tx, staff, institution, origin):
+    app.add_template_global(POLICY_LABELS, "workspace_policy_labels")
+
     @app.template_global()
     def workspace_policy_links():
         with tx(write=False) as con:
@@ -120,7 +130,7 @@ def register(app, tx, staff, institution, origin):
             current = con.execute("SELECT logo,revision FROM team_branding WHERE id=1").fetchone()
             if request.form.get("revision") != (current["revision"] if current else ""):
                 abort(409, "Workspace branding changed. Reload settings before saving.")
-            for field in ("privacy", "terms"):
+            for field in POLICY_LABELS:
                 if field in request.form:
                     address = web_link(request.form[field])
                     if address:

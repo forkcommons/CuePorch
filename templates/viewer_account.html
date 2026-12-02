@@ -11,8 +11,7 @@
   <main id="viewerAccount" class="viewer-account" data-destination="{{ destination }}" data-language="{{ viewer_language }}" data-browser-language="{{ browser_language }}">
     <h1>Viewer account</h1>
     {% if policy_links %}<nav aria-label="Workspace policies">
-      {% if policy_links.privacy %}<a href="{{ policy_links.privacy }}" rel="noreferrer">Privacy policy</a>{% endif %}
-      {% if policy_links.terms %}<a href="{{ policy_links.terms }}" rel="noreferrer">Terms of use</a>{% endif %}
+      {% set policies = policy_links %}{% include "workspace_policy_links.html" %}
     </nav>{% endif %}
     <p id="viewerAccountStatus" role="status"></p>
     <div id="viewerEntrance" class="account-entrance" hidden>

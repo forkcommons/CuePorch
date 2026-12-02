@@ -45,7 +45,7 @@ In **Library → Upload defaults**, set the content rating, license, public comm
 
 Use **Folder privacy** to set upload defaults per field for a folder and its descendants. Use **Customize video defaults** during upload to change individual defaults for that upload. An expiring viewer link is a separate link shown under **Share link** for viewer-link visibility modes. It expires after the selected time. The video's canonical Watch access follows its privacy settings.
 
-In **Team settings**, enter the institution’s privacy policy and terms of use URLs to show them on the viewer account page, including before sign-in. Clear a URL to remove its link.
+In **Team settings**, add the institution’s workspace policy URLs to show them in Team navigation and on the viewer account page, including before viewer sign-in. You can link to terms of use, the privacy policy, privacy choices, U.S. state privacy, copyright and cookies. Clear a URL to remove its link.
 
 Open **Activity** in Workspace navigation or on your signed-in Team page. It shows the last 30 days of support messages and status changes, direct video shares to your account, and new live events if you manage the workspace. Under **Show activity about**, choose the categories you want to see. Your choices follow your account across browsers. Enabling a category again shows its recent items with their saved read status. Choose an item's title to open the support request, video or event editor. Use **Mark as read** to save your read status across browsers, and **Show older activity** to see more items within the same 30-day window.
 

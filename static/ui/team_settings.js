@@ -14,8 +14,8 @@ function show(brand) {
     form.reset();
     name.value = brand.label;
     accent.value = brand.accent;
-    for (const field of ["privacy", "terms"]) {
-        form.elements.namedItem(field).value = brand.policy_links[field] || "";
+    for (const field of form.querySelectorAll("[data-workspace-policy]")) {
+        field.value = brand.policy_links[field.name] || "";
     }
     logo.hidden = removeLogo.hidden = !brand.logo;
     if (brand.logo)
