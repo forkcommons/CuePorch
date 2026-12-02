@@ -324,11 +324,11 @@ jobs:
       contents: read
       actions: read
     env:
-      PACKAGE_SOURCE: e924bb7e8c1a0ea3152af3ee6ced3aa882953c22
-      PACKAGE_TREE: 84f991310cf908f44993a0ad53d8bc272617fe63
-      PACKAGE_HASH: 548854f110a82457cf775745fb69b21f8147484c16daa4bee5f7fe3e040db05e
+      PACKAGE_SOURCE: b29c31536a770f3915fdc46ce3069db294587494
+      PACKAGE_TREE: 4f3e7847e8cc54ff5f4be4e5c3837c0a37ac7066
+      PACKAGE_HASH: e8ca9b8bc76f83d0b438275c62be26069c6710551ad63c4ae9100a07f4fa57f3
       LAUNCHER_HASH: f3255570a5eedb757c3d1a76027b5de39a57c3676cf776da9c87d398f6c29b7f
-      ARTIFACT_RUN: '46944075084'
+      ARTIFACT_RUN: '46967279385'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -341,7 +341,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          source_sha=$(gh run view "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion --jq 'if .conclusion == "success" then .headSha else "" end')
+          source_sha=$(gh run view "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion,jobs --jq '
+            . as $run |
+            ([$run.jobs[] | select(.name == "build-and-test (ubuntu-24.04)")] | if length == 1 then .[0] else null end) as $job |
+            ($job.steps // []) as $steps |
+            if
+              ($run.conclusion == "failure") and
+              ($job != null) and
+              (["Build native layout and installer", "Verify macOS and Linux cutover and recovery", "Exercise fresh application workflows on macOS and Linux", "Verify isolated workflows against the installed package", "Publish and play an actual PeerTube embed from the installed app"] as $successes |
+                all($successes[]; . as $name | any($steps[]; .name == $name and .conclusion == "success"))
+              ) and
+              ([$steps[] | select(.conclusion == "failure")] | length == 1) and
+              ([$steps[] | select(.conclusion == "failure")][0].name == "Exercise installed production, encrypted SRT and webhook recovery")
+            then $run.headSha
+            else empty
+            end
+          ')
           test "$source_sha" = "$PACKAGE_SOURCE"
           gh run download "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --name "CuePorch-development-Linux-$PACKAGE_SOURCE" --dir intake
           mkdir -p replay-evidence
