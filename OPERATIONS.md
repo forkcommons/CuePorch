@@ -118,6 +118,18 @@ For optional reuse across CuePorch gateway processes, give the parent process a 
 
 Use gateways with current authoritative event and access state for the same installation. CuePorch does not replicate account or live-event state across independent installations. Each viewer gateway enforces access and territory before contacting the parent and again before serving its response. A scope or credential refusal fails closed. An unreachable parent falls back to that gateway's configured protected origin. A transfer interrupted after sending response headers requires a new client request. The parent still applies the same short immutable lease and resource limits. This option reduces duplicate reads at the source where the origin qualifies. Site selection, network provisioning and viewer egress remain operational responsibilities.
 
+### Institution LAN edge
+
+An institution can run a site-local edge for public live events available anywhere without registration. The site shares complete, immutable MPEG-TS segments across LAN viewers. Each request still reaches central CuePorch for authorization, occurrence and revision validation. A warm segment is unavailable as soon as central CuePorch refuses access or becomes unreachable. Private events, registration, geographic restrictions, local production feeds and replays use their regular delivery paths. Range requests go to the central gateway without reading or populating the LAN cache.
+
+1. On central CuePorch and the site edge, configure the same dedicated random URL-safe `CUEPORCH_LAN_EDGE_TOKEN` of 43 to 128 characters. Use a different value from operator and parent-gateway credentials.
+2. On the LAN host, set `CUEPORCH_LAN_EDGE_ORIGIN` to central CuePorch's HTTPS origin. Install the Python requirements from the same CuePorch revision and run `python lan_edge.py`. It listens on the LAN host's loopback port 19002 for the institution's HTTPS reverse proxy.
+3. On the viewer-facing site proxy, route only `/lan-event-media/<ticket>/<digits>-<digits>.ts` to port 19002. Route playlists and all other paths to central CuePorch as usual. Serve both routes under the same viewer hostname and keep the loopback port private. A Caddy matcher for the local route is `path_regexp edge ^/lan-event-media/[.A-Za-z0-9_-]+/[0-9]+-[0-9]+[.]ts$`.
+
+The site cache holds at most 32 MiB, 128 segments, 2 MiB per segment and five seconds of origin-declared freshness. Measure central bearer-authorized segment body bytes separately from the LAN proxy's viewer egress. A reused segment reduces central body traffic while both viewers still receive a full segment. Central authorization traffic continues on each request. Use the site's own logs for total LAN egress.
+
+Run `python -m pytest -q -o junit_family=xunit1 --junitxml=lan-edge.xml acceptance/test_lan_edge.py` to verify two independent clients, decoded playback, byte counts, range isolation, withdrawal and denial when the central authority is unreachable. The fixture uses loopback by default. Set `CUEPORCH_TEST_LAN_EDGE_BIND` to a dedicated LAN interface address for a site-network rehearsal.
+
 For a bounded source rehearsal, run the focused local gateway check with FFmpeg available. It creates 12 separate viewer sessions and two short MPEG-TS segments. The report records cold and post-revocation delivery, upstream reads, elapsed time and the workspace bandwidth total that the client responses reconcile to. The fixture uses a loopback origin and small media payloads, so use its results for functional checks on that host.
 
 ```bash
