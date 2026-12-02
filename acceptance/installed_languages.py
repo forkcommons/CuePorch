@@ -39,12 +39,13 @@ def check_languages(page, browser, base, auth, collection):
     cut_key = requests.get(work_api + "/versions", headers=auth, timeout=10).json()[0]["key"]
     page.goto(f"{base}/operator/videos/{uid}")
     page.get_by_role("link", name="Languages and subtitles").click()
+    status = page.locator("#languagesStatus")
     expect(page.get_by_role("heading", name="Languages for " + title)).to_be_visible()
     assert requests.get(endpoint, timeout=10).status_code == 403
     page.get_by_label("Generate subtitles when setting the original language").uncheck()
     page.get_by_label("Original language", exact=True).fill("en")
     page.get_by_role("button", name="Set original language").click()
-    expect(page.get_by_role("status")).to_have_text("Original language saved.")
+    expect(status).to_have_text("Original language saved.")
     page.get_by_label("Subtitle language", exact=True).fill("es")
     page.get_by_label("Subtitle file", exact=True).set_input_files(
         {
@@ -54,14 +55,14 @@ def check_languages(page, browser, base, auth, collection):
         }
     )
     page.get_by_role("button", name="Upload subtitles").click()
-    expect(page.get_by_role("status")).to_have_text("Subtitles uploaded.")
+    expect(status).to_have_text("Subtitles uploaded.")
     old = requests.get(endpoint + "/es", headers=auth, timeout=10).json()
     page.get_by_label("Search transcript").fill("inicial")
     expect(page.locator("#cueRows > li")).to_have_count(1)
     page.get_by_label("Start", exact=True).fill("00:00:00.200")
     page.get_by_label("Cue text", exact=True).fill("Una frase corregida")
     page.get_by_role("button", name="Save subtitles").click()
-    expect(page.get_by_role("status")).to_have_text("Subtitles saved.")
+    expect(status).to_have_text("Subtitles saved.")
     assert requests.put(endpoint + "/es", headers=auth, json=old, timeout=10).status_code == 409
     response = requests.get(endpoint + "/es?download=1", headers=auth, timeout=10)
     response.raise_for_status()
