@@ -139,6 +139,11 @@ function connectPanorama(stage) {
     const toggle = buttons.querySelector("[data-panorama-toggle]");
     const reset = buttons.querySelector("[data-panorama-reset]");
     const status = buttons.querySelector("[role=status]");
+    const labels = {
+        watchFlat: buttons.dataset.watchFlat || "Watch flat",
+        explorePanorama: buttons.dataset.explorePanorama || "Explore panorama",
+        unavailable: buttons.dataset.panoramaUnavailable || "Panoramic rendering is unavailable. Flat playback is available.",
+    };
     const player = stage.closest(".archive-player");
     const pip = player.querySelector("[data-control=pip]");
     const mode = stage.dataset.panorama || "";
@@ -174,7 +179,7 @@ function connectPanorama(stage) {
         reset.disabled = !enabled;
         if (pip)
             pip.disabled = enabled;
-        toggle.textContent = enabled ? "Watch flat" : "Explore panorama";
+        toggle.textContent = enabled ? labels.watchFlat : labels.explorePanorama;
         status.textContent = message;
         showCaptions();
         if (!enabled && frameRequest !== undefined) {
@@ -191,7 +196,7 @@ function connectPanorama(stage) {
             draw();
         }
         catch {
-            update(false, "Panoramic rendering is unavailable. Flat playback is available.");
+            update(false, labels.unavailable);
         }
     }
     function nextFrame() {
@@ -211,7 +216,7 @@ function connectPanorama(stage) {
             nextFrame();
         }
         catch {
-            update(false, "Panoramic rendering is unavailable. Flat playback is available.");
+            update(false, labels.unavailable);
         }
     }
     function setCamera(patch) {
@@ -279,7 +284,7 @@ function connectPanorama(stage) {
     canvas.addEventListener("webglcontextlost", event => {
         event.preventDefault();
         ready = false;
-        update(false, "Panoramic rendering is unavailable. Flat playback is available.");
+        update(false, labels.unavailable);
     });
     canvas.addEventListener("webglcontextrestored", () => { surface = undefined; });
     new ResizeObserver(draw).observe(stage);

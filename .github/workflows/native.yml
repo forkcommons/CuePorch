@@ -153,6 +153,13 @@ jobs:
         run: |
           $setup = Get-ChildItem dist -Filter '*-Setup.exe' | Select-Object -ExpandProperty FullName
           python acceptance/installed_package.py $env:LAUNCHER . dist/extended-installed-tests.json --only fresh --review-push --windows-setup $setup
+      - name: Configure loopback alias for proxy
+        if: inputs.suite == 'full' && runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! ifconfig lo0 | grep -q '127\.0\.0\.2'; then
+            sudo ifconfig lo0 alias 127.0.0.2 up
+          fi
       - name: Verify isolated workflows against the installed package
         if: inputs.suite == 'full'
         shell: pwsh

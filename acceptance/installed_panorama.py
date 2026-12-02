@@ -153,6 +153,23 @@ def check_panorama(page, browser, base, auth, museum, venue, sample):
         assert requests.get(embed, headers=frame_request | {"Referer": venue}, timeout=10).status_code == 404
         assert requests.put(work + "/privacy", headers=auth, timeout=10, json=privacy).ok
 
+    french = browser.new_context(locale='fr-FR')
+    try:
+        page = french.new_page()
+        page.goto(watch, wait_until='domcontentloaded')
+        expect(page.locator('html')).to_have_attribute('lang', 'fr')
+        canvas = page.get_by_label('Vue panoramique')
+        expect(canvas).to_be_visible()
+        expect(page.get_by_text('Faites glisser ou utilisez les touches fléchées pour regarder autour.')).to_be_visible()
+        page.get_by_role('button', name='Regarder à plat').focus()
+        page.keyboard.press('Enter')
+        expect(canvas).to_be_hidden()
+        page.get_by_role('button', name='Explorer le panorama').focus()
+        page.keyboard.press('Enter')
+        expect(canvas).to_be_visible()
+    finally:
+        french.close()
+
     with browser.new_context() as fallback:
         fallback.add_init_script("""const original = HTMLCanvasElement.prototype.getContext;
           HTMLCanvasElement.prototype.getContext = function (name, ...args) {
