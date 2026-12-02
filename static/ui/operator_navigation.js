@@ -13,6 +13,21 @@ if (navigation) {
         // The native disclosure still works when storage is blocked.
     }
 }
+export function showWorkspaceSwitcher(workspaces) {
+    const linked = navigation?.querySelector("#linkedWorkspaces");
+    if (!linked)
+        return;
+    linked.querySelector("ul").replaceChildren(...workspaces.map(workspace => {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = new URL("/team", workspace.origin).href;
+        link.rel = "noreferrer";
+        link.textContent = workspace.name;
+        item.append(link);
+        return item;
+    }));
+    linked.hidden = workspaces.length === 0;
+}
 export function showTeamNavigation(member, operator = false, identity = false) {
     const owner = member?.role === "owner";
     const access = {
@@ -24,6 +39,8 @@ export function showTeamNavigation(member, operator = false, identity = false) {
     for (const link of document.querySelectorAll("[data-team-navigation] a[data-access]")) {
         link.hidden = !access[link.dataset.access];
     }
+    if (member?.workspaces || !member)
+        showWorkspaceSwitcher(member?.workspaces ?? []);
 }
 export async function refreshTeamNavigation() {
     const result = await teamRequest("account");

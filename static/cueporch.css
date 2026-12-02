@@ -29,6 +29,7 @@ main { max-width: 65rem; }
 }
 .operator-navigation summary { cursor: pointer; font-weight: 650; }
 .operator-navigation nav { display: flex; flex-wrap: wrap; gap: .25rem .9rem; padding-block-start: .55rem; }
+.operator-navigation #linkedWorkspaces[hidden] { display: none; }
 .operator-navigation a { color: var(--interface-link, #184943); padding: .2rem .35rem; text-underline-offset: .22em; }
 .operator-navigation a[aria-current] { font-weight: 700; background: var(--interface-selected, #cde2d6); border-radius: .25rem; }
 .interface-theme-toggle { margin-block: .5rem; }

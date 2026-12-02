@@ -212,8 +212,10 @@ def test_shared_directory_scoped_switch_and_offboarding(tmp_path, monkeypatch):
         screen.goto(a + "/team")
         sign_in(screen, provider, CREW, a)
         expect(screen.locator("#teamIdentity")).to_contain_text("Contributor Plus")
-        link = screen.get_by_role("link", name="Museum workspace")
+        screen.get_by_role("link", name="Account security").click()
+        link = screen.get_by_role("navigation", name="Switch workspace").get_by_role("link", name="Museum workspace")
         expect(link).to_have_attribute("href", b + "/team")
+        expect(outsider.get_by_role("navigation", name="Switch workspace")).to_be_hidden()
         with screen.expect_request(lambda entry: entry.url == b + "/team") as switched:
             link.click()
         headers = switched.value.all_headers()

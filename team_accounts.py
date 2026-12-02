@@ -520,7 +520,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         secure = secure_site(origin)
         same_origin(secure)
         with tx() as con:
-            return private(dict(member(con, secure)))
+            row = member(con, secure)
+            return private(dict(row, workspaces=team_workspaces.linked_workspaces(con, row)))
 
     def account_editing(con, actor):
         from team_sharing_policy import account_editing_limited
