@@ -2649,9 +2649,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         except (BadSignature, ValueError, requests.RequestException):
             abort(404)
 
-    def playback_token(scope, delivery, replay, context, duration_ms, joined, sharing):
+    def playback_token(scope, delivery, replay, context, duration_ms, joined, sharing, *, peer_direct=False):
         return measurement.dumps([*scope, delivery["remote"], replay, uuid.uuid4().hex,
-                                  [*context, duration_ms], joined, sharing])
+                                  [*context, duration_ms], joined, sharing, peer_direct])
 
     def interpreted_archive(event, delivery, scope):
         if delivery and event["save_replay"] and delivery["delivery"] in DELIVERED:
@@ -2707,7 +2707,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             if address and analytics_scope is not None:
                 duration_ms = (round(duration * 1000) if replay and type(duration) in (int, float)
                                and math.isfinite(duration) and .001 <= duration <= 7 * 86400 else None)
-                analytics_token = playback_token(scope, delivery, replay, analytics_scope, duration_ms, joined, sharing)
+                analytics_token = playback_token(scope, delivery, replay, analytics_scope, duration_ms, joined, sharing,
+                                                peer_direct=not native_video)
                 if not native_video:
                     address += "?api=1"
             if observed["state"] == "waiting_for_encoder":
@@ -3256,7 +3257,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 delivered(con, uid, revision, opens, form_revision, remote, replay, embed, joined)
                 sample = request.get_json()
                 updated = event_analytics.record(con, uid, opens, "replay" if replay else "live", nonce, sample,
-                                                report_scope=reporting[0] if reporting else None, viewer_key=viewer_key)
+                                                report_scope=reporting[0] if reporting else None, viewer_key=viewer_key,
+                                                peer_direct=len(reporting) > 3 and reporting[3])
                 sharing = reporting[2] if len(reporting) > 2 else None
                 if updated and sharing and sample["played"] and event_registrants.sharing_active(con, sharing, uid, opens):
                     event_registrants.link_sample(con, nonce, sharing)

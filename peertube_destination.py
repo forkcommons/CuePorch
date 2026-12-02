@@ -14,6 +14,7 @@ import requests
 
 from catalog import cut_chapters
 from cueporch import dump, verify
+from library_audio import tracks_for as alternate_audio_tracks
 from library_languages import tracks_for
 
 
@@ -282,6 +283,11 @@ class PeerTube:
         )
         attached = set()
         state["warnings"] = []
+        if alternate_audio_tracks(work):
+            state["warnings"].append(
+                "Alternate audio is retained in the Library for CuePorch-managed playback. "
+                "This destination accepts only the primary audio for this video."
+            )
         for caption in captions:
             source_language = caption.get("language") or "und"
             language = (

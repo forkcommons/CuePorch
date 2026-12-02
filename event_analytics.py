@@ -36,7 +36,7 @@ def current(con, uid, opens, phase, now=None):
     ).fetchone()[0]
 
 
-def event_track_rows(samples, watched):
+def event_track_rows(samples, watched, *, peer_direct=False):
     def label(key, kinds, unmeasured):
         if key in unmeasured:
             return key, key
@@ -47,6 +47,8 @@ def event_track_rows(samples, watched):
 
     totals = defaultdict(int)
     for (audio, caption), milliseconds in track_observations(samples, watched, 2).items():
+        if peer_direct and (audio != "unknown" or caption.startswith("captions_ai:")):
+            abort(422, "The destination player does not report this track.")
         audio_label = label(audio, ("original", "alternate"), ("unknown",))
         caption_label = label(caption, ("captions_ai", "captions"), ("none", "unknown"))
         if milliseconds:
@@ -54,7 +56,7 @@ def event_track_rows(samples, watched):
     return [(*pair, milliseconds) for pair, milliseconds in totals.items()]
 
 
-def record(con, uid, opens, phase, nonce, body, *, report_scope=None, viewer_key=None):
+def record(con, uid, opens, phase, nonce, body, *, report_scope=None, viewer_key=None, peer_direct=False):
     if not isinstance(body, dict):
         abort(400, "Enter a playback observation.")
     sequence, watched = body.get("sequence"), body.get("watched")
@@ -87,7 +89,7 @@ def record(con, uid, opens, phase, nonce, body, *, report_scope=None, viewer_key
             con.execute("UPDATE live_playback_reporting SET completed=1 WHERE session=?", (nonce,))
         record_identity(con, nonce, body.get("viewer"), viewer_key)
         if "tracks" in body:
-            pairs = event_track_rows(body["tracks"], watched)
+            pairs = event_track_rows(body["tracks"], watched, peer_direct=peer_direct)
             if pairs and not played:
                 abort(422, "A play is required for viewing progress.")
             captions = defaultdict(int)
