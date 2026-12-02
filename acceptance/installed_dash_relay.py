@@ -22,9 +22,12 @@ from installed_rtmp_relay import DECODE_STAMPS
 @contextmanager
 def encoder(directory, ffmpeg, duration=None):
     stop = Event()
+    audio = "sine=frequency=550:sample_rate=48000"
+    if duration is not None:
+        audio += f":duration={duration}"
     command = [str(ffmpeg), "-nostdin", "-loglevel", "error",
                "-f", "rawvideo", "-pixel_format", "gray", "-video_size", "320x180", "-framerate", "12", "-i", "pipe:0",
-               "-f", "lavfi", "-i", "sine=frequency=550:sample_rate=48000",
+               "-f", "lavfi", "-i", audio,
                "-c:v", "libx264", "-threads", "2", "-filter_threads", "2", "-b:v", "600k",
                "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-g", "24", "-sc_threshold", "0",
                "-c:a", "aac", "-shortest", "-f", "dash", "-seg_duration", "2", "-window_size", "75",
