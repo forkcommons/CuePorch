@@ -47,6 +47,8 @@ CREATE INDEX IF NOT EXISTS library_ai_draft_work ON library_ai_draft(work,versio
 def initialize(con):
     if not any(column[1] == "prompt" for column in con.execute("PRAGMA table_info(library_ai_draft)")):
         con.execute("ALTER TABLE library_ai_draft ADD COLUMN prompt TEXT")
+    if not any(column[1] == "highlight_context" for column in con.execute("PRAGMA table_info(library_ai_draft)")):
+        con.execute("ALTER TABLE library_ai_draft ADD COLUMN highlight_context TEXT")
 
 
 def fields(properties):
@@ -289,15 +291,30 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
         if dubbing and body.get("revision", "") != before:
             abort(409, "This dub already exists or changed. Confirm the current alternate audio before replacing it.")
         uid = "video-ai-" + uuid.uuid4().hex
+        context = None
+        if step == library_ai_highlights.STEP:
+            visual = body.get("sample_frames", False)
+            if type(visual) is not bool:
+                abort(400, "Choose whether to sample video frames.")
+            context = {"sample_frames": visual}
+            if body.get("refine") is not None and not isinstance(body["refine"], str):
+                abort(400, "Choose the highlight draft to refine.")
+            if body.get("refine"):
+                previous = con.execute("""SELECT result FROM library_ai_draft WHERE id=? AND work=? AND version=?
+                    AND step=? AND state='draft' AND source_digest=?""",
+                    (body["refine"], work["id"], body["version"], step, digest)).fetchone()
+                if not previous:
+                    abort(409, "The highlight draft changed. Open the current draft to refine it.")
+                context["previous_clips"] = json.loads(previous["result"])["clips"]
         if step == library_ai_highlights.STEP:
             con.execute("""UPDATE library_ai_draft SET state='superseded',result=NULL
                            WHERE work=? AND version=? AND step=? AND state='draft'""",
                         (work["id"], body["version"], step))
         action(con, uid, step, dict(work=work["id"], version=body["version"], source_language=language, apply=apply_now))
         con.execute("""INSERT INTO library_ai_draft(id,work,version,step,source_language,source_digest,baseline,
-            apply_now,requested_by,requested_member,created,prompt,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'queued')""",
+            apply_now,requested_by,requested_member,created,prompt,highlight_context,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')""",
             (uid, work["id"], body["version"], step, language, digest, before,
-             apply_now, name, member, time.time(), prompt))
+             apply_now, name, member, time.time(), prompt, json.dumps(context) if context else None))
 
     def found(con, job):
         if hidden(con, "work", job["work"]):

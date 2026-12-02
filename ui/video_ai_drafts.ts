@@ -136,7 +136,10 @@ export function videoAIDrafts(call: Request, previewSource: () => string | null,
       try {
         display(await call<Report>("/ai-drafts", "POST", {
           version: state.version, step, source_language: track.value, apply: auto.checked,
-          ...(step === "ai_highlights" ? {prompt: new FormData(form).get("prompt")} : {}),
+          ...(step === "ai_highlights" ? {
+            prompt: new FormData(form).get("prompt"), sample_frames: new FormData(form).has("sampleFrames"),
+            refine: state.jobs[step]?.state === "draft" ? state.jobs[step]?.id : undefined,
+          } : {}),
         }));
       } catch (error) {
         status.textContent = error instanceof Error ? error.message : String(error);
