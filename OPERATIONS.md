@@ -130,6 +130,8 @@ The site cache holds at most 32 MiB, 128 segments, 2 MiB per segment and five se
 
 Run `python -m pytest -q -o junit_family=xunit1 --junitxml=lan-edge.xml acceptance/test_lan_edge.py` to verify two independent clients, decoded playback, byte counts, range isolation, withdrawal and denial when the central authority is unreachable. The fixture uses loopback by default. Set `CUEPORCH_TEST_LAN_EDGE_BIND` to a dedicated LAN interface address for a site-network rehearsal.
 
+Set `CUEPORCH_TEST_LAN_EDGE_CAPACITY=1` for the bounded reference load. It fetches eight two-second H.264 and AAC segments with batches of 32 simultaneous HTTP clients, interrupts the central authorization route during a warm-cache batch, and repeats that batch after recovery. The XML records successful and denied responses, wall time, request latency percentiles, and central and viewer media bytes. Use a dedicated test interface and host when drawing site-specific capacity conclusions.
+
 For a bounded source rehearsal, run the focused local gateway check with FFmpeg available. It creates 12 separate viewer sessions and two short MPEG-TS segments. The report records cold and post-revocation delivery, upstream reads, elapsed time and the workspace bandwidth total that the client responses reconcile to. The fixture uses a loopback origin and small media payloads, so use its results for functional checks on that host.
 
 ```bash
