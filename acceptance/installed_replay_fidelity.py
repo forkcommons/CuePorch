@@ -33,7 +33,10 @@ def check_replay_fidelity(ffmpeg, encoded, replay_url, expected_frames, frames_p
     frame_bytes = 320 * 180 * 3 // 2
     assert len(original_frames) == expected_frames * frame_bytes
     audio_samples = len(original_audio) // 2
-    assert abs(audio_samples / 48000 - expected_frames / frames_per_second) <= .12
+    expected_seconds = expected_frames / frames_per_second
+    assert abs(audio_samples / 48000 - expected_seconds) <= .12, (
+        f"Encoder emitted {audio_samples} samples for a {expected_seconds:.2f}s fixture."
+    )
     protocols = ("-protocol_whitelist", "http,https,tcp,tls,crypto")
     if certificate:
         protocols += ("-tls_verify", "1", "-ca_file", str(certificate))
