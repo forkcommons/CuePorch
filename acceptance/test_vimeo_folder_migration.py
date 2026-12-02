@@ -23,7 +23,9 @@ from browser import chromium
 from cueporch import checksum, work_id
 from demo_source import build_server
 from institution import create_app
+from installed_audio_tracks import make_media
 from test_drive_import import QuietHandler, service_worker
+from test_private_live_event import hear_frequency
 from vimeo_transfer import (SourceFailure, event_schedule_draft, folder_inventory,
                             live_event_archive_inventory, resolve_archive_recordings)
 
@@ -2126,7 +2128,9 @@ class VimeoFolderMigration(unittest.TestCase):
         archive = work_id("station", "vimeo", "998")
         council = work_id("station", "vimeo", "71")
         title = "Migrated recurring replay"
-        with sync_playwright() as playwright, chromium(playwright) as browser:
+        with sync_playwright() as playwright, chromium(
+            playwright, args=["--autoplay-policy=no-user-gesture-required"],
+        ) as browser:
             producer = browser.new_page()
             producer.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
             producer.goto(self.base + "/operator/migration")
@@ -2134,6 +2138,16 @@ class VimeoFolderMigration(unittest.TestCase):
             expect(producer.locator("#status")).to_have_text("inventoried", timeout=15000)
             producer.get_by_role("button", name="Transfer privately").click()
             expect(producer.locator("#status")).to_have_text("transferred", timeout=15000)
+
+            audio = f"/api/library/work/{archive}/audio-tracks"
+            version = self.client.get(audio, headers=self.auth).get_json()["version"]
+            companion = make_media(self.collection / "spanish-fixture.wav", 880)
+            with companion.open("rb") as stream:
+                uploaded = self.client.post(audio, headers=self.auth, data=dict(
+                    language="es", kind="dubbed", version=version, track=(stream, companion.name),
+                ))
+            self.assertEqual(200, uploaded.status_code, uploaded.text)
+            alternate_digest = uploaded.get_json()["tracks"][0]["digest"]
 
             created = self.client.post(f"/api/live-events?from={first_day}&to={last_day}", headers=self.auth, json=dict(
                 title=title, slug="migrated-recurring-replay", visibility="private", type="live",
@@ -2222,6 +2236,14 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual(32, len(ranged.body()))
             self.assertIn("no-store", ranged.headers["cache-control"])
             self.assertEqual(404, producer.request.get(media).status)
+            audio_choice = viewer.get_by_role("combobox", name="Audio track")
+            expect(audio_choice.locator("option:checked")).to_have_text("Original audio")
+            audio_choice.select_option(label="es · Dubbed audio")
+            viewer.wait_for_function("digest => document.querySelector('#eventPlayer video').currentSrc.endsWith(digest + '.mp4')",
+                                     arg=alternate_digest)
+            hear_frequency(viewer, 880)
+            alternate = playback.evaluate("video => video.currentSrc")
+            self.assertEqual(404, producer.request.get(alternate).status)
 
             decision = self.client.post(f"/api/actions/{gate}/decision", headers=self.auth, json=dict(decision="approve"))
             self.assertEqual(204, decision.status_code, decision.get_data(as_text=True))
@@ -2245,6 +2267,7 @@ class VimeoFolderMigration(unittest.TestCase):
             producer.get_by_role("button", name="Withdraw this occurrence").click()
             expect(producer.locator("#eventsStatus")).to_have_text("Occurrence withdrawn.")
             self.assertEqual(404, viewer.request.get(media).status)
+            self.assertEqual(404, viewer.request.get(alternate).status)
             library = self.client.get("/api/library", headers=self.auth).get_json()
             self.assertIn(archive, {item["id"] for item in library})
             replays = replay_report()

@@ -103,6 +103,10 @@
     <label id="eventAudioTrackLabel" hidden>Audio track
       <select id="eventAudioTrack"></select>
     </label>
+    <div id="replayAudio" hidden>
+      <label>Audio track <select></select></label>
+      <span data-audio-status role="status"></span>
+    </div>
     <button type="button" id="eventReturnLive" hidden>Return to live</button>
     <template id="eventControls">
       {% with appearance = dict(progress=true, allow_seek=true, volume=true, pip=true, fullscreen=true), tracks = [] %}
@@ -159,6 +163,7 @@
     </div>
   </main>
   <script id="eventArchiveData" type="application/json">{{ playlist | tojson }}</script>
+  <script id="eventReplayAudioData" type="application/json">{{ replay_audio | tojson }}</script>
   <script id="eventAppearanceData" type="application/json">{{ appearance | tojson }}</script>
   {% if not registration %}<script src="{{ url_for('static', filename='vendor/hls.min.js') }}"></script>{% endif %}
   <script type="module" src="{{ url_for('static', filename='ui/live_event.js') }}"></script>
