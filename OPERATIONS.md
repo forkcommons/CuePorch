@@ -275,6 +275,12 @@ The current rendition uses modern `com.apple.fps` EME with native HLS. Playback 
 
 Set `CUEPORCH_TEST_FAIRPLAY_PACKAGER` to the executable path and run `python -m pytest -q acceptance/test_fairplay_proxy.py` in the source acceptance environment. This exercises real local CBCS media and a controlled HTTPS SPC/CKC relay with simulated native HLS and CDM events in Chromium. Production proof requires an Apple-approved application certificate, the corresponding licensed KSM, and successful playback on the intended Safari versions and devices. [Apple FairPlay deployment credentials and SDK](https://developer.apple.com/streaming/fps/)
 
+### Set up local captions on Windows
+
+CuePorch uses a separate TextFlowKit installation for automatic captions on videos, live events and replays. On a fresh Windows x64 account, obtain the setup executable and `WINDOWS-SHA256SUMS`, compare the executable's SHA-256, and check its Authenticode signature. Install into the default location under the same Windows account that runs CuePorch. The TextFlowKit 0.1.19 Windows package supplies the Python runtime, bundled FFmpeg, Whistle model and streaming engine. [TextFlowKit Windows release](https://github.com/scottconverse/textflowkit/releases/tag/v0.1.19)
+
+Confirm that `%LOCALAPPDATA%\Programs\TextFlowKit\runtime\python.exe` and `%LOCALAPPDATA%\Programs\TextFlowKit\models\whistle.cact` exist, then restart CuePorch. To check the runtime, use TextFlowKit's `doctor` command and confirm it reports a cached Whistle model. In CuePorch, upload a short known recording and set its original language with subtitle generation enabled. Confirm that the track has timed text and the expected words. If caption approval is enabled, approve the pending job before checking the generated track. Translation requires a separately configured loopback model.
+
 ### Rehearse concurrent live production
 
 Build the browser assets and use the source acceptance environment described above. Point `CUEPORCH_TEST_MEDIAMTX` at a MediaMTX executable, `CUEPORCH_TEST_SPEECH` at a short WAV containing intelligible speech, and `CUEPORCH_TEXTFLOWKIT_PYTHON` at the Python interpreter for an installed TextFlowKit with a usable offline caption model. Run the combined case directly:
