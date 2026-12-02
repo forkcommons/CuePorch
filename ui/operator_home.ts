@@ -11,6 +11,7 @@ interface Capacity {
   max_upload_bytes: number;
   storage: {
     archive_objects: number; archive_object_bytes: number;
+    managed_storage_bytes: number; managed_storage_exempt_bytes: number;
     host_volume_free_bytes: number; host_volume_used_bytes: number; host_volume_total_bytes: number;
   };
   team: {active: number; roles: Record<Role, number>};
@@ -32,6 +33,7 @@ let credential = "";
 
 const checkStorage = document.querySelector<HTMLButtonElement>("#homeCheckStorage")!;
 const storageStatus = document.querySelector<HTMLElement>("#homeStorageStatus")!;
+const managedStorage = document.querySelector<HTMLElement>("#homeManagedStorage")!;
 const uploadCapacity = document.querySelector<HTMLElement>("#homeUploadCapacity")!;
 const capacityPanel = document.querySelector<HTMLElement>("#homeCapacity")!;
 const teamCapacity = document.querySelector<HTMLElement>("#homeTeamCapacity")!;
@@ -56,7 +58,7 @@ function formatBytes(bytes: number): string {
 function clearCapacity() {
   ++capacityRequest;
   capacityPanel.hidden = true;
-  for (const field of [storageStatus, uploadCapacity, teamCapacity, roleCounts, bandwidthCapacity, aiCapacity]) {
+  for (const field of [managedStorage, storageStatus, uploadCapacity, teamCapacity, roleCounts, bandwidthCapacity, aiCapacity]) {
     field.replaceChildren();
   }
 }
@@ -75,6 +77,8 @@ async function loadCapacity(access: string) {
     const {storage, max_upload_bytes, team, bandwidth, ai}: Capacity = await response.json();
     if (key.value !== access || current !== capacityRequest) return;
     const objects = storage.archive_objects;
+    managedStorage.textContent = `Managed storage: ${formatBytes(storage.managed_storage_bytes)} · `
+      + `${formatBytes(storage.managed_storage_exempt_bytes)} exempt.`;
     const archivePart = objects === 0
       ? "Archive: empty (0 B)."
       : `Archive: ${format.format(objects)} object${objects === 1 ? "" : "s"} (${formatBytes(storage.archive_object_bytes)}).`;

@@ -385,7 +385,6 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     vimeo_seller_exports.register(app, tx, credential_owner, team_origin)
     workspace_brand = team_branding.register(app, tx, staff, institution, team_origin)
     ai_actor = team_ai_policy.register(app, tx, team_origin, operator_name, team_member)
-    workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member)
     sharing_access, enforce_sharing = team_sharing_policy.register(app, tx, team_origin, team_member, operator_name)
     workspace_preset_import.register(app, tx, staff, credential_owner, team_origin, enforce_sharing)
     workspace_help.register(app, tx, team_origin, team_member, operator_name,
@@ -1951,6 +1950,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
 
     def read_library_works():
         return json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
+
+    workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member, read_library_works)
 
     def public_listing(con, item=None):
         return library_discovery.listing(con, read_library_works, library_actions.title_for, vimeo_privacy.permits, item)

@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright, expect
 
 import institution
 from institution import create_app
+from cueporch import dump, work_id
 from test_drive_import import QuietHandler, service_worker
 from browser import chromium
 
@@ -79,7 +80,35 @@ def test_operator_storage_browser(tmp_path, monkeypatch):
             data = auth.json()
             assert data["archive_objects"] == 2
             assert data["archive_object_bytes"] == 7
+            assert data["managed_storage_bytes"] == 7
+            assert data["managed_storage_exempt_bytes"] == 0
             assert data["host_volume_free_bytes"] > 0
+
+            def work(name, media):
+                return dict(id=work_id("station", "cueporch-upload", name), title=name,
+                            provider="cueporch-upload", source_id=name, source_url="",
+                            files=[dict(role="playback", format="mp4",
+                                        sha256=hashlib.sha256(media).hexdigest(), bytes=len(media))])
+
+            public = work("Public fixture", first)
+            private = work("Independent private fixture", first)
+            manifest = dict(institution="station", schema=1, works=[public])
+            dump(root / "manifest.json", manifest)
+            headers = {"Authorization": "Bearer " + operator}
+            privacy_url = f"{base_url}/api/library/work/{public['id']}/privacy"
+            for embed, counted, exempt in (("disabled", 4, 3), ("anywhere", 7, 0), ("disabled", 4, 3)):
+                updated = page.request.put(privacy_url, headers=headers, data=dict(visibility="public", embed=embed))
+                assert updated.ok, updated.text()
+                page.get_by_role("button", name="Check storage").click()
+                expect(page.locator("#homeManagedStorage")).to_have_text(
+                    f"Managed storage: {counted} B · {exempt} B exempt.")
+                result = page.request.get(f"{base_url}/api/library/storage", headers=headers).json()
+                assert result["archive_object_bytes"] == 7
+                assert result["managed_storage_bytes"] == counted
+            manifest["works"].append(private)
+            dump(root / "manifest.json", manifest)
+            page.get_by_role("button", name="Check storage").click()
+            expect(page.locator("#homeManagedStorage")).to_have_text("Managed storage: 7 B · 0 B exempt.")
 
             page.get_by_label("Operator credential").fill(operator + "-changed")
             expect(page.locator("#workspaceHomeData")).to_be_hidden()

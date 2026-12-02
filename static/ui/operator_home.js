@@ -13,6 +13,7 @@ let folders = [];
 let credential = "";
 const checkStorage = document.querySelector("#homeCheckStorage");
 const storageStatus = document.querySelector("#homeStorageStatus");
+const managedStorage = document.querySelector("#homeManagedStorage");
 const uploadCapacity = document.querySelector("#homeUploadCapacity");
 const capacityPanel = document.querySelector("#homeCapacity");
 const teamCapacity = document.querySelector("#homeTeamCapacity");
@@ -35,7 +36,7 @@ function formatBytes(bytes) {
 function clearCapacity() {
     ++capacityRequest;
     capacityPanel.hidden = true;
-    for (const field of [storageStatus, uploadCapacity, teamCapacity, roleCounts, bandwidthCapacity, aiCapacity]) {
+    for (const field of [managedStorage, storageStatus, uploadCapacity, teamCapacity, roleCounts, bandwidthCapacity, aiCapacity]) {
         field.replaceChildren();
     }
 }
@@ -56,6 +57,8 @@ async function loadCapacity(access) {
         if (key.value !== access || current !== capacityRequest)
             return;
         const objects = storage.archive_objects;
+        managedStorage.textContent = `Managed storage: ${formatBytes(storage.managed_storage_bytes)} · `
+            + `${formatBytes(storage.managed_storage_exempt_bytes)} exempt.`;
         const archivePart = objects === 0
             ? "Archive: empty (0 B)."
             : `Archive: ${format.format(objects)} object${objects === 1 ? "" : "s"} (${formatBytes(storage.archive_object_bytes)}).`;
