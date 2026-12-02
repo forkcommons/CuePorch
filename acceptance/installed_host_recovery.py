@@ -81,7 +81,8 @@ def check_roles(base, origin, keys, publishing_account, publishing_password):
             assert viewer.request.get(video + "/media").status == 404
         assert host.call("GET", "/api/v1/videos/" + private["remote"]).json()["privacy"]["id"] == 3
     assert jobs() == completed
-    return {"work": work, "authorized_operator_hosted_public_video": True,
+    return {"private_work": work, "original_export_work": public["work"],
+            "authorized_operator_hosted_public_video": True,
             "contributor_and_viewer_cannot_publish": True, "view_grant_and_revocation": True,
             "host_private_video_remained_private": True}
 
@@ -95,7 +96,8 @@ def check_export(launcher, original, archive, original_keys, work, fixture, env)
         assert checksum(archive / name) == digest
     manifest = json.loads((exported / "manifest.json").read_text(encoding="utf8"))
     entry = next(item for item in manifest["works"] if item["id"] == work)
-    master = next(item["sha256"] for item in entry["files"] if item["role"] == "original")
+    master = next((item["sha256"] for item in entry["files"] if item["role"] == "original"), None)
+    assert master, "The migrated source-quality work has no retained original."
     assert master == checksum(fixture) == hashes["collection/objects/" + master]
     rights = json.loads((archive / "rights-and-routes.json").read_text(encoding="utf8"))
     assert all("password_hash" not in member for member in rights["team_member"])
