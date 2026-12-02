@@ -457,15 +457,25 @@ class LiveInterpreterInputTest(unittest.TestCase):
         self.assertAlmostEqual(duration, archive.duration, delta=.5)
         hear_frequency(page, 440)
         track = page.get_by_role("combobox", name="Audio track")
-        track.select_option(label="Spanish")
         if redundant:
+            track.select_option(label="Spanish")
             self.assert_replay_switches(page, team, replay, media, archive.duration)
         else:
-            page.locator("#eventPlayer video").evaluate("(video, at) => { video.currentTime = at; }", interpretation_at)
+            # Let Hls.js complete the program seek before flushing and filling its
+            # audio buffer for the alternate rendition. Keep the tone window paused
+            # until the requested language is selected.
+            page.locator("#eventPlayer video").evaluate(
+                "(video, at) => { video.pause(); video.currentTime = at; }", interpretation_at,
+            )
             page.wait_for_function(
-                "() => { const v = document.querySelector('#eventPlayer video'); return v && !v.seeking && v.readyState >= 2; }",
+                """at => {
+                  const v = document.querySelector('#eventPlayer video');
+                  return v && !v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - at) < .1;
+                }""",
+                arg=interpretation_at,
                 timeout=5000,
             )
+            track.select_option(label="Spanish")
             hear_frequency(page, 880)
         alternate = urljoin(replay, "1.m3u8")
         self.assertEqual(requests.get(alternate, timeout=8).status_code, 404)
