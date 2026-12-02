@@ -3,9 +3,10 @@ import io
 import json
 import re
 import secrets
+import sqlite3
 import subprocess
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 
 import requests
 from PIL import Image
@@ -13,6 +14,7 @@ from playwright.sync_api import sync_playwright, expect
 from werkzeug.serving import make_server
 
 import institution
+import library_registration
 from institution import create_app
 from test_drive_import import QuietHandler, service_worker
 from browser import chromium
@@ -398,10 +400,21 @@ def test_gallery_csv(tmp_path, monkeypatch):
 
             bulk_rows = [[f"bulk-{number}@test.org", "Bulk", "Visitor"] for number in range(1000)]
             import_url = base + f"/api/showcases/{showcase_id}/registration/import"
+            bulk_receipt = None
             for rows, expected in ((bulk_rows, 200), (bulk_rows + [["extra@test.org", "One", "More"]], 422)):
                 imported = requests.post(import_url, headers=auth, data={"revision": current_revision or ""},
                     files={"attendees": ("attendees.csv", _build_csv(rows), "text/csv")}, timeout=25)
                 assert imported.status_code == expected, imported.text
                 if imported.ok:
                     assert imported.json()["added"] == 1000
+                    bulk_receipt = imported.json()["undo_token"]
             assert roster() == after_undo | {row[0] for row in bulk_rows}
+            with closing(sqlite3.connect(db)) as con, con:
+                permission = library_registration.showcase_watch_permission(con, showcase_id, bulk_rows[0][0], True)
+            imported_undo = requests.post(import_url, headers=auth, data={"undo_token": bulk_receipt},
+                files={"attendees": ("attendees.csv", b"", "text/csv")}, timeout=25)
+            assert imported_undo.ok and imported_undo.json()["removed"] == 1000
+            assert roster() == after_undo
+            with closing(sqlite3.connect(db)) as con:
+                assert con.execute("SELECT 1 FROM viewer_showcase_watch_permission WHERE id=?",
+                                   (permission,)).fetchone() is None

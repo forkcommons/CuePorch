@@ -333,7 +333,7 @@ def undo_import(con, kind, subject, token):
             'SELECT registrant_rowid,registered,email_digest,answers_digest '
             'FROM viewer_registration_import_entry WHERE token=?', (token,)):
         row = con.execute(
-            'SELECT rowid,email,registered,answers FROM viewer_registrant '
+            'SELECT rowid,email_key,email,registered,answers FROM viewer_registrant '
             'WHERE rowid=? AND kind=? AND subject=? AND registered=?',
             (entry['registrant_rowid'], kind, subject, entry['registered'])).fetchone()
         if row is None:
@@ -345,6 +345,12 @@ def undo_import(con, kind, subject, token):
             'DELETE FROM viewer_registrant '
             'WHERE rowid=? AND kind=? AND subject=? AND registered=? AND email=? AND answers=?',
             (row['rowid'], kind, subject, row['registered'], row['email'], row['answers']))
+        if kind == "showcase":
+            permission = con.execute("""SELECT id FROM viewer_showcase_watch_permission
+                WHERE showcase=? AND email_key=? AND registered=?""",
+                                     (subject, row["email_key"], row["registered"])).fetchone()
+            if permission:
+                revoke_showcase_watch_permission(con, permission["id"])
         removed += 1
     con.execute('DELETE FROM viewer_registration_import_entry WHERE token=?', (token,))
     return dict(removed=removed)
