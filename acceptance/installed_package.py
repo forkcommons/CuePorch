@@ -1,6 +1,6 @@
 """Exercise the installed launcher or run a fresh headless source rehearsal."""
 
-import argparse, hashlib, json, os, platform, shutil, socket, subprocess, sys, tempfile, threading, time
+import argparse, csv, hashlib, io, json, os, platform, shutil, socket, subprocess, sys, tempfile, threading, time
 from contextlib import ExitStack
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -691,6 +691,21 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             stop_candidate(proc)
                         continue
                     if args.team_only or args.cutover_only:
+                        resource_disposition = None
+                        if args.cutover_only:
+                            resource_url = base + "/api/migration/resources.csv"
+                            assert requests.get(resource_url, timeout=10).status_code == 403
+                            report = requests.get(resource_url, headers=auth, timeout=10)
+                            report.raise_for_status()
+                            assert "no-store" in report.headers["Cache-Control"]
+                            video_rows = [row for row in csv.DictReader(io.StringIO(report.text))
+                                          if row["resource"] == "video"]
+                            assert len(video_rows) == 3
+                            assert {row["destination_id"] for row in video_rows} == {work["id"] for work in works}
+                            states = sorted(row["state"] for row in video_rows)
+                            assert states == ["local playback ready", "local playback ready", "not playable"]
+                            resource_disposition = dict(operator_only=True, checked_video_rows=len(video_rows),
+                                                        playback_states=states)
                         team, contributor_email = check_team_accounts(page, browser, base, auth, replacement, copy)
                         results.append(dict(upgrade=upgrade, baseline=version, inventory=3, missing_media=1,
                                             repeat_ids_unique=True, anonymous_denied=True, playback_width=width,
@@ -699,6 +714,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                                             first_transfer_seconds=first_transfer_seconds,
                                             repeat_transfer_seconds=repeat_transfer_seconds))
                         if args.cutover_only:
+                            results[-1]["transfer_resource_disposition"] = resource_disposition
                             results[-1]["cutover"] = check_migrated_privacy(page, browser, base, auth, src, museum, venue)
                             results[-1]["seller_exports"] = check_seller_exports(base, auth)
                             recovery = prepare_recovery(base, auth, contributor_email)

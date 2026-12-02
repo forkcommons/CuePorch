@@ -1360,6 +1360,22 @@ class VimeoVersionMigration(unittest.TestCase):
             self.assertIn("owner_file_needed=1", text_track_recovery)
             version_recovery = row["version_recovery"].split("; ")
             self.assertIn("recovered=2", version_recovery)
+            resource_path = "/api/migration/resources.csv"
+            self.assertEqual(403, self.client.get(resource_path).status_code)
+            resource_report = self.client.get(resource_path, headers=self.auth)
+            self.assertEqual(200, resource_report.status_code)
+            self.assertIn("no-store", resource_report.headers["Cache-Control"])
+            resources = list(csv.DictReader(io.StringIO(resource_report.text)))
+            matches = [entry for entry in resources if entry["destination_collection_id"] == uid]
+            previous_version, = (entry for entry in matches if entry["source_id"] == earlier_mp4)
+            self.assertEqual("recovered at transfer", previous_version["state"])
+            self.assertEqual("/videos/71", previous_version["source_collection_id"])
+            tracks = {entry["title"]: entry["state"] for entry in matches
+                      if entry["resource"] == "version text track" and entry["source_collection_id"] == earlier_mp4}
+            self.assertIn(("fr subtitles", "recovered at transfer"), tracks.items())
+            self.assertIn(("de subtitles", "disabled"), tracks.items())
+            self.assertIn(("es captions", "owner file needed"), tracks.items())
+            self.assertNotIn("fixture-signature", resource_report.text)
             self.assertEqual(0, self.requests["/media/disabled-de.vtt"])
             self.assertEqual(404, viewer.request.get(denied_review).status)
 
@@ -1467,6 +1483,20 @@ class VimeoVersionMigration(unittest.TestCase):
             rows = csv.DictReader(io.StringIO(response.get_data(as_text=True)))
             row = next(row for row in rows if row["source_id"] == "71")
             assert row["audio_recovery"] == "inventory_unavailable=1; owner_file_needed=1; recovered=2"
+            details = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            self.assertEqual(200, details.status_code)
+            entries = list(csv.DictReader(io.StringIO(details.text)))
+            source_video, = (entry for entry in entries if entry["resource"] == "video" and entry["source_id"] == "71")
+            self.assertEqual((uid, "local playback ready"), (source_video["destination_id"], source_video["state"]))
+            audio_entries = {(entry["source_collection_id"], entry["title"]): entry["state"]
+                             for entry in entries if entry["resource"] == "version audio track"
+                             and entry["destination_collection_id"] == uid}
+            self.assertEqual({
+                ("/videos/71/versions/203", "es dubbed"): "recovered at transfer",
+                ("/videos/71/versions/203", "en description"): "owner file needed",
+                ("/videos/71/versions/202", "en commentary"): "recovered at transfer",
+                ("/videos/71/versions/201", ""): "inventory unavailable",
+            }, audio_entries)
             current = get_tracks()
             self.assertEqual([("es", "dubbed")], [(item["language"], item["kind"]) for item in current["tracks"]])
             confirm_source("dubbed", "es", source_paths[0])
