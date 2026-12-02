@@ -328,7 +328,22 @@ def rehearse_account_restore(browser, base, home, env, auth, email, private_work
         with (portable / file).open("rb") as media:
             assert hashlib.file_digest(media, "sha256").hexdigest() == digest
 
+    # Rehearse a pre-existing history independently of the local model runtime.
+    past_batch = dict(id="71de7eef-7209-4d0c-a197-93ba6da89f6b", source="en", target="fr", folder=None,
+                      created=1, items=[dict(work=private_work, title="Exhibition cut", state="waiting",
+                                             job="caption-0b88ca56d18946d0bdf8fa438c74bcc8", reason=None)])
+    rights["subtitle_translation_batches"] = [past_batch]
+    rights_file = portable / "rights-and-routes.json"
+    rights_file.write_text(json.dumps(rights), encoding="utf8")
+    hashes[rights_file.name] = streamed_sha256(rights_file)
+    (portable / "SHA256.json").write_text(json.dumps(hashes), encoding="utf8")
+
     shutil.copytree(home, snapshot, ignore=shutil.ignore_patterns("desktop-session.json", "desktop.lock", "service.log"))
+    launcher = [str(args.launcher.resolve())]
+    if args.source:
+        launcher.insert(0, sys.executable)
+    subprocess.run([*launcher, "--data", str(snapshot), "--restore-translation-history", str(portable)],
+                   env=env, timeout=30, check=True)
     proc = start_candidate(snapshot, env)
     previous = museum.embed
     try:
@@ -336,6 +351,12 @@ def rehearse_account_restore(browser, base, home, env, auth, email, private_work
         response = requests.get(base + "/api/library", headers=auth, timeout=10)
         response.raise_for_status()
         assert {work["id"] for work in response.json()} == work_ids
+        history = f"{base}/api/library/subtitle-translations/{past_batch['id']}"
+        assert requests.get(history, timeout=10).status_code == 403
+        restored_history = requests.get(history, headers=auth, timeout=10)
+        restored_history.raise_for_status()
+        assert restored_history.json() == past_batch | {"restored": True}
+        assert requests.put(history, headers=auth, timeout=10).status_code == 409
         rendition = requests.get(base + rendition_link, headers={"Range": "bytes=0-63"}, timeout=10)
         assert rendition.status_code == 206 and len(rendition.content) == 64
         with browser.new_context() as guest:
@@ -366,7 +387,8 @@ def rehearse_account_restore(browser, base, home, env, auth, email, private_work
         return dict(offline_copy_recovered=True, portable_hash_files=len(hashes), retained_inventory=len(work_ids),
                     protected_embed_width=width, public_and_group_video_width=320,
                     source_rights_and_edit_group_retained=True, portable_team_secrets_excluded=True,
-                    migrated_direct_link_recovered=True, workspace_branding_restored=True)
+                    migrated_direct_link_recovered=True, workspace_branding_restored=True,
+                    portable_translation_history_restored_without_requeue=True)
     finally:
         museum.embed = previous
         stop_candidate(proc)

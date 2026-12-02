@@ -76,7 +76,10 @@ fn run() -> io::Result<()> {
                 args.next()
                     .ok_or_else(|| io::Error::other("Missing data folder"))?,
             );
-        } else if arg == "--export-archive" || arg == "--restore-live-bindings" {
+        } else if arg == "--export-archive"
+            || arg == "--restore-live-bindings"
+            || arg == "--restore-translation-history"
+        {
             if maintenance.is_some() {
                 return Err(io::Error::other("Choose one archive action"));
             }
@@ -158,6 +161,7 @@ fn main() {
                     || a == "--dash-transmitter"
                     || a == "--export-archive"
                     || a == "--restore-live-bindings"
+                    || a == "--restore-translation-history"
             }) {
                 let msg: Vec<u16> = error.to_string().encode_utf16().chain(Some(0)).collect();
                 let title: Vec<u16> = "CuePorch".encode_utf16().chain(Some(0)).collect();

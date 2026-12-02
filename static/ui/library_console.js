@@ -693,6 +693,11 @@ function showTranslations(batch) {
         list.append(row);
     }
     const finished = batch.items.filter(item => item.state === "complete").length;
+    if (batch.restored) {
+        workDialogStatus.textContent = `Restored history. ${finished} of ${batch.items.length} complete at export.`;
+        body.append(list);
+        return;
+    }
     workDialogStatus.textContent = `${finished} of ${batch.items.length} complete.`;
     const retry = document.createElement("button");
     retry.type = "button";
@@ -739,6 +744,8 @@ async function recentTranslations() {
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = `${batch.source} → ${batch.target} · ${batch.items} items · ${new Date(batch.created * 1000).toLocaleString()}`;
+        if (batch.restored)
+            button.textContent += " · Restored history";
         action(button, async () => showTranslations(await translationReport(batch.id)));
         const row = document.createElement("p");
         row.append(button);

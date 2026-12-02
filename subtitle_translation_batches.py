@@ -1,17 +1,23 @@
 """Keep track of subtitle translation requests across selected videos and folder trees."""
 
+from contextlib import closing
 import json
+import math
+import re
+import sqlite3
 from time import time
 from uuid import UUID, uuid4
 
 from flask import abort, request
-from werkzeug.exceptions import Conflict
+from werkzeug.exceptions import Conflict, HTTPException
 
 import caption_adapter
 import library_caption_jobs
 import library_languages
 from browser_account_security import private
+from cueporch import checksum
 from library_trash import hidden
+from live_slide_recovery import has_table
 from team_ai_policy import restriction
 
 
@@ -22,6 +28,8 @@ CREATE TABLE IF NOT EXISTS subtitle_translation_batch(
 CREATE TABLE IF NOT EXISTS subtitle_translation_item(
  batch TEXT NOT NULL REFERENCES subtitle_translation_batch(id), work TEXT NOT NULL, title TEXT NOT NULL,
  job TEXT REFERENCES caption_job(id), reason TEXT, PRIMARY KEY(batch,work));
+CREATE TABLE IF NOT EXISTS subtitle_translation_archive(
+ id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL, created REAL NOT NULL, record TEXT NOT NULL);
 """
 LIMIT = 500
 RETRYABLE = {"blocked", "failed", "superseded", "rejected", "skipped"}
@@ -51,6 +59,72 @@ def report(con, batch):
     return {key: batch[key] for key in ("id", "source", "target", "folder", "created")} | {
         "items": [dict(row) for row in con.execute(REPORT, (batch["id"],))],
     }
+
+
+def export_history(con):
+    archived = []
+    if has_table(con, "subtitle_translation_archive"):
+        archived = [json.loads(row[0]) for row in con.execute("SELECT record FROM subtitle_translation_archive")]
+    active = [report(con, batch) for batch in con.execute("SELECT * FROM subtitle_translation_batch")]
+    return sorted(archived + active, key=lambda value: (value["created"], value["id"]))
+
+
+def archived_report(value):
+    uid = str(UUID(value["id"]))
+    source = library_languages.language_tag(value["source"])
+    target = library_languages.language_tag(value["target"])
+    folder, created, items = value["folder"], value["created"], value["items"]
+    if (source == target or type(created) not in (int, float) or not math.isfinite(created)
+            or (folder is not None and not re.fullmatch(r"[a-f0-9]{32}", folder))
+            or not isinstance(items, list) or not 1 <= len(items) <= LIMIT):
+        raise ValueError("Invalid archived subtitle translation batch")
+    states = RETRYABLE | {"complete", "queued", "running", "waiting"}
+    results = []
+    seen = set()
+    for item in items:
+        work = str(UUID(item["work"]))
+        title, state, job, reason = (item[key] for key in ("title", "state", "job", "reason"))
+        if (work in seen or not isinstance(title, str) or state not in states
+                or (job is not None and not re.fullmatch(r"caption-[a-f0-9]{32}", job))
+                or (reason is not None and not isinstance(reason, str))):
+            raise ValueError("Invalid archived subtitle translation result")
+        seen.add(work)
+        results.append(dict(work=work, title=title, state=state, job=job, reason=reason))
+    return dict(id=uid, source=source, target=target, folder=folder, created=created, items=results)
+
+
+def restore_history(archive, database):
+    rights = archive / "rights-and-routes.json"
+    hashes = json.loads((archive / "SHA256.json").read_text(encoding="utf8"))
+    if hashes.get(rights.name) != checksum(rights):
+        raise ValueError("Portable rights and routes checksum does not match")
+    document = json.loads(rights.read_text(encoding="utf8"))
+    if document.get("schema") != 1 or not isinstance(document.get("subtitle_translation_batches"), list):
+        raise ValueError("This archive contains no portable subtitle translation history")
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as con, con:
+        con.row_factory = sqlite3.Row
+        con.execute("BEGIN IMMEDIATE")
+        owner = con.execute("SELECT institution FROM owner").fetchone()
+        if owner is None or owner[0] != document.get("institution"):
+            raise ValueError("Portable archive and destination institutions do not match")
+        restored = 0
+        try:
+            for value in document["subtitle_translation_batches"]:
+                record = archived_report(value)
+                uid = record["id"]
+                active = con.execute("SELECT * FROM subtitle_translation_batch WHERE id=?", (uid,)).fetchone()
+                prior = con.execute("SELECT record FROM subtitle_translation_archive WHERE id=?", (uid,)).fetchone()
+                if active is not None or prior is not None:
+                    saved = report(con, active) if active is not None else json.loads(prior[0])
+                    if saved != record:
+                        raise ValueError("Subtitle translation history conflicts with a destination batch")
+                    continue
+                con.execute("INSERT INTO subtitle_translation_archive VALUES(?,?,?,?,?)",
+                            (uid, record["source"], record["target"], record["created"], json.dumps(record)))
+                restored += 1
+        except (HTTPException, TypeError, KeyError, AttributeError, OverflowError) as exc:
+            raise ValueError("Invalid portable subtitle translation history") from exc
+    return {"restored_batches": restored}
 
 
 def selection(body):
@@ -105,9 +179,15 @@ def register(app, tx, read_works, action, request_actor):
         if request.method in ("GET", "HEAD"):
             with tx() as con:
                 request_actor(con)
-                recent = [dict(row) for row in con.execute("""SELECT b.id,b.source,b.target,b.created,count(i.work) AS items
-                    FROM subtitle_translation_batch b LEFT JOIN subtitle_translation_item i ON i.batch=b.id
-                    GROUP BY b.id ORDER BY b.created DESC LIMIT 30""")]
+                recent = [dict(row) for row in con.execute("""SELECT * FROM (
+                    SELECT b.id,b.source,b.target,b.created,count(i.work) AS items,0 AS restored
+                    FROM subtitle_translation_batch b LEFT JOIN subtitle_translation_item i ON i.batch=b.id GROUP BY b.id
+                    UNION ALL
+                    SELECT id,source,target,created,json_array_length(record,'$.items'),1 FROM subtitle_translation_archive
+                    ) ORDER BY created DESC,id LIMIT 30""")]
+                for row in recent:
+                    if row.pop("restored"):
+                        row["restored"] = True
             return private(dict(batches=recent))
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
@@ -128,6 +208,8 @@ def register(app, tx, read_works, action, request_actor):
                 ):
                     abort(409, "This request ID already belongs to a different subtitle translation batch.")
                 return private(report(con, existing))
+            if con.execute("SELECT 1 FROM subtitle_translation_archive WHERE id=?", (uid,)).fetchone():
+                abort(409, "This request ID belongs to restored subtitle translation history.")
             require_translation(con, actor)
             selected = ids_in_folder(con, folder) if folder else works
             if not 1 <= len(selected) <= LIMIT:
@@ -144,7 +226,12 @@ def register(app, tx, read_works, action, request_actor):
             actor = request_actor(con)
             batch = con.execute("SELECT * FROM subtitle_translation_batch WHERE id=?", (str(batch_id),)).fetchone()
             if batch is None:
-                abort(404)
+                archived = con.execute("SELECT record FROM subtitle_translation_archive WHERE id=?", (str(batch_id),)).fetchone()
+                if archived is None:
+                    abort(404)
+                if request.method == "PUT":
+                    abort(409, "Restored history is read-only. Start a new translation batch to run these jobs.")
+                return private(json.loads(archived[0]) | {"restored": True})
             if request.method == "PUT":
                 require_translation(con, actor)
                 retry = [row["work"] for row in con.execute(REPORT, (str(batch_id),)) if row["state"] in RETRYABLE]
