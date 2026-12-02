@@ -119,7 +119,7 @@ def live_representation(response, started):
     if (response.status_code != 200 or not STRONG_ETAG.fullmatch(tag) or
             not {"public", "immutable"} <= control.keys() or
             {"private", "no-cache", "no-store"} & control.keys() or
-            headers.get("Vary") or headers.get("Transfer-Encoding") or
+            any(headers.get(name) for name in ("Vary", "Set-Cookie", "Content-Range", "Transfer-Encoding")) or
             headers.get("Content-Encoding", "identity").lower() != "identity"):
         return None
     try:
@@ -147,6 +147,7 @@ def cached_media(data, representation):
         result.headers["Accept-Ranges"] = representation.ranges
     result.cache_control.no_store = True
     result.headers["X-Content-Type-Options"] = "nosniff"
+    result._live_representation = representation
     return result
 
 
@@ -243,6 +244,14 @@ class Gateway:
                 _, (_, evicted) = self.live_cache.popitem(last=False)
                 self.live_cache_bytes -= len(evicted)
 
+    def active_representation(self, key, origin):
+        entry = self.live_cache_get(key)
+        if entry:
+            representation, _ = entry
+            if representation.authorization == sha256(event_peer.authorization(origin).encode()).digest():
+                return representation
+        return None
+
     def protected_live_segment(self, scope, origin, remote, gateway, filename, authorize):
         # The epoch includes the CuePorch event revision and occurrence clock. The
         # origin's validator is only reusable while its immutable lease is fresh.
@@ -321,7 +330,7 @@ class Gateway:
                 if header in response.headers:
                     result.headers[header] = response.headers[header]
             result.call_on_close(response.close)
-            if suffix == "ts" and not byte_range and gateway in (0, 1):
+            if suffix == "ts" and not byte_range:
                 result._live_representation = live_representation(response, started)
         result.cache_control.no_store = True
         result.headers["X-Content-Type-Options"] = "nosniff"
