@@ -364,14 +364,25 @@ jobs:
         run: |
           bash acceptance/ci-host.sh
           docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > replay-evidence/host-image-digests.txt
+          python -c "import socket; connection=socket.create_connection(('127.0.0.1', 11935), timeout=5); connection.close()"
+          mkdir -p "$RUNNER_TEMP/replay-ffmpeg"
       - name: Match authorized replay audio and video to the finalized encoder
         env:
           PYTHONPATH: ${{ github.workspace }}
         shell: bash
         run: |
+          export FFREPORT="file=$RUNNER_TEMP/replay-ffmpeg/%p-%t.log:level=32"
           python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 replay-evidence/installed-replay.json \
             --tested-package intake/dist/cueporch_0.3.0_amd64.deb --tested-package-source "$PACKAGE_SOURCE" \
             --live-rtmp-port 11935 --event-failsafe-dash
+      - name: Summarize media diagnostics without credentials
+        if: failure()
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        shell: bash
+        run: |
+          python acceptance/ci_replay_diagnostics.py "$RUNNER_TEMP/replay-ffmpeg" > replay-evidence/media-diagnostics.json
+          cat replay-evidence/media-diagnostics.json
       - name: Purge the exact package from the test runner
         if: always()
         shell: bash
