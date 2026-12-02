@@ -12,10 +12,19 @@ on:
         type: choice
         options: [all, windows-2025, macos-15, ubuntu-24.04]
         default: all
+      signed_windows_draft:
+        description: Unpublished CuePorch draft containing the signed Windows Setup and package receipt
+        type: string
+        default: ''
+      signed_windows_sha256:
+        description: SHA-256 of the exact signed Setup in the draft
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
   build-and-test:
+    if: inputs.signed_windows_draft == ''
     strategy:
       fail-fast: false
       matrix:
@@ -173,4 +182,89 @@ jobs:
             dist/installed-tests.json
             dist/extended-installed-tests.json
             dist/hosted-playback.json
+          retention-days: 30
+
+  signed-windows-acceptance:
+    if: inputs.signed_windows_draft != ''
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      # GitHub exposes draft releases only to a caller with push access.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Retrieve and verify the exact signed Windows package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTAKE_DRAFT_TAG: ${{ inputs.signed_windows_draft }}
+          EXPECTED_INSTALLER_SHA256: ${{ inputs.signed_windows_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:INTAKE_DRAFT_TAG -cnotmatch '^cueporch-[0-9]+\.[0-9]+\.[0-9]+-signed-[a-f0-9]{12}$' -or
+              $env:EXPECTED_INSTALLER_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Provide a CuePorch signing draft tag and the lowercase SHA-256 of its signed Setup.'
+          }
+          $draft = gh release view $env:INTAKE_DRAFT_TAG --repo $env:GITHUB_REPOSITORY --json isDraft,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$draft.isDraft) { throw 'An unpublished CuePorch draft is required.' }
+          $version = python packaging/release_identity.py
+          if ($LASTEXITCODE -ne 0) { throw 'Release identity verification failed.' }
+          $filename = "CuePorch-$version-Windows-x64-Setup.exe"
+          gh release download $env:INTAKE_DRAFT_TAG --repo $env:GITHUB_REPOSITORY --dir intake --pattern $filename --pattern package-receipt.json
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to download signed Setup and receipt from the draft.' }
+          $receipt = Get-Content intake/package-receipt.json -Raw | ConvertFrom-Json
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($receipt.source_dirty -ne $false -or $receipt.commit -cne $env:GITHUB_SHA -or $receipt.git_tree -cne $tree -or
+              $receipt.windows_signing.mode -cne 'azure' -or $receipt.sha256 -cne $env:EXPECTED_INSTALLER_SHA256 -or
+              $receipt.artifact -cne $filename) {
+            throw 'The signed package receipt does not match this clean checkout and requested installer.'
+          }
+          python packaging/package_receipt.py intake
+          if ($LASTEXITCODE -ne 0) { throw 'Downloaded installer hash verification failed.' }
+          $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path intake $filename)
+          if ($signature.Status -ne 'Valid' -or
+              ($signature.SignerCertificate.Subject -split ',', 2)[0] -cne 'CN=Scott Converse' -or
+              !$signature.TimeStamperCertificate) {
+            throw 'Downloaded Setup must have a valid timestamped Authenticode signature from Scott Converse.'
+          }
+          "SIGNED_SETUP_NAME=$filename" >> $env:GITHUB_ENV
+      - name: Prepare the independent Windows acceptance client
+        shell: pwsh
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/acceptance-browser
+        run: |
+          python -m pip install -r requirements-acceptance.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Acceptance dependencies failed to install.' }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium install failed.' }
+      - name: Stage the pinned TextFlowKit caption runtime
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Path intake/download | Out-Null
+          $tfk = Join-Path $env:GITHUB_WORKSPACE 'intake/download/TextFlowKit-0.1.19-windows-x64-setup.exe'
+          curl.exe --fail --location --silent --show-error --output $tfk 'https://github.com/scottconverse/textflowkit/releases/download/v0.1.19/TextFlowKit-0.1.19-windows-x64-setup.exe'
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $tfk).Hash.ToLowerInvariant() -cne
+              '027fe00e9af5823a277bba904ded81e97cf2d71e9f78531ac6c15e04aed28c7b') {
+            throw 'Exact published TextFlowKit dependency is required.'
+          }
+          $signature = Get-AuthenticodeSignature -LiteralPath $tfk
+          Write-Output "Pinned TextFlowKit dependency Authenticode status is $($signature.Status)."
+          if ($signature.Status -ne 'NotSigned') { throw 'Unexpected signature status for the pinned TextFlowKit release.' }
+          Move-Item -LiteralPath $tfk -Destination intake
+      - name: Exercise fresh signed Windows installation as a standard user
+        shell: pwsh
+        env:
+          CUEPORCH_SIGNED_TEST_SUITE: ${{ inputs.suite }}
+        run: acceptance/run_signed_windows_acceptance.ps1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: CuePorch-signed-Windows-evidence-${{ github.sha }}
+          path: signed-evidence/
           retention-days: 30
