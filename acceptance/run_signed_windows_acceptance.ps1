@@ -4,6 +4,7 @@ param(
     [string]$MediaTools,
     [string]$Commit,
     [string]$SetupName,
+    [string]$ProfilePath,
     [ValidateSet('cutover', 'full')][string]$Suite = 'cutover'
 )
 
@@ -21,6 +22,22 @@ if (!$StandardUser) {
     $password = ConvertTo-SecureString ('Cp!r9' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
     $user = New-LocalUser -Name $account -Password $password
     try {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class CuePorchTestProfile {
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern int CreateProfile(string sid, string userName, StringBuilder path, uint size);
+}
+'@
+        $profileDirectory = [Text.StringBuilder]::new(260)
+        $profileResult = [CuePorchTestProfile]::CreateProfile($user.SID.Value, $account, $profileDirectory, $profileDirectory.Capacity)
+        if ($profileResult -ne 0) { [Runtime.InteropServices.Marshal]::ThrowExceptionForHR($profileResult) }
+        $profilePath = $profileDirectory.ToString()
+        if (!(Test-Path -LiteralPath (Join-Path $profilePath 'NTUSER.DAT'))) {
+            throw 'The disposable Windows user profile did not initialize.'
+        }
         $users = Get-LocalGroup -SID 'S-1-5-32-545'
         if (!(Get-LocalGroupMember -Group $users | Where-Object SID -EQ $user.SID)) {
             Add-LocalGroupMember -Group $users -Member $user
@@ -32,6 +49,7 @@ if (!$StandardUser) {
         $arguments = @(
             '-NoProfile', '-NonInteractive', '-File', ('"{0}"' -f $PSCommandPath),
             '-StandardUser', '-Python', ('"{0}"' -f $Python), '-MediaTools', ('"{0}"' -f $MediaTools),
+            '-ProfilePath', ('"{0}"' -f $profilePath),
             '-Commit', $env:GITHUB_SHA, '-SetupName', $env:SIGNED_SETUP_NAME, '-Suite', $env:CUEPORCH_SIGNED_TEST_SUITE
         )
         $credential = [PSCredential]::new(".\$account", $password)
@@ -52,10 +70,19 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
     throw 'A fresh standard-user desktop is required.'
 }
 if ($identity.Name -cnotmatch '\\cueporch-ci-[a-f0-9]{8}$') { throw 'Expected the disposable standard-user account.' }
+if (!$ProfilePath -or !(Test-Path -LiteralPath "Registry::HKEY_USERS\$($identity.User.Value)")) {
+    throw 'The disposable Windows user registry hive is not loaded.'
+}
+$env:USERPROFILE = $ProfilePath
 $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
 $env:APPDATA = [Environment]::GetFolderPath('ApplicationData', 'Create')
 if (!$env:LOCALAPPDATA -or !$env:APPDATA) {
     throw 'Windows could not initialize the disposable user application-data directories.'
+}
+foreach ($directory in @($env:LOCALAPPDATA, $env:APPDATA)) {
+    if (!$directory.StartsWith("$ProfilePath\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Windows resolved an application-data directory outside the disposable user profile.'
+    }
 }
 $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
 $env:TMP = $env:TEMP
