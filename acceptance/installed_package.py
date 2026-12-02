@@ -78,6 +78,7 @@ focused.add_argument("--team-only", action="store_true", help="Test migration an
 focused.add_argument("--cutover-only", action="store_true", help="Test Vimeo migration, team access and embed replacement")
 focused.add_argument("--creator-only", action="store_true", help="Test recording, timeline editing and render recovery")
 focused.add_argument("--editor-design-only", action="store_true", help="Render template, text and canvas projects")
+focused.add_argument("--catalog-scale-only", action="store_true", help="Reopen and search a 25,002-record catalog")
 focused.add_argument("--library-batch-only", action="store_true", help="Test bulk Library operations and individual playback")
 focused.add_argument("--panorama-only", action="store_true", help="Test migration and browser panoramic video playback")
 focused.add_argument("--brand-kits-only", action="store_true", help="Test branding in the player and the timeline")
@@ -733,6 +734,18 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                                             missing_media=1, repeat_ids_unique=True, anonymous_denied=True,
                                             playback_width=width, setup_seconds=setup_seconds,
                                             advanced_analytics=advanced))
+                        browser.close()
+                        shut_down(proc, base, desktop, home)
+                        save_report()
+                        continue
+                    if args.catalog_scale_only:
+                        from installed_catalog_scale import prepare_scale_catalog, check_catalog_scale
+                        shut_down(proc, base, desktop, home)
+                        ids = prepare_scale_catalog(home)
+                        proc = start_candidate(home, candidate_env)
+                        desktop = wait_for_desktop(proc, home)
+                        scale = check_catalog_scale(page, base, auth, ids)
+                        results.append(dict(catalog_scale=scale, migrated_playback_width=width))
                         browser.close()
                         shut_down(proc, base, desktop, home)
                         save_report()
