@@ -121,7 +121,7 @@ function Assert-ReleaseSignature([string]$Executable) {
     $proved = @($receipt.windows_signing.executables | Where-Object { $_.azure.signed_sha256 -ceq $hash })
     if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $proved.Count -ne 1 -or
         ($signature.SignerCertificate.Subject -split ',', 2)[0] -cne 'CN=Scott Converse') {
-        throw "Signature or Azure provenance check failed: $Executable"
+        throw "Signature or Azure provenance check failed: $Executable ($($signature.Status): $($signature.StatusMessage); matching receipt count $($proved.Count))"
     }
     @{file = Split-Path -Leaf $Executable; sha256 = $hash; publisher = $signature.SignerCertificate.Subject;
         timestamp = $signature.TimeStamperCertificate.Subject; status = [string]$signature.Status}
@@ -175,6 +175,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Signed package isolated workflows failed.' }
         & acceptance/run_installed_lan_edge.ps1 -Launcher $launcher -Python $Python -Report (Join-Path $evidence 'installed-lan-edge.xml')
     }
+} catch {
+    $proof.error = $_.Exception.Message
+    Write-Warning "Signed acceptance failed before cleanup: $($proof.error)"
+    throw
 } finally {
     try {
         $app = Split-Path -Parent $launcher
@@ -187,8 +191,8 @@ try {
         if (Test-Path -LiteralPath (Join-Path $textflow 'unins000.exe')) {
             Run-QuietSetup (Join-Path $textflow 'unins000.exe')
         }
-        $proof.uninstalled = !(Test-Path -LiteralPath $launcher) -and !(Test-Path -LiteralPath $runtime)
-        if (!$proof.uninstalled -or $proof.signatures.Count -ne 4) { throw 'Installed signatures or uninstall evidence is incomplete.' }
+        $proof.uninstalled = $proof.signatures.Count -eq 4 -and !(Test-Path -LiteralPath $launcher) -and !(Test-Path -LiteralPath $runtime)
+        if (!$proof.uninstalled -and !$proof.error) { throw 'Installed signatures or uninstall evidence is incomplete.' }
     } finally {
         [IO.File]::WriteAllText(
             (Join-Path $evidence 'signed-acceptance.json'),
