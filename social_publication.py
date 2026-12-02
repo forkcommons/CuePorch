@@ -14,6 +14,7 @@ from werkzeug.exceptions import HTTPException
 from browser_account_security import json_mutation, private, same_origin, secure_site
 from catalog import video_version_key
 import facebook_upload
+import instagram_publication
 import library_privacy
 from library_protected_media import managed as protected_media_managed
 import linkedin_upload
@@ -53,9 +54,9 @@ def metadata_for(body, provider, pages):
                 or visibility != "private" or not isinstance(company, str) or company not in pages):
             abort(400, "Check the TikTok title, connected destination and private visibility.")
         return dict(title=title.strip(), company=company, visibility="private")
-    if provider in ("linkedin", "facebook", "x", "tumblr"):
+    if provider in ("linkedin", "facebook", "instagram", "x", "tumblr"):
         page = body.get("company")
-        text_limit = 280 if provider == "x" else 3000
+        text_limit = {"x": 280, "instagram": 2200}.get(provider, 3000)
         if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 100 or any(c in title for c in "\n\r\0")
                 or not isinstance(description, str) or len(description) > text_limit or "\0" in description
                 or visibility != "public" or not isinstance(page, str) or page not in pages):
@@ -92,7 +93,7 @@ def transferable(con, work, visibility, provider):
         source, _ = vimeo_privacy.target_settings(work)
         if source["visibility"] != "public" and source["visibility"] != visibility:
             abort(403, "The Vimeo source privacy restricts this video to a narrower destination audience.")
-    if provider == "tiktok":
+    if provider in ("tiktok", "instagram"):
         formats = ("mp4", "mov")
     elif provider == "shopify":
         formats = ("mp4", "mov", "webm")
@@ -100,7 +101,7 @@ def transferable(con, work, visibility, provider):
         formats = ("mp4",) if provider in ("linkedin", "x", "tumblr") else MIME
     limits = {"tumblr": (1, tumblr_publication.MAX_BYTES), "linkedin": (linkedin_upload.MIN_BYTES, linkedin_upload.MAX_BYTES),
               "facebook": (1, facebook_upload.MAX_BYTES), "x": (1, x_upload.MAX_BYTES),
-              "tiktok": (1, tiktok_business.MAX_BYTES),
+              "tiktok": (1, tiktok_business.MAX_BYTES), "instagram": (1, instagram_publication.MAX_BYTES),
               "shopify": (1, 1000**3)}
     minimum, maximum = limits.get(provider, (1, 256 * 1000**3))
     for role in ("original", "playback"):
@@ -116,6 +117,8 @@ def transferable(con, work, visibility, provider):
         abort(409, "X needs a retained MP4 up to 512 MiB.")
     if provider == "tiktok":
         abort(409, f"TikTok needs a retained MP4 or MOV up to {tiktok_business.MAX_BYTES} bytes.")
+    if provider == "instagram":
+        abort(409, "Instagram needs a retained MP4 or MOV up to 1 GB.")
     if provider == "shopify":
         abort(409, "Shopify needs a retained MP4, MOV or WebM up to 1 GB.")
     abort(409, "This version needs a retained video file before it can be published.")
@@ -411,6 +414,48 @@ class FacebookPublisher(Publisher):
         self.save_session(job, session, acknowledged)
 
 
+class InstagramPublisher(Publisher):
+    DESTINATION = "the selected Instagram account"
+
+    def post_next(self, job):
+        if job["final_sent"]:
+            self.unconfirmed(job, self.DESTINATION)
+            return
+        with self.tx() as con:
+            metadata = self.authorize(con, job)
+        args = self.grant(job), job["connection"], metadata["company"]
+        size = job["bytes"]
+        if not job["session"]:
+            container = instagram_publication.start(*args, metadata["description"] or metadata["title"])
+            self.save_session(job, {"container": container, "polls": 0}, 0)
+            return
+
+        session = self.saved_session(job)
+        container = session["container"]
+        if job["offset"] < size:
+            def before_send():
+                with self.tx() as con:
+                    self.authorize(con, job)
+
+            path = self.root / "objects" / job["sha256"]
+            instagram_publication.upload(*args, container, path, size, job["sha256"], before_send)
+            self.save_session(job, session, size)
+            return
+
+        state = instagram_publication.status(*args, container)
+        if state == "FINISHED":
+            self.finalize_public_post(job, lambda: instagram_publication.post(*args, container), self.DESTINATION)
+        elif state == "PUBLISHED":
+            self.unconfirmed(job, self.DESTINATION)
+        elif state in ("ERROR", "EXPIRED"):
+            abort(422, "Instagram could not finish processing this Reel.")
+        elif session["polls"] + 1 >= instagram_publication.MAX_POLLS:
+            abort(409, "Instagram did not finish processing this Reel within five checks.")
+        else:
+            session["polls"] += 1
+            self.save_session(job, session, size, instagram_publication.POLL_SECONDS)
+
+
 class XPublisher(Publisher):
     def post_next(self, job):
         if job["final_sent"]:
@@ -548,7 +593,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
 
     workers = [cls(app, tx, database, root, connections[provider], find_work, sharing_access, can_edit)
                for provider, cls in (("youtube", YoutubePublisher), ("linkedin", LinkedinPublisher),
-                                     ("facebook", FacebookPublisher), ("x", XPublisher), ("tiktok", TikTokPublisher),
+                                     ("facebook", FacebookPublisher), ("instagram", InstagramPublisher),
+                                     ("x", XPublisher), ("tiktok", TikTokPublisher),
                                      ("shopify", ShopifyPublisher), ("tumblr", TumblrPublisher))]
 
     def close():
@@ -564,7 +610,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
         return connection
 
     def pages_for(con, connection):
-        if connection.config.key in ("facebook", "tiktok", "x", "tumblr"):
+        if connection.config.key in ("facebook", "instagram", "tiktok", "x", "tumblr"):
             return {page: row["name"] for page, row in connection.pages(con).items()}
         if connection.config.key == "linkedin" and connection.company:
             return {connection.company: connection.company}
@@ -621,13 +667,13 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                     link = "https://ads.tiktok.com/"
                 elif provider == "shopify":
                     link = f"https://{shopify_product_media.shop_domain(metadata['shop'])}/admin/products/{metadata['company'].rsplit('/', 1)[-1]}"
-                else:
+                elif provider == "youtube":
                     link = f"https://www.youtube.com/watch?v={remote}"
             jobs.append(dict(id=job["id"], state=state, sent=job["offset"], bytes=job["bytes"], company=metadata.get("company"),
                              cancelable=job["state"] == "queued" and not job["final_sent"],
                              requested_privacy=visibility_for(metadata),
                              privacy=job["remote_privacy"], error=job["error"], link=link,
-                             remote_id=remote if provider in ("tiktok", "shopify") else None))
+                             remote_id=remote if provider in ("instagram", "tiktok", "shopify") else None))
         policy = sharing_access(con)
         modes = [mode for mode in youtube_upload.PRIVACY if mode in policy["modes"]]
         if provider == "youtube":

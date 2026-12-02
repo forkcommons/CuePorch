@@ -58,7 +58,8 @@ function render(data, fresh = false) {
             companyLabel.value = data.pages.find(page => page.id === company)?.name || "";
         }
         if (pageSelector) {
-            pageSelector.replaceChildren(new Option(provider === "tiktok" ? "Choose an advertiser" : "Choose a Page", ""), ...data.pages.map(page => new Option(page.name, page.id)));
+            const placeholder = provider === "tiktok" ? "Choose an advertiser" : provider === "instagram" ? "Choose an account" : "Choose a Page";
+            pageSelector.replaceChildren(new Option(placeholder, ""), ...data.pages.map(page => new Option(page.name, page.id)));
         }
         title.value = data.title;
         if (!data.allowed)
@@ -75,7 +76,7 @@ function render(data, fresh = false) {
         item.textContent = `${job.state} · ${job.privacy || job.requested_privacy} · ${job.sent.toLocaleString()} of ${job.bytes.toLocaleString()} bytes`;
         if (job.company) {
             const page = data.pages.find(candidate => candidate.id === job.company);
-            const fallback = provider === "tiktok" ? "Advertiser " : "Page ";
+            const fallback = provider === "tiktok" ? "Advertiser " : provider === "instagram" ? "Account " : "Page ";
             item.append(` · ${page?.name && page.name !== job.company ? page.name : fallback + job.company}`);
         }
         if (job.remote_id)
