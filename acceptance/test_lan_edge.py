@@ -6,9 +6,10 @@ from datetime import datetime, timedelta, timezone
 import os
 import secrets
 import sqlite3
+from statistics import quantiles
 import subprocess
-from threading import Lock
-from time import sleep
+from threading import Barrier, Lock
+from time import perf_counter, sleep
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, request
@@ -24,12 +25,81 @@ ORIGIN_PATH = "/static/streaming-playlists/hls/private/feed/"
 SEGMENT = "0-00000.ts"
 
 
+def generate_capacity_media(directory):
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                    "-t", "16", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-g", "48",
+                    "-sc_threshold", "0", "-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+                    "-start_number", "1", "-hls_segment_filename", "0-%05d.ts", "capacity.m3u8"],
+                   cwd=directory, check=True, timeout=30)
+    return {file.name: file.read_bytes() for file in sorted(directory.glob("*.ts"))}
+
+
+def measure_edge_delivery(edge, tickets, media, station_available):
+    viewers = 32
+    with ExitStack() as resources:
+        clients = [resources.enter_context(requests.Session()) for _ in range(viewers)]
+        for client in clients:
+            client.trust_env = False
+        pool = resources.enter_context(ThreadPoolExecutor(max_workers=viewers))
+        gate = Barrier(viewers, timeout=15)
+        request_ms = []
+
+        def fetch(index, name):
+            session = clients[index]
+            ticket = tickets[index % len(tickets)]
+            gate.wait()
+            start = perf_counter()
+            response = session.get(edge + ticket.rsplit("/", 1)[0] + "/" + name, timeout=15)
+            return response, (perf_counter() - start) * 1000
+
+        def batch(name, status):
+            for response, elapsed in pool.map(lambda index: fetch(index, name), range(viewers)):
+                assert response.status_code == status
+                if status == 200:
+                    assert response.content == media[name]
+                    request_ms.append(elapsed)
+                else:
+                    assert media[name] not in response.content
+
+        outage_at = list(media)[3]
+        started = perf_counter()
+        for name in media:
+            batch(name, 200)
+            if name == outage_at:
+                station_available(False)
+                batch(name, 502)
+                station_available(True)
+                batch(name, 200)
+        elapsed = perf_counter() - started
+
+    percentiles = quantiles(request_ms, n=100, method="inclusive")
+    return {
+        "concurrent_http_clients": viewers,
+        "segments": len(media),
+        "media_seconds": len(media) * 2,
+        "successful_segment_responses": len(request_ms),
+        "blocked_responses_during_authority_outage": viewers,
+        "wall_seconds_including_outage": round(elapsed, 3),
+        "p50_segment_request_ms": round(percentiles[49], 2),
+        "p95_segment_request_ms": round(percentiles[94], 2),
+        "p99_segment_request_ms": round(percentiles[98], 2),
+        "load_viewer_media_bytes": viewers * (sum(map(len, media.values())) + len(media[outage_at])),
+    }
+
+
 def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, monkeypatch, record_property):
     fixture = tmp_path / SEGMENT
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
                     "testsrc2=size=80x64:rate=12", "-t", "1", "-c:v", "mpeg2video", "-f", "mpegts", str(fixture)],
                    check=True, timeout=15)
     payload = fixture.read_bytes()
+    load = {}
+    if os.environ.get("CUEPORCH_TEST_LAN_EDGE_CAPACITY") == "1":
+        directory = tmp_path / "capacity-media"
+        directory.mkdir()
+        load = generate_capacity_media(directory)
+        assert len(load) == 8
     token, operator = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     monkeypatch.setenv("CUEPORCH_LAN_EDGE_TOKEN", token)
     monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
@@ -39,7 +109,7 @@ def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, m
     database = tmp_path / "workspace.sqlite"
     station = create_app(tmp_path, database, operator, "Station")
     peer = Flask("edge-acceptance-peer")
-    reads, wan_bodies = [], []
+    reads, wan_bodies, load_wan_bodies = [], [], []
     counters = Lock()
     available = True
 
@@ -52,7 +122,11 @@ def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, m
     def peer_media(filename):
         assert request.headers["Authorization"] == "Bearer trusted-host"
         if filename == "0.m3u8":
-            return f"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{SEGMENT}\n"
+            body = f"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n{SEGMENT}\n"
+            return body + "".join(f"#EXTINF:2,\n{name}\n" for name in load)
+        if filename in load:
+            return Response(load[filename], headers={"Cache-Control": "public, immutable, max-age=30",
+                                                     "ETag": '"' + filename + '"'})
         assert filename == SEGMENT
         with counters:
             reads.append(request.headers.get("Range"))
@@ -60,6 +134,10 @@ def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, m
             return Response(payload[:8], status=206, headers={"Content-Range": f"bytes 0-7/{len(payload)}"})
         return Response(payload, headers={"Cache-Control": "public, immutable, max-age=30", "ETag": '"first"',
                                           "Accept-Ranges": "bytes"})
+
+    def station_available(value):
+        nonlocal available
+        available = value
 
     @station.before_request
     def simulate_wan_outage():
@@ -72,6 +150,10 @@ def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, m
                 and request.view_args["filename"] == SEGMENT and response.status_code in (200, 206)):
             with counters:
                 wan_bodies.append(response.content_length)
+        if (request.endpoint == "lan_event_media" and request.method == "GET"
+                and request.view_args["filename"] in load and response.status_code == 200):
+            with counters:
+                load_wan_bodies.append(response.content_length)
         return response
 
     with ExitStack() as cleanup:
@@ -138,6 +220,12 @@ def test_lan_edge_reuses_one_authorized_body_for_two_playing_clients(tmp_path, m
         assert partial.status_code == 206 and partial.content == payload[:8]
         assert reads == [None, "bytes=0-7"] and wan_bodies[-1] == 8
         assert one.get(edge + first, timeout=8).content == payload and wan_bodies == [len(payload), 8]
+        if load:
+            measurements = measure_edge_delivery(edge, (first, second), load, station_available)
+            assert sorted(load_wan_bodies) == sorted(map(len, load.values()))
+            for name, value in measurements.items():
+                record_property(name, value)
+            record_property("load_central_media_bytes", sum(load_wan_bodies))
         available = False
         denied = one.get(edge + first, timeout=8)
         assert denied.status_code >= 500 and payload not in denied.content
