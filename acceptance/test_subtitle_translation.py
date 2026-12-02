@@ -23,6 +23,7 @@ from browser import chromium
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import caption_adapter
+from export_institution import export
 from cueporch import import_collection
 from institution import create_app
 import local_model
@@ -269,6 +270,17 @@ class SubtitleTranslation(unittest.TestCase):
         expect(dialog.get_by_text("Station captions · Waiting for approval")).to_be_visible()
         expect(dialog.get_by_text("Nested interview · Skipped · This cut has no subtitle track in the source language.")).to_be_visible()
         self.assertNotIn("fr-ca", calls)
+        # The portable exit must reflect the permission gate at snapshot time.
+        root = vtt.parent
+        portable = root / "portable-exit"
+        export(root / "library", root / "institution.sqlite", portable)
+        rights = json.loads((portable / "rights-and-routes.json").read_text(encoding="utf8"))
+        exported, = (item for item in rights["subtitle_translation_batches"] if item["target"] == "fr-ca")
+        self.assertEqual(exported["folder"], parent)
+        self.assertEqual({item["work"]: item["state"] for item in exported["items"]},
+                         {work: "waiting", nested: "skipped"})
+        self.assertEqual(exported, api.get(path + "/" + exported["id"], headers=headers).json())
+
         self.assertTrue(api.put(gate, headers=headers, data={"required": False}).ok)
         expect(status).to_have_text("1 of 2 complete.", timeout=15000)
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from cueporch import checksum, dump, verify
 from live_slide_recovery import copy_decks, has_table
 from portable_live_bindings import export_bindings
+from subtitle_translation_batches import report as translation_batch_report
 from protected_dash_recovery import FOLDER as PROTECTED_DASH
 
 
@@ -154,6 +155,9 @@ def export(collection, database, target):
                     tables[table] = "SELECT * FROM " + table
             for name, statement in tables.items():
                 record[name] = [dict(row) for row in db.execute(statement)]
+            if has_table(db, "subtitle_translation_batch"):
+                batches = db.execute("SELECT * FROM subtitle_translation_batch ORDER BY created,id")
+                record["subtitle_translation_batches"] = [translation_batch_report(db, batch) for batch in batches]
             record.update(export_presets(db, root))
             record.update(export_bindings(db))
             if has_table(db, "library_protected_media"):
