@@ -4,6 +4,8 @@ import sqlite3
 import time
 from contextlib import ExitStack, closing
 
+from filelock import FileLock
+
 from institution import create_app
 
 
@@ -16,6 +18,9 @@ def test_purge_is_authorized_idempotent_and_refuses_a_new_record_hold(tmp_path):
         for name, callback in app.extensions.items():
             if name.startswith("stop_") and callable(callback):
                 cleanup.callback(callback)
+        # Hold the worker lock so reconciliation cannot alter the seeded states.
+        receipts = db.parent / (db.stem + "-receipts")
+        cleanup.enter_context(FileLock(str(receipts / "worker.lock"), timeout=10))
         with closing(sqlite3.connect(db)) as con, con:
             for work, state in (("one", "deleted"), ("two", "deleted"), ("three", "withdrawing")):
                 con.execute("INSERT INTO library_deletion(id,kind,item,title,actor,deleted_at,state) VALUES(?,?,?,?,?,?,?)",
