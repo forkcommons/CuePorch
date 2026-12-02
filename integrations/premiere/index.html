@@ -15,5 +15,16 @@
   <p>Render the active sequence as MP4 to the folder CuePorch watches for private Library imports.</p>
   <sp-button id="exportSequence" variant="primary">Export active sequence</sp-button>
   <sp-body id="exportStatus" role="status" aria-live="polite"></sp-body>
+  <h2>Linked Library</h2>
+  <p><label>Workspace URL <input id="workspaceOrigin" type="url"></label></p>
+  <p><label>Link code <input id="workspaceCode" type="password"></label></p>
+  <sp-button id="linkWorkspace">Link workspace</sp-button>
+  <sp-button id="unlinkWorkspace">Unlink workspace</sp-button>
+  <p><label>Search Library <input id="librarySearch" type="search"></label></p>
+  <sp-button id="findVideos">Search</sp-button>
+  <p><label>Library video <select id="linkedVideos"></select></label></p>
+  <sp-button id="insertVideo">Insert at playhead on V1 and A1</sp-button>
+  <sp-button id="replaceVideo">Replace selected video from MP4</sp-button>
+  <sp-body id="linkedStatus" role="status" aria-live="polite"></sp-body>
 </body>
 </html>

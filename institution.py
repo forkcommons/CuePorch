@@ -66,6 +66,7 @@ import community_analytics
 import creator_profiles
 import creator_private_mode
 import library_actions
+import premiere_link
 import library_appearance
 import library_caption_jobs
 import library_ai_drafts
@@ -215,6 +216,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + library_share.SCHEMA
             + library_trash.SCHEMA
             + library_actions.SCHEMA
+            + premiere_link.SCHEMA
             + library_appearance.SCHEMA
             + library_caption_jobs.SCHEMA
             + library_ai_drafts.SCHEMA
@@ -1984,11 +1986,13 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     def remember_work(work):
         works[work["id"]] = work
 
-    start_editor, start_file_links, start_ai_drafts = library_actions.register(
+    start_editor, start_file_links, start_ai_drafts, replace_video = library_actions.register(
         app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
         authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
         team_member, recommendation_viewer,
     )
+    premiere_link.register(app, tx, team_origin, staff, team_member, sharing_access, operator_keys, root,
+                           read_library_works, library_actions.title_for, replace_video)
     analytics_reports.register(app, tx, staff, read_library_works)
     vimeo_analytics_history.register(app, tx, staff, read_library_works, simulation)
     hubspot = workspace_oauth.Connection(hubspot_crm.oauth_config(), tx, operator)

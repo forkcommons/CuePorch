@@ -7,13 +7,17 @@ interface UxpFileMetadata {
 interface UxpFile {
   isFile: boolean;
   nativePath: string;
+  name: string;
   getMetadata(): Promise<UxpFileMetadata>;
   read(): Promise<string>;
+  read(options: { format: symbol }): Promise<ArrayBuffer>;
+  write(data: ArrayBuffer, options: { format: symbol }): Promise<number>;
 }
 
 interface UxpFolder {
   nativePath: string;
   getEntry(name: string): Promise<UxpFile>;
+  createFile(name: string, options: { overwrite: false }): Promise<UxpFile>;
   renameEntry(file: UxpFile, name: string, options: { overwrite: false }): Promise<void>;
 }
 
@@ -25,11 +29,13 @@ interface UxpLocalFileSystem {
 interface UxpModule {
   storage: {
     localFileSystem: UxpLocalFileSystem;
+    formats: { binary: symbol };
   };
 }
 
 const markers = require("./markers.js") as typeof import("./markers");
 const applyMod = require("./apply.js") as typeof import("./apply");
+const library = require("./linked-library.js") as typeof import("./linked-library");
 const premiere = require("premierepro") as import("./host-types").PremiereHost;
 const uxp = require("uxp") as UxpModule;
 
@@ -124,6 +130,9 @@ async function exportSequence(btn: HTMLButtonElement, status: HTMLElement): Prom
 }
 
 function bind(): void {
+  if (document.getElementById("linkWorkspace")) {
+    library.bindLinkedLibrary(premiere, uxp.storage, outputName);
+  }
   const btn = document.getElementById("importMarkers") as HTMLButtonElement | null;
   const status = document.getElementById("markerStatus") as HTMLElement | null;
   if (btn && status) {

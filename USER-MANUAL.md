@@ -889,6 +889,8 @@ For automatic editor exports, set `CUEPORCH_EDITOR_EXPORT_FOLDER` to a dedicated
 
 With the CuePorch Review panel loaded in Premiere Pro, select **Export active sequence**, choose an Adobe MP4 export preset (`.epr`), and select the watched folder. Premiere renders the full sequence. Open **Editor exports** in CuePorch to check the import. [Premiere panel setup](integrations/premiere/README.md)
 
+To open private Library footage in Premiere, select **Link Premiere Pro to your workspace** from **Integrations**. Create a 30-minute code and paste it into the panel with your workspace URL. Choose a Library video to insert at the playhead. If you enabled replacement when creating the link, the panel can upload another MP4 as a new version of the selected Library video. Revoke the link when you finish. [Linked Library in Premiere](integrations/premiere/README.md#work-with-a-linked-library)
+
 For Canva, download the design as **MP4 Video** and save it into that folder. To bring a CuePorch video into Canva, use Canva **Uploads** with a copy you are authorized to download. The optional Canva development app can also add a public CuePorch MP4 to a design. [Canva integration](integrations/canva/README.md)
 
 For Figma, the CuePorch development plugin can place an authorized local video as a fill or export an animated frame as an MP4. Save the export into the watched folder or upload it from the Library. [Figma integration](integrations/figma/README.md)

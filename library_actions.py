@@ -302,7 +302,7 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
         response.cache_control.private = True
         return media_bandwidth.measure(response, tx, work["id"]) if asset_type == "video" else response
 
-    return start_editor, start_file_links, start_ai_drafts
+    return start_editor, start_file_links, start_ai_drafts, replace_video
 
 
 def sync_edits(tx, receipts, origin, root, connect):

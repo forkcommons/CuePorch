@@ -18,6 +18,9 @@
     }
   ],
   "requiredPermissions": {
-    "localFileSystem": "request"
+    "localFileSystem": "request",
+    "network": {
+      "domains": ["https://cueporch.invalid"]
+    }
   }
 }
