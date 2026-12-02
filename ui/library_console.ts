@@ -2184,7 +2184,16 @@ function renderTrash() {
         result.textContent = "Restoration queued.";
         await loadTrash();
       });
-      actions.append(button);
+      const purge = document.createElement("button");
+      purge.textContent = "Purge";
+      purge.setAttribute("aria-label", "Purge " + item.title);
+      action(purge, async () => {
+        if (!window.confirm("Permanently remove " + item.title + " from recovery? You will no longer be able to restore it.")) return;
+        await completed(await request(trashPath + "/" + item.id, "DELETE"));
+        result.textContent = "Removed from recovery.";
+        await loadTrash();
+      });
+      actions.append(button, purge);
     }
   }
 }

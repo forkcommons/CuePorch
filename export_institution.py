@@ -133,6 +133,7 @@ def export(collection, database, target):
                 "library_publication_time",
                 "library_watch_later",
                 "library_deletion",
+                "library_purge",
                 "library_deleted_item",
                 "video_presentation",
                 "video_rating_widget",
