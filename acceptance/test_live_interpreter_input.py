@@ -318,14 +318,22 @@ class LiveInterpreterInputTest(unittest.TestCase):
                             recording = receiver.mixer.recording
                             with recording.lock:
                                 initial = recording.latest
-                            deadline = monotonic() + 8
-                            while True:
+                            deadline = monotonic() + 12
+                            seen = set()
+                            tone_recorded = False
+                            while monotonic() < deadline:
                                 with recording.lock:
                                     latest = recording.latest
-                                if latest >= initial + 3 or monotonic() >= deadline:
+                                    fresh = sorted(set(recording.directory.glob("1-*.ts")) - seen)
+                                seen.update(fresh)
+                                if not tone_recorded:
+                                    tone_recorded = any(abs(decoded_tone(fragment) - 880) < 28 for fragment in fresh)
+                                if tone_recorded and latest >= initial + 3:
                                     break
                                 sleep(.2)
-                            self.assertGreaterEqual(latest, initial + 3)
+                            else:
+                                self.fail(f"Replay did not retain the live interpreter audio: "
+                                          f"880 Hz observed={tone_recorded}, additional segments={latest - initial}")
                         self.assert_srt_stopped(program_path, program_auth, route, auth, receiver, team, page,
                                                 source, certificate)
                         offline = requests.ConnectionError("The fixture's connected host is offline.")
@@ -459,8 +467,9 @@ class LiveInterpreterInputTest(unittest.TestCase):
         segments = sorted(archive.directory.glob("1-*.ts"))
         self.assertGreater(len(segments), 5)
         self.assertAlmostEqual(decoded_tone(segments[0], at=.15), 440, delta=28)
-        interpretation = next(index for index, segment in enumerate(segments)
-                              if abs(decoded_tone(segment) - 880) < 28)
+        interpretation = next((index for index, segment in enumerate(segments)
+                               if abs(decoded_tone(segment) - 880) < 28), None)
+        self.assertIsNotNone(interpretation, "The final archive lost the live 880 Hz interpreter audio.")
         durations = [
             float(line.partition(":")[2].partition(",")[0])
             for line in (archive.directory / "2.m3u8").read_text(encoding="utf-8").splitlines()
