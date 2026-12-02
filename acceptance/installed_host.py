@@ -292,6 +292,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                 transfer, first = walkthrough(base, keys, started)
                 evidence.update(transfer_seconds=round(transfer, 2), first_embed_seconds=round(first, 2))
                 evidence["hosted_roles"] = check_roles(base, a.origin, keys, user, password)
+                a.report.write_text(json.dumps(evidence, indent=2), encoding="utf8")
             elif a.privacy_handoff_only:
                 transfer, first = walkthrough(base, keys, started)
                 auth = {"Authorization": "Bearer " + keys["operator"]}
@@ -331,7 +332,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
             assert proc.wait(timeout=20) == 0, "The installed desktop did not exit cleanly"
             if a.roles_and_recovery:
                 evidence["portable_original_recovery"] = check_export(
-                    a.launcher.resolve(), home, root / "archive", keys, evidence["hosted_roles"]["work"],
+                    a.launcher.resolve(), home, root / "archive", keys,
+                    evidence["hosted_roles"]["original_export_work"],
                     root / "fixture/meeting.mp4", env,
                 )
             a.report.write_text(json.dumps(evidence, indent=2), encoding="utf8")
