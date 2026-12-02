@@ -55,7 +55,8 @@ def check_embed_builder(page, browser, base, auth):
             values = parent.evaluate(
                 """async (base) => {
                    const {Player} = await import(base + '/player.js');
-                   const player = new Player(document.querySelector('iframe'));
+                   const iframe = document.querySelector('iframe');
+                   const player = new Player(iframe);
                    await player.ready();
                    await player.pause();
                    const sought = await player.setCurrentTime(.8);
@@ -66,12 +67,21 @@ def check_embed_builder(page, browser, base, auth):
                    await player.play();
                    const event = await played;
                    await player.pause();
+                   await player.addCuePoint(.5, {label: 'Temporary publisher cue'});
+                   await player.unload();
+                   const reset = {
+                      sameFrame: document.querySelector('iframe') === iframe,
+                      loop: await player.getLoop(),
+                      muted: await player.getMuted(),
+                      remainingCues: (await player.getCuePoints()).length,
+                   };
                    player.disconnect();
-                   return {sought, duration, volume, looping, event};
+                   return {sought, duration, volume, looping, event, reset};
                 }""", base,
             )
             assert abs(values["sought"] - .8) <= .02 and values["duration"] > 1
             assert abs(values["volume"] - .4) <= .01 and not values["looping"] and values["event"]["muted"]
+            assert values["reset"] == {"sameFrame": True, "loop": True, "muted": True, "remainingCues": 0}
             assert video.evaluate("v => v.videoWidth") == 256
             denied = base + f"/embed/work/{uid}?api=1&autoplay=1"
             assert requests.get(denied, timeout=10, headers={"Sec-Fetch-Dest": "iframe",
@@ -81,4 +91,5 @@ def check_embed_builder(page, browser, base, auth):
             fixture.shutdown()
             server.join(timeout=4)
     return dict(responsive_and_fixed_markup=True, native_muted_autoplay_and_loop=True,
-                cross_origin_verified_api=True, frame_host_rules_still_enforced=True, video_width=256)
+                cross_origin_verified_api=True, installed_sdk_resets_embed=True,
+                frame_host_rules_still_enforced=True, video_width=256)
