@@ -34,9 +34,8 @@
     {% for title, address, selected, access in destinations %}
       <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
     {% endfor %}
-    {% set policies = brand.policy_links if brand is defined else workspace_policy_links() %}
-    {% if policies.privacy %}<a href="{{ policies.privacy }}" rel="noreferrer">Privacy policy</a>{% endif %}
-    {% if policies.terms %}<a href="{{ policies.terms }}" rel="noreferrer">Terms of use</a>{% endif %}
+    {% set policies = brand.policy_links if brand is defined and brand.policy_links is defined else workspace_policy_links() %}
+    {% include "workspace_policy_links.html" %}
   </nav>
   <nav id="linkedWorkspaces" aria-label="Switch workspace" hidden>
     <ul></ul>

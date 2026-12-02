@@ -21,16 +21,24 @@ def test_policy_links_on_sign_up(tmp_path):
                          content_type="multipart/form-data")
         assert b'aria-label="Workspace policies"' not in c.get("/account").data
         assert c.put(endpoint).status_code == 403
-        urls = dict(privacy="https://station.example/privacy", terms="https://station.example/terms")
+        urls = dict(privacy="https://station.example/privacy", terms="https://station.example/terms",
+                    privacy_choices="https://station.example/privacy-choices",
+                    us_state_privacy="https://station.example/us-state-privacy",
+                    copyright="https://station.example/copyright", cookies="https://station.example/cookies")
         saved = save("", **urls)
         assert saved.status_code == 200 and saved.json["policy_links"] == urls
         page = c.get("/account")
         assert page.status_code == 200
         assert all(f'href="{url}"'.encode() in page.data for url in urls.values())
+        nav = c.get("/team/security")
+        assert nav.status_code == 200
+        for address in urls.values():
+            expected = f'href="{address}" rel="noreferrer"'.encode()
+            assert expected in page.data and expected in nav.data
         assert save("", privacy="").status_code == 409
         revision = saved.json["revision"]
         assert save(revision, privacy="", terms="javascript:alert(1)").status_code == 422
         assert c.get(endpoint, headers=headers).json["policy_links"] == urls
-        assert save(revision, privacy="").json["policy_links"] == {"terms": urls["terms"]}
+        assert save(revision, privacy="").json["policy_links"] == {key: url for key, url in urls.items() if key != "privacy"}
         page = c.get("/account")
-        assert urls["privacy"].encode() not in page.data and urls["terms"].encode() in page.data
+        assert f'href="{urls["privacy"]}"'.encode() not in page.data and urls["terms"].encode() in page.data

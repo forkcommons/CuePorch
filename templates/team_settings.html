@@ -14,13 +14,17 @@
   <form id="teamBranding" hidden>
     <p>This name, accent and logo appear in the team workspace, creator intake and public catalog.</p>
     <label>Workspace name <input name="name" maxlength="32" required></label>
-    <label>Privacy policy URL <input name="privacy" type="url" maxlength="2048"></label>
-    <label>Terms of use URL <input name="terms" type="url" maxlength="2048"></label>
     <label>Accent color <input type="color" name="accent" required></label>
     <img id="workspaceLogoPreview" alt="Current workspace logo" hidden>
     <label>Upload workspace logo <input name="logo" type="file" accept="image/jpeg,image/png"></label>
     <p>JPEG or PNG, up to 5 MB.</p>
     <label id="removeWorkspaceLogo" hidden><input type="checkbox" name="remove_logo" value="yes"> Remove current logo</label>
+    <fieldset>
+      <legend>Workspace policies</legend>
+      {% for field, label in workspace_policy_labels.items() %}
+      <label>{{ label }} URL <input name="{{ field }}" type="url" maxlength="2048" data-workspace-policy></label>
+      {% endfor %}
+    </fieldset>
     <button>Save workspace branding</button>
   </form>
 </main>
