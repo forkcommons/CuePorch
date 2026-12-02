@@ -44,6 +44,7 @@ p.add_argument("origin")
 p.add_argument("report", type=Path)
 p.add_argument("--setup-timeout", type=int, default=45000, help="Browser setup response timeout in milliseconds")
 p.add_argument("--tested-package", type=Path, help="Bind the report to these exact installed package bytes")
+p.add_argument("--tested-package-source", help="Expected full commit for a package retained by another CI run")
 p.add_argument("--ffmpeg-report-directory", type=Path, help="Capture FFmpeg diagnostics for local synthetic fixtures")
 p.add_argument("--station-package", type=Path, help="Use an actual CivicCast cable package for review defaults acceptance")
 modes = p.add_mutually_exclusive_group()
@@ -84,12 +85,15 @@ p.add_argument("--caption-speech", type=Path, help="Use a spoken audio fixture f
 live_modes.add_argument("--srt-event", action="store_true", help="Test encrypted SRT through the installed production controls")
 live_modes.add_argument("--program-event", action="store_true", help="Test an unattended prerecorded event from installed CuePorch")
 a = p.parse_args()
+if a.tested_package_source and not a.tested_package:
+    p.error("--tested-package-source requires --tested-package")
 if a.tested_package:
+    package_source = a.tested_package_source or os.environ.get("GITHUB_SHA")
     package_receipt = json.loads(a.tested_package.with_name("package-receipt.json").read_text(encoding="utf8"))
     package_hash = checksum(a.tested_package)
     if (package_receipt["artifact"] != a.tested_package.name or package_receipt["sha256"] != package_hash
-            or package_receipt["source_dirty"] or package_receipt["commit"] != os.environ.get("GITHUB_SHA")):
-        p.error("The tested native package does not match this clean CI checkout and build receipt")
+            or package_receipt["source_dirty"] or package_receipt["commit"] != package_source):
+        p.error("The tested native package does not match the expected source commit and clean build receipt")
 if a.station_only and not a.station_package:
     p.error("--station-only requires --station-package")
 if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnostics or a.event_direct_low or
@@ -220,7 +224,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                 evidence.update(execution="installed", platform=package_receipt["platform"],
                                 machine=package_receipt["machine"], source_commit=package_receipt["commit"],
                                 product_version=package_receipt["version"], launcher_sha256=checksum(a.launcher),
-                                installer_sha256=package_hash, installer_name=a.tested_package.name)
+                                installer_sha256=package_hash, installer_name=a.tested_package.name,
+                                acceptance_harness_commit=os.environ.get("GITHUB_SHA"))
             if a.live_rtmp_port:
                 tool = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
                 ffmpeg = a.launcher.resolve().parent / "service/_internal/media-tools" / tool

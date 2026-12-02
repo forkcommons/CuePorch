@@ -5,7 +5,7 @@ on:
       suite:
         description: Installed acceptance suite
         type: choice
-        options: [cutover, full, hosted]
+        options: [cutover, full, hosted, replay]
         default: cutover
       platform:
         description: Native runner selection
@@ -24,7 +24,7 @@ permissions:
   contents: read
 jobs:
   build-and-test:
-    if: inputs.signed_windows_draft == ''
+    if: inputs.signed_windows_draft == '' && inputs.suite != 'replay'
     strategy:
       fail-fast: false
       matrix:
@@ -315,4 +315,70 @@ jobs:
         with:
           name: CuePorch-signed-Windows-evidence-${{ github.sha }}
           path: signed-evidence/
+          retention-days: 30
+  replay-exact-package:
+    if: inputs.suite == 'replay' && inputs.signed_windows_draft == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_SOURCE: e924bb7e8c1a0ea3152af3ee6ced3aa882953c22
+      PACKAGE_TREE: 84f991310cf908f44993a0ad53d8bc272617fe63
+      PACKAGE_HASH: 548854f110a82457cf775745fb69b21f8147484c16daa4bee5f7fe3e040db05e
+      LAUNCHER_HASH: f3255570a5eedb757c3d1a76027b5de39a57c3676cf776da9c87d398f6c29b7f
+      ARTIFACT_RUN: '46944075084'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Retrieve exact already-tested package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          source_sha=$(gh run view "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --json headSha,conclusion --jq 'if .conclusion == "success" then .headSha else "" end')
+          test "$source_sha" = "$PACKAGE_SOURCE"
+          gh run download "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --name "CuePorch-development-Linux-$PACKAGE_SOURCE" --dir intake
+          mkdir -p replay-evidence
+          package=intake/dist/cueporch_0.3.0_amd64.deb
+          echo "$PACKAGE_HASH  $package" | sha256sum --check
+          jq -e --arg commit "$PACKAGE_SOURCE" --arg tree "$PACKAGE_TREE" --arg hash "$PACKAGE_HASH" '.commit == $commit and .git_tree == $tree and .sha256 == $hash and .source_dirty == false' intake/dist/package-receipt.json > /dev/null
+          cp intake/dist/package-receipt.json replay-evidence/input-package-receipt.json
+          sudo dpkg -i "$package"
+          echo "$LAUNCHER_HASH  /opt/cueporch/CuePorch" | sha256sum --check
+      - name: Prepare independent browser acceptance client
+        run: |
+          python -m pip install -r requirements-acceptance.txt
+          python -m playwright install --with-deps chromium
+      - name: Start disposable digest-pinned PeerTube and RTMP
+        run: |
+          bash acceptance/ci-host.sh
+          docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > replay-evidence/host-image-digests.txt
+      - name: Match authorized replay audio and video to the finalized encoder
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        shell: bash
+        run: |
+          python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 replay-evidence/installed-replay.json \
+            --tested-package intake/dist/cueporch_0.3.0_amd64.deb --tested-package-source "$PACKAGE_SOURCE" \
+            --live-rtmp-port 11935 --event-failsafe-dash
+      - name: Purge the exact package from the test runner
+        if: always()
+        shell: bash
+        run: |
+          if dpkg-query -W -f='${db:Status-Status}' cueporch 2>/dev/null | grep -qx installed; then
+            sudo dpkg --purge cueporch
+            test ! -e /opt/cueporch/CuePorch
+            test ! -e /usr/share/applications/cueporch.desktop
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: CuePorch-exact-hosted-replay-${{ github.sha }}
+          path: replay-evidence/
           retention-days: 30
