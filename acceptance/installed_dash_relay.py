@@ -14,6 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 import requests
 
 from browser import chromium
+from installed_replay_fidelity import check_replay_fidelity
 from installed_rtmp_relay import DECODE_STAMPS
 
 
@@ -266,9 +267,10 @@ def verify_replay(browser, base, operator, path, ffmpeg, certificate):
         assert "Event password" in unadmitted.text and 'id="eventPlayer"' not in unadmitted.text
         assert client.get(watch, headers={"Accept": "application/json"}, timeout=8).status_code == 404
         replay_hls = urljoin(base, page.locator("#eventPlayer").get_attribute("data-address"))
+        fidelity = check_replay_fidelity(ffmpeg, outgoing, replay_hls, duration * 12, 12, certificate)
         client.delete(operation + "/delivery", headers=auth, timeout=30).raise_for_status()
         assert client.get(replay_hls, timeout=8).status_code == 404
-    return dict(encoder_seconds=duration, replay=observed, final_retries_idempotent=True,
+    return dict(encoder_seconds=duration, replay=observed, exact_media_fidelity=fidelity, final_retries_idempotent=True,
                 finalized_feed_immutable=True, delayed_tail_played=True, same_protected_watch_url=True,
                 old_live_grant_revoked=True, unadmitted_replay_denied=True, replay_withdrawal_revokes_grant=True)
 
