@@ -1,6 +1,6 @@
 import {editFolderSlack} from "./folder_slack.js";
 import {uploadLibraryFile} from "./library_upload.js";
-import {showTeamNavigation} from "./operator_navigation.js";
+import {showTeamNavigation, showWorkspaceSwitcher} from "./operator_navigation.js";
 import {checked, type Member, roleLabels, sessionMarker, teamRequest} from "./team_api.js";
 import {requestSignInCode, resetSignInCode, signInValues} from "./sign_in_factor.js";
 
@@ -294,17 +294,7 @@ async function showVideos() {
   const {works, workspaces, folders}: {works: TeamWork[];
     workspaces: {name: string; origin: string}[]; folders: ManagedFolder[]} = await (await checked(response)).json();
   if (requestId !== libraryRequest) return;
-  const linked = document.querySelector<HTMLElement>("#linkedWorkspaces")!;
-  linked.querySelector("ul")!.replaceChildren(...workspaces.map(workspace => {
-    const item = document.createElement("li");
-    const link = document.createElement("a");
-    link.href = new URL("/team", workspace.origin).href;
-    link.rel = "noreferrer";
-    link.textContent = workspace.name;
-    item.append(link);
-    return item;
-  }));
-  linked.hidden = workspaces.length === 0;
+  showWorkspaceSwitcher(workspaces);
   const managed = document.querySelector<HTMLElement>("#teamManagedFolders")!;
   managed.querySelector("ul")!.replaceChildren(...folders.map(folderControls));
   managed.hidden = folders.length === 0;

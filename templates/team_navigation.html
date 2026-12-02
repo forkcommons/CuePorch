@@ -3,6 +3,9 @@
   ('Team workspace', '/team', active == '/team' or active.startswith(('/team/video/', '/operator/videos/')), none),
   ('All videos', url_for('catalog'), false, none),
   ('Staff Picks', url_for('catalog', section='picks'), false, none),
+  ('Watch Later', url_for('watch_later_page'), false, none),
+  ('Liked videos', url_for('liked_videos_page'), false, none),
+  ('Collections', url_for('viewer_collections_page'), false, none),
   ('Categories', url_for('catalog', section='categories'), false, none),
   ('Channels', url_for('catalog', section='channels'), false, none),
   ('Help center', url_for('help_center', team=1), active.startswith('/help'), none),
@@ -34,6 +37,9 @@
     {% set policies = brand.policy_links if brand is defined else workspace_policy_links() %}
     {% if policies.privacy %}<a href="{{ policies.privacy }}" rel="noreferrer">Privacy policy</a>{% endif %}
     {% if policies.terms %}<a href="{{ policies.terms }}" rel="noreferrer">Terms of use</a>{% endif %}
+  </nav>
+  <nav id="linkedWorkspaces" aria-label="Switch workspace" hidden>
+    <ul></ul>
   </nav>
   {% if not theme_control_shown %}{% include "interface_theme.html" %}{% endif %}
 </details>

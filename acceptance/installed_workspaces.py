@@ -108,7 +108,16 @@ def check_workspaces(page, browser, first, first_auth, second, second_auth, emai
         assert response.ok and response.json()["role"] == "contributor"
         viewer = contributor.new_page()
         viewer.goto(first + "/team")
-        viewer.get_by_role("link", name="Arts preview", exact=True).click()
+        viewer.get_by_role("link", name="Account security").click()
+        menu = viewer.get_by_role("navigation", name="Team workspace navigation")
+        for destination in ("All videos", "Staff Picks", "Watch Later", "Liked videos", "Collections",
+                            "Categories", "Channels"):
+            expect(menu.get_by_role("link", name=destination, exact=True)).to_be_visible()
+        switcher = viewer.get_by_role("navigation", name="Switch workspace")
+        link = switcher.get_by_role("link", name="Arts preview", exact=True)
+        with viewer.expect_request(lambda request: request.url == second + "/team") as switched:
+            link.click()
+        assert not {"cookie", "authorization", "referer"} & switched.value.all_headers().keys()
         assert viewer.url == second + "/team"
         expect(viewer.get_by_role("button", name="Sign in to team")).to_be_visible()
         assert contributor.request.get(second + "/api/team/account").status == 401
@@ -138,4 +147,5 @@ def check_workspaces(page, browser, first, first_auth, second, second_auth, emai
         assert contributor.request.get(first + "/api/team/library").json()["workspaces"] == []
 
     return dict(isolated_workspace_data_and_operator_keys=True, group_scoped_switch_links=True,
+                account_navigation_and_workspace_switch=True,
                 concurrent_team_and_audience_sessions=True, independent_roles_and_revocation=True) | branding

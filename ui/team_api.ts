@@ -4,7 +4,8 @@ export const roleLabels = {
 };
 export type Role = keyof typeof roleLabels;
 
-export interface Member {id: string; name: string; email: string; role: Role}
+export interface WorkspaceLink {name: string; origin: string}
+export interface Member {id: string; name: string; email: string; role: Role; workspaces?: WorkspaceLink[]}
 
 export async function teamRequest(path: string, method = "GET", body: object = {}, credential = "") {
   const headers: Record<string, string> = {};
