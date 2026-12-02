@@ -513,6 +513,8 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
             browse_folders=False,
             meeting=False,
         ))
+        items.append(dict(id="frameio", name="Frame.io", category="Editing", configured=True, connected=False,
+                          description="Move an authorized original from Frame.io into the private Library."))
         items.append(dict(id="heygen", name="HeyGen", category="Editing",
                           description="Sync finished HeyGen videos to a Library folder.",
                           configured=heygen.configured, connected=heygen_watch.receipt()["enabled"]))

@@ -297,6 +297,10 @@ class EditorExports(unittest.TestCase):
         for name in ("Kapwing", "Lightworks", "ScreenFlow", "Powtoon"):
             controls.locator("#editorHandoffs summary").get_by_text(name, exact=True).click()
         expect(controls.get_by_text("MP4 export requires a paid subscription", exact=False)).to_be_visible()
+        controls.get_by_label("Find an integration").fill("Frame.io")
+        controls.get_by_role("link", name="Frame.io transfer instructions").click()
+        expect(controls.locator("#frameioHandoff").get_by_text("Download → Original")).to_be_visible()
+        controls.get_by_label("Find an integration").clear()
         controls.get_by_role("button", name="Manage editor exports").click()
         controls.get_by_label("Library destination", exact=True).select_option(folder)
         controls.get_by_role("button", name="Watch for exports").click()
@@ -306,7 +310,8 @@ class EditorExports(unittest.TestCase):
 
         outputs = {}
         editor = Flask("file-handoff-fixture")
-        for name, color in (("Kapwing", "red"), ("Lightworks", "green"), ("ScreenFlow", "blue"), ("Powtoon", "purple")):
+        for name, color in (("Kapwing", "red"), ("Lightworks", "green"), ("ScreenFlow", "blue"),
+                            ("Powtoon", "purple"), ("Frame.io", "yellow")):
             output = clip.parent / f"{name} finished.mp4"
             subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:d=1",
@@ -320,7 +325,7 @@ class EditorExports(unittest.TestCase):
             """<!doctype html><label>Source MP4 <input type=file></label>
                <input type=url aria-label="Public MP4 link"><button type=button>Fetch MP4</button>
                <video muted playsinline></video><p role=status></p>
-               <a href="/{{ name }}.mp4">Download fixture export</a>
+               <a href="/{{ name }}.mp4">{{ 'Download original' if name == 'Frame.io' else 'Download fixture export' }}</a>
                <script>
                const video = document.querySelector('video');
                document.querySelector('[type=file]').onchange = e => {
@@ -337,12 +342,14 @@ class EditorExports(unittest.TestCase):
             viewer = independent.new_page()
             for name, original in outputs.items():
                 viewer.goto(f"http://localhost:{service.server_port}/{name}")
-                viewer.get_by_label("Source MP4").set_input_files(local)
-                assert viewer.locator("video").evaluate(
-                    "async v => { await v.play(); return v.videoWidth; }"
-                ) == 320
+                if name != "Frame.io":
+                    viewer.get_by_label("Source MP4").set_input_files(local)
+                    assert viewer.locator("video").evaluate(
+                        "async v => { await v.play(); return v.videoWidth; }"
+                    ) == 320
                 with viewer.expect_download() as received:
-                    viewer.get_by_role("link", name="Download fixture export").click()
+                    viewer.get_by_role("link", name="Download original" if name == "Frame.io"
+                                       else "Download fixture export").click()
                 target = (clip.parent / "manual" if name == "Powtoon" else export_dir) / original.name
                 received.value.save_as(target)
                 assert hashlib.sha256(target.read_bytes()).digest() == hashlib.sha256(original.read_bytes()).digest()
@@ -371,7 +378,7 @@ class EditorExports(unittest.TestCase):
 
         controls.goto(base + guide)
         controls.get_by_role("button", name="Manage editor exports").click()
-        expected = {outputs[name].name for name in ("Kapwing", "Lightworks", "ScreenFlow")}
+        expected = {outputs[name].name for name in ("Kapwing", "Lightworks", "ScreenFlow", "Frame.io")}
         deadline = time.monotonic() + 15
         jobs = []
         while time.monotonic() < deadline:
@@ -380,7 +387,7 @@ class EditorExports(unittest.TestCase):
                 break
             time.sleep(0.1)
         else:
-            self.fail(f"Expected the three finished exports, received {jobs!r}")
+            self.fail(f"Expected the finished exports, received {jobs!r}")
         controls.get_by_role("button", name="Refresh watch status").click()
         for name in expected:
             expect(controls.locator("#dropboxWatch").get_by_role("link", name=name)).to_be_visible()
@@ -402,7 +409,7 @@ class EditorExports(unittest.TestCase):
             assert preview.evaluate(
                 "async v => {v.muted=true; await v.play(); return v.videoWidth;}"
             ) == 320
-        print("Four independent editor handoffs preserved exact exports, private folder placement, and 320px playback.")
+        print("Five independent editor handoffs preserved exact exports, private folder placement, and 320px playback.")
 
     def exercise(self, browser, base, operator, clip, export_dir, restart):
         page = browser.new_page()
