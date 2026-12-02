@@ -40,7 +40,7 @@ def check_caption_generation(page, browser, base, auth, video):
         expect(page.get_by_label("Generate subtitles when setting the original language")).to_be_checked()
         page.get_by_label("Original language", exact=True).fill("en")
         page.get_by_role("button", name="Set original language").click()
-        expect(page.get_by_role("status")).to_have_text("Original language saved.")
+        expect(page.locator("#languagesStatus")).to_have_text("Original language saved.")
         return f"{base}/api/library/work/{uid}"
 
     def captions(endpoint):
