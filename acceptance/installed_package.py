@@ -34,7 +34,7 @@ from installed_registration import check_registration
 from installed_analytics import check_analytics
 from installed_advanced_analytics import check_advanced_analytics
 from installed_community_analytics import check_community_analytics
-from installed_discovery import check_discovery
+from installed_discovery import check_discovery, check_empty_operator_home
 from installed_audience_accounts import check_audience_accounts
 from installed_audience_collections import check_audience_collections
 from installed_audience_comments import check_audience_comments
@@ -535,6 +535,21 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         approval_steps = check_approval_controls(browser, base, keys["operator"])
                         results.append(dict(approval_controls_default_off_and_switchable=approval_steps))
+                        if args.audience_accounts_only:
+                            home_context = browser.new_context()
+                            try:
+                                auth = {"Authorization": "Bearer " + keys["operator"]}
+                                before = requests.get(base + "/api/library", headers=auth, timeout=10)
+                                before.raise_for_status()
+                                assert not before.json()
+                                empty_home = check_empty_operator_home(home_context.new_page(), base, keys["operator"])
+                                after = requests.get(base + "/api/library", headers=auth, timeout=10)
+                                after.raise_for_status()
+                                assert not after.json()
+                                results[-1]["first_use_sample"] = dict(empty_home, library_unchanged=True)
+                            finally:
+                                home_context.close()
+
                     if args.caption_generation_only:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         auth = {"Authorization": "Bearer " + keys["operator"]}

@@ -478,6 +478,51 @@ def check_discovery(page, browser, base, auth, sample):
         context.close()
 
 
+def check_empty_operator_home(page, base, operator):
+    page.goto(base + "/operator")
+    page.get_by_label('Operator credential').fill(operator)
+    page.get_by_role('button', name='Open workspace overview').click()
+
+    home = page.locator('#homeNoRecent')
+    expect(home).to_be_visible()
+    expect(home).to_contain_text('Upload or import to add your first work.')
+
+    video = home.locator('video')
+    expect(video).to_be_visible()
+    expect(video).to_have_attribute('controls', '')
+    expect(video).to_have_attribute('preload', 'none')
+    assert video.evaluate('v => v.autoplay') is False
+
+    video.evaluate('v => { v.muted = true; return v.play(); }')
+    page.wait_for_function(
+        '''() => {
+            const v = document.querySelector('#homeNoRecent video');
+            return !!v
+                && v.readyState >= 2
+                && v.error === null
+                && !v.paused
+                && v.videoWidth === 320
+                && v.videoHeight === 180
+                && v.duration > 2.8
+                && v.duration < 3.2
+                && v.currentTime > 0.05;
+        }'''
+    )
+
+    first_time = video.evaluate('v => v.currentTime')
+    page.wait_for_function(
+        '''(previous) => {
+            const v = document.querySelector('#homeNoRecent video');
+            return !!v && v.currentTime > previous + 0.05;
+        }''',
+        arg=first_time,
+    )
+    assert video.evaluate('v => v.error') is None
+    video.evaluate('v => v.pause()')
+
+    return {"sample_width": 320, "sample_height": 180, "playback_advanced": True}
+
+
 def check_operator_home(browser, base, auth, sample, first_pick, second_pick):
     source = requests.post(base + "/api/library/folders", headers=auth, timeout=10,
                            json=dict(name="Home intake", color="#286266", parent=None))
@@ -559,6 +604,32 @@ def check_operator_home(browser, base, auth, sample, first_pick, second_pick):
         page.goto(base + "/operator")
         page.get_by_role("link", name="Host an event").click()
         expect(page.get_by_role("heading", name="New event")).to_be_visible()
+        create_routes = (
+            ("Import from Vimeo", "Move from Vimeo"),
+            ("Create a blank video project", "Library"),
+            ("Record video", "Record Studio"),
+            ("Create a live event", "New event"),
+            ("Create a showcase", "Showcases"),
+        )
+        for label, heading in create_routes:
+            assert page.goto(base + "/operator").ok
+            expect(overview).to_be_visible()
+            page.locator(".workspace-home-actions summary").click()
+            overview.get_by_role("link", name=label, exact=True).click()
+            expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+            if heading == "Library":
+                expect(page.locator("#timelineProjectCreate")).to_be_visible()
+
+        assert page.goto(base + "/operator").ok
+        expect(overview).to_be_visible()
+        for menu_upload in (False, True):
+            if menu_upload:
+                page.locator(".workspace-home-actions summary").click()
+            overview.get_by_role("button", name="Upload files" if menu_upload else "Upload", exact=True).click()
+            expect(dialog).to_be_visible()
+            dialog.get_by_role("button", name="Close", exact=True).click()
+
     return dict(dropped_video_in_selected_folder=True, private_recent_work=True, rejected_invalid_credentials=True,
                 real_metrics=True, public_staff_picks=True, scoped_search=True, restored_navigation_preference=True,
-                recently_deleted_link=True, project_and_event_entry_points=True)
+                recently_deleted_link=True, project_and_event_entry_points=True,
+                create_menu_destination_count=len(create_routes) + 1, upload_entry_points=True)
