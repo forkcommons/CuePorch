@@ -26,6 +26,26 @@
       <button id="reloadWorkspaceLinks" type="button">Reload workspace links</button>
     </form>
   </section>
+  <section id="workspaceGroupPolicy" hidden aria-labelledby="workspaceGroupPolicyHeading">
+    <h2 id="workspaceGroupPolicyHeading">Organization group access</h2>
+    <p>The destination Owner grants access to one group and sets its role and folder permissions. Apply the source group again after its directory membership changes.</p>
+    <form id="workspaceIssueGroupGrant">
+      <label for="workspaceGrantGroup">Empty local group</label>
+      <select id="workspaceGrantGroup" name="group" required></select>
+      <button>Issue destination group grant</button>
+    </form>
+    <p id="workspaceGrantCreated" hidden><label>Copy the new group grant <input readonly></label></p>
+    <ul id="workspaceGroupGrants" aria-label="Active destination group grants"></ul>
+    <form id="workspaceApplyGroupGrant">
+      <label for="workspacePolicySource">Source directory group</label>
+      <select id="workspacePolicySource" name="group" required></select>
+      <label for="workspacePolicyDestination">Destination workspace</label>
+      <select id="workspacePolicyDestination" name="workspace" required></select>
+      <label>Destination group grant <input type="password" name="token" autocomplete="off" required></label>
+      <button>Apply group membership</button>
+    </form>
+    <p id="workspaceGroupPolicyStatus" role="status"></p>
+  </section>
 </main>
 <script type="module" src="/static/ui/team_workspaces.js"></script>
 </html>

@@ -345,6 +345,8 @@ def register(app, tx, origin, operator, ownership, mutation, issue, cookie, note
             con.execute("DELETE FROM team_saml_logged_out")
             if not configuration["enabled"] or configuration["entity_id"] != old["entity_id"]:
                 con.execute("DELETE FROM team_scim_token")
+                from team_workspaces import revoke_policy_grants
+                revoke_policy_grants(con)
             if (not configuration["enabled"] or not configuration["sync_groups"]
                     or configuration["entity_id"] != old["entity_id"]
                     or configuration["groups_attribute"] != old["groups_attribute"]):
