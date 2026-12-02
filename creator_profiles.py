@@ -608,9 +608,14 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
             avatar = (url_for("creator_public_avatar", handle=handle, digest=display["avatar"])
                       if display["avatar"] else None)
             followers = follower_count(con, row["member"])
+            likes = con.execute("""SELECT count(*) FROM json_each(?) visible
+                JOIN audience_like l ON l.kind='work' AND l.slug=visible.value
+                LEFT JOIN library_video_details d ON d.work=l.slug
+                WHERE coalesce(json_extract(d.metadata,'$.hide_stats'),0)=0""",
+                (json.dumps(list(videos)),)).fetchone()[0]
         response = make_response(render_template("creator_profile.html", name=row["name"], bio=row["bio"],
                                                  handle=row["handle"], links=json.loads(row["links"]),
                                                  cover=cover, cover_embed=cover_embed, featured=featured, video_count=len(videos),
-                                                 followers=followers, location=display["location"], avatar=avatar))
+                                                 followers=followers, likes=likes, location=display["location"], avatar=avatar))
         response.cache_control.no_store = True
         return response
