@@ -417,7 +417,9 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
         assert operator.delete(base + grant_path, headers=headers, data={}).status == 204
         assert viewer.request.get(media, headers=TEAM).status == 404
         assert viewer.request.get(base + "/api/team/library?q=" + requests.utils.quote(title), headers=TEAM).json()["works"] == []
+        announcements = check_announcements(page, other, admin, base)
         return dict(
+            announcements=announcements,
             all_videos_to_public_watch_search_scope=True,
             navigation_destinations=navigation,
             role_appropriate_help_navigation=True,
@@ -437,6 +439,68 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
             context.close()
 
 
+def check_announcements(page, other, admin, base):
+    """Verify published workspace updates and account-scoped feedback on the running service."""
+    slug = "fixture-library-caption-update"
+    title = "Library caption archive update"
+    entry = dict(slug=slug, title=title, description="An isolated announcement about caption archives.",
+                 area="Library", category="Improvement", state="draft", date="2026-12-02")
+    endpoint = f"{base}/api/team/updates"
+    detail = f"{base}/whats-new/{slug}?team=1"
+    assert page.request.post(endpoint, headers=TEAM, data=entry).status == 403
+    draft = admin.request.post(endpoint, headers=TEAM, data=entry)
+    assert draft.status == 201, draft.text()
+    assert page.request.get(detail).status == 404
 
+    upcoming = admin.request.put(endpoint + "/" + slug, headers=TEAM,
+                                 data=entry | {"state": "up-next", "revision": draft.json()["revision"]})
+    assert upcoming.ok, upcoming.text()
+    assert page.goto(base + "/whats-new?team=1").ok
+    expect(page.get_by_role("link", name=title)).to_have_count(0)
+    page.get_by_role("link", name="Up next", exact=True).click()
+    page.get_by_label("Search announcements").fill("caption archive")
+    page.get_by_label("Product area").select_option("Library")
+    page.get_by_label("Category").select_option("Fix")
+    page.get_by_role("button", name="Filter", exact=True).click()
+    expect(page.get_by_role("link", name=title)).to_have_count(0)
+    page.get_by_label("Category").select_option("Improvement")
+    page.get_by_role("button", name="Filter", exact=True).click()
+    page.get_by_role("link", name=title).click()
+    assert page.url == detail
+    expect(page.locator("time")).to_have_attribute("datetime", entry["date"])
 
+    updated = admin.request.put(endpoint + "/" + slug, headers=TEAM,
+                                data=entry | {"state": "released", "revision": upcoming.json()["revision"]})
+    assert updated.ok, updated.text()
+    assert admin.request.put(endpoint + "/" + slug, headers=TEAM,
+                             data=entry | {"state": "draft", "revision": upcoming.json()["revision"]}).status == 409
+    assert page.goto(base + "/whats-new?team=1").ok
+    page.get_by_role("link", name=title).click()
+    assert page.url == detail
+    thumb = page.get_by_role("button", name="Thumbs up")
+    thumb.click()
+    expect(thumb).to_have_attribute("aria-pressed", "true")
+    assert page.reload().ok
+    expect(thumb).to_have_attribute("aria-pressed", "true")
 
+    second = other.new_page()
+    assert second.goto(detail).ok
+    second.get_by_role("button", name="Thumbs down").click()
+    expect(second.get_by_role("button", name="Thumbs down")).to_have_attribute("aria-pressed", "true")
+    thumb.click()
+    expect(thumb).to_have_attribute("aria-pressed", "false")
+    assert admin.request.get(endpoint + "/" + slug, headers=TEAM).json()["feedback"] == {"down": 1}
+
+    page.get_by_role("link", name="Send feedback", exact=True).click()
+    expect(page.get_by_label("Subject", exact=True)).to_have_value("What's New feedback")
+    page.get_by_label("Describe the issue").fill("The library caption archive workflow was easy to find.")
+    page.get_by_role("button", name="Send request", exact=True).click()
+    expect(page.locator("#helpStatus")).to_have_text("Request sent.")
+
+    withdrawn = admin.request.put(endpoint + "/" + slug, headers=TEAM,
+                                  data=entry | {"revision": updated.json()["revision"]})
+    assert withdrawn.ok
+    assert page.request.get(detail).status == 404
+    assert slug not in other.request.get(base + "/api/team/update-feedback", headers=TEAM).json()["votes"]
+    return dict(release_and_up_next_filters=True, stable_dated_link=True, owner_only_and_stale_denied=True,
+                scoped_feedback_and_withdrawal=True, feedback_request=True)
