@@ -6,6 +6,7 @@ interface ViewingPreferences {
   mode: "all" | "hide_mature" | "custom";
   excluded: string[];
   autoplay?: boolean;
+  muted?: boolean;
   language?: string;
 }
 
@@ -29,6 +30,7 @@ const preferenceSection = document.querySelector<HTMLElement>("#viewerPreference
 const preferenceForm = preferenceSection.querySelector<HTMLFormElement>("form")!;
 const preferenceMode = preferenceForm.querySelector<HTMLSelectElement>("select[name=mode]")!;
 const preferenceAutoplay = preferenceForm.querySelector<HTMLSelectElement>("select[name=autoplay]")!;
+const preferenceMuted = preferenceForm.querySelector<HTMLSelectElement>("select[name=muted]")!;
 const preferenceLanguage = preferenceForm.querySelector<HTMLSelectElement>("select[name=language]")!;
 const preferenceChoices = preferenceForm.querySelector<HTMLFieldSetElement>("fieldset")!;
 const likeSharingSection = document.querySelector<HTMLElement>("#viewerLikeSharing")!;
@@ -78,6 +80,7 @@ const values = (form: HTMLFormElement) => Object.fromEntries(new FormData(form))
 function showPreferences(preferences: ViewingPreferences) {
   preferenceMode.value = preferences.mode;
   preferenceAutoplay.value = preferences.autoplay === true ? "on" : preferences.autoplay === false ? "off" : "default";
+  preferenceMuted.value = preferences.muted === true ? "on" : preferences.muted === false ? "off" : "default";
   preferenceLanguage.value = preferences.language ?? "";
   preferenceLanguage.dataset.saved = preferenceLanguage.value;
   for (const choice of preferenceChoices.querySelectorAll<HTMLInputElement>("input")) {
@@ -137,6 +140,7 @@ preferenceForm.onsubmit = event => {
     const response = await viewerRequest("preferences", "PUT", {
       mode: preferenceMode.value, excluded: new FormData(preferenceForm).getAll("excluded"),
       autoplay: preferenceAutoplay.value === "default" ? null : preferenceAutoplay.value === "on",
+      muted: preferenceMuted.value === "default" ? null : preferenceMuted.value === "on",
       language: preferenceLanguage.value || null,
     });
     if (!response.ok) return failure(response, {...messages, 401: "Sign in to save viewing preferences."});

@@ -1009,6 +1009,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                     options["autoplay"] = autoplay
                     if autoplay is True:
                         options["muted"] = True
+                if preferences.get("muted") is not None:
+                    options["muted"] = preferences["muted"]
             context = library_analytics.request_context(analytics_proxies) if (
                 can_watch and not options["dnt"] and library_analytics.permitted()
             ) else None
@@ -1131,6 +1133,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         response = make_response(
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
                             save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,
+                            allow_follow=engagement and not group_scope and alias_slug is None,
                             allow_public_comments=details.get("allow_public_comments", True) if details else True,
                             allow_viewer_collections=details.get("allow_viewer_collections", True) if details else False,
                             switch_grant=switch_grant,

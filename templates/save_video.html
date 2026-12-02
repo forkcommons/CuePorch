@@ -6,7 +6,11 @@
     {% endif %}
     {% if show_byline | default(true) %}
       <a href="{{ url_for('creator_page', handle=creator.handle) }}">{{ creator.name }}</a>
-      {% set follow_handle = creator.handle %}{% include "follow_creator.html" %}
+      {% if allow_follow | default(true) %}
+        {% with follow_handle=creator.handle, follow_return=url_for('watch', kind=save_kind, slug=save_slug) %}
+          {% include "follow_creator.html" %}
+        {% endwith %}
+      {% endif %}
     {% endif %}
   {% endif %}
   {% if save_later | default(true) %}
