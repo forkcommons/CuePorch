@@ -91,7 +91,8 @@ New-ItemProperty -Path $shellFolders -Name 'AppData' -PropertyType ExpandString 
 $env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
-$env:PATH = $MediaTools + [IO.Path]::PathSeparator + $env:PATH
+$runnerPath = $env:PATH
+$env:PATH = $MediaTools + [IO.Path]::PathSeparator + $runnerPath
 $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $root 'acceptance-browser'
 $env:GITHUB_SHA = $Commit
 $env:TEXTFLOWKIT_OFFLINE = '1'
@@ -139,7 +140,8 @@ try {
         throw 'TextFlowKit runtime or offline Whistle model is missing.'
     }
     $env:TEXTFLOWKIT_MODELS_DIR = Join-Path $textflow 'models'
-    $env:PATH = (Join-Path $textflow 'bin') + [IO.Path]::PathSeparator + $env:PATH
+    # TextFlowKit's decoder does not provide libx264 for acceptance fixtures.
+    $env:PATH = @($MediaTools, (Join-Path $textflow 'bin'), $runnerPath) -join [IO.Path]::PathSeparator
     $proof.textflowkit = @{
         version = (& $runtime -c "from importlib.metadata import version; print(version('textflowkit'))")
         model_sha256 = (Get-FileHash -LiteralPath $model).Hash.ToLowerInvariant()
