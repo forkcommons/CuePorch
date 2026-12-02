@@ -192,8 +192,8 @@ def check_audio_tracks(page, browser, base, staff, museum, venue, replacement):
         tracks = report()
         assert tracks["totals"]["views"] == tracks["totals"]["impressions"] == tracks["totals"]["unique_viewers"] == 1
         by_audio = {row["category"]: row["watched_seconds"] for row in tracks["rows"]}
-        assert set(by_audio) == {"en · Original audio", "es · Dubbed audio"} and min(by_audio.values()) >= 0.9, by_audio
-        assert abs(sum(by_audio.values()) - tracks["totals"]["watched_seconds"]) < .15, tracks["totals"]
+        assert set(by_audio) == {"en · Original audio", "es · Dubbed audio"} and min(by_audio.values()) >= 0.9, (by_audio, tracks["rows"], tracks["totals"])
+        assert abs(sum(by_audio.values()) - tracks["totals"]["watched_seconds"]) < .15, (by_audio, tracks["rows"], tracks["totals"])
         paired = report("device", breakdown="audio", audio_language="ES", audio_kind="dubbed", caption_kind="subtitles")
         assert paired["totals"]["views"] == paired["totals"]["unique_viewers"] == 1
         assert paired["totals"]["watched_seconds"] >= .85

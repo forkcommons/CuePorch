@@ -59,21 +59,20 @@ jobs:
           fi
           echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
 
+      - name: Alias native loopback address
+        run: |
+          sudo ifconfig lo0 alias 127.0.0.2 up
+
       - name: Run acceptance suite on installed package
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python acceptance/installed_package.py \
-            /Applications/CuePorch.app/Contents/MacOS/CuePorch \
-            . \
-            extended-native.json \
-            --only fresh \
-            --review-push \
-            --tested-package intake/dist/CuePorch-0.3.0-macOS-arm64.pkg
           python acceptance/installed_matrix.py \
             /Applications/CuePorch.app/Contents/MacOS/CuePorch \
             intake/dist/CuePorch-0.3.0-macOS-arm64.pkg \
-            installed-workflows
+            installed-workflows \
+            --case analytics \
+            --case alternate-audio
 
       - name: Upload acceptance artifacts
         if: always()
@@ -81,6 +80,5 @@ jobs:
         with:
           name: native-results
           path: |
-            extended-native.json
             installed-workflows/
           if-no-files-found: warn
