@@ -1,4 +1,5 @@
 import { checked, teamRequest } from "./team_api.js";
+import { setupTeamLiveAnalytics } from "./team_live_analytics.js";
 const access = document.querySelector("#teamAnalyticsAccess");
 const credential = access.querySelector("input");
 const status = document.querySelector("#teamAnalyticsStatus");
@@ -17,6 +18,7 @@ let selection;
 function call(path, method = "GET", body = {}) {
     return teamRequest(path, method, body, credential.value).then(checked);
 }
+const showLiveAnalytics = setupTeamLiveAnalytics(call);
 async function action(run) {
     status.textContent = "";
     try {
@@ -115,6 +117,7 @@ async function loadSettings() {
     const state = await (await call("analytics/settings")).json();
     access.hidden = true;
     settings.hidden = false;
+    showLiveAnalytics();
     enabled.checked = state.enabled;
     report.hidden = !state.enabled;
     if (state.enabled)

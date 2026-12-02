@@ -16,6 +16,30 @@
     <p>When enabled, Owners and Administrators can see which signed-in members watched videos in the team player.</p>
     <button>Save viewing privacy</button>
   </form>
+  <section id="teamLiveAnalytics" aria-labelledby="teamLiveAnalyticsHeading" hidden>
+    <h2 id="teamLiveAnalyticsHeading">Live event analytics</h2>
+    <p>Date filters use the start date of each occurrence in UTC. Organization reporting uses workspace totals and requires Owner access.</p>
+    <form id="teamLiveAnalyticsFilter">
+      <label for="teamLiveAnalyticsScope">Report</label>
+      <select id="teamLiveAnalyticsScope" name="scope">
+        <option value="events">By event in this workspace</option>
+        <option value="organization">By workspace in this organization</option>
+      </select>
+      <label>From (UTC) <input type="date" name="from"></label>
+      <label>To (UTC) <input type="date" name="to"></label>
+      <button>Load live report</button>
+      <button type="button" id="teamLiveAnalyticsExport" disabled>Download live CSV</button>
+    </form>
+    <p id="teamLiveAnalyticsStatus" role="status"></p>
+    <div class="analytics-table" id="teamLiveAnalyticsResults" hidden>
+      <table>
+        <thead><tr><th scope="col" id="teamLiveAnalyticsGroup">Event</th><th scope="col">Phase</th>
+          <th scope="col">Status</th><th scope="col">Loads</th><th scope="col">Plays</th>
+          <th scope="col">Time watched (seconds)</th></tr></thead>
+        <tbody id="teamLiveAnalyticsRows"></tbody>
+      </table>
+    </div>
+  </section>
   <section id="teamAnalyticsReport" hidden aria-label="Named viewing activity">
     <form id="teamAnalyticsFilter">
       <label>From (UTC) <input type="date" name="from" required></label>

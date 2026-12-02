@@ -2066,7 +2066,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     event_series_pages.register(app, tx, staff, action, operator, enforce_sharing, team_origin)
     event_series_translation.register(app, tx, ai_actor, action)
     event_api.register(app, tx, team_origin, credential_owner)
-    organization_live_analytics.register(app, tx, team_origin, credential_owner, operator)
+    organization_live_analytics.register(app, tx, team_origin, credential_owner, staff, operator)
     app.extensions["stop_event_webhooks"] = event_webhooks.register(app, tx, team_origin, credential_owner, database)
 
     def questions_enabled(con):

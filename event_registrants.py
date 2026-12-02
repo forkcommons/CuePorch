@@ -187,6 +187,32 @@ def rows(con, uid, opens, filter_text="", offset=0, limit=-1):
                        (uid, opens, filter_text, limit, offset))
 
 
+def live_attendance(con, uid, opens):
+    """Count active registrations with distinct, currently consented live playback."""
+    registered, measured, confirmed = con.execute("""
+        SELECT count(DISTINCT r.id), count(DISTINCT r.id) FILTER (WHERE p.id IS NOT NULL),
+               count(DISTINCT r.id) FILTER (WHERE p.played = 1)
+        FROM live_event_active_registrant r
+        LEFT JOIN live_attendee_sharing s ON s.registrant=r.id AND s.revoked=0
+        LEFT JOIN live_attendee_session v ON v.sharing=s.id
+        LEFT JOIN live_playback p ON p.id=v.session AND p.event=r.event AND p.opens=r.opens AND p.phase='live'
+        WHERE r.event=? AND r.opens=?
+    """, (uid, opens)).fetchone()
+    return dict(registered=registered, confirmed_live=confirmed,
+                live_attendance_fraction=confirmed / registered if measured else None)
+
+
+def export_attendance(con, uid, opens):
+    summary = live_attendance(con, uid, opens)
+    output = StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["occurrence", *summary])
+    writer.writerow([opens, *summary.values()])
+    return private(Response(output.getvalue(), mimetype="text/csv", headers={
+        "Content-Disposition": f"attachment; filename=cueporch-live-attendance-{opens}.csv",
+    }))
+
+
 def export(con, uid, opens):
     entries = [describe(row, con) for row in rows(con, uid, opens)]
     keys = ["first_name", "last_name", *UTM_FIELDS]
@@ -222,7 +248,9 @@ def register(app, tx, staff, read, selected_open):
             matching = con.execute("""SELECT count(*) FROM live_event_active_registrant WHERE event=? AND opens=?
                                       AND instr(email_key,?)>0""", (uid, opens, search)).fetchone()[0]
             attendees = [describe(row, con) for row in rows(con, uid, opens, search, offset, PAGE)]
-        return private(dict(occurrence=opens, attendees=attendees, total=matching, offset=offset, page_size=PAGE))
+            attendance = live_attendance(con, uid, opens)
+        return private(dict(occurrence=opens, attendees=attendees, total=matching, offset=offset, page_size=PAGE,
+                            attendance=attendance))
 
     @app.get("/api/live-events/<uid>/<int:opens>/registration/export")
     def export_event_occurrence_registrants(uid, opens):
@@ -230,4 +258,6 @@ def register(app, tx, staff, read, selected_open):
         with tx() as con:
             _, event = read(con, uid)
             selected_open(event, opens)
+            if request.args.get("summary") == "1":
+                return export_attendance(con, uid, opens)
             return export(con, uid, opens)

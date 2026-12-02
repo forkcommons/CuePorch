@@ -25,6 +25,8 @@ export function setupEventRoster(request, download) {
     const prev = document.querySelector("#eventRosterPrevious");
     const next = document.querySelector("#eventRosterNext");
     const exportCsv = document.querySelector("#eventRosterDownload");
+    const exportAttendance = document.querySelector("#eventAttendanceDownload");
+    const attendanceSummary = document.querySelector("#eventAttendanceSummary");
     const status = document.querySelector("#eventRosterStatus");
     let base = "";
     let occurrence = 0;
@@ -38,6 +40,7 @@ export function setupEventRoster(request, download) {
         const ticket = ++generation;
         const query = new URLSearchParams({ email: filter, offset: String(offset) });
         status.textContent = "Loading attendees…";
+        attendanceSummary.textContent = "";
         prev.disabled = next.disabled = true;
         rows.replaceChildren();
         try {
@@ -46,6 +49,10 @@ export function setupEventRoster(request, download) {
                 return;
             page = result.offset;
             pageSize = result.page_size;
+            const { registered, confirmed_live, live_attendance_fraction } = result.attendance;
+            attendanceSummary.textContent = live_attendance_fraction === null
+                ? "No consented live attendance measurements."
+                : `${confirmed_live.toLocaleString()} of ${registered.toLocaleString()} registrations had confirmed live attendance (${replayWatched(live_attendance_fraction)}). Includes viewers who shared watch time.`;
             for (const attendee of result.attendees) {
                 const row = rows.insertRow();
                 row.insertCell().textContent = [attendee.answers.first_name, attendee.answers.last_name].filter(Boolean).join(" ");
@@ -93,6 +100,16 @@ export function setupEventRoster(request, download) {
                 status.textContent = error.message;
         }
     };
+    exportAttendance.onclick = async () => {
+        const selected = base;
+        try {
+            await download(base + "/registration/export?summary=1", `cueporch-live-attendance-${occurrence}.csv`);
+        }
+        catch (error) {
+            if (selected === base)
+                status.textContent = error.message;
+        }
+    };
     return (event, opens) => {
         const selected = `/api/live-events/${event}/${opens}`;
         if (base === selected)
@@ -107,6 +124,7 @@ export function setupEventRoster(request, download) {
         chooseSalesforceImport(base);
         filter = "";
         page = 0;
+        attendanceSummary.textContent = "";
         panel.open = false;
         form.reset();
         rows.replaceChildren();
