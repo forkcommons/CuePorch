@@ -170,7 +170,8 @@ function render() {
     const description = document.createElement("p");
     description.textContent = item.description;
     const state = document.createElement("p");
-    state.textContent = item.connected ? "Connected" : item.configured ? "Available" : "Setup required";
+    state.textContent = item.id === "frameio" ? "File transfer" :
+      item.connected ? "Connected" : item.configured ? "Available" : "Setup required";
     card.append(name, description, state);
     if (item.id === "heygen") {
       if (item.configured || item.connected) {
@@ -180,6 +181,15 @@ function render() {
         setup.textContent = "Configure CUEPORCH_HEYGEN_API_KEY on the CuePorch service.";
         card.append(setup);
       }
+    } else if (item.id === "frameio") {
+      const instructions = document.createElement("a");
+      instructions.href = "#frameioHandoff";
+      instructions.textContent = "Frame.io transfer instructions";
+      instructions.addEventListener("click", () => {
+        const handoff = document.querySelector<HTMLDetailsElement>("#frameioHandoff");
+        if (handoff) handoff.open = true;
+      });
+      card.append(instructions);
     } else if (item.id === "editor-exports") {
       const instructions = document.createElement("a");
       instructions.href = "#editorHandoffs";
