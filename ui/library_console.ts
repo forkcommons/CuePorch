@@ -2502,10 +2502,16 @@ if (workspaceSearch) search.value = (linked.get("q") ?? "").slice(0, 120);
 if (linked.get("view") === "deleted") section = "Recently deleted";
 let workspaceAction = linked.get("action");
 let slackResult = linked.get("slack");
+let linkedFolder = slackResult ? null : linked.get("folder");
 action(loadButton, async () => {
   await load();
   sessionStorage.setItem("cueporchOperator", key.value);
   result.textContent = "Library loaded.";
+  if (linkedFolder) {
+    const destination = folders.find(item => item.id === linkedFolder);
+    linkedFolder = null;
+    if (destination) await navigate("Library", destination.id);
+  }
   if (slackResult) {
     const folder = folders.find(item => item.id === linked.get("folder"));
     const connected = slackResult === "connected";
@@ -2526,7 +2532,7 @@ action(loadButton, async () => {
     await fromWorkspace(work, next);
   }
 });
-if (key.value && (focusNewProject || workspaceSearch || section === "Recently deleted" || slackResult || linked.has("work") && workspaceAction)) {
+if (key.value && (focusNewProject || workspaceSearch || section === "Recently deleted" || linkedFolder || slackResult || linked.has("work") && workspaceAction)) {
   loadButton.click();
 }
 

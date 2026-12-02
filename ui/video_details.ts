@@ -6,6 +6,7 @@ import {videoAIDrafts} from "./video_ai_drafts.js";
 
 interface VideoDetails {
   title: string;
+  folder_path: {id: string; name: string}[];
   description: string;
   embed_pages: string[];
   tags: string[];
@@ -143,6 +144,15 @@ rating.onchange = contentVisibility;
 
 function show(details: VideoDetails) {
   heading.textContent = details.title;
+  const location = document.getElementById("videoLocation")!;
+  location.replaceChildren();
+  for (const folder of details.folder_path) {
+    const link = document.createElement("a");
+    link.href = `/operator/library?folder=${encodeURIComponent(folder.id)}`;
+    link.textContent = folder.name;
+    location.append(" / ", link);
+  }
+  location.append(" / ", details.title);
   for (const name of ["title", "description", "license", "rating", "panorama"] as const) {
     input(name).value = details[name] || "";
   }
@@ -166,8 +176,8 @@ function show(details: VideoDetails) {
     "Frame rate": media?.fps ? `${media.fps} fps` : "",
     "Media color": media?.dynamic_range,
     "Screening copy color": details.playback_dynamic_range,
-    Audio: media?.audio,
-    "Imported projection": details.projection,
+    Audio: media?.audio || (media?.width ? "No audio stream detected" : ""),
+    "Imported projection": details.projection || (media ? "Not specified" : ""),
     Duration: details.duration_seconds === null ? "" : `${details.duration_seconds} seconds`,
     Added: details.added_at ? new Date(details.added_at).toLocaleDateString() : "",
   };
