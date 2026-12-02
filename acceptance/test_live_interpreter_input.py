@@ -3,6 +3,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import unittest
 from array import array
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -26,6 +27,21 @@ from installed_rtmp_relay import CHECK_COLOUR, free_port, marked_feed, relay_fix
 from institution import create_app
 from test_private_live_event import TEAM, hear_frequency
 from test_drive_import import QuietHandler, service_worker
+
+
+CAPTION_FIXTURE = """
+import array, json, sys
+
+# This deterministic stand-in for TextFlowKit recognizes the actual program tone.
+at = 0
+while pcm := sys.stdin.buffer.read(32000):
+    samples = array.array('h', pcm)
+    frequency = sum((a < 0) != (b < 0) for a, b in zip(samples, samples[1:])) / 2
+    if 400 < frequency < 480:
+        cue = {'committed_delta': 'Program audio caption', 'words': [{'start': at, 'end': at + .98}]}
+        print(json.dumps({'type': 'cue', 'event': cue}), flush=True)
+    at += 1
+"""
 
 
 @contextmanager
@@ -170,7 +186,12 @@ class LiveInterpreterInputTest(unittest.TestCase):
     def test_interpreter_audio_on_encrypted_srt_failover(self):
         self.exercise_interpreter(manual=True, redundant=True, srt=True)
 
-    def exercise_interpreter(self, manual, redundant=False, *, srt=False):
+    def test_interpreter_and_automatic_caption_use_same_station_clock(self):
+        runtime = ([sys.executable, "-u", "-c", CAPTION_FIXTURE], os.environ.copy())
+        with patch("event_captions.live_runtime", return_value=runtime):
+            self.exercise_interpreter(manual=False, live_captions=True)
+
+    def exercise_interpreter(self, manual, redundant=False, *, srt=False, live_captions=False):
         with interpreter_fixture(os.environ["CUEPORCH_TEST_MEDIAMTX"]) as (app, base, auth, certificate, db):
             now = datetime.now(timezone.utc)
             event_response = requests.post(base + "/api/live-events", headers=auth, timeout=8, json={
@@ -187,6 +208,9 @@ class LiveInterpreterInputTest(unittest.TestCase):
             event = event_response.json()
             uid, opens = event["id"], event["occurrences"][0]["id"]
             path = f"{base}/api/live-events/{uid}/{opens}"
+            if live_captions:
+                requests.put(path + "/captions", headers=auth, timeout=8,
+                             json={"enabled": True, "language": "en"}).raise_for_status()
             route = path + "/interpreters"
             selected = {"language": "es", "name": "Spanish"}
             self.assertEqual(requests.post(route, headers=auth, json=selected, timeout=8).status_code, 409)
@@ -249,6 +273,21 @@ class LiveInterpreterInputTest(unittest.TestCase):
                     hear_frequency(page, 440)
                     track.select_option(label="Spanish")
                     hear_frequency(page, 880)
+                    if live_captions:
+                        caption_button = page.get_by_role("button", name="Show live captions")
+                        expect(caption_button).to_be_enabled(timeout=12000)
+                        caption_button.click()
+                        page.wait_for_function("""() => Array.from(document.querySelector('video').textTracks).some(track =>
+                          track.mode === 'showing' && Array.from(track.activeCues || []).some(cue =>
+                            cue.text === 'Program audio caption'))""", timeout=12000)
+                        hear_frequency(page, 880)
+                        caption_path = team.request.get(stable, headers={"Accept": "application/json"}).json()["captions"]
+                        self.assertIn("?clock=" + receiver.mixer.primary.identity, caption_path)
+                        self.assertEqual(404, requests.get(urljoin(stable, caption_path), timeout=8).status_code)
+                        caption_url = urljoin(stable, caption_path.split("?", 1)[0])
+                        self.assertEqual([], team.request.get(caption_url).json()["cues"])
+                        self.assertEqual(404, team.request.get(caption_url + "?clock=other-program").status)
+                        return
                     if not redundant and not srt:
                         spool = receiver.mixer.recording
                         seen = set()

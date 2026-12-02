@@ -113,6 +113,19 @@ def released_variant(playlist, sequence, fragments):
     return "\n".join(headers) + "\n"
 
 
+def caption_pcm(media, fragment):
+    decode = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0",
+         "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"],
+        input=media, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if decode.returncode:
+        raise ValueError("The live rendition had no decodable audio.")
+    samples = round(fragment.duration * 16000) * 2
+    return decode.stdout[:samples].ljust(samples, b"\0")
+
+
 class LiveAudio:
     def __init__(self, media, origin, remote, playlist):
         self.media = media
@@ -138,14 +151,4 @@ class LiveAudio:
         if self.init_name != fragment.initialization:
             self.init_data = self.read(fragment.initialization, MASTER_MAX) if fragment.initialization else b""
             self.init_name = fragment.initialization
-        media = self.init_data + self.read(fragment.name, SEGMENT_MAX)
-        decode = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0",
-             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"],
-            input=media, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if decode.returncode:
-            raise ValueError("The live rendition had no decodable audio.")
-        samples = round(fragment.duration * 16000) * 2
-        return decode.stdout[:samples].ljust(samples, b"\0")
+        return caption_pcm(self.init_data + self.read(fragment.name, SEGMENT_MAX), fragment)
