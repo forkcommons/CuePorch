@@ -1,4 +1,4 @@
-import {mediaPreview} from "./recording_composition.js";
+import {mediaPreview, type CameraVisual} from "./recording_composition.js";
 import {gather, speakerRequest, SpeakerRequestError} from "./speaker_connection.js";
 import {speakerChat} from "./speaker_chat.js";
 
@@ -8,9 +8,32 @@ interface Speaker {
 }
 interface Room {review: boolean; speakers: Speaker[];}
 interface Feed {
-  revision: string; pc: RTCPeerConnection; stream: MediaStream; preview: HTMLVideoElement | null;
+  revision: string; pc: RTCPeerConnection; stream: MediaStream; preview: CameraVisual | null;
   health?: HTMLParagraphElement; measuring?: boolean;
   previousVideo?: Pick<RTCInboundRtpStreamStats, "id" | "timestamp" | "bytesReceived">;
+}
+
+function microphoneOnlyPreview(name: string) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 480;
+  canvas.height = 270;
+  canvas.setAttribute("role", "img");
+  const context = canvas.getContext("2d");
+  if (context) {
+    context.fillStyle = "#101827";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.textAlign = "center";
+    context.fillStyle = "#9db8ff";
+    context.font = "600 20px system-ui, sans-serif";
+    context.fillText("MICROPHONE ONLY", canvas.width / 2, 112);
+    context.fillStyle = "#f8fafc";
+    context.font = "600 30px system-ui, sans-serif";
+    context.fillText(name.length > 34 ? name.slice(0, 33) + "…" : name, canvas.width / 2, 156);
+    context.fillStyle = "#94a3b8";
+    context.font = "400 18px system-ui, sans-serif";
+    context.fillText("No camera", canvas.width / 2, 192);
+  }
+  return canvas;
 }
 
 export function setupSpeakers(path: string, credential: () => string, onChange: () => void) {
@@ -43,7 +66,10 @@ export function setupSpeakers(path: string, credential: () => string, onChange: 
     feeds.delete(id);
     feed.pc.close();
     feed.stream.getTracks().forEach(track => track.stop());
-    if (feed.preview) feed.preview.srcObject = null;
+    if (feed.preview) {
+      feed.preview.remove();
+      if (feed.preview instanceof HTMLVideoElement) feed.preview.srcObject = null;
+    }
   }
 
   function connectedFeeds() {
@@ -84,15 +110,21 @@ export function setupSpeakers(path: string, credential: () => string, onChange: 
       const feed = feeds.get(speaker.id);
       const connection = feed?.pc.connectionState;
       const ready = connection === "connected";
+      const microphoneOnly = feed?.preview instanceof HTMLCanvasElement;
       const label = document.createElement("p");
-      label.textContent = `${speaker.name} · ${!speaker.joined ? "Invited" : !speaker.admitted ? "Waiting for admission" :
+      label.textContent = `${speaker.name}${microphoneOnly ? " · Microphone only" : ""} · ${!speaker.joined ? "Invited" : !speaker.admitted ? "Waiting for admission" :
         ready ? (speaker.on_air ? "On air" : "Connected · Off air") : !speaker.connected ? "Disconnected" : "Connecting"}`;
       row.append(label);
       if (feed?.preview) {
-        feed.preview.width = 192;
-        feed.preview.setAttribute("aria-label", `Preview of ${speaker.name}`);
+        feed.preview.setAttribute("aria-label", `${microphoneOnly ? "Microphone-only preview" : "Preview"} of ${speaker.name}`);
+        if (feed.preview instanceof HTMLVideoElement) {
+          feed.preview.width = 192;
+          void feed.preview.play().catch(() => {});
+        } else {
+          feed.preview.style.width = "192px";
+          feed.preview.style.height = "auto";
+        }
         row.append(feed.preview);
-        void feed.preview.play().catch(() => {});
       }
       if (feed) {
         feed.health = undefined;
@@ -133,7 +165,12 @@ export function setupSpeakers(path: string, credential: () => string, onChange: 
         if (feeds.get(speaker.id) !== into) return;
         into.stream.addTrack(track);
         track.addEventListener("ended", onChange, {once: true});
-        into.preview ??= mediaPreview(into.stream);
+        if (into.stream.getVideoTracks().length && !(into.preview instanceof HTMLVideoElement)) {
+          if (into.preview) into.preview.remove();
+          into.preview = mediaPreview(into.stream);
+        } else if (!into.preview && into.stream.getAudioTracks().length) {
+          into.preview = microphoneOnlyPreview(speaker.name);
+        }
         render();
         onChange();
       };
@@ -186,6 +223,10 @@ export function setupSpeakers(path: string, credential: () => string, onChange: 
     if (!feed.health || feed.measuring || feed.pc.connectionState !== "connected") return;
     feed.measuring = true;
     try {
+      if (!feed.stream.getVideoTracks().length) {
+        if (feed.health) feed.health.textContent = "Microphone-only connection. No video track.";
+        return;
+      }
       const stats = await feed.pc.getStats();
       const values: string[] = [];
       stats.forEach((entry: RTCStats) => {

@@ -9,7 +9,7 @@ interface GuestState {
 }
 const endpoint = document.body.dataset.speakerEndpoint!;
 const button = (id: string) => document.getElementById(id) as HTMLButtonElement;
-const join = button("joinSpeaker"), camera = button("toggleSpeakerCamera"), mic = button("toggleSpeakerMic"), leave = button("leaveSpeaker");
+const join = button("joinSpeaker"), joinAudio = button("joinSpeakerAudio"), camera = button("toggleSpeakerCamera"), mic = button("toggleSpeakerMic"), leave = button("leaveSpeaker");
 const preview = document.querySelector<HTMLVideoElement>("#guestSpeakerPreview")!;
 const deviceCheck = document.querySelector<HTMLElement>("#guestDeviceCheck")!;
 const micLevel = document.querySelector<HTMLMeterElement>("#guestMicLevel")!;
@@ -75,18 +75,20 @@ function stop() {
 
 function message(error: unknown) { status.textContent = error instanceof Error ? error.message : String(error); }
 
-function mediaMessage(error: unknown) {
+function mediaMessage(error: unknown, microphoneOnly: boolean) {
   if (!(error instanceof Error)) return String(error);
+  const device = microphoneOnly ? "microphone" : "camera or microphone";
+  const again = microphoneOnly ? "Join with microphone only" : "Join with camera and mic";
   switch (error.name) {
     case "NotAllowedError":
     case "SecurityError":
-      return "Camera or microphone access was blocked. Allow access in this browser, then select Join with camera and mic again.";
+      return `${microphoneOnly ? "Microphone" : "Camera or microphone"} access was blocked. Allow access in this browser, then select ${again} again.`;
     case "NotFoundError":
-      return "No camera or microphone was found. Connect a device, then select Join with camera and mic again.";
+      return `No ${device} was found. Connect a device, then select ${again} again.`;
     case "NotReadableError":
-      return "The camera or microphone is busy in another app. Close that app, then select Join with camera and mic again.";
+      return `The ${device} is busy in another app. Close that app, then select ${again} again.`;
     case "OverconstrainedError":
-      return "This browser cannot use the selected camera or microphone. Choose another device, then select Join again.";
+      return `This browser cannot use the selected ${microphoneOnly ? "microphone" : "camera or microphone"}. Choose another device, then select ${again}.`;
     default:
       return error.message;
   }
@@ -319,29 +321,36 @@ async function update() {
   }
 }
 
-join.onclick = async () => {
+async function startJoin(microphoneOnly: boolean) {
   if (setup || stream) return;
-  setup = join.disabled = true;
+  setup = join.disabled = joinAudio.disabled = true;
   try {
-    if (!navigator.mediaDevices) throw new Error("Open the secure speaker link to use a camera and microphone.");
-    stream = await navigator.mediaDevices.getUserMedia({video: true, audio: true});
+    if (!navigator.mediaDevices) {
+      throw new Error(`Open the secure speaker link to use ${microphoneOnly ? "a microphone" : "a camera and microphone"}.`);
+    }
+    stream = await navigator.mediaDevices.getUserMedia(microphoneOnly ? {audio: true} : {video: true, audio: true});
     if (!token) {
       token = (await speakerRequest<{session: string}>(endpoint, invite, "POST")).session;
       sessionStorage.setItem(storageKey, token);
       history.replaceState(null, "", location.pathname);
     }
-    preview.srcObject = stream;
-    preview.hidden = camera.hidden = mic.hidden = leave.hidden = false;
+    preview.srcObject = microphoneOnly ? null : stream;
+    preview.hidden = microphoneOnly;
+    camera.hidden = microphoneOnly;
+    mic.hidden = leave.hidden = false;
     startMicCheck(stream);
-    join.hidden = true;
+    join.hidden = joinAudio.hidden = true;
     void update();
   } catch (error) {
     stop();
-    message(mediaMessage(error));
+    message(mediaMessage(error, microphoneOnly));
   } finally {
-    setup = join.disabled = false;
+    setup = join.disabled = joinAudio.disabled = false;
   }
-};
+}
+
+join.onclick = () => void startJoin(false);
+joinAudio.onclick = () => void startJoin(true);
 
 function toggle(kind: "audio" | "video", control: HTMLButtonElement, on: string, off: string) {
   const track = stream?.getTracks().find(item => item.kind === kind);
@@ -365,6 +374,6 @@ leave.onclick = async () => {
 };
 window.addEventListener("pagehide", () => {stop(); chat.close();});
 if (!token && !invite) {
-  join.disabled = true;
+  join.disabled = joinAudio.disabled = true;
   status.textContent = "Open the complete invitation link to join.";
 }

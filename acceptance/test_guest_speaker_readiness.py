@@ -65,6 +65,26 @@ DENIED_MEDIA = """(() => {
   };
 })()"""
 
+AUDIO_ONLY_MEDIA = """(() => {
+  window.__guestConstraints = null;
+  navigator.mediaDevices.getUserMedia = async constraints => {
+    window.__guestConstraints = constraints;
+    if (constraints.video) {
+      throw new DOMException('Camera access is not available in this test', 'NotAllowedError');
+    }
+    const sound = new AudioContext();
+    const output = sound.createMediaStreamDestination();
+    const tone = sound.createOscillator();
+    tone.frequency.value = 440;
+    const gain = sound.createGain();
+    gain.gain.value = .2;
+    tone.connect(gain).connect(output);
+    tone.start();
+    await sound.resume();
+    return output.stream;
+  };
+})()"""
+
 
 @contextmanager
 def guest_room(tmp_path, monkeypatch):
@@ -148,3 +168,68 @@ def test_guest_permission_error_explains_how_to_recover(tmp_path, monkeypatch):
                     expect(page.get_by_role("button", name="Join with camera and mic")).to_be_enabled()
                     expect(page.get_by_label("My camera preview")).to_be_hidden()
                     assert page.evaluate("document.querySelector('#guestSpeakerPreview').srcObject === null")
+
+
+def test_microphone_only_guest_reaches_producer_controls(tmp_path, monkeypatch):
+    with guest_room(tmp_path, monkeypatch) as (base, speakers, auth):
+        event_id, opens = speakers.split("/api/live-events/", 1)[1].split("/")[:2]
+        operator = auth["Authorization"].removeprefix("Bearer ")
+        with sync_playwright() as playwright:
+            with chromium(playwright, ["--autoplay-policy=no-user-gesture-required"]) as browser:
+                with browser.new_context() as guest_context, browser.new_context() as producer_context:
+                    guest_context.add_init_script(AUDIO_ONLY_MEDIA)
+                    guest = guest_context.new_page()
+                    guest.goto(invitation(base, speakers, auth, "Mic only guest"))
+                    join_audio = guest.get_by_role("button", name="Join with microphone only")
+                    expect(join_audio).to_be_visible()
+                    join_audio.click()
+                    expect(guest.locator("#guestSpeakerStatus")).to_contain_text("Waiting for the producer", timeout=10000)
+                    assert guest.evaluate("window.__guestConstraints") == {"audio": True}
+                    assert guest.evaluate("document.querySelector('#guestSpeakerPreview').srcObject === null")
+                    expect(guest.get_by_label("My camera preview")).to_be_hidden()
+                    expect(guest.get_by_role("button", name="Turn camera off")).to_be_hidden()
+                    expect(guest.get_by_role("button", name="Join with camera and mic")).to_be_hidden()
+                    expect(join_audio).to_be_hidden()
+                    check = guest.get_by_role("region", name="Local device check")
+                    expect(check).to_be_visible()
+                    expect(check).to_contain_text("Local check only")
+                    expect(guest.locator("#guestMicStatus")).to_contain_text("picking up sound", timeout=10000)
+                    expect(guest.get_by_role("meter", name="Microphone input level")).not_to_have_js_property("value", 0)
+                    expect(guest.get_by_role("button", name="Mute microphone")).to_be_visible()
+
+                    producer_context.add_init_script(
+                        "sessionStorage.setItem('cueporchOperator', %s)" % json.dumps(operator))
+                    studio = producer_context.new_page()
+                    studio.goto(f"{base}/operator/live-events/{event_id}/{opens}/studio")
+                    expect(studio.locator("#recordStudio")).to_be_visible(timeout=15000)
+                    panel = studio.locator("#studioSpeakers")
+                    panel.get_by_text("Speakers", exact=True).click()
+                    admit = panel.get_by_role("button", name="Admit Mic only guest")
+                    expect(admit).to_be_visible(timeout=15000)
+                    expect(panel.get_by_label("Microphone-only preview of Mic only guest")).to_have_count(0)
+                    audio_panel = studio.locator("#studioAudio")
+                    audio_panel.get_by_text("Audio mixer", exact=True).click()
+                    expect(audio_panel).to_have_js_property("open", True)
+                    expect(audio_panel).not_to_contain_text("Mic only guest")
+                    admit.click()
+
+                    tile = panel.get_by_label("Microphone-only preview of Mic only guest")
+                    expect(tile).to_be_visible(timeout=30000)
+                    expect(tile).to_have_attribute("role", "img")
+                    expect(panel).to_contain_text("Mic only guest · Microphone only · Connected · Off air", timeout=30000)
+                    expect(panel).to_contain_text("Microphone-only connection. No video track.", timeout=15000)
+                    channel = audio_panel.get_by_role("group", name="Mic only guest")
+                    expect(channel).to_be_visible(timeout=30000)
+                    expect(channel).to_contain_text("Off air")
+                    expect(channel.get_by_role("meter", name="Input level")).to_be_visible()
+                    expect(channel.get_by_label("Program volume")).to_be_visible()
+                    expect(channel.get_by_label("Mute in program")).to_be_visible()
+
+                    put_on_air = panel.get_by_role("button", name="Put on air · Mic only guest")
+                    expect(put_on_air).to_be_enabled(timeout=15000)
+                    put_on_air.click()
+                    expect(panel).to_contain_text("Mic only guest · Microphone only · On air", timeout=15000)
+                    expect(guest.locator("#guestSpeakerStatus")).to_contain_text("You are on air.", timeout=15000)
+                    expect(channel).to_contain_text("In program mix", timeout=15000)
+                    guest.get_by_role("button", name="Mute microphone").click()
+                    expect(guest.get_by_role("button", name="Unmute microphone")).to_be_visible()
