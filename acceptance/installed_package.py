@@ -771,6 +771,19 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             inventory = requests.get(base + "/api/library", headers=auth, timeout=10)
                             inventory.raise_for_status()
                             recovery += ({work["id"] for work in inventory.json()}, rendition_link)
+                        if args.cutover_only:
+                            src.live_event_fixture = True
+                            try:
+                                from installed_vimeo_events import check_vimeo_event_reconstruction
+
+                                page.goto(base + "/operator/migration")
+                                page.get_by_role("button", name="Preview transfer").click()
+                                expect(page.locator("#status")).to_have_text("inventoried", timeout=30_000)
+                                results[-1]["vimeo_event_reconstruction"] = check_vimeo_event_reconstruction(
+                                    page, base, auth,
+                                )
+                            finally:
+                                src.live_event_fixture = False
                         shut_down(proc, base, desktop, home)
                         if args.cutover_only:
                             isolated_restore_started = time.monotonic()
