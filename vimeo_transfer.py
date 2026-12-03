@@ -1494,13 +1494,22 @@ def live_event_archive_inventory(institution, source, account, video_ids):
     fields = ("uri,title,stream_privacy.view,recordings.uri,recordings.title,recordings.streamed_on,"
               "schedule.start_time,schedule.end_time,schedule.time_zone,schedule.rrule,"
               "stream_description,preferred_stream_method,latency,"
-              "chat_enabled,dvr,auto_cc_enabled,auto_cc_language,has_forced_lead_capture_form")
+              "chat_enabled,dvr,auto_cc_enabled,auto_cc_language,"
+              "has_registration,has_forced_lead_capture_form")
     try:
         events = list(source.pages(account + "/live_events", fields=fields))
     except SourceFailure as exc:
-        if exc.status in (401, 403, 404):
-            return [], f"Live event inventory returned HTTP {exc.status}. Check the account's Live API access."
-        raise
+        if exc.status not in (400, 403):
+            if exc.status in (401, 404):
+                return [], f"Live event inventory returned HTTP {exc.status}. Check the account's Live API access."
+            raise
+        fields = fields.replace(",has_registration", "")
+        try:
+            events = list(source.pages(account + "/live_events", fields=fields))
+        except SourceFailure as exc:
+            if exc.status in (401, 403, 404):
+                return [], f"Live event inventory returned HTTP {exc.status}. Check the account's Live API access."
+            raise
 
     inventory = []
     event_ids = set()
@@ -1579,9 +1588,15 @@ def live_event_archive_inventory(institution, source, account, video_ids):
                 draft["captions"] = dict(enabled=False)
             else:
                 issues.append("Vimeo automatic captions use an unsupported or missing language. Set the caption language in Live Events.")
-        if event.get("has_forced_lead_capture_form") is True:
+        registration = event.get("has_registration")
+        forced = event.get("has_forced_lead_capture_form")
+        if registration is True or forced is True:
+            draft["registration_form"] = True
+        if forced is True:
             draft["registration_required"] = True
             issues.append("Vimeo reports required registration. Open Registration in Live Events to review the owner-supplied form and consent text.")
+        elif registration is True:
+            issues.append("Vimeo reports a registration form. Open Registration in Live Events to review the owner-supplied form and consent text.")
         inventory.append(dict(source_id=identifier, title=(title.strip()[:128] if isinstance(title, str) else "")
                               or "Untitled live event", source_visibility=visibility,
                               recordings=recordings, issues=issues, **draft))
