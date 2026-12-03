@@ -546,6 +546,11 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
             items.append(dict(id=editor.lower(), name=editor, category="Editing", method="File transfer",
                               manage_path="#" + editor.lower() + "Handoff", configured=True, connected=False,
                               description=f"Transfer an authorized MP4 between {editor} and the private Library."))
+        with tx() as con:
+            reconnect = {row["provider"] for row in con.execute(
+                "SELECT provider FROM workspace_intake_watch WHERE reconnect=1")}
+        for item in items:
+            item["reconnect"] = item["id"] in reconnect
         return private(dict(integrations=items))
 
     @app.get("/api/integrations/youtube-live/channels")
@@ -642,7 +647,8 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
                 return scoped.complete(secure, current, allow=lambda con: personal_owner(
                     con, secure, expected=scoped.owner, publishing_grant=True,
                 ))
-        return connection.complete(secure, current)
+        after = watches[provider].repoint if provider in watches else None
+        return connection.complete(secure, current, after=after)
 
     @app.post("/api/integrations/<provider>/disconnect")
     def disconnect(provider):
@@ -882,6 +888,18 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
         else:
             active_watch.disable()
         return private(active_watch.receipt())
+
+    @app.post("/api/integrations/<provider>/reconnect")
+    def reconnect_meeting_archive(provider):
+        if request.args.get("personal") == "1":
+            abort(404)
+        _, _, secure, current = mutate()
+        if provider not in meetings:
+            abort(404)
+        active_watch = watches[provider]
+        if not active_watch.receipt()["enabled"]:
+            abort(409, "Enable automatic archive before reconnecting its provider.")
+        return private(meetings[provider].prepare(secure, current, reconnect=True))
 
     @app.get("/api/integrations/zoom/files")
     def zoom_files():

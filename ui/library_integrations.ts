@@ -12,6 +12,7 @@ interface Integration {
   manage_path?: string;
   method?: string;
   publishing?: boolean;
+  reconnect?: boolean;
 }
 interface DriveFile {id: string; name: string}
 interface Folder {id: string; name: string; parent: string | null}
@@ -25,6 +26,7 @@ interface WatchReceipt {
   destination?: string | null;
   checked?: number | null;
   error?: string | null;
+  reconnect?: boolean;
   jobs: WatchJob[];
 }
 
@@ -60,6 +62,7 @@ const watchJobs = document.querySelector<HTMLUListElement>("#dropboxWatchJobs")!
 const enableWatch = document.querySelector<HTMLButtonElement>("#enableDropboxWatch")!;
 const disableWatch = document.querySelector<HTMLButtonElement>("#disableDropboxWatch")!;
 const refreshWatch = document.querySelector<HTMLButtonElement>("#refreshDropboxWatch")!;
+const reconnectWatch = document.querySelector<HTMLButtonElement>("#reconnectWatch")!;
 const heygenOptions = document.querySelector<HTMLFieldSetElement>("#heygenSyncOptions")!;
 const heygenVisibility = document.querySelector<HTMLSelectElement>("#heygenVisibility")!;
 const heygenComments = document.querySelector<HTMLInputElement>("#heygenComments")!;
@@ -172,6 +175,7 @@ function render() {
     description.textContent = item.description;
     const state = document.createElement("p");
     state.textContent = item.id === "frameio" ? "File transfer" :
+      item.reconnect ? "Reconnect required" :
       item.connected ? "Connected" : !item.configured ? "Setup required" : item.method || "Available";
     card.append(name, description, state);
     if (item.id === "heygen") {
@@ -443,6 +447,12 @@ function renderWatch(data: WatchReceipt) {
     ? (data.enabled ? "Change archive destination" : "Enable automatic archive")
     : (data.enabled ? "Change watched folder or destination" : "Watch this folder");
   disableWatch.textContent = meeting ? "Stop automatic archive" : "Stop watching";
+  reconnectWatch.hidden = !(meeting && data.enabled && data.reconnect);
+  reconnectWatch.textContent = `Reconnect ${active.name}`;
+  if (meeting && active.reconnect !== data.reconnect) {
+    active.reconnect = data.reconnect;
+    render();
+  }
   if (heygen) {
     disableWatch.textContent = "Stop HeyGen sync";
     if (active.connected !== data.enabled) {
@@ -466,8 +476,11 @@ function renderWatch(data: WatchReceipt) {
   const mode = editor ? "Watching the configured export folder." : meeting ? `Archiving new ${active.name} recordings.`
     : heygen ? (data.source && JSON.parse(data.source).mode === "all" ? "Syncing all finished HeyGen videos." : "Syncing newly finished HeyGen videos.")
     : `Watching ${folder}.`;
-  watchState.textContent = data.enabled ? `${mode} Destination: ${target}.${checked}${data.error ? " " + data.error : ""}`
-    : meeting ? "Automatic archive is off." : heygen ? "HeyGen sync is off." : "Folder watching is off.";
+  watchState.textContent = !data.enabled
+    ? meeting ? "Automatic archive is off." : heygen ? "HeyGen sync is off." : "Folder watching is off."
+    : data.reconnect
+      ? `Automatic archive is paused because ${active.name} needs to be reconnected. Reconnect ${active.name} to resume the same destination and pending imports.${checked}`
+      : `${mode} Destination: ${target}.${checked}${data.error ? " " + data.error : ""}`;
   watchJobs.replaceChildren(...data.jobs.map(job => {
     const line = document.createElement("li");
     line.append(job.work ? videoLink(job.work, job.name) : job.name, ` — ${job.state}`);
@@ -585,6 +598,11 @@ enableWatch.onclick = () => void run(async () => {
 });
 disableWatch.onclick = () => void run(async () => {
   renderWatch(await api<WatchReceipt>(pathFor(active, "watch"), {enabled: false}));
+});
+reconnectWatch.onclick = () => void run(async () => {
+  const result = await api<{authorization_url: string}>(pathFor(active, "reconnect"), {});
+  if (!personal && credential === sessionMarker) sessionStorage.setItem("cueporchCloudTeam", "1");
+  location.assign(result.authorization_url);
 });
 async function syncHeygen(mode: "new" | "all") {
   watchState.textContent = mode === "all"

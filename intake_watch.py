@@ -14,7 +14,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspace_intake_watch(
  provider TEXT PRIMARY KEY, revision TEXT NOT NULL, connection TEXT NOT NULL,
  source TEXT NOT NULL, destination TEXT, actor TEXT NOT NULL, cursor TEXT NOT NULL,
- checked INTEGER, error TEXT, started INTEGER NOT NULL, recovering INTEGER NOT NULL DEFAULT 0);
+ checked INTEGER, error TEXT, started INTEGER NOT NULL, recovering INTEGER NOT NULL DEFAULT 0,
+ reconnect INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS workspace_intake_queue(
  id INTEGER PRIMARY KEY, watch TEXT NOT NULL, file TEXT NOT NULL, version TEXT NOT NULL,
  entry TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', work TEXT,
@@ -35,11 +36,15 @@ def migrate(con):
                            ("notice_state", "TEXT"), ("notice_actor", "TEXT")):
         if name not in queue_columns:
             con.execute(f"ALTER TABLE workspace_intake_queue ADD COLUMN {name} {sql_type}")
+    watch_columns = {row[1] for row in con.execute("PRAGMA table_info(workspace_intake_watch)")}
+    if "reconnect" not in watch_columns:
+        con.execute("ALTER TABLE workspace_intake_watch ADD COLUMN reconnect INTEGER NOT NULL DEFAULT 0")
     if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_dropbox_watch'").fetchone():
         return
     columns = {row[1] for row in con.execute("PRAGMA table_info(workspace_dropbox_watch)")}
     dates = "started,recovering" if "started" in columns else "coalesce(checked,unixepoch()),0"
-    con.execute(f"""INSERT INTO workspace_intake_watch
+    con.execute(f"""INSERT INTO workspace_intake_watch(
+                    provider,revision,connection,source,destination,actor,cursor,checked,error,started,recovering)
                     SELECT 'dropbox',revision,connection,source,destination,actor,cursor,checked,error,{dates}
                     FROM workspace_dropbox_watch WHERE id=1""")
     fields = "id,watch,file,version,entry,state,work,attempts,next_attempt,error"
@@ -125,10 +130,18 @@ class Watch:
             jobs = con.execute("""SELECT id,entry,state,work,error,notice_state FROM workspace_intake_queue
                                   WHERE watch=? ORDER BY id DESC LIMIT 50""", (row["revision"],)).fetchall()
         return dict(enabled=True, source=row["source"], destination=row["destination"],
-                    checked=row["checked"], error=row["error"],
+                    checked=row["checked"], error=row["error"], reconnect=bool(row["reconnect"]),
                     jobs=[dict(id=job["id"], name=json.loads(job["entry"])["name"], state=job["state"],
                                work=job["work"], error=job["error"],
                                **({"email": job["notice_state"]} if job["notice_state"] else {})) for job in jobs])
+
+    def repoint(self, con, previous, revision):
+        """Keep the saved schedule and queue attached to a reconnected provider."""
+        if not previous or previous == revision:
+            return
+        con.execute("""UPDATE workspace_intake_watch SET connection=?,reconnect=0,
+                       error='Reconnected. Waiting for the next automatic import check.'
+                       WHERE provider=? AND connection=?""", (revision, self.provider, previous))
 
     def retry(self, job):
         with self.tx() as con:
@@ -157,8 +170,9 @@ class Watch:
             return True
         except HTTPException as error:
             with self.tx() as con:
-                con.execute("UPDATE workspace_intake_watch SET error=? WHERE revision=?",
-                            (error.description, watch["revision"]))
+                con.execute("""UPDATE workspace_intake_watch
+                               SET error=?,reconnect=reconnect OR ? WHERE revision=?""",
+                            (error.description, int(getattr(error, "reconnect", False)), watch["revision"]))
             return False
         with self.tx() as con:
             self.authorized(con, watch)
@@ -169,7 +183,7 @@ class Watch:
                 con.execute("""INSERT OR IGNORE INTO workspace_intake_queue(watch,file,version,entry)
                                VALUES(?,?,?,?)""", (watch["revision"], entry["id"], entry["rev"], json.dumps(entry)))
             recovering = bool(watch["recovering"] and page["has_more"])
-            con.execute("""UPDATE workspace_intake_watch SET cursor=?,checked=?,recovering=?,error=?
+            con.execute("""UPDATE workspace_intake_watch SET cursor=?,checked=?,recovering=?,error=?,reconnect=0
                            WHERE revision=?""", (
                             page["cursor"], int(time.time()), recovering,
                             "Checking for new versions after the Dropbox cursor reset." if recovering else None,
@@ -199,6 +213,9 @@ class Watch:
                                WHERE id=? AND watch=?""",
                             ("waiting" if waiting else "failed", attempts, int(time.time()) + delay,
                              error.description, job["id"], watch["revision"]))
+                if getattr(error, "reconnect", False):
+                    con.execute("UPDATE workspace_intake_watch SET reconnect=1 WHERE revision=?",
+                                (watch["revision"],))
             return True
         with self.tx() as con:
             due = int(time.time()) if self.notify else None
