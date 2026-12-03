@@ -44,6 +44,7 @@ let meterFrame = 0;
 let meterSamples = new Float32Array(0);
 let meterStarted = 0;
 let heardSignal = false;
+let micBlocked = false;
 const chat = speakerChat(endpoint, () => token);
 const prompter = new StudioPrompter(() => stream?.getAudioTracks().find(track => track.enabled && track.readyState === "live"),
   () => token, endpoint + "/teleprompter/voice");
@@ -102,6 +103,7 @@ function stopMicCheck() {
   if (meterContext) void meterContext.close().catch(() => {});
   meterContext = meterSource = meter = null;
   meterFrame = 0;
+  micBlocked = false;
   micLevel.value = 0;
   deviceCheck.hidden = true;
 }
@@ -121,14 +123,22 @@ function checkMic() {
   if (!track.enabled) {
     micLevel.value = 0;
     setMicStatus("Microphone is muted. Select Unmute microphone to check it.");
+    micBlocked = true;
     meterFrame = requestAnimationFrame(checkMic);
     return;
   }
   if (track.muted) {
     micLevel.value = 0;
     setMicStatus("Microphone is muted by the browser or system. Unmute it, then check again.");
+    micBlocked = true;
     meterFrame = requestAnimationFrame(checkMic);
     return;
+  }
+  if (micBlocked && meter) {
+    micBlocked = false;
+    heardSignal = false;
+    meterStarted = performance.now();
+    setMicStatus("Checking the microphone…");
   }
   if (!meter) return;
   meter.getFloatTimeDomainData(meterSamples);
