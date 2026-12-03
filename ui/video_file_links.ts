@@ -8,6 +8,7 @@ interface FileLinks {
   hls?: string;
   dash?: string;
   files?: {width: number; height: number; bytes: number; play: string; download: string | null}[];
+  audio?: {language: string; kind: string; label: string; play: string; download: string | null}[];
 }
 
 const root = document.querySelector<HTMLElement>("main")!;
@@ -19,6 +20,8 @@ const panel = document.querySelector<HTMLElement>("#fileLinkPanel")!;
 const prepare = document.querySelector<HTMLButtonElement>("#prepareFileLinks")!;
 const revoke = document.querySelector<HTMLButtonElement>("#revokeFileLinks")!;
 const list = document.querySelector<HTMLUListElement>("#fileLinkList")!;
+const audioPanel = document.querySelector<HTMLElement>("#fileLinkAudio")!;
+const audioList = document.querySelector<HTMLUListElement>("#fileLinkAudioList")!;
 let latest: FileLinks;
 let timer: number | undefined;
 let working = false;
@@ -31,7 +34,7 @@ async function call(method = "GET", body?: object) {
   }));
 }
 
-function showLink(label: string, path: string) {
+function showLink(target: HTMLUListElement, label: string, path: string) {
   const row = document.createElement("li");
   const link = document.createElement("a");
   const copy = document.createElement("button");
@@ -49,7 +52,7 @@ function showLink(label: string, path: string) {
     }
   };
   row.append(link, " ", copy);
-  list.append(row);
+  target.append(row);
 }
 
 async function refresh() {
@@ -61,14 +64,20 @@ async function refresh() {
   prepare.textContent = latest.state === "failed" ? "Retry file links" : "Prepare file links";
   revoke.hidden = !latest.id;
   list.replaceChildren();
+  audioList.replaceChildren();
   status.textContent = latest.issue || (pending ? "Preparing video renditions…" :
     latest.state === "ready" ? "Video file links ready." : "");
-  if (latest.hls) showLink("HLS", latest.hls);
-  if (latest.dash) showLink("DASH", latest.dash);
+  if (latest.hls) showLink(list, "HLS", latest.hls);
+  if (latest.dash) showLink(list, "DASH", latest.dash);
   for (const file of latest.files || []) {
     const size = `${file.width} × ${file.height}`;
-    showLink(`Play MP4 ${size}`, file.play);
-    if (file.download) showLink(`Download MP4 ${size}`, file.download);
+    showLink(list, `Play MP4 ${size}`, file.play);
+    if (file.download) showLink(list, `Download MP4 ${size}`, file.download);
+  }
+  audioPanel.hidden = !(latest.audio || []).length;
+  for (const track of latest.audio || []) {
+    showLink(audioList, `Play ${track.label} MP4`, track.play);
+    if (track.download) showLink(audioList, `Download ${track.label} MP4`, track.download);
   }
   window.clearTimeout(timer);
   if (pending) timer = window.setTimeout(() => void task(refresh), 750);
