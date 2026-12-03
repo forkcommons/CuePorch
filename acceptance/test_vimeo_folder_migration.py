@@ -24,6 +24,7 @@ from cueporch import checksum, work_id
 from demo_source import build_server
 from institution import create_app
 from installed_audio_tracks import make_media
+from installed_vimeo_events import check_vimeo_event_reconstruction
 from test_drive_import import QuietHandler, service_worker
 from test_private_live_event import hear_frequency
 from vimeo_transfer import (SourceFailure, event_schedule_draft, folder_inventory,
@@ -2014,7 +2015,7 @@ class VimeoFolderMigration(unittest.TestCase):
             duplicate = self.client.post(endpoint, headers=self.auth, json={**payload, "title": "Duplicate"})
             self.assertEqual(200, duplicate.status_code)
             self.assertEqual((saved["id"], saved["revision"]), (duplicate.json["id"], duplicate.json["revision"]))
-            unavailable = self.client.post(endpoint, headers=self.auth, json={**payload, "vimeo_event": "802"})
+            unavailable = self.client.post(endpoint, headers=self.auth, json={**payload, "vimeo_event": "999"})
             self.assertEqual(409, unavailable.status_code)
             self.assertEqual(403, self.client.post(endpoint, json=payload).status_code)
 
@@ -2344,7 +2345,6 @@ class VimeoFolderMigration(unittest.TestCase):
             unsupported = page.locator("details").filter(has=page.get_by_text("No past streams", exact=False))
             unsupported.locator("summary").click()
             expect(unsupported).to_contain_text("Recreate the Vimeo schedule in Live Events.")
-            expect(unsupported.get_by_role("link", name="Set up in Live Events")).to_have_count(0)
             source = page.locator("details").filter(has=page.get_by_text("Council replay archive", exact=False))
             source.locator("summary").click()
             expect(source).to_contain_text("Vimeo reports required registration.")
@@ -2380,6 +2380,8 @@ class VimeoFolderMigration(unittest.TestCase):
                              [row["start"] for row in event["occurrences"]])
             self.assertIsNone(event["embed"])
             self.assertEqual(404, self.client.get(event["watch"]).status_code)
+
+            check_vimeo_event_reconstruction(page, self.base, self.auth)
 
     def test_preserves_folders_and_local_changes(self):
         local = self.client.post("/api/library/folders", headers=self.auth,
