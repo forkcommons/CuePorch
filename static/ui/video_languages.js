@@ -16,6 +16,7 @@ const previous = document.querySelector("#previousCues");
 const next = document.querySelector("#nextCues");
 const save = document.querySelector("#saveCues");
 const generate = document.querySelector("#generateCaptions");
+const captionSetup = document.querySelector("#captionSetupStatus");
 const generationStatus = document.querySelector("#captionJobStatus");
 const translation = document.querySelector("#translateSubtitles");
 const translationSource = translation.querySelector("select");
@@ -407,7 +408,8 @@ async function renderJobs(data) {
     const latest = data.jobs.find(job => !job.source_language);
     const translated = data.jobs.find(job => job.source_language);
     const running = data.jobs.some(job => ["queued", "running", "waiting"].includes(job.state));
-    generate.disabled = !data.available || !state.original_language || Boolean(running);
+    generate.disabled = !data.available || data.setup.state === "model_missing"
+        || !state.original_language || Boolean(running);
     translationButton.disabled = !data.translation_available || !translationSource.value || running;
     const messages = {
         queued: "Subtitle generation queued.",
@@ -418,10 +420,17 @@ async function renderJobs(data) {
         rejected: "Subtitle generation was rejected.",
         failed: "TextFlowKit could not generate subtitles.",
     };
-    generationStatus.textContent = data.restrictions.caption || (latest ? (latest.error || messages[latest.state] || "")
-        : data.available ? (state.original_language ? "TextFlowKit is ready to caption this cut."
-            : "Set the original language to prepare automatic subtitles.")
-            : "Set up local TextFlowKit to generate subtitles. You can still upload subtitle files.");
+    const setupMessages = {
+        runtime_missing: "Local TextFlowKit was not found. Automatic subtitles need the separate local runtime; uploaded subtitle files still work.",
+        model_missing: "TextFlowKit is installed, but its Whistle speech model file was not found. Finish the local caption setup before generating subtitles.",
+        runtime_found: "TextFlowKit is installed. Its speech model could not be checked from this configuration; generate a short caption to confirm local recognition.",
+        ready: "TextFlowKit and its Whistle speech model file were found. Generate a short caption to confirm the local model recognizes this recording.",
+    };
+    captionSetup.textContent = data.restrictions.caption || setupMessages[data.setup.state] || "";
+    if (!data.restrictions.caption && !state.original_language) {
+        captionSetup.textContent += " Set the original language to prepare automatic subtitles.";
+    }
+    generationStatus.textContent = latest ? (latest.error || messages[latest.state] || "") : "";
     const translationMessages = {
         queued: "Subtitle translation queued.",
         running: "TextFlowKit is translating subtitles.",

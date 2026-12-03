@@ -14,7 +14,8 @@ interface Roster {
   total: number;
   offset: number;
   page_size: number;
-  attendance: {registered: number; confirmed_live: number; live_attendance_fraction: number | null};
+  attendance: {registered: number; measured_live: number; unmeasured_live: number; confirmed_live: number;
+    live_attendance_fraction: number | null; measured_live_attendance_fraction: number | null};
 }
 
 const sourceNames: Record<string, string> = {form: "Registration form", api: "API", csv: "CSV import", hubspot: "HubSpot", "hubspot-scheduled": "HubSpot automatic refresh",
@@ -32,6 +33,10 @@ function watchTime(seconds?: number) {
 const replayWatchedFormat = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
 function replayWatched(fraction?: number | null) {
   return fraction == null ? "—" : replayWatchedFormat.format(fraction);
+}
+
+function registrations(count: number) {
+  return `${count.toLocaleString()} ${count === 1 ? "registration" : "registrations"}`;
 }
 
 export function setupEventRoster(request: Request, download: Download) {
@@ -64,10 +69,11 @@ export function setupEventRoster(request: Request, download: Download) {
       if (ticket !== generation) return;
       page = result.offset;
       pageSize = result.page_size;
-      const {registered, confirmed_live, live_attendance_fraction} = result.attendance;
-      attendanceSummary.textContent = live_attendance_fraction === null
-        ? "No consented live attendance measurements."
-        : `${confirmed_live.toLocaleString()} of ${registered.toLocaleString()} registrations had confirmed live attendance (${replayWatched(live_attendance_fraction)}). Includes viewers who shared watch time.`;
+      const {registered, measured_live, unmeasured_live, confirmed_live,
+        live_attendance_fraction, measured_live_attendance_fraction} = result.attendance;
+      attendanceSummary.textContent = measured_live === 0
+        ? `No consented live attendance measurements for ${registrations(registered)}. Live attendance is unknown.`
+        : `${confirmed_live.toLocaleString()} of ${registrations(registered)} had confirmed live attendance (${replayWatched(live_attendance_fraction)} at minimum). ${measured_live.toLocaleString()} shared consented live watch data; ${unmeasured_live.toLocaleString()} had no live measurement. Among registrants with a live measurement, ${confirmed_live.toLocaleString()} attended (${replayWatched(measured_live_attendance_fraction)}).`;
       for (const attendee of result.attendees) {
         const row = rows.insertRow();
         row.insertCell().textContent = [attendee.answers.first_name, attendee.answers.last_name].filter(Boolean).join(" ");

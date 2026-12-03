@@ -91,6 +91,24 @@ def payload(row):
                 url=url_for("community_group_page", slug=row["slug"]))
 
 
+def create_private_draft(con, owner, slug, title, description, videos=()):
+    """Create an owner-only members group without members, invitations or grants."""
+    if SLUG.fullmatch(slug) is None:
+        abort(400, "Use a lowercase slug of 3–64 characters.")
+    if con.execute("SELECT 1 FROM audience_group WHERE slug=?", (slug,)).fetchone():
+        return None
+    uid = uuid.uuid4().hex
+    con.execute(
+        "INSERT INTO audience_group (id,slug,owner,title,description,access,revision,created)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (uid, slug, owner, title, description, "members", uuid.uuid4().hex, time.time()),
+    )
+    for kind, video in videos:
+        con.execute("INSERT OR IGNORE INTO audience_group_video VALUES(?,?,?,?)",
+                    (uid, kind, video, time.time()))
+    return con.execute("SELECT * FROM audience_group WHERE id=?", (uid,)).fetchone()
+
+
 def can_moderate(con, row, account_id):
     if account_id is None:
         return False

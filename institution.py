@@ -54,6 +54,7 @@ import event_imported_replay
 import organization_live_analytics
 import event_series_pages
 import vimeo_event_series
+import vimeo_group_recreation
 import event_series_translation
 import event_registrants
 import event_simulcast
@@ -227,6 +228,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             + library_details.SCHEMA
             + library_discovery.SCHEMA
             + audience_accounts.SCHEMA
+            + vimeo_group_recreation.SCHEMA
             + account_totp.SCHEMA
             + account_email.SCHEMA
             + account_notices.SCHEMA
@@ -611,9 +613,16 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                                 if local and library_privacy.playback(local) and not library_trash.hidden(con, "work", uid):
                                     recording["target"] = uid
                 account = migration_account()
+                source_groups = data.get("groups", [])
                 if account:
                     with tx() as con:
                         status.update(source_account=account, event_series=vimeo_event_series.reconciliation(con, account))
+                        viewer_account = current_viewer(con, required=False)
+                        vimeo_group_recreation.annotate(
+                            con, account, source_groups,
+                            viewer_account["id"] if viewer_account else None,
+                            state == "transferred",
+                        )
                 status.update(live_event_archives=live_events,
                               live_event_archives_issue=data.get("live_event_archives_issue"),
                               profile_available=bool(data.get("source_profile")))
@@ -673,6 +682,35 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         response.cache_control.private = True
         response.cache_control.no_store = True
         return response
+
+    @app.post("/api/migration/groups/<source_id>")
+    def migration_group_draft(source_id):
+        staff()
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get("confirm") != "create-private-draft":
+            abort(400, "Confirm that CuePorch should create a private members-only group draft.")
+        if transfer_status["state"] != "transferred":
+            abort(409, "Transfer the group's inventoried videos before creating a private draft.")
+        account = migration_account()
+        snapshot = transfer_snapshot(transfer_status["state"])
+        if not account or snapshot is None:
+            abort(409, "Preview and transfer the Vimeo account before creating a group draft.")
+        try:
+            data = json.loads(snapshot.read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            abort(409, "The saved inventory is unavailable. Preview the transfer again.")
+        group = next((item for item in data.get("groups", [])
+                      if isinstance(item, dict) and item.get("source_id") == source_id), None)
+        if group is None:
+            abort(404, "That group is not in the saved Vimeo inventory.")
+        with tx() as con:
+            viewer_account = current_viewer(con, required=False)
+            if viewer_account is None:
+                abort(409, "Sign in to Watch with the viewer account that should own the private draft.")
+            result = vimeo_group_recreation.create(
+                con, account, group, viewer_account,
+                {work["id"]: work for work in read_library_works()})
+        return private(result, 201 if result["created"] else 200)
 
     @app.get("/api/migration/profile")
     def migration_profile():
@@ -771,6 +809,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         def playable(uid):
             return retained_playback(uid) and not library_privacy.blocked(con, uid)
 
+        group_targets = vimeo_group_recreation.targets(con, migration_account())
+
         def recovery_row(kind, item, *, label, parent, target):
             state = item.get("state", "unknown").replace("_", " ")
             if state == "recovered":
@@ -829,8 +869,37 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
 
         for group in data.get("groups", []):
             complete = group.get("membership_complete", False)
-            detail = ("CuePorch does not create or edit Vimeo groups. Recreate this community group "
-                      "manually if the source group should continue.")
+            target = group_targets.get(group["source_id"])
+            if target and target["slug"]:
+                definition = target["definition"]
+                state = "mapped private draft"
+                detail = (f"Private members-only CuePorch group {target['slug']}. "
+                          "Source members, invitations and access rules were not copied.")
+                detail += f" {target['video_count']} group videos are in the draft."
+                if definition.get("missing"):
+                    detail += " Outside the account inventory: " + ", ".join(definition["missing"]) + "."
+                if definition.get("skipped_videos"):
+                    detail += " Not added because they are unavailable to viewers: " + ", ".join(
+                        definition["skipped_videos"]) + "."
+                if group.get("source_member_count") is not None:
+                    detail += f" Vimeo reports {group['source_member_count']} members."
+                if group.get("issues"):
+                    detail += " " + " ".join(group["issues"])
+                yield row("group", group["source_id"], group["title"], target["destination"],
+                          state, detail, source_collection=group["uri"])
+                continue
+            if target:
+                state = "private draft removed locally"
+                detail = ("The saved private draft no longer exists. The source inventory and Vimeo group "
+                          "are unchanged.")
+            elif complete:
+                state = "requires private draft"
+                detail = ("CuePorch can create a private members-only draft from this complete video list. "
+                          "It does not copy source members, invitations or access rules.")
+            else:
+                state = "inventory incomplete"
+                detail = ("CuePorch will not create a private group from an incomplete video list. "
+                          "Preview the group again after Vimeo returns the full list.")
             if group.get("source_member_count") is not None:
                 detail += f" Vimeo reports {group['source_member_count']} members."
             if group.get("source_video_count") is not None:
@@ -842,8 +911,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             if group.get("issues"):
                 detail += " " + " ".join(group["issues"])
             yield row("group", group["source_id"], group["title"], "",
-                      "requires manual recreation" if complete else "inventory incomplete", detail,
-                      source_collection=group["uri"])
+                      state, detail, source_collection=group["uri"])
 
         for series in vimeo_event_series.reconciliation(con, migration_account()):
             detail = f"{series['event_count']} listed source events."

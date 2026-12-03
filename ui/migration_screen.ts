@@ -167,6 +167,34 @@ seriesForm.onsubmit = async event => {
   }
 };
 
+async function createGroupDraft(sourceId: string, button: HTMLButtonElement) {
+  button.disabled = true;
+  groupIssue.textContent = "";
+  try {
+    const response = await fetch("/api/migration/groups/" + encodeURIComponent(sourceId), {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({confirm: "create-private-draft"}),
+    });
+    const result = await response.json().catch(() => null) as
+      {created?: boolean; message?: string; detail?: string} | null;
+    if (!response.ok) {
+      throw new Error(result?.message || result?.detail ||
+        `Could not create the private draft (${response.status})`);
+    }
+    await poll();
+    groupIssue.hidden = false;
+    groupIssue.textContent = result?.created
+      ? "Private draft created. It is members-only and has no members."
+      : "The saved private draft is unchanged.";
+  } catch (error) {
+    groupIssue.hidden = false;
+    groupIssue.textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function poll(page = currentPage) {
   const r = await fetch("/api/migration?page=" + page, { headers: headers() });
   if (!r.ok) throw new Error(`Could not read migration progress (${r.status})`);
@@ -413,6 +441,14 @@ async function poll(page = currentPage) {
   groupIssue.hidden = !data.group_issue;
   groups.hidden = !sourceGroups.length && !data.group_issue;
   groupRows.replaceChildren();
+  const draftLabels: Record<string, string> = {
+    "sign in to create": "Sign in to Watch to create",
+    "source video list incomplete": "Video list incomplete",
+    "ready after transfer": "Transfer videos before creating",
+    "saved private draft": "Private draft saved",
+    "saved draft owned by another viewer": "Draft owned by another viewer",
+    "removed locally": "Draft removed locally",
+  };
   for (const group of sourceGroups) {
     const row = groupRows.insertRow();
     const title = row.insertCell();
@@ -433,11 +469,44 @@ async function poll(page = currentPage) {
     ])
       row.insertCell().textContent = value;
     const target = row.insertCell();
-    target.textContent = group.membership_complete
-      ? "Recreate manually"
-      : "Inventory incomplete";
+    const recreation = group.recreation || {};
+    if (recreation.destination && recreation.action === "open") {
+      const draft = document.createElement("a");
+      draft.href = "/groups/" + encodeURIComponent(recreation.destination.slug);
+      draft.textContent = "Open saved private draft";
+      target.append(draft);
+      const note = document.createElement("p");
+      note.textContent = `Members only · ${recreation.destination.video_count} group videos`;
+      target.append(note);
+    } else if (recreation.action === "create") {
+      const create = document.createElement("button");
+      create.type = "button";
+      create.textContent = "Create private draft";
+      create.addEventListener("click", () => createGroupDraft(group.source_id, create));
+      target.append(create);
+    } else {
+      target.textContent = draftLabels[recreation.state] || recreation.state ||
+        (group.membership_complete ? "Ready for review" : "Inventory incomplete");
+    }
     if (group.issues.length)
       target.append(" " + group.issues.join(" "));
+    const rules = recreation.source_rules || {};
+    const ruleText = Object.entries(rules).map(([name, value]) => `${name}=${value}`).join(", ");
+    if (ruleText) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "Source access rules (not copied)";
+      const content = document.createElement("p");
+      content.textContent = ruleText;
+      details.append(summary, content);
+      target.append(details);
+    }
+    if (recreation.changed?.length) {
+      const note = document.createElement("p");
+      note.textContent = "Source changed since this draft was saved: " +
+        recreation.changed.join(", ") + ". The draft was not changed.";
+      target.append(note);
+    }
   }
   const archives = data.live_event_archives || [];
   liveEvents.hidden = !archives.length && !data.live_event_archives_issue;
