@@ -1,0 +1,224 @@
+type AccountLink = {
+  id: string;
+  workspace: {id: string; name: string};
+  state: string;
+  requested: number;
+  expires: number;
+  revision: string;
+};
+
+type Approval = AccountLink & {
+  member: string;
+  account: {id: string; name: string; email: string; available: boolean};
+};
+
+type Status = {
+  workspace: {id: string | null; name: string; revision: string; enrolled: boolean};
+  account: {id: string; name: string; email: string};
+  organization: {name: string} | null;
+  member: {id: string; name: string} | null;
+  owner: boolean;
+  link: AccountLink | null;
+  approvals: Approval[];
+};
+
+const message = document.querySelector<HTMLParagraphElement>("#organizationLinkMessage")!;
+const signIn = document.querySelector<HTMLElement>("#organizationLinkSignIn")!;
+const ready = document.querySelector<HTMLElement>("#organizationLinkReady")!;
+const workspace = document.querySelector<HTMLElement>("#organizationLinkWorkspace")!;
+const account = document.querySelector<HTMLElement>("#organizationLinkAccount")!;
+const organization = document.querySelector<HTMLElement>("#organizationLinkOrganization")!;
+const member = document.querySelector<HTMLElement>("#organizationLinkMember")!;
+const own = document.querySelector<HTMLElement>("#organizationLinkOwn")!;
+const noOrganization = document.querySelector<HTMLElement>("#organizationLinkNoOrganization")!;
+const state = document.querySelector<HTMLElement>("#organizationLinkState")!;
+const propose = document.querySelector<HTMLButtonElement>("#organizationLinkPropose")!;
+const cancel = document.querySelector<HTMLButtonElement>("#organizationLinkCancel")!;
+const unlink = document.querySelector<HTMLButtonElement>("#organizationLinkUnlink")!;
+const owner = document.querySelector<HTMLElement>("#organizationLinkOwner")!;
+const approvals = document.querySelector<HTMLElement>("#organizationLinkApprovals")!;
+
+const headers = {"Content-Type": "application/json", "X-CuePorch-Team": "1"};
+
+function label(value: string) {
+  return value.replaceAll("_", " ");
+}
+
+function date(value: number) {
+  return new Date(value * 1000).toLocaleString();
+}
+
+function setMessage(value: string) {
+  message.textContent = value;
+}
+
+async function request(path: string, body?: Record<string, unknown>) {
+  const response = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: body ? headers : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    showSignIn();
+    setMessage("Sign in to your workspace account first.");
+    return null;
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    setMessage(typeof data.error === "string" ? data.error : "The account link could not be updated.");
+    return null;
+  }
+  return response;
+}
+
+function showSignIn() {
+  signIn.hidden = false;
+  ready.hidden = true;
+}
+
+function render(data: Status) {
+  signIn.hidden = true;
+  ready.hidden = false;
+  workspace.textContent = data.workspace.name || "This workspace";
+  account.textContent = data.account.name + " (" + data.account.email + ")";
+  organization.textContent = data.organization?.name || "Not signed in";
+  member.textContent = data.member?.name || "Not signed in";
+  noOrganization.hidden = data.member !== null;
+  own.hidden = data.member === null;
+  owner.hidden = !data.owner;
+  propose.hidden = true;
+  cancel.hidden = true;
+  unlink.hidden = true;
+  state.textContent = "";
+  if (data.member && !data.workspace.enrolled) {
+    state.textContent = "This workspace is not enrolled in the organization. Its owner must add it to the directory first.";
+    return;
+  }
+  if (data.link) {
+    state.textContent = "Link status: " + label(data.link.state) + ".";
+    if (data.link.state === "proposed") {
+      state.textContent += " Waiting for the workspace Owner to approve it.";
+      cancel.hidden = false;
+    } else if (data.link.state === "active") {
+      state.textContent += " No workspace access was granted or changed.";
+      unlink.hidden = false;
+    } else {
+      propose.hidden = false;
+    }
+  } else {
+    state.textContent = "No link exists between this workspace account and your organization membership.";
+    propose.hidden = false;
+  }
+  propose.onclick = () => {
+    if (data.workspace.revision) {
+      void act("/api/team/organization-link", {
+        revision: data.workspace.revision,
+        confirm: true,
+      });
+    }
+  };
+  cancel.onclick = () => {
+    if (data.link) {
+      void act("/api/team/organization-links/" + data.link.id + "/cancel", {
+        revision: data.link.revision,
+        confirm: true,
+      });
+    }
+  };
+  unlink.onclick = () => {
+    if (data.link) {
+      void act("/api/team/organization-links/" + data.link.id + "/unlink", {
+        revision: data.link.revision,
+        confirm: true,
+      });
+    }
+  };
+  renderApprovals(data);
+}
+
+function renderApprovals(data: Status) {
+  approvals.replaceChildren();
+  const open = data.approvals.filter(link => link.state === "proposed");
+  const active = data.approvals.filter(link => link.state === "active");
+  if (open.length === 0 && active.length === 0) {
+    const empty = document.createElement("p");
+    empty.textContent = "No pending or active links for this workspace.";
+    approvals.append(empty);
+    return;
+  }
+  for (const link of open) {
+    const item = document.createElement("article");
+    const title = document.createElement("h3");
+    title.textContent = link.member + " → " + (link.account.name || link.account.email || "workspace account");
+    const detail = document.createElement("p");
+    detail.textContent = "Requested " + date(link.requested) + ". Expires " + date(link.expires) + ".";
+    if (!link.account.available) {
+      detail.textContent += " The workspace account is no longer available.";
+    }
+    const approve = document.createElement("button");
+    approve.type = "button";
+    approve.textContent = "Approve";
+    approve.disabled = !link.account.available;
+    approve.onclick = () => void act("/api/team/organization-links/" + link.id + "/approve", {
+      revision: link.revision,
+      confirm: true,
+    });
+    const decline = document.createElement("button");
+    decline.type = "button";
+    decline.textContent = "Decline";
+    decline.onclick = () => void act("/api/team/organization-links/" + link.id + "/decline", {
+      revision: link.revision,
+      confirm: true,
+    });
+    item.append(title, detail, approve, decline);
+    approvals.append(item);
+  }
+  for (const link of active) {
+    const item = document.createElement("article");
+    const title = document.createElement("h3");
+    title.textContent = link.member + " → " + (link.account.name || link.account.email || "workspace account");
+    const detail = document.createElement("p");
+    detail.textContent = "Active since " + date(link.requested) + ".";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Unlink";
+    remove.onclick = () => void act("/api/team/organization-links/" + link.id + "/unlink", {
+      revision: link.revision,
+      confirm: true,
+    });
+    item.append(title, detail, remove);
+    approvals.append(item);
+  }
+}
+
+async function act(path: string, body: Record<string, unknown>) {
+  setMessage("Saving the account link...");
+  try {
+    const response = await request(path, body);
+    if (!response) return;
+    setMessage(path.endsWith("/decline") ? "The account link was declined." : "The account link was updated.");
+    await load();
+  } catch {
+    setMessage("Could not update the account link. Check your connection and try again.");
+  }
+}
+
+async function load() {
+  try {
+    const response = await fetch("/api/team/organization-link", {cache: "no-store"});
+    if (response.status === 401) {
+      showSignIn();
+      return;
+    }
+    if (!response.ok) {
+      setMessage("Organization identity is unavailable right now.");
+      return;
+    }
+    render(await response.json() as Status);
+  } catch {
+    setMessage("Organization identity is unavailable right now.");
+  }
+}
+
+void load();
