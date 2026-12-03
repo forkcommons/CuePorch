@@ -451,15 +451,17 @@ def vimeo_definition(kind, source, duration):
         if not isinstance(question, dict):
             abort(422, f"Describe source field {index}.")
         field_type = question.get("type")
-        extra = {"select": {"options"}, "checkbox": {"link"}}.get(field_type, set()) if isinstance(field_type, str) else set()
-        if field_type not in ("text", "select", "checkbox", "description") or (
+        extra = {"select": {"options"}, "checkbox": {"link"},
+                 "hidden": {"parameter", "default_value"}}.get(
+                     field_type, set()) if isinstance(field_type, str) else set()
+        if field_type not in ("text", "select", "checkbox", "description", "hidden") or (
             set(question) - ({"id", "type", "label", "required"} | extra)
         ):
             abort(422, f"Source field {index} contains unsupported settings.")
-        if field_type != "description" and type(question.get("required")) is not bool:
+        if field_type not in ("description", "hidden") and type(question.get("required")) is not bool:
             abort(422, f"Specify whether source field {index} was required.")
-        if field_type == "description" and question.get("required", False) is not False:
-            abort(422, f"Source field {index} is a disclaimer and does not record a response.")
+        if field_type in ("description", "hidden") and question.get("required", False) is not False:
+            abort(422, f"Source field {index} is not an answerable question.")
         fields.append({"id": f"field_vimeo_{index}"} | question)
 
     source_enabled = form.get("enabled")

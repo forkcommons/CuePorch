@@ -1747,6 +1747,7 @@ class VimeoFolderMigration(unittest.TestCase):
                             dict(type="checkbox", label="Send me screening updates", required=False),
                             dict(type="select", label="Venue", options=["Main", "Remote"], required=False),
                             dict(type="description", label="Seats are limited."),
+                            dict(type="hidden", label="Campaign source", parameter="campaign", default_value="council"),
                         ])
 
         with sync_playwright() as playwright, chromium(playwright) as browser:
@@ -1790,7 +1791,9 @@ class VimeoFolderMigration(unittest.TestCase):
                 draft = loaded.json["settings"]
                 self.assertFalse(draft["enabled"])
                 self.assertEqual("off", draft["last_name"])
-                self.assertEqual([True, False, False, False], [f["required"] for f in draft["fields"]])
+                self.assertEqual([True, False, False, False, False], [f["required"] for f in draft["fields"]])
+                self.assertEqual(("campaign", "council"),
+                                 (draft["fields"][4]["parameter"], draft["fields"][4]["default_value"]))
                 self.assertIsNone(self.client.get(endpoint, headers=self.auth).json["revision"])
                 changed = self.client.put(endpoint, headers=self.auth, json=dict(
                     revision=config["revision"], settings=draft | {"heading": "Locally edited registration"},
