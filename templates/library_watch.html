@@ -149,6 +149,7 @@
         <script type="module" src="/static/ui/archive_sharing.js"></script>
       {% endif %}
     {% endif %}
+    {% if report_work %}{% include "watch_report.html" %}{% endif %}
     {% if timed_registration %}
       <div data-timed-registration="{{ timed_registration }}" data-registration-time="{{ registration_time }}"
            {% if not show_timed_registration %}hidden{% endif %}>

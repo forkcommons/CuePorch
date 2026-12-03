@@ -1177,6 +1177,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             sdk_id=work.get("source_id") if work.get("provider") == "vimeo" and str(work.get("source_id", "")).isdigit() else uid,
                             search_metadata=search_metadata,
                             save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,
+                            report_work=uid if can_watch and mode == "public" and not embed else None,
                             allow_follow=engagement and not group_scope and alias_slug is None,
                             allow_public_comments=details.get("allow_public_comments", True) if details else True,
                             allow_viewer_collections=details.get("allow_viewer_collections", True) if details else False,

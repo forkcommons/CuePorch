@@ -1,0 +1,19 @@
+<details class="watch-report" data-watch-report="{{ report_work }}"
+         data-report-failed="{{ watch_player.report_failed }}"
+         data-report-copied="{{ watch_player.report_copied }}">
+  <summary>{{ watch_player.report_video }}</summary>
+  <form data-watch-report-form>
+    <label>{{ watch_player.report_details }}
+      <textarea name="details" rows="3" maxlength="4000" required></textarea>
+    </label>
+    <button type="submit" disabled>{{ watch_player.report_send }}</button>
+  </form>
+  <p data-watch-report-receipt hidden>
+    <strong>{{ watch_player.report_received }}</strong>
+    {{ watch_player.report_case }} <code data-watch-report-case></code>
+    · {{ watch_player.report_key }} <code data-watch-report-key></code>
+    <button type="button" data-watch-report-copy>{{ watch_player.report_copy }}</button>
+  </p>
+  <p role="status" data-watch-report-status></p>
+  <script type="module" src="/static/ui/watch_report.js"></script>
+</details>

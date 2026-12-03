@@ -235,15 +235,24 @@ PLAYER_CORE = {
 }
 
 WATCH_PLAYER_KEYS = ("catalog", "chapters", "share_video", "video_link", "copy_link", "embed_code", "copy_embed",
-                     "dismiss_registration", "video_password", "watch_video", "support")
+                     "dismiss_registration", "video_password", "watch_video", "support",
+                     "report_video", "report_details", "report_send", "report_received", "report_case", "report_key",
+                     "report_copy", "report_failed", "report_copied")
 WATCH_PLAYER = {
-    "en": ("Video catalog", "Chapters", "Share video", "Video link", "Copy link", "Embed code", "Copy embed code", "Dismiss registration", "Video password", "Watch video", "Report an issue or appeal"),
-    "es": ("Catálogo de vídeos", "Capítulos", "Compartir vídeo", "Enlace al vídeo", "Copiar enlace", "Código de inserción", "Copiar código de inserción", "Cerrar registro", "Contraseña del vídeo", "Ver vídeo", "Informar de un problema o presentar una apelación"),
-    "fr": ("Catalogue vidéo", "Chapitres", "Partager la vidéo", "Lien de la vidéo", "Copier le lien", "Code d’intégration", "Copier le code d’intégration", "Fermer l’inscription", "Mot de passe de la vidéo", "Regarder la vidéo", "Signaler un problème ou faire appel"),
-    "de": ("Videokatalog", "Kapitel", "Video teilen", "Videolink", "Link kopieren", "Einbettungscode", "Einbettungscode kopieren", "Anmeldung schließen", "Videopasswort", "Video ansehen", "Problem melden oder Einspruch einlegen"),
-    "pt-BR": ("Catálogo de vídeos", "Capítulos", "Compartilhar vídeo", "Link do vídeo", "Copiar link", "Código de incorporação", "Copiar código de incorporação", "Fechar cadastro", "Senha do vídeo", "Assistir ao vídeo", "Informar um problema ou recorrer"),
-    "ko": ("동영상 목록", "챕터", "동영상 공유", "동영상 링크", "링크 복사", "삽입 코드", "삽입 코드 복사", "등록 닫기", "동영상 비밀번호", "동영상 보기", "문제 신고 또는 이의 제기"),
-    "ja": ("動画カタログ", "チャプター", "動画を共有", "動画リンク", "リンクをコピー", "埋め込みコード", "埋め込みコードをコピー", "登録を閉じる", "動画のパスワード", "動画を見る", "問題を報告または異議を申し立てる"),
+    "en": ("Video catalog", "Chapters", "Share video", "Video link", "Copy link", "Embed code", "Copy embed code", "Dismiss registration", "Video password", "Watch video", "Report an issue or appeal",
+           "Report video", "Describe the problem", "Send report", "Report received.", "Case", "Private case key", "Copy case details", "The report could not be sent. Try again.", "Case details copied."),
+    "es": ("Catálogo de vídeos", "Capítulos", "Compartir vídeo", "Enlace al vídeo", "Copiar enlace", "Código de inserción", "Copiar código de inserción", "Cerrar registro", "Contraseña del vídeo", "Ver vídeo", "Informar de un problema o presentar una apelación",
+           "Denunciar vídeo", "Describe el problema", "Enviar denuncia", "Denuncia recibida.", "Caso", "Clave privada del caso", "Copiar datos del caso", "No se pudo enviar la denuncia. Inténtalo de nuevo.", "Datos del caso copiados."),
+    "fr": ("Catalogue vidéo", "Chapitres", "Partager la vidéo", "Lien de la vidéo", "Copier le lien", "Code d’intégration", "Copier le code d’intégration", "Fermer l’inscription", "Mot de passe de la vidéo", "Regarder la vidéo", "Signaler un problème ou faire appel",
+           "Signaler la vidéo", "Décrivez le problème", "Envoyer le signalement", "Signalement reçu.", "Dossier", "Clé privée du dossier", "Copier les détails du dossier", "Le signalement n’a pas pu être envoyé. Réessayez.", "Détails du dossier copiés."),
+    "de": ("Videokatalog", "Kapitel", "Video teilen", "Videolink", "Link kopieren", "Einbettungscode", "Einbettungscode kopieren", "Anmeldung schließen", "Videopasswort", "Video ansehen", "Problem melden oder Einspruch einlegen",
+           "Video melden", "Beschreibe das Problem", "Meldung senden", "Meldung erhalten.", "Fall", "Privater Fallschlüssel", "Falldetails kopieren", "Die Meldung konnte nicht gesendet werden. Versuche es erneut.", "Falldetails kopiert."),
+    "pt-BR": ("Catálogo de vídeos", "Capítulos", "Compartilhar vídeo", "Link do vídeo", "Copiar link", "Código de incorporação", "Copiar código de incorporação", "Fechar cadastro", "Senha do vídeo", "Assistir ao vídeo", "Informar um problema ou recorrer",
+              "Denunciar vídeo", "Descreva o problema", "Enviar denúncia", "Denúncia recebida.", "Caso", "Chave privada do caso", "Copiar dados do caso", "Não foi possível enviar a denúncia. Tente novamente.", "Dados do caso copiados."),
+    "ko": ("동영상 목록", "챕터", "동영상 공유", "동영상 링크", "링크 복사", "삽입 코드", "삽입 코드 복사", "등록 닫기", "동영상 비밀번호", "동영상 보기", "문제 신고 또는 이의 제기",
+           "동영상 신고", "문제를 설명하세요", "신고 보내기", "신고가 접수되었습니다.", "사례", "비공개 사례 키", "사례 정보 복사", "신고를 보낼 수 없습니다. 다시 시도하세요.", "사례 정보를 복사했습니다."),
+    "ja": ("動画カタログ", "チャプター", "動画を共有", "動画リンク", "リンクをコピー", "埋め込みコード", "埋め込みコードをコピー", "登録を閉じる", "動画のパスワード", "動画を見る", "問題を報告または異議を申し立てる",
+           "動画を報告", "問題を説明してください", "報告を送信", "報告を受け付けました。", "ケース", "非公開ケースキー", "ケース情報をコピー", "報告を送信できませんでした。もう一度お試しください。", "ケース情報をコピーしました。"),
 }
 
 VIEWING_CONTROL_KEYS = ('playback_quality', 'standard_sdr', 'dolby_compatible', 'panorama_canvas', 'panorama_hint',
