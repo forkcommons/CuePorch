@@ -1,24 +1,29 @@
-"""Opt-in local organization directory for independently stored workspaces.
+"""Opt-in local organization directory and copied-invitation member roster.
 
-This is deliberately only the directory slice. It records one local
-organization and explicit workspace enrollment. It creates no members, roles,
+This records one local organization, explicit workspace enrollment and a
+member roster. Membership is metadata only. It creates no workspace accounts,
 sessions, grants or policy, and it never reads or changes a workspace library.
 """
 
+import hashlib
 import json
 import os
+import re
+import secrets
 import sqlite3
 import time
 from contextlib import closing
 from uuid import UUID, uuid4
 
-from flask import abort, jsonify, request
+from flask import abort, jsonify, make_response, render_template, request
 
 import desktop_workspaces
 
 
 DATABASE = "organization.sqlite"
 NAME_LIMIT = 80
+INVITE_SECONDS = 7 * 24 * 60 * 60
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization(
  id TEXT PRIMARY KEY,
@@ -38,6 +43,29 @@ CREATE TABLE IF NOT EXISTS organization_workspace(
  state TEXT NOT NULL CHECK(state IN ('active','unenrolled')),
  revision TEXT NOT NULL,
  PRIMARY KEY(organization, workspace)
+);
+CREATE TABLE IF NOT EXISTS organization_member(
+ id TEXT PRIMARY KEY,
+ organization TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+ name TEXT NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('owner','member')),
+ state TEXT NOT NULL CHECK(state IN ('invited','active','suspended','removed')),
+ joined REAL,
+ removed REAL,
+ revision TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_one_owner
+ ON organization_member(organization)
+ WHERE state='active' AND role='owner';
+CREATE TABLE IF NOT EXISTS organization_invitation(
+ id TEXT PRIMARY KEY,
+ organization TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+ member TEXT NOT NULL REFERENCES organization_member(id) ON DELETE CASCADE,
+ token_hash TEXT NOT NULL UNIQUE,
+ expires REAL NOT NULL,
+ invited_by TEXT NOT NULL,
+ created REAL NOT NULL,
+ UNIQUE(organization,member)
 );
 CREATE TABLE IF NOT EXISTS organization_event(
  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -149,6 +177,96 @@ def _events(con, organization):
                  detail=row["detail"], at=row["at"]) for row in rows]
 
 
+def _token_hash(token):
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def _member_name(body):
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(name, str):
+        abort(400, "Enter a member name.")
+    name = name.strip()
+    if not 1 <= len(name) <= NAME_LIMIT or any(ord(character) < 32 for character in name):
+        abort(400, "Enter a member name of up to 80 characters.")
+    return name
+
+
+def _members(con, organization):
+    rows = con.execute(
+        """SELECT m.id,m.name,m.role,m.state,m.joined,i.expires AS invite_expires
+           FROM organization_member m
+           LEFT JOIN organization_invitation i ON i.member=m.id
+           WHERE m.organization=? AND m.state<>'removed'
+           ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END,
+                    m.name COLLATE NOCASE, m.id""",
+        (organization,),
+    ).fetchall()
+    return [dict(id=row["id"], name=row["name"], role=row["role"],
+                 state=row["state"], joined=row["joined"],
+                 invite_expires=row["invite_expires"]) for row in rows]
+
+
+def _ensure_owner(con, organization, workspace):
+    row = con.execute(
+        """SELECT * FROM organization_member
+           WHERE organization=? AND role='owner' LIMIT 1""",
+        (organization["id"],),
+    ).fetchone()
+    if row is not None:
+        return row
+    identity = desktop_workspaces.workspace_identity(workspace)
+    actor = "workspace:" + (identity["id"] if identity else "unknown")
+    now = time.time()
+    identifier = uuid4().hex
+    con.execute(
+        """INSERT INTO organization_member
+           (id,organization,name,role,state,joined,removed,revision)
+           VALUES(?,?,?,'owner','active',?,NULL,?)""",
+        (identifier, organization["id"],
+         _stored_name(workspace) or organization["name"], now, uuid4().hex),
+    )
+    con.execute(
+        "UPDATE organization SET revision=? WHERE id=?",
+        (uuid4().hex, organization["id"]),
+    )
+    _audit(con, organization["id"], actor, "owner_registered", None, "owner")
+    return con.execute(
+        "SELECT * FROM organization_member WHERE id=?", (identifier,)
+    ).fetchone()
+
+
+def _member(con, organization, target):
+    try:
+        identifier = UUID(target).hex
+    except ValueError:
+        abort(404)
+    row = con.execute(
+        """SELECT * FROM organization_member
+           WHERE organization=? AND id=? AND state<>'removed'""",
+        (organization["id"], identifier),
+    ).fetchone()
+    if row is None:
+        abort(404)
+    return row
+
+
+def _invitation_path(token):
+    return "/organization/join#" + token
+
+
+def _invitation_url(token):
+    return request.host_url.rstrip("/") + _invitation_path(token)
+
+
+def _invitation_response(member, token):
+    return dict(
+        member=dict(id=member["id"], name=member["name"], role=member["role"],
+                    state=member["state"]),
+        path=_invitation_path(token),
+        url=_invitation_url(token),
+    )
+
+
 def _payload(con, root, workspace, owner_view):
     organization = _organization(con)
     current = desktop_workspaces.workspace_identity(workspace)
@@ -167,9 +285,14 @@ def _payload(con, root, workspace, owner_view):
                 can_enroll=False,
                 can_unenroll=False,
             ),
+            members=[],
             workspaces=[],
             events=[],
         )
+
+    if owner_view:
+        _ensure_owner(con, organization, workspace)
+        con.commit()
 
     rows = con.execute(
         """SELECT * FROM organization_workspace
@@ -207,6 +330,7 @@ def _payload(con, root, workspace, owner_view):
             can_unenroll=current_row is not None,
         ),
         workspaces=entries if owner_view else [],
+        members=_members(con, organization["id"]) if owner_view else [],
         events=_events(con, organization["id"]) if owner_view else [],
     )
 
@@ -226,6 +350,7 @@ def _empty_payload(root, workspace):
             can_enroll=False,
             can_unenroll=False,
         ),
+        members=[],
         workspaces=[],
         events=[],
     )
@@ -306,8 +431,16 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     (identifier, identity["id"], _stored_name(workspace) or name,
                      now, uuid4().hex),
                 )
+                con.execute(
+                    """INSERT INTO organization_member
+                       (id,organization,name,role,state,joined,removed,revision)
+                       VALUES(?,?,?,'owner','active',?,NULL,?)""",
+                    (uuid4().hex, identifier, _stored_name(workspace) or name,
+                     now, uuid4().hex),
+                )
                 _audit(con, identifier, actor, "organization_created", identity["id"], name)
                 _audit(con, identifier, actor, "workspace_enrolled", identity["id"])
+                _audit(con, identifier, actor, "owner_registered", None, "owner")
                 con.commit()
         except sqlite3.IntegrityError:
             abort(409, "A local organization already exists on this computer.")
@@ -427,4 +560,322 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         with closing(_connect(root)) as con:
             return jsonify(_payload(con, root, workspace, owner_view))
 
+    @shell.get("/desktop/api/organization/members")
+    def list_organization_members():
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        with closing(_connect(root)) as con:
+            organization = _organization(con)
+            if organization is None:
+                abort(404)
+            _ensure_owner(con, organization, workspace)
+            con.commit()
+            return jsonify(members=_members(con, organization["id"]))
+
+    @shell.post("/desktop/api/organization/members")
+    def invite_organization_member():
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(409, "Create the local organization from the primary workspace first.")
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get("role", "member") != "member":
+            abort(400, "Organization invitations are for members only.")
+        name = _member_name(body)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        expires = now + INVITE_SECONDS
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(409, "Create the local organization from the primary workspace first.")
+                owner = _ensure_owner(con, organization, workspace)
+                member = uuid4().hex
+                con.execute(
+                    """INSERT INTO organization_member
+                       (id,organization,name,role,state,joined,removed,revision)
+                       VALUES(?,?,?,'member','invited',NULL,NULL,?)""",
+                    (member, organization["id"], name, uuid4().hex),
+                )
+                con.execute(
+                    """INSERT INTO organization_invitation
+                       (id,organization,member,token_hash,expires,invited_by,created)
+                       VALUES(?,?,?,?,?,?,?)""",
+                    (uuid4().hex, organization["id"], member, _token_hash(token),
+                     expires, owner["id"], now),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "member_invited", None, "member")
+                con.commit()
+                row = con.execute(
+                    "SELECT * FROM organization_member WHERE id=?", (member,)
+                ).fetchone()
+        except sqlite3.Error:
+            abort(503, "Could not invite this member. Try again.")
+        return jsonify(_invitation_response(row, token)), 201
+
+    @shell.post("/desktop/api/organization/members/<string:target>/invite")
+    def resend_organization_invitation(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        expires = now + INVITE_SECONDS
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                member = _member(con, organization, target)
+                if member["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner cannot be invited.")
+                if member["state"] != "invited":
+                    con.rollback()
+                    abort(409, "Only pending invitations can be resent.")
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    """INSERT INTO organization_invitation
+                       (id,organization,member,token_hash,expires,invited_by,created)
+                       VALUES(?,?,?,?,?,?,?)
+                       ON CONFLICT(organization,member) DO UPDATE SET
+                       id=excluded.id,token_hash=excluded.token_hash,
+                       expires=excluded.expires,invited_by=excluded.invited_by,
+                       created=excluded.created""",
+                    (uuid4().hex, organization["id"], member["id"],
+                     _token_hash(token), expires, owner["id"], now),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "invitation_resent", None, "member")
+                con.commit()
+                row = con.execute(
+                    "SELECT * FROM organization_member WHERE id=?", (member["id"],)
+                ).fetchone()
+        except sqlite3.Error:
+            abort(503, "Could not resend this invitation. Try again.")
+        return jsonify(_invitation_response(row, token))
+
+    @shell.post("/desktop/api/organization/members/<string:target>/suspend")
+    def suspend_organization_member(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                member = _member(con, organization, target)
+                if member["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner cannot be suspended.")
+                if member["state"] != "active":
+                    con.rollback()
+                    abort(409, "Only active members can be suspended.")
+                con.execute(
+                    """UPDATE organization_member
+                       SET state='suspended',revision=?
+                       WHERE organization=? AND id=?""",
+                    (uuid4().hex, organization["id"], member["id"]),
+                )
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "member_suspended", None, "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not suspend this member. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, True))
+
+    @shell.post("/desktop/api/organization/members/<string:target>/reactivate")
+    def reactivate_organization_member(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                member = _member(con, organization, target)
+                if member["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner is already active.")
+                if member["state"] != "suspended":
+                    con.rollback()
+                    abort(409, "Only suspended members can be reactivated.")
+                con.execute(
+                    """UPDATE organization_member
+                       SET state='active',revision=?
+                       WHERE organization=? AND id=?""",
+                    (uuid4().hex, organization["id"], member["id"]),
+                )
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "member_reactivated", None, "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not reactivate this member. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, True))
+
+    @shell.delete("/desktop/api/organization/members/<string:target>")
+    def remove_organization_member(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                member = _member(con, organization, target)
+                if member["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner cannot be removed.")
+                con.execute(
+                    """UPDATE organization_member
+                       SET state='removed',removed=?,revision=?
+                       WHERE organization=? AND id=?""",
+                    (time.time(), uuid4().hex, organization["id"], member["id"]),
+                )
+                con.execute(
+                    "DELETE FROM organization_invitation WHERE member=?",
+                    (member["id"],),
+                )
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "member_removed", None, "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not remove this member. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, True))
+
     return local_organization
+
+
+def register_claim(app, root, same_origin):
+    """Register the copied-invitation claim page on the workspace app."""
+    root = root.resolve()
+
+    @app.get("/organization/join")
+    def organization_join_page():
+        response = make_response(render_template("organization_join.html"))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @app.post("/api/organization/join")
+    def organization_join():
+        same_origin(False)
+        body = request.get_json(silent=True)
+        token = body.get("token") if isinstance(body, dict) else None
+        if not isinstance(token, str) or TOKEN.fullmatch(token) is None:
+            abort(400, "Open the organization invitation again.")
+        name = _member_name(body)
+        if not _database(root).is_file():
+            abort(404)
+        digest = _token_hash(token)
+        now = time.time()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                invitation = con.execute(
+                    """SELECT i.id AS invitation_id,i.organization,i.member,
+                              i.expires,m.state AS member_state,m.role AS member_role,
+                              o.name AS organization_name
+                       FROM organization_invitation i
+                       JOIN organization_member m ON m.id=i.member
+                       JOIN organization o ON o.id=i.organization
+                       WHERE i.token_hash=?""",
+                    (digest,),
+                ).fetchone()
+                if (
+                    invitation is None
+                    or invitation["expires"] <= now
+                    or invitation["member_state"] != "invited"
+                    or invitation["member_role"] == "owner"
+                ):
+                    con.rollback()
+                    abort(404)
+                con.execute(
+                    """UPDATE organization_member
+                       SET name=?,state='active',joined=?,removed=NULL,revision=?
+                       WHERE organization=? AND id=?""",
+                    (name, now, uuid4().hex, invitation["organization"],
+                     invitation["member"]),
+                )
+                con.execute(
+                    "DELETE FROM organization_invitation WHERE id=?",
+                    (invitation["invitation_id"],),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, invitation["organization"]),
+                )
+                _audit(con, invitation["organization"],
+                       "member:" + invitation["member"], "invitation_claimed",
+                       None, "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not claim this invitation. Try again.")
+        response = jsonify(dict(
+            organization=invitation["organization_name"],
+            member=dict(id=invitation["member"], name=name,
+                        role="member", state="active"),
+        ))
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response

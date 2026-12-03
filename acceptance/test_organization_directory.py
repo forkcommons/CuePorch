@@ -34,7 +34,10 @@ def _workspace(directory, name, operator):
 
 
 def _app(home, operator):
-    app = Flask("organization-" + operator)
+    app = Flask(
+        "organization-" + operator,
+        template_folder=str(Path(__file__).resolve().parent.parent / "templates"),
+    )
     app.testing = True
 
     def owner():
@@ -43,6 +46,7 @@ def _app(home, operator):
     desktop_workspaces.register(app, home, lambda: True, owner, _save, lambda secure: None)
     root = home.parent.parent if desktop_workspaces.nested(home) else home
     organization.register(app, root, home, lambda: True, owner, _save, lambda secure: None)
+    organization.register_claim(app, root, lambda secure: None)
     return app
 
 
@@ -99,8 +103,9 @@ def test_local_organization_is_opt_in_authenticated_and_audited(tmp_path):
         "revision": data["workspaces"][0]["revision"],
         "can_unenroll": True,
     }]
-    assert data["events"][0]["action"] == "workspace_enrolled"
-    assert data["events"][1]["action"] == "organization_created"
+    assert data["events"][0]["action"] == "owner_registered"
+    assert data["events"][1]["action"] == "workspace_enrolled"
+    assert data["events"][2]["action"] == "organization_created"
     assert "path" not in json.dumps(data).lower()
 
     assert client.post("/desktop/api/organization",
@@ -109,6 +114,7 @@ def test_local_organization_is_opt_in_authenticated_and_audited(tmp_path):
     assert _events(home) == [
         ("organization_created", identity["id"], "workspace:" + identity["id"]),
         ("workspace_enrolled", identity["id"], "workspace:" + identity["id"]),
+        ("owner_registered", None, "workspace:" + identity["id"]),
     ]
 
 
@@ -169,7 +175,7 @@ def test_child_enrollment_is_explicit_and_does_not_grant_content(tmp_path):
     assert child_client.get("/desktop/api/organization",
                             headers=_headers("child-owner")).json["current"]["enrolled"] is False
     assert [row[0] for row in _events(home)] == [
-        "organization_created", "workspace_enrolled",
+        "organization_created", "workspace_enrolled", "owner_registered",
         "workspace_enrolled", "workspace_unenrolled",
     ]
 
@@ -331,7 +337,7 @@ def test_local_organization_browser_workflow(tmp_path):
             expect(page.locator("#organizationName")).to_have_text("North Shore")
             expect(page.get_by_text("Primary station (available)")).to_be_visible()
 
-            page.get_by_text("Enrollment history", exact=True).click()
+            page.get_by_text("Organization history", exact=True).click()
             expect(page.get_by_text("Created organization")).to_be_visible()
             page.get_by_role("button", name="Remove from directory").click()
             expect(page.locator("#organizationCurrent")).to_have_text(

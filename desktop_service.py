@@ -133,6 +133,7 @@ def main():
     mutation = threading.Lock()
     stopping = threading.Event()
     institution = None
+    organization_root = home.parent.parent if desktop_workspaces.nested(home) else home
     settings = read(config) if config.exists() else {}
 
     def activate():
@@ -171,6 +172,7 @@ def main():
             os.environ.get("CUEPORCH_SIMULATOR"),
             **options,
         )
+        organization.register_claim(app, organization_root, same_origin)
         if pending:
             keys.pop("first_run_branding")
             try:
@@ -349,7 +351,6 @@ def main():
     stop_workspaces = desktop_workspaces.register(
         shell, home, lambda: institution is not None, workspace_owner, save, same_origin,
     )
-    organization_root = home.parent.parent if desktop_workspaces.nested(home) else home
     organization.register(
         shell, organization_root, home, lambda: institution is not None,
         workspace_owner, save, same_origin,
