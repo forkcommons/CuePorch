@@ -266,6 +266,57 @@ def test_link_requires_both_sessions_and_owner_approval(tmp_path):
         assert _team_snapshot(child) == before
 
 
+def test_removed_workspace_account_revokes_active_link(tmp_path):
+    home = tmp_path / "primary"
+    _workspace(home, "Primary station", OWNER)
+    client = _create_organization(home)
+    _invite_and_claim(home, client)
+    org_cookie = _organization_cookie(home)
+
+    child = home / "workspaces" / uuid4().hex
+    _workspace(child, "Studio", CHILD_OWNER)
+    _enroll(home, child, CHILD_OWNER)
+    app = _workspace_app(home, child, CHILD_OWNER)
+    with ExitStack() as cleanup:
+        for key, stop in list(app.extensions.items()):
+            if key.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        owner = app.test_client()
+        _make_owner(owner, CHILD_OWNER)
+        member = app.test_client()
+        joined = _make_member(member, CHILD_OWNER)
+        member.set_cookie("cueporch-org", org_cookie)
+        proposed = member.post(
+            "/api/team/organization-link",
+            headers={"X-CuePorch-Team": "1"},
+            json={"revision": _link_status(member)["workspace"]["revision"], "confirm": True},
+        )
+        assert proposed.status_code == 201, proposed.get_data(as_text=True)
+        link = proposed.json["link"]
+        approved = owner.post(
+            "/api/team/organization-links/" + link["id"] + "/approve",
+            headers={"X-CuePorch-Team": "1"},
+            json={"revision": link["revision"], "confirm": True},
+        )
+        assert approved.status_code == 200, approved.get_data(as_text=True)
+        assert _link_status(member)["link"]["state"] == "active"
+
+        removed = owner.delete(
+            "/api/team/members/" + joined.json["id"],
+            headers={
+                "Authorization": "Bearer " + CHILD_OWNER,
+                "X-CuePorch-Team": "1",
+            },
+            json={},
+        )
+        assert removed.status_code == 204, removed.get_data(as_text=True)
+        linked = _app(home, OWNER).test_client()
+        linked.set_cookie("cueporch-org", org_cookie)
+        payload = linked.get("/api/organization/links")
+        assert payload.status_code == 200, payload.get_data(as_text=True)
+        assert payload.json["links"][0]["state"] == "revoked"
+
+
 def test_link_decline_cancel_expiry_scope_and_revocation(tmp_path):
     home = tmp_path / "primary"
     _workspace(home, "Primary station", OWNER)

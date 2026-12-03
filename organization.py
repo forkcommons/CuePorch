@@ -591,6 +591,27 @@ def _team_account_row(workspace, identifier):
         return None
 
 
+def _team_account_state(workspace, identifier):
+    """Whether the linked account is available, and whether that is known.
+
+    A missing database or account is a definite refusal. A transient database
+    error is not: it must not silently revoke a healthy link.
+    """
+    database = workspace / "institution.sqlite"
+    if not database.is_file():
+        return False, True
+    try:
+        with closing(sqlite3.connect(
+                database.as_uri() + "?mode=ro", uri=True, timeout=10)) as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute(
+                "SELECT removed FROM team_member WHERE id=?", (identifier,)
+            ).fetchone()
+    except sqlite3.Error:
+        return False, False
+    return bool(row is not None and row["removed"] is None), True
+
+
 def _link_workspace(con, organization, workspace):
     return con.execute(
         """SELECT * FROM organization_workspace
@@ -692,6 +713,26 @@ def _decide_link(con, organization, link, state, actor, action):
     )
     _audit(con, organization, actor, action, link["workspace"], link["id"])
     return revision
+
+
+def _revoke_unavailable_links(con, root, organization, *, workspace=None):
+    rows = con.execute(
+        """SELECT * FROM organization_link
+           WHERE organization=? AND state='active'
+             AND (? IS NULL OR workspace=?)""",
+        (organization, workspace, workspace),
+    ).fetchall()
+    inventory, _conflicts = _inventory(root, {row["workspace"] for row in rows})
+    for row in rows:
+        entry = inventory.get(row["workspace"])
+        if entry is None:
+            continue
+        available, known = _team_account_state(entry["directory"], row["team_account"])
+        if known and not available:
+            _decide_link(
+                con, organization, row, "revoked", "system:account-unavailable",
+                "link_revoked",
+            )
 
 
 def _member_link_rows(con, organization, member):
@@ -2146,6 +2187,7 @@ def register_claim(app, root, same_origin, workspace):
                     con.rollback()
                     abort(401, "Sign in to the organization.")
                 _expire_links(con, organization["id"])
+                _revoke_unavailable_links(con, root, organization["id"])
                 links = _member_link_rows(con, organization["id"], member["id"])
                 con.commit()
         except sqlite3.Error:
@@ -2230,6 +2272,10 @@ def register_claim(app, root, same_origin, workspace):
                     abort(404)
                 _expire_links(con, organization["id"])
                 identity = desktop_workspaces.workspace_identity(workspace)
+                if identity is not None:
+                    _revoke_unavailable_links(
+                        con, root, organization["id"], workspace=identity["id"],
+                    )
                 current = (
                     _link_workspace(con, organization["id"], identity["id"])
                     if identity else None
