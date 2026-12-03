@@ -547,11 +547,11 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         if snapshot and account:
             try:
                 archives = json.loads(snapshot.read_text(encoding="utf8"))["live_event_archives"]
-                if any(event["source_id"] == source_id and event.get("schedule") for event in archives):
+                if any(event["source_id"] == source_id for event in archives):
                     return account
             except (OSError, ValueError, TypeError, KeyError):
                 pass
-        abort(409, "Preview the Vimeo transfer again to load that schedule.")
+        abort(409, "Preview the Vimeo transfer again to load that event.")
 
     def vimeo_event_targets(con):
         return vimeo_event_series.event_targets(con, migration_account())

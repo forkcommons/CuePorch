@@ -1534,32 +1534,35 @@ def live_event_archive_inventory(institution, source, account, video_ids):
         try:
             schedule = event_schedule_draft(event.get("schedule"))
         except (ValueError, OverflowError):
+            schedule = None
             issues.append("Recreate the Vimeo schedule in Live Events.")
         else:
             if schedule is not None:
                 draft["schedule"] = schedule
-                description = event.get("stream_description")
-                if isinstance(description, str):
-                    draft["description"] = description.strip()[:5000]
-                method = event.get("preferred_stream_method")
-                if method in ("browser", "encoder"):
-                    draft["method"] = method
-                latency = event.get("latency")
-                if latency in ("standard", "low", "fail-safe"):
-                    draft["latency"] = latency
-                for source_field, target_field in (("chat_enabled", "chat_enabled"), ("dvr", "dvr_enabled")):
-                    setting = event.get(source_field)
-                    if type(setting) is bool:
-                        draft[target_field] = setting
-                enabled = event.get("auto_cc_enabled")
-                language = event.get("auto_cc_language")
-                if type(enabled) is bool:
-                    if language in ("en", "de", "fr", "es", "it", "nl", "pl"):
-                        draft["captions"] = dict(enabled=enabled, language=language)
-                    elif not enabled:
-                        draft["captions"] = dict(enabled=False)
-                    else:
-                        issues.append("Vimeo automatic captions use an unsupported or missing language. Set the caption language in Live Events.")
+            else:
+                issues.append("Vimeo did not return a schedule. Enter dates in Live Events.")
+        description = event.get("stream_description")
+        if isinstance(description, str):
+            draft["description"] = description.strip()[:5000]
+        method = event.get("preferred_stream_method")
+        if method in ("browser", "encoder"):
+            draft["method"] = method
+        latency = event.get("latency")
+        if latency in ("standard", "low", "fail-safe"):
+            draft["latency"] = latency
+        for source_field, target_field in (("chat_enabled", "chat_enabled"), ("dvr", "dvr_enabled")):
+            setting = event.get(source_field)
+            if type(setting) is bool:
+                draft[target_field] = setting
+        enabled = event.get("auto_cc_enabled")
+        language = event.get("auto_cc_language")
+        if type(enabled) is bool:
+            if language in ("en", "de", "fr", "es", "it", "nl", "pl"):
+                draft["captions"] = dict(enabled=enabled, language=language)
+            elif not enabled:
+                draft["captions"] = dict(enabled=False)
+            else:
+                issues.append("Vimeo automatic captions use an unsupported or missing language. Set the caption language in Live Events.")
         if event.get("has_forced_lead_capture_form") is True:
             draft["registration_required"] = True
             issues.append("Vimeo reports required registration. Open Registration in Live Events to review the owner-supplied form and consent text.")

@@ -749,7 +749,7 @@ async function load() {
         openEditor(await request<LiveEvent>(root + "/" + encodeURIComponent(draft.target) + "?" + query));
         return;
       }
-      if (!draft?.schedule) throw new Error("Preview the Vimeo transfer again to load that schedule.");
+      if (!draft) throw new Error("Preview the Vimeo transfer again to load that event.");
       openEditor();
       vimeoEvent = vimeoId;
       element("eventSetupMode").hidden = true;
@@ -764,11 +764,15 @@ async function load() {
         field("captions").checked = draft.captions.enabled;
         if (draft.captions.language !== undefined) field("caption_language").value = draft.captions.language;
       }
-      for (const name of ["timezone", "start", "end", "repeat", "interval", "count", "until"] as const) {
-        field(name).value = String(schedule[name] ?? "");
-      }
-      for (const weekday of form.querySelectorAll<HTMLInputElement>('input[name="weekday"]')) {
-        weekday.checked = schedule.weekdays.includes(Number(weekday.value));
+      if (schedule) {
+        for (const name of ["timezone", "start", "end", "repeat", "interval", "count", "until"] as const) {
+          field(name).value = String(schedule[name] ?? "");
+        }
+        for (const weekday of form.querySelectorAll<HTMLInputElement>('input[name="weekday"]')) {
+          weekday.checked = schedule.weekdays.includes(Number(weekday.value));
+        }
+      } else {
+        element("vimeoScheduleNotice").hidden = false;
       }
       field("visibility").value = "private";
       showEmbedPolicy({mode: "disabled", domains: []});
@@ -787,6 +791,7 @@ if (credential.value) void action(load);
 button("calendarRefresh").onclick = () => void action(load);
 function openEditor(current?: LiveEvent) {
   vimeoEvent = undefined;
+  element("vimeoScheduleNotice").hidden = true;
   editing = current;
   form.reset();
   element("eventEditorHeading").textContent = current ? "Edit event" : "New event";
