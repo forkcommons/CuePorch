@@ -1,6 +1,6 @@
 """Use the installed desktop to connect a real host and publish an eligible Vimeo import."""
 
-import argparse, json, os, socket, subprocess, tempfile, threading, time
+import argparse, json, os, re, socket, subprocess, tempfile, threading, time
 from contextlib import ExitStack
 from pathlib import Path
 from cueporch import checksum
@@ -46,6 +46,7 @@ p.add_argument("origin")
 p.add_argument("report", type=Path)
 p.add_argument("--setup-timeout", type=int, default=45000, help="Browser setup response timeout in milliseconds")
 p.add_argument("--tested-package", type=Path, help="Bind the report to these exact installed package bytes")
+p.add_argument("--package-candidate", help="Full build commit for an explicitly verified archived package")
 p.add_argument("--ffmpeg-report-directory", type=Path, help="Capture FFmpeg diagnostics for local synthetic fixtures")
 p.add_argument("--station-package", type=Path, help="Use an actual CivicCast cable package for review defaults acceptance")
 p.add_argument("--synthetic-station-package", action="store_true", help="Generate a synthetic CivicCast cable package for station review intake")
@@ -89,12 +90,21 @@ p.add_argument("--caption-speech", type=Path, help="Use a spoken audio fixture f
 live_modes.add_argument("--srt-event", action="store_true", help="Test encrypted SRT through the installed production controls")
 live_modes.add_argument("--program-event", action="store_true", help="Test an unattended prerecorded event from installed CuePorch")
 a = p.parse_args()
+if a.package_candidate and (not a.tested_package or not re.fullmatch(r"[0-9a-f]{40}", a.package_candidate)):
+    p.error("--package-candidate requires --tested-package and a full build commit")
 if a.tested_package:
     package_receipt = json.loads(a.tested_package.with_name("package-receipt.json").read_text(encoding="utf8"))
     package_hash = checksum(a.tested_package)
+    harness_commit = os.environ.get("GITHUB_SHA")
+    build_commit = a.package_candidate or harness_commit
     if (package_receipt["artifact"] != a.tested_package.name or package_receipt["sha256"] != package_hash
-            or package_receipt["source_dirty"] or package_receipt["commit"] != os.environ.get("GITHUB_SHA")):
-        p.error("The tested native package does not match this clean CI checkout and build receipt")
+            or package_receipt["source_dirty"] is not False or package_receipt["commit"] != build_commit
+            or package_receipt["bytes"] != a.tested_package.stat().st_size):
+        p.error("The tested native package does not match the expected clean build receipt")
+    if a.package_candidate:
+        build_tree = subprocess.check_output(["git", "rev-parse", build_commit + "^{tree}"], text=True).strip()
+        if package_receipt["git_tree"] != build_tree:
+            p.error("The archived package does not match the expected Git source tree")
 if a.station_package and a.synthetic_station_package:
     p.error("--station-package and --synthetic-station-package are mutually exclusive")
 if a.station_only and not (a.station_package or a.synthetic_station_package):
@@ -257,6 +267,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
             if a.tested_package:
                 evidence.update(execution="installed", platform=package_receipt["platform"],
                                 machine=package_receipt["machine"], source_commit=package_receipt["commit"],
+                                source_tree=package_receipt["git_tree"], harness_commit=harness_commit,
                                 product_version=package_receipt["version"], launcher_sha256=checksum(a.launcher),
                                 installer_sha256=package_hash, installer_name=a.tested_package.name)
             if a.live_rtmp_port:
