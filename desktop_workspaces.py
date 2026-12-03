@@ -6,19 +6,46 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
-from uuid import UUID
+from uuid import UUID, uuid4
 from threading import Lock
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import closing
 
 import requests
 from flask import abort, request
 
+import team_branding
+
 
 SESSION_URL = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/desktop#[A-Za-z0-9_-]{43}")
 OWNER_HEADER = "X-CuePorch-Operator"
+WORKSPACE_ID = re.compile("[a-f0-9]{32}")
+
+
+def nested(home):
+    """Whether this shell is itself a workspace below a primary data directory."""
+    return (home.parent.name == "workspaces"
+            and WORKSPACE_ID.fullmatch(home.name) is not None)
+
+
+def can_create(home):
+    return not nested(home)
+
+
+def workspace_name(directory, fallback):
+    """The display name saved by Team settings, or the stored institution name."""
+    database = directory / "institution.sqlite"
+    try:
+        with closing(sqlite3.connect(
+                database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as con:
+            row = con.execute("SELECT label FROM team_branding WHERE id=1").fetchone()
+    except (OSError, sqlite3.Error):
+        return fallback
+    return row[0] if row and isinstance(row[0], str) and row[0] else fallback
 
 
 def register(shell, home, initialized, owner, save, same_origin):
@@ -36,13 +63,29 @@ def register(shell, home, initialized, owner, save, same_origin):
             return []
         entries = []
         for directory in root.iterdir():
-            if re.fullmatch("[a-f0-9]{32}", directory.name) and (directory / "operator.json").is_file():
-                record = json.loads((directory / "operator.json").read_text(encoding="utf8"))
-                entries.append(dict(id=str(UUID(directory.name)), name=record["institution"]))
+            if not WORKSPACE_ID.fullmatch(directory.name):
+                continue
+            if directory.is_symlink() or not directory.is_dir():
+                continue
+            credential = directory / "operator.json"
+            if credential.is_symlink() or not credential.is_file():
+                continue
+            try:
+                record = json.loads(credential.read_text(encoding="utf8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            institution = record.get("institution")
+            if not isinstance(institution, str) or not institution.strip():
+                continue
+            entries.append(dict(id=str(UUID(directory.name)),
+                                name=workspace_name(directory, institution)))
         return sorted(entries, key=lambda row: row["name"].casefold())
 
     @shell.get("/desktop/api/workspaces")
     def local_workspaces():
+        same_origin(False)
         authorized()
         return dict(workspaces=list_entries())
 
@@ -52,6 +95,8 @@ def register(shell, home, initialized, owner, save, same_origin):
         authorized()
         if not initialized():
             abort(409, "Set up the primary workspace first.")
+        if not can_create(home):
+            abort(409, "Create another workspace from the primary workspace.")
         body = request.get_json()
         name = body.get("name") if isinstance(body, dict) else None
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 32:
@@ -83,13 +128,57 @@ def register(shell, home, initialized, owner, save, same_origin):
                     shutil.rmtree(staging, ignore_errors=True)
             return dict(id=str(workspace), name=name), 201
 
+    @shell.patch("/desktop/api/workspace")
+    def rename_workspace():
+        same_origin(False)
+        authorized()
+        if not initialized():
+            abort(409, "Set up the workspace before renaming it.")
+        body = request.get_json()
+        name = body.get("name") if isinstance(body, dict) else None
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 32:
+            abort(400, "Enter a workspace name of up to 32 characters.")
+        name = name.strip()
+        with lock:
+            try:
+                record = json.loads((home / "operator.json").read_text(encoding="utf8"))
+            except (OSError, ValueError):
+                abort(409, "This workspace is unavailable.")
+            institution = record.get("institution") if isinstance(record, dict) else None
+            if not isinstance(institution, str) or not institution.strip():
+                abort(409, "This workspace is unavailable.")
+            current = workspace_name(home, institution)
+            if name == current:
+                return dict(name=name)
+            for entry in list_entries():
+                if entry["name"].casefold() == name.casefold():
+                    abort(409, "That workspace name is already in use.")
+            database = home / "institution.sqlite"
+            if not database.is_file():
+                abort(409, "Open this workspace before renaming it.")
+            try:
+                with closing(sqlite3.connect(database, timeout=30)) as con, con:
+                    row = con.execute("SELECT label FROM team_branding WHERE id=1").fetchone()
+                    if row is None:
+                        con.execute("INSERT INTO team_branding VALUES(1,?,?,?,?)",
+                                    (name, team_branding.DEFAULT_ACCENT, None, uuid4().hex))
+                    else:
+                        con.execute("UPDATE team_branding SET label=?, revision=? WHERE id=1",
+                                    (name, uuid4().hex))
+            except sqlite3.Error:
+                abort(503, "Could not rename this workspace. Try again.")
+            return dict(name=name)
+
     @shell.post("/desktop/api/workspaces/<uuid:workspace>/open")
     def open_workspace(workspace):
         same_origin(False)
         authorized()
         directory = root / workspace.hex
         with lock:
-            if not (directory / "operator.json").is_file():
+            credential = directory / "operator.json"
+            if directory.is_symlink() or credential.is_symlink():
+                abort(409, "This workspace directory is unavailable.")
+            if not credential.is_file():
                 abort(404)
             child = children.get(workspace.hex)
             if child and child[0].poll() is None:
