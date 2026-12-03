@@ -72,6 +72,11 @@ interface AudienceMetrics {
   finishes: number | null; average_watched_fraction: number | null;
 }
 interface ProductionCaptions {enabled: boolean; language: string; status: string; cue_count: number; vocabulary: CaptionTerm[];}
+interface VocabularyPreview {
+  original: string; text: string; language: string; changed: boolean;
+  entries: (CaptionTerm & {changes: boolean})[];
+  application: string; recognition_hints: boolean;
+}
 interface CaptionContributor {active: boolean; language: string; endpoint: string; approval: string | null; token?: string;}
 interface ReplayCaptions {state: string; language: string; revision: string; has_track: boolean; published: boolean; archived: boolean;}
 interface LibraryRecording {state: string; work: string | null; error: string | null;}
@@ -134,6 +139,8 @@ const captionForm = element<HTMLFormElement>("productionCaptions");
 const captionEnabled = captionForm.elements.namedItem("enabled") as HTMLInputElement;
 const captionLanguage = captionForm.elements.namedItem("language") as HTMLSelectElement;
 const captionVocabulary = captionForm.elements.namedItem("vocabulary") as HTMLTextAreaElement;
+const captionVocabularySample = element<HTMLInputElement>("captionVocabularySample");
+const captionVocabularyPreview = element("captionVocabularyPreview");
 const captionStatus = element("productionCaptionStatus");
 const captionContributor = element<HTMLFormElement>("eventCaptionContributor");
 const contributorLanguage = captionContributor.elements.namedItem("language") as HTMLInputElement;
@@ -1929,6 +1936,23 @@ hostedAnalyticsDownload.addEventListener("click", () => {
   });
 });
 
+async function previewCaptionVocabulary() {
+  const text = captionVocabularySample.value.trim();
+  if (!text) {
+    captionVocabularyPreview.textContent = "Enter a phrase as the recognizer might hear it.";
+    return;
+  }
+  const result = await request<VocabularyPreview>(mediaPath("captions/vocabulary-preview"), "POST", {
+    text, language: captionLanguage.value, vocabulary: readVocabulary(captionVocabulary.value)});
+  const changed = result.entries.filter(entry => entry.changes).length;
+  captionVocabularyPreview.textContent = result.changed
+    ? `Corrected cue: “${result.text}” ${changed} of ${result.entries.length} entries change this phrase.`
+    : result.entries.length
+      ? `No change. None of the ${result.entries.length} entries matches this phrase.`
+      : "No vocabulary entries. Add heard phrase => preferred phrase.";
+  if (!result.recognition_hints)
+    captionVocabularyPreview.textContent += " The local runtime does not accept recognition hints; this correction applies after transcription.";
+}
 async function updateCaptionSettings(update = false) {
   const value = update ? {enabled: captionEnabled.checked, language: captionLanguage.value,
     vocabulary: readVocabulary(captionVocabulary.value)} : undefined;
@@ -1968,6 +1992,7 @@ captionSettings.ontoggle = () => {
   });
 };
 captionForm.onsubmit = event => { event.preventDefault(); void action(() => updateCaptionSettings(true)); };
+button("previewCaptionVocabulary").onclick = () => void action(previewCaptionVocabulary);
 button("refreshLiveCaptions").onclick = () => void action(async () => {
   await updateCaptionSettings();
   await updateCaptionContributor();

@@ -9,7 +9,7 @@ from pathlib import Path
 import secrets
 
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from browser import chromium
@@ -59,6 +59,124 @@ def test_caption_vocabulary_reuse_in_browser(station):
         evidence = check_event_setup(page, f"http://127.0.0.1:{server.server_port}",
                                      {"Authorization": "Bearer " + token})
         assert evidence["caption_vocabulary_reused_and_isolated"]
+
+
+def test_caption_vocabulary_preview_is_single_pass_and_scoped(station):
+    app, token, _ = station
+    client = app.test_client()
+    auth = {"Authorization": "Bearer " + token}
+    now = datetime.now(timezone.utc)
+    event = dict(title="Vocabulary preview", visibility="public", type="live", latency="standard", save_replay=True,
+                 schedule=dict(timezone="UTC", repeat="none",
+                               start=(now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M"),
+                               end=(now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")))
+    saved = client.post("/api/live-events", headers=auth, json=event | {"slug": "vocabulary-preview"})
+    assert saved.status_code == 201, saved.get_data(as_text=True)
+    uid, opens = saved.json["id"], saved.json["occurrences"][0]["id"]
+    path = f"/api/live-events/{uid}/{opens}/captions"
+    vocabulary = [{"source": "Alpha", "preferred": "Beta"},
+                  {"source": "Beta", "preferred": "Gamma"},
+                  {"source": "CuePorch", "preferred": "CuePorch"}]
+    assert client.put(path, headers=auth, json={"enabled": True, "language": "en",
+                                                "vocabulary": vocabulary}).status_code == 200
+
+    preview = client.post(path + "/vocabulary-preview", headers=auth,
+                          json={"text": "Alpha Beta CuePorch", "language": "en"})
+    assert preview.status_code == 200, preview.get_data(as_text=True)
+    result = preview.json
+    assert result["original"] == "Alpha Beta CuePorch"
+    assert result["text"] == "Beta Gamma CuePorch"
+    assert result["changed"] is True
+    assert result["application"] == "after_transcription"
+    assert result["recognition_hints"] is False
+    assert [(entry["source"], entry["changes"]) for entry in result["entries"]] == [
+        ("Alpha", True), ("Beta", True), ("CuePorch", False)]
+
+    unsaved = client.post(path + "/vocabulary-preview", headers=auth, json={
+        "text": "The Gold order was approved.", "language": "en",
+        "vocabulary": [{"source": "Gold order", "preferred": "Call to Order"}]})
+    assert unsaved.status_code == 200
+    assert unsaved.json["text"] == "The Call to Order was approved."
+    assert [entry["changes"] for entry in unsaved.json["entries"]] == [True]
+    assert client.get(path, headers=auth).json["vocabulary"] == vocabulary
+
+    assert client.post(path + "/vocabulary-preview", json={"text": "Alpha"}).status_code == 403
+    assert client.post(path + "/vocabulary-preview", headers=auth,
+                       json={"text": "x" * 2001}).status_code == 422
+    assert client.post(path + "/vocabulary-preview", headers=auth,
+                       json={"text": "Alpha", "vocabulary": [{"source": "x", "preferred": "y", "extra": 1}]}
+                       ).status_code == 422
+
+
+def test_caption_vocabulary_bare_name_does_not_mask_workspace_dictionary(station):
+    app, token, _ = station
+    client = app.test_client()
+    auth = {"Authorization": "Bearer " + token}
+    now = datetime.now(timezone.utc)
+    event = dict(title="Vocabulary precedence", visibility="public", type="live", latency="standard",
+                 save_replay=True,
+                 schedule=dict(timezone="UTC", repeat="none",
+                               start=(now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M"),
+                               end=(now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")))
+    saved = client.post("/api/live-events", headers=auth, json=event | {"slug": "vocabulary-precedence"})
+    assert saved.status_code == 201, saved.get_data(as_text=True)
+    uid, opens = saved.json["id"], saved.json["occurrences"][0]["id"]
+    path = f"/api/live-events/{uid}/{opens}/captions"
+    policy_headers = auth | {"X-CuePorch-Team": "1"}
+    policy = client.get("/api/team/ai", headers=policy_headers).json
+    policy["settings"]["dictionary"] = [
+        {"language": "en", "source": "Gold order", "preferred": "Workspace Rule"}]
+    assert client.put("/api/team/ai", headers=policy_headers, json=policy).status_code == 200
+    assert client.put(path, headers=auth, json={
+        "enabled": True, "language": "en",
+        "vocabulary": [{"source": "Gold order", "preferred": "Gold order"}]}).status_code == 200
+
+    preview = client.post(path + "/vocabulary-preview", headers=auth,
+                          json={"text": "Gold order", "language": "en"})
+    assert preview.status_code == 200
+    assert preview.json["text"] == "Workspace Rule"
+    assert [entry["changes"] for entry in preview.json["entries"]] == [False]
+
+
+def test_caption_vocabulary_preview_in_browser(station):
+    app, token, _ = station
+    client = app.test_client()
+    auth = {"Authorization": "Bearer " + token}
+    now = datetime.now(timezone.utc)
+    event = dict(title="Vocabulary preview rehearsal", visibility="public", type="live", latency="standard",
+                 save_replay=True,
+                 schedule=dict(timezone="UTC", repeat="none",
+                               start=(now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M"),
+                               end=(now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")))
+    saved = client.post("/api/live-events", headers=auth, json=event | {"slug": "vocabulary-preview-rehearsal"})
+    assert saved.status_code == 201, saved.get_data(as_text=True)
+    server = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
+    with service_worker(server), sync_playwright() as playwright, chromium(playwright) as browser:
+        page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(token)})")
+        page.goto(f"http://127.0.0.1:{server.server_port}/operator/live-events")
+        page.get_by_role("button", name="Open production for Vocabulary preview rehearsal").first.click()
+        page.get_by_text("Live captions", exact=True).click()
+        vocabulary = page.get_by_label("Caption vocabulary for this date")
+        sample = page.get_by_label("Test a recognized phrase")
+        preview = page.locator("#captionVocabularyPreview")
+        vocabulary.fill("Gold order => Call to Order")
+        sample.fill("The Gold order was approved.")
+        with page.expect_response(lambda response: response.request.method == "POST"
+                                  and response.url.endswith("/captions/vocabulary-preview")) as response:
+            page.get_by_role("button", name="Test vocabulary").click()
+        assert response.value.ok
+        expect(preview).to_contain_text("Corrected cue: “The Call to Order was approved.”")
+        expect(preview).to_contain_text("1 of 1 entries change this phrase")
+        expect(preview).to_contain_text("does not accept recognition hints")
+
+        vocabulary.fill("Gold order")
+        with page.expect_response(lambda response: response.request.method == "POST"
+                                  and response.url.endswith("/captions/vocabulary-preview")) as response:
+            page.get_by_role("button", name="Test vocabulary").click()
+        assert response.value.ok
+        expect(preview).to_contain_text("No change.")
+        expect(preview).to_contain_text("does not accept recognition hints")
 
 
 def test_event_caption_vocabulary_live_and_replay(station, monkeypatch, tmp_path, record_property):

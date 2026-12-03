@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS live_caption_contributor(
 """
 LANGUAGES = ("en", "de", "fr", "es", "it", "nl", "pl")
 MAX_VOCABULARY = 50
+MAX_PREVIEW_CHARS = 2000
 BAD_TIMES = (ValueError, TypeError, KeyError, OverflowError)
 DEFAULTS = dict(enabled=False, language="en")
 FEATURE = "live_caption"
@@ -129,8 +130,21 @@ def validate_vocabulary(entries, language):
 
 
 def correct(cues, language, policy, configured):
-    vocabulary = [dict(entry, language=language) for entry in configured.get("vocabulary", ())]
+    vocabulary = [dict(entry, language=language) for entry in configured.get("vocabulary", ())
+                  if entry["source"] != entry["preferred"]]
     return team_ai_policy.apply_dictionary(cues, language, policy["dictionary"] + vocabulary)
+
+
+def preview_vocabulary(text, language, policy, vocabulary):
+    revised, = correct([{"text": text}], language, policy, {"vocabulary": vocabulary})
+    entries = []
+    for entry in vocabulary:
+        alone, = team_ai_policy.apply_dictionary([{"text": text}], language,
+                                                 [dict(entry, language=language)])
+        entries.append(dict(entry, changes=alone["text"] != text))
+    return dict(original=text, text=revised["text"], language=language,
+                changed=revised["text"] != text, entries=entries,
+                application="after_transcription", recognition_hints=False)
 
 
 def automatic_track(con, event, opens):
@@ -376,6 +390,27 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor, action,
             return dict(enabled=bool(prior and prior["enabled"]), language=prior["language"] if prior else "en",
                         status="blocked" if blocked else state["state"] if state else "waiting_for_stream",
                         cue_count=available, vocabulary=prior.get("vocabulary", []))
+
+    @app.post("/api/live-events/<event>/<int:opens>/captions/vocabulary-preview")
+    def event_caption_vocabulary_preview(event, opens):
+        staff()
+        same_origin(secure_site(origin))
+        with tx() as con:
+            operator_access(con, event, opens)
+            prior = settings(con, event, opens)
+            body = request.get_json()
+            if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+                abort(422, "Enter a phrase to preview.")
+            text = body["text"].strip()
+            if not text or len(text) > MAX_PREVIEW_CHARS:
+                abort(422, f"Enter a phrase of up to {MAX_PREVIEW_CHARS} characters to preview.")
+            language = body.get("language", prior["language"])
+            if language not in LANGUAGES:
+                abort(422, "Choose a listed caption language.")
+            configured = body.get("vocabulary", prior.get("vocabulary", []))
+            vocabulary = validate_vocabulary(configured, language)
+            policy = team_ai_policy.load(con)[1]
+            return preview_vocabulary(text, language, policy, vocabulary)
 
     @app.route("/api/live-events/<event>/<int:opens>/caption-contributor", methods=["GET", "POST", "DELETE"])
     def event_caption_contributor(event, opens):
