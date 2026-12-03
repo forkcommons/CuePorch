@@ -46,6 +46,7 @@ import public_search_metadata
 from catalog import HDR_PREPARATION_FAILED, video_version_key
 from library_thumbnail import selected_thumbnail, thumbnail_type
 from library_trash import hidden
+from team_audit import note
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_privacy(
@@ -510,7 +511,7 @@ def apply_settings(con, action, work, settings, password_hash, *, source=None):
 
 def register(app, tx, staff, action, read_works, root, title_for, operator, permits, details_for, creator_for_work,
              operator_name, authorize_editor, sharing_access, enforce_sharing, viewing_preferences, team_origin,
-             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection):
+             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection, editor_actor):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
     hdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-hdr-view")
     sdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-sdr-view")
@@ -553,9 +554,15 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             presets = library_upload_metadata.appearance_presets(con)
         return dict(**settings, upload_metadata=metadata, has_password=bool(password), allowed=allowed, appearance_presets=presets)
 
+    def note_privacy(con, actor, uid, previous, settings):
+        changes = {key: settings[key] for key in ("visibility", "embed", "download")
+                   if settings[key] != previous[key]}
+        if changes:
+            note(con, actor, "video_privacy_requested", uid, json.dumps(changes, sort_keys=True))
+
     @app.put("/api/library/privacy")
     def bulk_privacy():
-        staff()
+        actor = staff()
         body = request.get_json()
         ids = body.get("works") if isinstance(body, dict) else None
         if not isinstance(ids, list) or not ids or any(not isinstance(uid, str) for uid in ids):
@@ -569,8 +576,11 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if any(not editable(work) for work in works) or any(protected_route(con, uid) for uid in members):
                 abort(409, "Select Library videos that can use these privacy settings.")
             for work in works:
-                enforce_sharing(con, settings=settings, prior=current_settings(con, work["id"]))
+                uid = work["id"]
+                previous = current_settings(con, uid)
+                enforce_sharing(con, settings=settings, prior=previous)
                 apply_settings(con, action, work, settings, password_hash)
+                note_privacy(con, actor, uid, DEFAULTS | (previous or {}), settings)
             apply_pending(con)
             waiting = {row[0] for row in con.execute("SELECT work FROM library_privacy_change")}
         return dict(updated=len(members - waiting), pending=len(members & waiting))
@@ -579,7 +589,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     def privacy(uid):
         body = request.get_json() if request.method == "PUT" else None
         with tx() as con:
-            team_editor = not operator_name(con)
+            actor = operator_name(con)
+            team_editor = not actor
             if team_editor and not authorize_editor(con, uid):
                 abort(403)
             work = find_work(uid)
@@ -599,6 +610,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 enforce_sharing(con, settings=settings, prior=previous)
                 apply_settings(con, action, work, settings, password_hash)
                 apply_pending(con)
+                note_privacy(con, actor or editor_actor(con), uid, DEFAULTS | previous, settings)
                 row = get_privacy(con, uid)
             pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
             private_mode = creator_private_mode.restricted(con, uid)

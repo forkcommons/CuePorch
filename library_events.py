@@ -774,7 +774,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
 
     @app.route("/api/live-events", methods=["GET", "POST"])
     def list_events():
-        staff()
+        actor = staff()
         first, last = calendar_window()
         with tx() as con:
             if request.method == "GET":
@@ -852,6 +852,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             revision = uuid.uuid4().hex
             con.execute("INSERT INTO live_event VALUES(?,?,?,?,?,?)", (uid, slug, revision,
                         json.dumps(event), approval, datetime.now(timezone.utc).isoformat()))
+            note(con, actor, "live_event_created", uid)
             if archive_folder is not None:
                 event_library_recordings.save_archive_folder(con, uid, archive_folder)
             if vimeo_id is not None:
@@ -936,7 +937,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
 
     @app.put("/api/live-events/<uid>")
     def revise_event(uid):
-        staff()
+        actor = staff()
         first, last = calendar_window()
         body = request.get_json()
         changed = edit(body)
@@ -989,6 +990,10 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                                 (revision, uid, row["revision"]))
                     con.execute("UPDATE facebook_live_auto SET event_revision=? WHERE event=? AND event_revision=? AND state='queued'",
                                 (revision, uid, row["revision"]))
+                if changed["schedule"] != prior["schedule"]:
+                    note(con, actor, "live_event_scheduled", uid)
+                if sharing_settings(changed) != sharing_settings(prior):
+                    note(con, actor, "live_event_privacy_changed", uid, changed["visibility"])
                 event_webhooks.enqueue(con, "live-event-updated", uid, marker=revision, data=dict(change="updated", revision=revision))
                 store_access(con, uid, access)
                 row, _ = read(con, uid)

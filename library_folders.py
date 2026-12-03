@@ -7,6 +7,7 @@ from flask import abort, request
 import library_folder_privacy
 import library_privacy
 from library_trash import hidden
+from team_audit import note
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_folder(
@@ -55,7 +56,7 @@ def visible_folders(con):
     ]
 
 
-def save(con, body, folder=None, *, moved=None):
+def save(con, body, folder=None, *, actor=None, moved=None):
     if not isinstance(body, dict):
         abort(400)
     name, color, parent = body.get("name"), body.get("color"), body.get("parent")
@@ -69,7 +70,7 @@ def save(con, body, folder=None, *, moved=None):
     uid = folder or uuid.uuid4().hex
     previous = None
     if folder:
-        previous = con.execute("SELECT parent FROM library_folder WHERE id=?", (folder,)).fetchone()
+        previous = con.execute("SELECT parent,name,color FROM library_folder WHERE id=?", (folder,)).fetchone()
         if not previous or hidden(con, "folder", folder):
             abort(404)
     ancestor = parent
@@ -99,12 +100,14 @@ def save(con, body, folder=None, *, moved=None):
     )
     if moved and previous and previous["parent"] != parent:
         moved(con, uid)
+    if actor and (not previous or (previous["parent"], previous["name"], previous["color"]) != (parent, name, color)):
+        note(con, actor, "folder_changed" if previous else "folder_created", uid)
     return dict(
         id=uid, parent=parent, name=name, color=color
     ), 200 if folder else 201
 
 
-def move(con, body, read_works, action, enforce_sharing, *, authorize=None):
+def move(con, body, read_works, action, enforce_sharing, *, actor=None, authorize=None):
     if not isinstance(body, dict):
         abort(400)
     works, folder = body.get("works"), body.get("folder")
@@ -129,6 +132,13 @@ def move(con, body, read_works, action, enforce_sharing, *, authorize=None):
         hidden(con, "work", item) for item in works
     ):
         abort(404, "A selected work no longer exists.")
+    if actor:
+        for uid in dict.fromkeys(works):
+            prior = con.execute("SELECT folder FROM library_placement WHERE work=?", (uid,)).fetchone()
+            if (prior["folder"] if prior else None) != folder:
+                action_name = ("video_moved" if available[uid].get("asset_type", "video") == "video"
+                               else "library_item_moved")
+                note(con, actor, action_name, uid)
     con.executemany(
         """INSERT INTO library_placement(work,folder) VALUES(?,?)
            ON CONFLICT(work) DO UPDATE SET folder=excluded.folder""",
@@ -193,15 +203,15 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
     @app.post("/api/library/folders")
     @app.put("/api/library/folders/<folder>")
     def save_folder(folder=None):
-        staff()
+        actor = staff()
         body = request.get_json()
         with tx() as con:
-            return save(con, body, folder, moved=sync_moved_folder)
+            return save(con, body, folder, actor=actor, moved=sync_moved_folder)
 
     @app.put("/api/library/placement")
     def move_library_works():
-        staff()
+        actor = staff()
         body = request.get_json()
         with tx() as con:
-            move(con, body, read_works, action, enforce_sharing)
+            move(con, body, read_works, action, enforce_sharing, actor=actor)
         return "", 204

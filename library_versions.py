@@ -13,6 +13,7 @@ from dolby_viewing import prepare_dolby_viewing
 from library_privacy import dolby_playback, hdr_playback
 from library_protected_media import managed
 from media_tools import prepare_hdr_playback, prepare_screening
+from team_audit import note
 
 
 def register(app, tx, staff, get_work, root, remember_work):
@@ -55,7 +56,7 @@ def register(app, tx, staff, get_work, root, remember_work):
                 )
         return versions
 
-    def apply(uid, previous, guard=None, **edit):
+    def apply(uid, previous, guard=None, *, actor=None, **edit):
         with tx() as con:
             if guard is not None:
                 guard(con)
@@ -65,9 +66,12 @@ def register(app, tx, staff, get_work, root, remember_work):
             except ValueError as error:
                 abort(409, str(error))
             remember_work(updated)
+            if actor:
+                operation = "video_version_restored" if "restore_key" in edit else "video_version_replaced"
+                note(con, actor, operation, uid)
         return {"current": video_version_key(updated)}
 
-    def replace(uid, guard=None):
+    def replace(uid, guard=None, *, actor=None):
         request.max_content_length = int(
             os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3))
         )
@@ -98,22 +102,21 @@ def register(app, tx, staff, get_work, root, remember_work):
             hdr = prepare_hdr_playback(source, scratch / "hdr.webm")
             dolby = prepare_dolby_viewing(source, scratch / "dolby.mp4") if hdr else None
             replacement = VideoReplacement(source, target, duration, hdr_playback=hdr, dolby_vision_playback=dolby)
-            return apply(uid, previous, guard, replacement=replacement)
+            return apply(uid, previous, guard, actor=actor, replacement=replacement)
 
     @app.post("/api/library/work/<uid>/versions")
     def replace_work_video(uid):
-        staff()
-        return replace(uid)
+        return replace(uid, actor=staff())
 
     @app.post("/api/library/work/<uid>/versions/restore")
     def restore_video_version(uid):
-        staff()
+        actor = staff()
         body = request.get_json()
         if not isinstance(body, dict) or not all(
             isinstance(body.get(field), str) for field in ("current", "restore")
         ):
             abort(400, "Choose a retained version to restore.")
-        return apply(uid, body["current"], restore_key=body["restore"])
+        return apply(uid, body["current"], actor=actor, restore_key=body["restore"])
 
     @app.post("/api/library/work/<uid>/versions/prepare-hdr")
     def prepare_hdr(uid):

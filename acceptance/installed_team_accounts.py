@@ -369,7 +369,12 @@ def check_team_accounts(page, browser, base, auth, replacement, migrated):
             successor.get_by_role("button", name="Download media activity (last 30 days)").click()
         report = media_export.value
         assert report.suggested_filename == "cueporch-media-activity.csv"
-        assert "Video or event ID" in Path(report.path()).read_text(encoding="utf8").splitlines()[0]
+        media_content = Path(report.path()).read_text(encoding="utf8")
+        media_rows = list(csv.DictReader(StringIO(media_content)))
+        assert any(row["Video or event ID"] == uid and row["Operation"] == "video_uploaded"
+                   and row["Actor"] == "operator" for row in media_rows)
+        assert any(row["Operation"] == "folder_created" for row in media_rows)
+        assert PASSWORD not in media_content and urlsplit(pending).fragment not in media_content
         assert contributor.request.get(base + "/api/team/media-activity.csv", headers=TEAM).status == 403
         audit = requests.get(base + "/api/team/audit", headers=auth, timeout=10).json()["events"]
         assert any(event["action"] == "owner_changed" and event["subject"] == successor_id for event in audit)
@@ -749,7 +754,8 @@ def check_team_accounts(page, browser, base, auth, replacement, migrated):
                 removed_session_denied=True, revoked_grant_denied=True, demoted_admin_denied=True,
                 persistent_contributor_sign_in=True, bootstrap_operator_preserved=True, membership_audit=True,
                 owner_assignment_and_transfer_with_stale_check=True, admin_cannot_take_ownership=True,
-                private_audited_roster_csv=True, private_contributor_video_report_and_export=True,
+                private_audited_roster_csv=True, media_activity_records_actor_and_excludes_secrets=True,
+                private_contributor_video_report_and_export=True,
                 report_requires_current_ownership_and_session=True,
                 named_playback_report_scope_opt_out_and_csv=True,
                 contributor_plus_scoped_interactivity_and_demotion=True,

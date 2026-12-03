@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import time
+from team_audit import note
 
 from flask import Response, abort, redirect, render_template, request, send_file, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -198,7 +199,7 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
 
     @app.post("/api/library/work/<work>/review-links")
     def create_review(work):
-        staff()
+        actor = staff()
         request.max_content_length = 16384
         body = request.get_json()
         if not isinstance(body, dict):
@@ -207,6 +208,7 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
         with tx() as con:
             get_work(con, work)
             new_review_link(con, uid, work, body)
+            note(con, actor, "review_link_created", work)
             return project(con, locate(con, work, uid)), 201
 
     @app.get("/api/library/work/<work>/vimeo-review-links")

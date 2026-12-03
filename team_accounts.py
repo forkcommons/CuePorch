@@ -34,6 +34,7 @@ import mail_relay
 import media_bandwidth
 import review_feedback
 import team_analytics
+from team_audit import MEDIA_OPERATIONS, note
 import weekly_analytics_email
 import team_workspaces
 from browser_account_security import (TOKEN, email_key, json_mutation, password, private, same_origin,
@@ -153,11 +154,6 @@ def require_live_connection_manager(con, context, sharing_access):
     if (not member or member["id"] != member_id or member["role"] not in MANAGERS
             or not sharing_access(con, member)["outbound"]):
         abort(403, "Your workspace session cannot connect this live destination.")
-
-
-def note(con, actor, action, subject, detail=None):
-    con.execute("INSERT INTO team_membership_event(actor,action,subject,detail,at) VALUES(?,?,?,?,?)",
-                (actor, action, subject, detail, time.time()))
 
 
 def role_from(body):
@@ -894,15 +890,25 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         cutoff = time.time() - 30 * 86400
         output = StringIO()
         writer = csv.writer(output)
-        writer.writerow(("Date (UTC)", "Operation", "Video or event ID", "Status", "Approval", "Action ID"))
+        writer.writerow(("Date (UTC)", "Operation", "Video or event ID", "Status", "Approval", "Action ID",
+                         "Actor", "Detail"))
+        operations = sorted(MEDIA_OPERATIONS)
+        placeholders = ",".join("?" for _ in operations)
         with tx() as con:
             actor = manager(con)
-            for row in con.execute("""SELECT id,step,status,decision,created,
-                    coalesce(json_extract(payload,'$.work'),json_extract(payload,'$.event'),'') AS resource
-                    FROM action WHERE created>=? ORDER BY created DESC,id""", (cutoff,)):
+            for row in con.execute(f"""SELECT id,step,status,decision,created,
+                    coalesce(json_extract(payload,'$.work'),json_extract(payload,'$.event'),'') AS resource,
+                    '' AS actor,'' AS detail FROM action WHERE created>=?
+                    UNION ALL
+                    SELECT 'audit-'||sequence,action,
+                           CASE WHEN action LIKE '%_requested' THEN 'requested' ELSE 'recorded' END,
+                           '',at,subject,actor,coalesce(detail,'')
+                    FROM team_membership_event WHERE at>=? AND action IN ({placeholders})
+                    ORDER BY created DESC,id""", (cutoff, cutoff, *operations)):
                 writer.writerow((datetime.fromtimestamp(row["created"], timezone.utc).isoformat(), row["step"],
                                  spreadsheet_cell(str(row["resource"])), row["status"], row["decision"] or "",
-                                 spreadsheet_cell(row["id"])))
+                                 spreadsheet_cell(row["id"]), spreadsheet_cell(row["actor"]),
+                                 spreadsheet_cell(row["detail"])))
             note(con, actor, "media_activity_exported", "media", "Last 30 days")
         return private(Response(output.getvalue(), mimetype="text/csv", headers={
             "Content-Disposition": "attachment; filename=cueporch-media-activity.csv",
@@ -1141,10 +1147,11 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         body = mutation(secure)
         with tx() as con:
             managed_folder(con, folder, secure)
+            actor = actor_id(member(con, secure))
             if request.method == "POST":
-                return private(*library_folders.save(con, body | {"parent": folder}))
+                return private(*library_folders.save(con, body | {"parent": folder}, actor=actor))
             parent = con.execute("SELECT parent FROM library_folder WHERE id=?", (folder,)).fetchone()["parent"]
-            return private(*library_folders.save(con, body | {"parent": parent}, folder))
+            return private(*library_folders.save(con, body | {"parent": parent}, folder, actor=actor))
 
     def managed_placements(con, folders):
         return {work: folder for work, folder in con.execute("SELECT work,folder FROM library_placement")
@@ -1165,7 +1172,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 def authorize_move(_con, works, folder):
                     if folder not in folders or not set(works) <= placed.keys():
                         abort(404)
-                library_folders.move(con, body, read_works, action, enforce_sharing, authorize=authorize_move)
+                library_folders.move(con, body, read_works, action, enforce_sharing,
+                                     actor=actor_id(actor), authorize=authorize_move)
                 return private("", 204)
 
             def authorize_delete(con, kind, items):
