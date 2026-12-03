@@ -23,6 +23,15 @@ const headers = { "Content-Type": "application/json", "X-CuePorch-Team": "1" };
 function label(value) {
     return value.replaceAll("_", " ");
 }
+const grantReasons = {
+    member_inactive: "the organization member is no longer active",
+    workspace_inactive: "this workspace is no longer enrolled in the organization",
+    link_inactive: "the organization link is no longer active",
+    link_changed: "the link no longer matches this grant",
+};
+function grantReason(value) {
+    return grantReasons[value] || "this grant is not effective";
+}
 function date(value) {
     return new Date(value * 1000).toLocaleString();
 }
@@ -170,9 +179,9 @@ function renderApprovals(data) {
     }
 }
 function renderGrants(data) {
-    grantSection.hidden = !data.owner || !data.available;
+    grantSection.hidden = !data.owner || (!data.available && data.grants.length === 0);
     grantList.replaceChildren();
-    if (!data.owner || !data.available)
+    if (!data.owner)
         return;
     grantLink.replaceChildren();
     for (const link of data.links) {
@@ -189,6 +198,9 @@ function renderGrants(data) {
         grantWork.append(option);
     }
     grantEmpty.hidden = data.links.length > 0 && data.works.length > 0;
+    grantEmpty.textContent = data.links.length === 0
+        ? "No active linked account is available for a new grant."
+        : "No private video is available for a new grant. Withdraw an existing grant below to free its video.";
     grantCreate.disabled = data.links.length === 0 || data.works.length === 0;
     grantCreate.onclick = () => {
         if (!grantLink.value || !grantWork.value)
@@ -204,7 +216,11 @@ function renderGrants(data) {
         const title = document.createElement("h3");
         title.textContent = grant.work.title;
         const detail = document.createElement("p");
-        detail.textContent = "View-only for " + grant.member.name + ". Granted " + date(grant.granted) + ".";
+        detail.textContent = grant.effective
+            ? "View-only for " + grant.member.name + ". Granted " + date(grant.granted) + "."
+            : "No access for " + grant.member.name + ": " + grantReason(grant.reason)
+                + ". Withdraw this grant to free the video for a new link. Granted "
+                + date(grant.granted) + ".";
         const withdraw = document.createElement("button");
         withdraw.type = "button";
         withdraw.textContent = "Withdraw";

@@ -703,3 +703,26 @@ def test_desktop_journey_links_organization_member_to_workspace_account(tmp_path
             account = page.request.get(child_base + "/api/team/account")
             assert account.ok, account.text()
             assert account.json()["role"] == "viewer"
+
+            # A real suspension revokes the link. The inert grant remains on
+            # the Owner page with a truthful reason and an explicit Withdraw.
+            owner_page.select_option("#organizationGrantLink", index=0)
+            owner_page.select_option("#organizationGrantWork", label="Owner journey private")
+            owner_page.get_by_role("button", name="Grant view access").click()
+            expect(owner_page.locator("#organizationLinkMessage")).to_contain_text("created")
+            suspended = requests.post(
+                base + "/desktop/api/organization/members/"
+                + invitation.json()["member"]["id"] + "/suspend",
+                headers=owner_headers,
+                timeout=10,
+            )
+            assert suspended.status_code == 200, suspended.text
+            owner_page.reload()
+            expect(owner_page.locator("#organizationGrant")).to_be_visible()
+            expect(owner_page.locator("#organizationGrantList")).to_contain_text("No access")
+            expect(owner_page.locator("#organizationGrantList")).to_contain_text(
+                "organization member is no longer active"
+            )
+            owner_page.get_by_role("button", name="Withdraw").click()
+            expect(owner_page.locator("#organizationLinkMessage")).to_contain_text("withdrawn")
+            expect(owner_page.get_by_role("button", name="Withdraw")).to_have_count(0)

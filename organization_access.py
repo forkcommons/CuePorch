@@ -116,6 +116,47 @@ def _active_grants(con, organization_id, workspace, team_account=None):
     return con.execute(sql + " ORDER BY g.granted,g.id", values).fetchall()
 
 
+def _workspace_grants(con, organization_id, workspace):
+    """Active-state rows for this workspace, including inert ones.
+
+    Inert rows must remain visible to the Owner so they can be withdrawn with
+    an exact revision instead of silently reserving their work forever.
+    """
+    if not _has_table(con, TABLE):
+        return []
+    return con.execute(
+        """SELECT g.id,g.workspace,g.work,g.member,g.team_account,g.link,g.granted,
+                  g.revision,m.name AS member_name,
+                  l.state AS link_state,l.member AS link_member,
+                  l.workspace AS link_workspace,l.team_account AS link_team_account,
+                  m.state AS member_state,w.state AS enrollment_state
+           FROM organization_derived_access g
+           LEFT JOIN organization_link l
+             ON l.id=g.link AND l.organization=g.organization
+           LEFT JOIN organization_member m
+             ON m.id=g.member AND m.organization=g.organization
+           LEFT JOIN organization_workspace w
+             ON w.organization=g.organization AND w.workspace=g.workspace
+           WHERE g.organization=? AND g.workspace=? AND g.state='active'
+           ORDER BY g.granted,g.id""",
+        (organization_id, workspace),
+    ).fetchall()
+
+
+def _grant_state(row):
+    if row["member_state"] != "active":
+        return False, "member_inactive"
+    if row["enrollment_state"] != "active":
+        return False, "workspace_inactive"
+    if row["link_state"] != "active":
+        return False, "link_inactive"
+    if (row["link_member"] != row["member"]
+            or row["link_workspace"] != row["workspace"]
+            or row["link_team_account"] != row["team_account"]):
+        return False, "link_changed"
+    return True, "active"
+
+
 def derived_works(collection, team_account):
     """Active works a workspace account may read only through this grant."""
     root = _organization_root(collection)
@@ -139,12 +180,15 @@ def derived_works(collection, team_account):
 
 
 def _grant_payload(row, title):
+    effective, reason = _grant_state(row)
     return dict(
         id=row["id"],
         work=dict(id=row["work"], title=title),
         member=dict(id=row["member"], name=row["member_name"]),
         granted=row["granted"],
         revision=row["revision"],
+        effective=effective,
+        reason=reason,
     )
 
 
@@ -172,9 +216,7 @@ def register(app, tx, origin, root, title_for, member, team_works):
         try:
             current = _organization_row(org)
             links = _active_links(org, current["id"], identity["id"]) if current else []
-            grants = _active_grants(org, current["id"], identity["id"]) if current else []
-            active_link_ids = {row["id"] for row in links}
-            grants = [row for row in grants if row["link"] in active_link_ids]
+            grants = _workspace_grants(org, current["id"], identity["id"]) if current else []
         except sqlite3.Error:
             return dict(available=False, owner=actor["role"] == "owner",
                         links=[], works=[], grants=[])
@@ -272,7 +314,8 @@ def register(app, tx, origin, root, title_for, member, team_works):
                     (current["id"], identity["id"], work),
                 ).fetchone()
                 if existing:
-                    abort(409, "That video already has an organization-derived grant.")
+                    abort(409, "That video already has an organization-derived grant. "
+                               "Withdraw it before granting again.")
                 identifier = uuid.uuid4().hex
                 revision = secrets.token_hex(16)
                 granted = time.time()
@@ -291,7 +334,8 @@ def register(app, tx, origin, root, title_for, member, team_works):
                 org.commit()
             except sqlite3.IntegrityError:
                 org.rollback()
-                abort(409, "That video already has an organization-derived grant.")
+                abort(409, "That video already has an organization-derived grant. "
+                           "Withdraw it before granting again.")
             except Exception:
                 org.rollback()
                 raise
@@ -303,6 +347,8 @@ def register(app, tx, origin, root, title_for, member, team_works):
                 member=dict(id=link["member"], name=link["member_name"]),
                 granted=granted,
                 revision=revision,
+                effective=True,
+                reason="active",
             )
         return private(dict(grant=created), 201)
 

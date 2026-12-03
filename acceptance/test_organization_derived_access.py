@@ -21,7 +21,7 @@ from test_organization_account_link import (
     _organization_cookie,
     _workspace_app,
 )
-from test_organization_directory import _workspace
+from test_organization_directory import _app, _headers, _workspace
 
 
 TEAM = {"X-CuePorch-Team": "1"}
@@ -83,6 +83,36 @@ def _withdraw(client, grant, revision=None):
         headers=TEAM,
         json={"revision": revision or grant["revision"], "confirm": True},
     )
+
+
+def _member_action(home, member_id, action):
+    client = _app(home, OWNER).test_client()
+    response = client.post(
+        "/desktop/api/organization/members/" + member_id + "/" + action,
+        headers=_headers(OWNER),
+    )
+    assert response.status_code == 200, response.get_data(as_text=True)
+    return response
+
+
+def _remove_member(home, member_id):
+    client = _app(home, OWNER).test_client()
+    response = client.delete(
+        "/desktop/api/organization/members/" + member_id,
+        headers=_headers(OWNER),
+    )
+    assert response.status_code == 200, response.get_data(as_text=True)
+    return response
+
+
+def _unenroll(child, identity):
+    client = _app(child, CHILD_OWNER).test_client()
+    response = client.delete(
+        "/desktop/api/organization/workspaces/" + identity["id"],
+        headers=_headers(CHILD_OWNER),
+    )
+    assert response.status_code == 200, response.get_data(as_text=True)
+    return response
 
 
 def _fixture(tmp_path):
@@ -164,6 +194,8 @@ def test_owner_grant_and_withdrawal_are_separate_from_independent_access(tmp_pat
         # Withdrawal removes only the derived read, not the independent grant,
         # account, role, session or files.
         before = _grant_status(owner)["grants"][0]
+        assert before["effective"] is True
+        assert before["reason"] == "active"
         assert _withdraw(owner, before, "stale").status_code == 409
         withdrawn = _withdraw(owner, before)
         assert withdrawn.status_code == 204, withdrawn.get_data(as_text=True)
@@ -185,27 +217,13 @@ def test_owner_grant_and_withdrawal_are_separate_from_independent_access(tmp_pat
         ]
 
 
-def test_unlink_suspension_and_unenrollment_deny_only_derived_access(tmp_path):
+def test_real_suspend_and_unenroll_lifecycle_withdraws_stale_grants(tmp_path):
     fx = _fixture(tmp_path)
     with fx["cleanup"]:
         owner, member = fx["owner"], fx["member"]
         link = _link(fx["app"], owner, member, fx["org_cookie"])
         derived_work = _add_work(fx["child"], "Private grant target", b"derived")
         independent_work = _add_work(fx["child"], "Independent target", b"independent")
-        public_work = _add_work(fx["child"], "Public target", b"public")
-        with closing(sqlite3.connect(fx["child"] / "institution.sqlite")) as con:
-            con.execute(
-                "INSERT INTO library_privacy(work,settings,revision) VALUES(?,?,?)",
-                (public_work, json.dumps({
-                    "visibility": "public", "embed": "disabled", "domains": [], "download": False,
-                }), "public-revision"),
-            )
-            con.commit()
-        assert owner.post(
-            "/api/team/organization-grants",
-            headers=TEAM,
-            json={"link": link["id"], "work": public_work, "confirm": True},
-        ).status_code == 409
         assert owner.put(
             "/api/team/members/" + fx["member_join"].json["id"] + "/works/" + independent_work,
             headers=OPERATOR,
@@ -217,6 +235,9 @@ def test_unlink_suspension_and_unenrollment_deny_only_derived_access(tmp_path):
             json={"link": link["id"], "work": derived_work, "confirm": True},
         )
         assert created.status_code == 201, created.get_data(as_text=True)
+        original = created.json["grant"]
+        assert original["effective"] is True
+        assert original["reason"] == "active"
 
         def derived_visible():
             return derived_work in _library_ids(member)
@@ -224,69 +245,183 @@ def test_unlink_suspension_and_unenrollment_deny_only_derived_access(tmp_path):
         def media_status(uid):
             return member.get("/team/video/" + uid + "/media").status_code
 
+        def only_grant():
+            grants = _grant_status(owner)["grants"]
+            assert len(grants) == 1
+            return grants[0]
+
         assert derived_visible()
-        with closing(sqlite3.connect(fx["home"] / organization.DATABASE)) as con:
-            con.execute("UPDATE organization_member SET state='suspended' WHERE id=?", (fx["member_id"],))
-            con.commit()
+        assert media_status(derived_work) == 200
+        assert media_status(independent_work) == 200
+
+        # A real suspension revokes the link. The grant is immediately inert
+        # but remains visible so the Owner can withdraw its exact revision.
+        _member_action(fx["home"], fx["member_id"], "suspend")
         assert not derived_visible()
         assert media_status(derived_work) == 404
         assert media_status(independent_work) == 200
         assert member.get("/api/team/account").json["role"] == "viewer"
-        with closing(sqlite3.connect(fx["home"] / organization.DATABASE)) as con:
-            con.execute("UPDATE organization_member SET state='active' WHERE id=?", (fx["member_id"],))
-            con.commit()
-        assert derived_visible()
+        status = _grant_status(owner)
+        assert status["available"] is False
+        assert derived_work not in {item["id"] for item in status["works"]}
+        stale = only_grant()
+        assert stale["id"] == original["id"]
+        assert stale["effective"] is False
+        assert stale["reason"] == "member_inactive"
 
+        # Reactivation does not restore the revoked link or the inert grant.
+        _member_action(fx["home"], fx["member_id"], "reactivate")
+        assert not derived_visible()
+        status = _grant_status(owner)
+        assert status["links"] == []
+        assert derived_work not in {item["id"] for item in status["works"]}
+        stale = only_grant()
+        assert stale["reason"] == "link_inactive"
+        assert owner.post(
+            "/api/team/organization-grants",
+            headers=TEAM,
+            json={"link": link["id"], "work": derived_work, "confirm": True},
+        ).status_code == 409
+
+        # A fresh link still sees the video reserved until the stale grant is
+        # explicitly withdrawn, then the Owner can issue a replacement.
+        fresh = _link(fx["app"], owner, member, _organization_cookie(fx["home"]))
+        assert fresh["id"] != link["id"]
+        status = _grant_status(owner)
+        assert [item["id"] for item in status["links"]] == [fresh["id"]]
+        assert derived_work not in {item["id"] for item in status["works"]}
+        assert owner.post(
+            "/api/team/organization-grants",
+            headers=TEAM,
+            json={"link": fresh["id"], "work": derived_work, "confirm": True},
+        ).status_code == 409
+        stale = only_grant()
+        assert _withdraw(owner, stale).status_code == 204
+        assert _grant_status(owner)["grants"] == []
+        assert derived_work in {item["id"] for item in _grant_status(owner)["works"]}
+        replaced = owner.post(
+            "/api/team/organization-grants",
+            headers=TEAM,
+            json={"link": fresh["id"], "work": derived_work, "confirm": True},
+        )
+        assert replaced.status_code == 201, replaced.get_data(as_text=True)
+        replacement = replaced.json["grant"]
+        assert replacement["effective"] is True
+        assert replacement["reason"] == "active"
+        assert derived_visible()
+        assert media_status(derived_work) == 200
         with closing(sqlite3.connect(fx["home"] / organization.DATABASE)) as con:
-            con.execute(
-                "UPDATE organization_workspace SET state='unenrolled' WHERE workspace=?",
-                (fx["identity"]["id"],),
-            )
-            con.commit()
+            rows = dict(con.execute(
+                "SELECT id,state FROM organization_derived_access"
+            ).fetchall())
+        assert rows == {original["id"]: "withdrawn", replacement["id"]: "active"}
+
+        # A real unenrollment revokes the replacement link too. Re-enrollment
+        # restores the workspace record, not the link or the inert grant.
+        _unenroll(fx["child"], fx["identity"])
         assert not derived_visible()
         assert media_status(derived_work) == 404
         assert media_status(independent_work) == 200
-        assert member.get("/api/team/account").status_code == 200
-        with closing(sqlite3.connect(fx["home"] / organization.DATABASE)) as con:
-            con.execute(
-                "UPDATE organization_workspace SET state='active' WHERE workspace=?",
-                (fx["identity"]["id"],),
-            )
-            con.commit()
-        assert derived_visible()
-
-        with closing(sqlite3.connect(fx["home"] / organization.DATABASE)) as con:
-            con.execute("UPDATE organization_member SET state='removed' WHERE id=?", (fx["member_id"],))
-            con.commit()
+        assert member.get("/api/team/account").json["role"] == "viewer"
+        status = _grant_status(owner)
+        assert status["available"] is False
+        assert derived_work not in {item["id"] for item in status["works"]}
+        stale = only_grant()
+        assert stale["id"] == replacement["id"]
+        assert stale["effective"] is False
+        assert stale["reason"] == "workspace_inactive"
+        _enroll(fx["home"], fx["child"], CHILD_OWNER)
         assert not derived_visible()
-        assert media_status(derived_work) == 404
-        assert media_status(independent_work) == 200
-        assert member.get("/api/team/account").status_code == 200
-        with closing(sqlite3.connect(fx["home"] / organization.DATABASE)) as con:
-            con.execute("UPDATE organization_member SET state='active' WHERE id=?", (fx["member_id"],))
-            con.commit()
-        assert derived_visible()
+        status = _grant_status(owner)
+        assert status["links"] == []
+        stale = only_grant()
+        assert stale["reason"] == "link_inactive"
+        assert _withdraw(owner, stale).status_code == 204
+        assert _grant_status(owner)["grants"] == []
 
-        # Unlinking keeps the independent grant and session, and leaves the
-        # derived row inert because its link is no longer active.
+        fresh_again = _link(fx["app"], owner, member, _organization_cookie(fx["home"]))
+        replacement_again = owner.post(
+            "/api/team/organization-grants",
+            headers=TEAM,
+            json={"link": fresh_again["id"], "work": derived_work, "confirm": True},
+        )
+        assert replacement_again.status_code == 201, replacement_again.get_data(as_text=True)
+        assert replacement_again.json["grant"]["effective"] is True
+        assert derived_visible()
+        assert media_status(derived_work) == 200
+        assert media_status(independent_work) == 200
+        assert replacement["id"] not in {
+            item["id"] for item in _grant_status(owner)["grants"]
+        }
+
+
+def test_real_unlink_and_removal_leave_stale_grants_withdrawable(tmp_path):
+    fx = _fixture(tmp_path)
+    with fx["cleanup"]:
+        owner, member = fx["owner"], fx["member"]
+        link = _link(fx["app"], owner, member, fx["org_cookie"])
+        derived_work = _add_work(fx["child"], "Private grant target", b"derived")
+        independent_work = _add_work(fx["child"], "Independent target", b"independent")
+        assert owner.put(
+            "/api/team/members/" + fx["member_join"].json["id"] + "/works/" + independent_work,
+            headers=OPERATOR,
+            json={"permission": "view"},
+        ).status_code == 204
+        created = owner.post(
+            "/api/team/organization-grants",
+            headers=TEAM,
+            json={"link": link["id"], "work": derived_work, "confirm": True},
+        )
+        assert created.status_code == 201, created.get_data(as_text=True)
+        replacement = created.json["grant"]
+
         unlink = member.post(
             "/api/team/organization-links/" + link["id"] + "/unlink",
             headers=TEAM,
             json={"revision": link["revision"], "confirm": True},
         )
         assert unlink.status_code == 204, unlink.get_data(as_text=True)
-        assert not derived_visible()
-        assert media_status(derived_work) == 404
-        assert media_status(independent_work) == 200
-        assert member.get("/api/team/account").json["role"] == "viewer"
-        assert _grant_status(owner)["available"] is False
+        assert derived_work not in _library_ids(member)
+        assert member.get("/team/video/" + derived_work + "/media").status_code == 404
+        assert member.get("/team/video/" + independent_work + "/media").status_code == 200
+        status = _grant_status(owner)
+        assert status["available"] is False
+        assert derived_work not in {item["id"] for item in status["works"]}
+        stale = status["grants"][0]
+        assert stale["id"] == replacement["id"]
+        assert stale["effective"] is False
+        assert stale["reason"] == "link_inactive"
+
+        fresh = _link(fx["app"], owner, member, _organization_cookie(fx["home"]))
         assert owner.post(
             "/api/team/organization-grants",
             headers=TEAM,
-            json={"link": link["id"], "work": derived_work, "confirm": True},
+            json={"link": fresh["id"], "work": derived_work, "confirm": True},
         ).status_code == 409
-        with closing(sqlite3.connect(fx["home"] / organization.DATABASE)) as con:
-            assert con.execute(
-                "SELECT state FROM organization_derived_access WHERE work=?",
-                (derived_work,),
-            ).fetchone()[0] == "active"
+        assert _withdraw(owner, stale).status_code == 204
+        replaced = owner.post(
+            "/api/team/organization-grants",
+            headers=TEAM,
+            json={"link": fresh["id"], "work": derived_work, "confirm": True},
+        )
+        assert replaced.status_code == 201, replaced.get_data(as_text=True)
+        replacement = replaced.json["grant"]
+        assert replacement["effective"] is True
+        assert derived_work in _library_ids(member)
+
+        # Real member removal ends organization membership and revokes the
+        # link. The independent team grant and workspace account remain.
+        _remove_member(fx["home"], fx["member_id"])
+        assert derived_work not in _library_ids(member)
+        assert member.get("/team/video/" + derived_work + "/media").status_code == 404
+        assert member.get("/team/video/" + independent_work + "/media").status_code == 200
+        assert member.get("/api/team/account").json["role"] == "viewer"
+        status = _grant_status(owner)
+        assert status["available"] is False
+        assert derived_work not in {item["id"] for item in status["works"]}
+        stale = status["grants"][0]
+        assert stale["id"] == replacement["id"]
+        assert stale["effective"] is False
+        assert stale["reason"] == "member_inactive"
+        assert _withdraw(owner, stale).status_code == 204
+        assert _grant_status(owner)["grants"] == []
