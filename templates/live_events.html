@@ -469,6 +469,38 @@
             </label>
             <label>Sender display name <input name="fromName" maxlength="80" autocomplete="organization"></label>
             <label>Email footer <textarea name="footer" maxlength="1000" rows="2"></textarea></label>
+            <fieldset>
+              <legend>Email copy and preview</legend>
+              <label>Email type
+                <select name="mailKind">
+                  <option value="confirmation">Confirmation</option>
+                  <option value="reminder">Reminder</option>
+                  <option value="follow-up">Follow-up</option>
+                </select>
+              </label>
+              <label>Email language
+                <select name="mailLanguage">
+                  <option value="en">English</option>
+                  <option value="es">Spanish</option>
+                  <option value="fr">French</option>
+                  <option value="de">German</option>
+                  <option value="pt-BR">Brazilian Portuguese</option>
+                  <option value="ko">Korean</option>
+                  <option value="ja">Japanese</option>
+                  <option value="zh-Hans">Simplified Chinese</option>
+                </select>
+              </label>
+              <label>Custom email subject <input name="mailSubject" maxlength="180"></label>
+              <label>Custom email message <textarea name="mailBody" maxlength="2000" rows="4"></textarea></label>
+              <p>Leave either field blank to use the standard message in that language.</p>
+              <button type="button" id="previewWebinarEmail">Preview email</button>
+              <section id="webinarEmailPreview" aria-label="Email preview" hidden>
+                <p data-preview-sender></p>
+                <h3 data-preview-subject></h3>
+                <pre data-preview-body style="white-space: pre-wrap; overflow-wrap: anywhere"></pre>
+                <p>The date and personal link shown here are examples.</p>
+              </section>
+            </fieldset>
             <button type="submit">Save webinar emails</button>
           </fieldset>
         </form>

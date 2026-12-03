@@ -229,11 +229,12 @@ class WebinarEmail(unittest.TestCase):
             when = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=6)
             end = when + timedelta(minutes=4)
 
-            def create(slug, title, recurring=False):
+            def create(slug, title, recurring=False, reference=None):
                 picked = client.post(api, json=dict(title=title, slug=slug, type="webinar", visibility="public",
                                      latency="standard", save_replay=False, schedule=dict(timezone="UTC",
                                      start=when.strftime("%Y-%m-%dT%H:%M"), end=end.strftime("%Y-%m-%dT%H:%M"),
-                                     repeat="days" if recurring else "none", count=2 if recurring else None)), timeout=8)
+                                     repeat="days" if recurring else "none", count=2 if recurring else None))
+                                     | ({"reuse_event": reference} if reference else {}), timeout=8)
                 picked.raise_for_status()
                 event = picked.json()
                 form_url = f"{api}/{event['id']}/registration"
@@ -273,8 +274,29 @@ class WebinarEmail(unittest.TestCase):
                 panel.get_by_label("Hours after the end", exact=False).fill("0")
                 panel.get_by_label("Sender display name").fill("Atelier local")
                 panel.get_by_label("Email footer").fill("From the arts program team.")
+                panel.get_by_label("Email type").select_option("reminder")
+                panel.get_by_label("Email language").select_option("es")
+                panel.get_by_label("Custom email subject").fill("Nos vemos en el webinar")
+                panel.get_by_label("Custom email message").fill("El programa comienza pronto. <em>Reserva tu sitio.</em>")
+                panel.get_by_role("button", name="Preview email").click()
+                preview = panel.get_by_role("region", name="Email preview")
+                expect(preview.get_by_role("heading", name="Nos vemos en el webinar")).to_be_visible()
+                expect(preview.locator("[data-preview-body]")).to_contain_text("[Personal link appears here]")
+                expect(preview.locator("[data-preview-body]")).to_contain_text("<em>Reserva tu sitio.</em>")
+                expect(preview.locator("em")).to_have_count(0)
+                assert not relay.deliveries
                 panel.get_by_role("button", name="Save webinar emails").click()
                 expect(panel.locator("#eventMailStatus")).to_have_text("Webinar email settings saved.")
+                _, reused_url = create("reused-webinar", "Reused event", reference=event["id"])
+                copied = client.get(reused_url, timeout=8).json()
+                assert copied["deliveries"] == {}
+                assert copied["settings"] == dict(
+                    confirmation=False, reminder_minutes=[], follow_up_hours=None, from_name="Atelier local",
+                    footer="From the arts program team.", messages={"es": {
+                        "reminder": {"subject": "Nos vemos en el webinar",
+                                     "body": "El programa comienza pronto. <em>Reserva tu sitio.</em>"},
+                    }},
+                )
                 assert client.put(settings_url, json=dict(revision=None, settings=dict(
                     confirmation=False, reminder_minutes=[], follow_up_hours=None)), timeout=8).status_code == 409
                 guest = browser.new_page(ignore_https_errors=True, locale="es-ES")
@@ -300,6 +322,14 @@ class WebinarEmail(unittest.TestCase):
                 injected = current["settings"] | {"from_name": "Arts\nBcc: injection@example.invalid"}
                 assert client.put(settings_url, json={"revision": current["revision"], "settings": injected},
                                   timeout=8).status_code == 422
+                injected = current["settings"] | {"messages": {"es": {
+                    "reminder": {"subject": "Arts\r\nBcc: injection@example.invalid"},
+                }}}
+                assert client.put(settings_url, json={"revision": current["revision"], "settings": injected},
+                                  timeout=8).status_code == 422
+                assert requests.post(settings_url + "/preview", verify=str(certificate), timeout=8, json={
+                    "language": "es", "kind": "reminder", "settings": current["settings"],
+                }).status_code == 403
                 href = next(line for line in mail.get_content().splitlines() if line.startswith("https://"))
                 assert href.startswith(origin + "/events/mail-webinar/join#")
                 assert "browser-attendee@example.invalid" not in href
@@ -314,10 +344,11 @@ class WebinarEmail(unittest.TestCase):
                 reminders = relay.deliveries[3:]
                 assert len(reminders) == 2
                 assert {str(mail["Subject"]) for mail in reminders} == {
-                    "Reminder about Mail webinar", "Recordatorio de Mail webinar",
+                    "Reminder about Mail webinar", "Nos vemos en el webinar",
                 }
                 assert {str(mail["To"]) for mail in reminders} == {"api-attendee@example.invalid", "browser-attendee@example.invalid"}
-                assert href in next(mail.get_content() for mail in reminders if str(mail["To"]).startswith("browser-"))
+                localized = next(mail.get_content() for mail in reminders if str(mail["To"]).startswith("browser-"))
+                assert href in localized and "El programa comienza pronto." in localized
                 clock[0] = int(end.timestamp()) + 1
                 expired = browser.new_page(ignore_https_errors=True)
                 expired.goto(href)

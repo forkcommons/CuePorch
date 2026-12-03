@@ -30,6 +30,8 @@ DEFAULT = dict(confirmation=False, reminder_minutes=[], follow_up_hours=None)
 RETRY_SECONDS = (15, 60, 300)
 WATCHABLE = ("public", "password", "unlisted")
 BRAND_FIELDS = {"from_name": 80, "footer": 1000}
+MAIL_KINDS = ("confirmation", "reminder", "follow-up")
+COPY_FIELDS = {"subject": 180, "body": 2000}
 
 
 # Confirmation title, reminder title, follow-up title, join label and replay label.
@@ -65,8 +67,49 @@ def settings(con, event):
     return (row["revision"], json.loads(row["settings"])) if row else (None, DEFAULT)
 
 
+def copy_design(con, source, target):
+    _, original = settings(con, source)
+    design = {field: original[field] for field in (*BRAND_FIELDS, "messages") if field in original}
+    if design:
+        con.execute("INSERT INTO live_event_mail_setting VALUES(?,?,?)",
+                    (target, uuid.uuid4().hex, json.dumps(DEFAULT | design)))
+
+
 def enabled(config):
     return bool(config["confirmation"] or config["reminder_minutes"] or config["follow_up_hours"] is not None)
+
+
+def text_settings(settings, limits):
+    values = {}
+    for field, limit in limits.items():
+        if field not in settings:
+            continue
+        value = settings[field]
+        allowed_breaks = "\n\r\t" if field in ("body", "footer") else ""
+        if (not isinstance(value, str) or len(value) > limit
+                or any(ord(ch) < 32 and ch not in allowed_breaks for ch in value)):
+            abort(422, f"Use up to {limit} characters in {field.replace('_', ' ')} and avoid unsupported control characters.")
+        values[field] = value.strip()
+    return values
+
+
+def validate_copy(value):
+    if not isinstance(value, dict) or value.keys() - MESSAGES.keys():
+        abort(422, "Choose a supported webinar email language.")
+    messages = {}
+    for language, variants in value.items():
+        if not isinstance(variants, dict) or variants.keys() - set(MAIL_KINDS):
+            abort(422, "Choose a supported webinar email type.")
+        entries = {}
+        for kind, fields in variants.items():
+            if not isinstance(fields, dict) or fields.keys() - COPY_FIELDS.keys():
+                abort(422, "Supply the webinar email subject or message.")
+            custom = {key: text for key, text in text_settings(fields, COPY_FIELDS).items() if text}
+            if custom:
+                entries[kind] = custom
+        if entries:
+            messages[language] = entries
+    return messages
 
 
 def validate(config):
@@ -80,16 +123,10 @@ def validate(config):
     follow_up = config.get("follow_up_hours")
     if follow_up is not None and (type(follow_up) is not int or not 0 <= follow_up <= 168):
         abort(422, "Set the follow-up delay to 0 through 168 hours, or leave it off.")
-    result = dict(confirmation=config["confirmation"], reminder_minutes=sorted(intervals), follow_up_hours=follow_up)
-    for field, limit in BRAND_FIELDS.items():
-        if field not in config:
-            continue
-        value = config[field]
-        allowed_breaks = "\n\r\t" if field == "footer" else ""
-        if (not isinstance(value, str) or len(value) > limit
-                or any(ord(ch) < 32 and ch not in allowed_breaks for ch in value)):
-            abort(422, "Use a one-line sender name up to 80 characters and a footer up to 1,000 characters.")
-        result[field] = value.strip()
+    result = dict(confirmation=config["confirmation"], reminder_minutes=sorted(intervals),
+                  follow_up_hours=follow_up) | text_settings(config, BRAND_FIELDS)
+    if "messages" in config:
+        result["messages"] = validate_copy(config["messages"])
     return result
 
 
@@ -121,17 +158,20 @@ def message(origin, row, definition, signer, replay, unlisted_key, rules):
     occurrence = datetime.fromtimestamp(row["opens"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     path = f"{origin}/events/{row['slug']}"
     confirmation, reminder, follow_up, join_label, replay_label = MESSAGES.get(row["language"], MESSAGES["en"])
+    custom = rules.get("messages", {}).get(row["language"] or "en", {}).get(row["kind"], {})
     if row["kind"] == "follow-up":
         watch = urlencode({"occurrence": row["opens"], **({"key": unlisted_key} if unlisted_key else {})})
         replay_hint = f"\n\n{replay_label}\n{path}?{watch}" if replay else ""
         subject = follow_up.format(title=title)
-        content = subject + "." + replay_hint
+        content = (custom.get("body") or subject + ".") + replay_hint
     else:
         subject = (confirmation if row["kind"] == "confirmation" else reminder).format(title=title)
-        content = f"{title}\n{occurrence}\n\n{join_label}\n{path}/join#{signer.dumps(row['link'])}"
+        link = f"{path}/join#{signer.dumps(row['link'])}" if row["link"] else "[Personal link appears here]"
+        lead = custom.get("body") or title
+        content = f"{lead}\n{occurrence}\n\n{join_label}\n{link}"
     if rules.get("footer"):
         content += "\n\n" + rules["footer"]
-    return subject, content, rules.get("from_name")
+    return custom.get("subject") or subject, content, rules.get("from_name")
 
 
 def next_job(con, now):
@@ -218,6 +258,20 @@ def start(app, tx, database, origin, signer):
 def register(app, tx, database, origin, staff, read, signer):
     close, lease = start(app, tx, database, origin, signer)
 
+    @app.post("/api/live-events/<uid>/registration/email/preview")
+    def preview_event_mail(uid):
+        secure_site(origin)
+        staff()
+        body = request.get_json()
+        if not isinstance(body, dict) or body.get("language") not in tuple(MESSAGES) or body.get("kind") not in MAIL_KINDS:
+            abort(422, "Choose a supported language and webinar email type.")
+        draft = validate(body.get("settings"))
+        with tx() as con:
+            event, definition = read(con, uid)
+        example = dict(kind=body["kind"], language=body["language"], opens=int(time()), slug=event["slug"], link=None)
+        subject, content, sender = message(origin, example, definition, signer, False, None, draft)
+        return private(dict(subject=subject, body=content, sender=sender))
+
     @app.route("/api/live-events/<uid>/registration/email", methods=["GET", "PUT"])
     def event_mail_settings(uid):
         secure_site(origin)
@@ -236,7 +290,7 @@ def register(app, tx, database, origin, staff, read, signer):
                         abort(409, "These email settings changed. Reload them before saving.")
                     if enabled(updated) and (not ready or definition["visibility"] not in WATCHABLE):
                         abort(409, "Use a configured secure mail relay and a separate event watch page.")
-                    for field in BRAND_FIELDS:
+                    for field in (*BRAND_FIELDS, "messages"):
                         if field not in updated and field in current:
                             updated[field] = current[field]
                     if current != updated:
