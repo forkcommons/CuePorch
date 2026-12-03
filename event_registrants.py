@@ -188,7 +188,11 @@ def rows(con, uid, opens, filter_text="", offset=0, limit=-1):
 
 
 def live_attendance(con, uid, opens):
-    """Count active registrations with distinct, currently consented live playback."""
+    """Count active registrations with distinct, currently consented live playback.
+
+    Only registrants with an active share and a live playback session are measured.
+    The registered fraction is therefore a lower bound while anyone is unmeasured.
+    """
     registered, measured, confirmed = con.execute("""
         SELECT count(DISTINCT r.id), count(DISTINCT r.id) FILTER (WHERE p.id IS NOT NULL),
                count(DISTINCT r.id) FILTER (WHERE p.played = 1)
@@ -198,8 +202,10 @@ def live_attendance(con, uid, opens):
         LEFT JOIN live_playback p ON p.id=v.session AND p.event=r.event AND p.opens=r.opens AND p.phase='live'
         WHERE r.event=? AND r.opens=?
     """, (uid, opens)).fetchone()
-    return dict(registered=registered, confirmed_live=confirmed,
-                live_attendance_fraction=confirmed / registered if measured else None)
+    return dict(registered=registered, measured_live=measured, unmeasured_live=registered - measured,
+                confirmed_live=confirmed,
+                live_attendance_fraction=confirmed / registered if measured else None,
+                measured_live_attendance_fraction=confirmed / measured if measured else None)
 
 
 def export_attendance(con, uid, opens):

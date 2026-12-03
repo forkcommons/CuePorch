@@ -18,6 +18,9 @@ const replayWatchedFormat = new Intl.NumberFormat(undefined, { style: "percent",
 function replayWatched(fraction) {
     return fraction == null ? "—" : replayWatchedFormat.format(fraction);
 }
+function registrations(count) {
+    return `${count.toLocaleString()} ${count === 1 ? "registration" : "registrations"}`;
+}
 export function setupEventRoster(request, download) {
     const panel = document.querySelector("#eventRoster");
     const form = document.querySelector("#eventRosterSearch");
@@ -49,10 +52,10 @@ export function setupEventRoster(request, download) {
                 return;
             page = result.offset;
             pageSize = result.page_size;
-            const { registered, confirmed_live, live_attendance_fraction } = result.attendance;
-            attendanceSummary.textContent = live_attendance_fraction === null
-                ? "No consented live attendance measurements."
-                : `${confirmed_live.toLocaleString()} of ${registered.toLocaleString()} registrations had confirmed live attendance (${replayWatched(live_attendance_fraction)}). Includes viewers who shared watch time.`;
+            const { registered, measured_live, unmeasured_live, confirmed_live, live_attendance_fraction, measured_live_attendance_fraction } = result.attendance;
+            attendanceSummary.textContent = measured_live === 0
+                ? `No consented live attendance measurements for ${registrations(registered)}. Live attendance is unknown.`
+                : `${confirmed_live.toLocaleString()} of ${registrations(registered)} had confirmed live attendance (${replayWatched(live_attendance_fraction)} at minimum). ${measured_live.toLocaleString()} shared consented live watch data; ${unmeasured_live.toLocaleString()} had no live measurement. Among registrants with a live measurement, ${confirmed_live.toLocaleString()} attended (${replayWatched(measured_live_attendance_fraction)}).`;
             for (const attendee of result.attendees) {
                 const row = rows.insertRow();
                 row.insertCell().textContent = [attendee.answers.first_name, attendee.answers.last_name].filter(Boolean).join(" ");
