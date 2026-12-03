@@ -2191,6 +2191,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         hubspot=hubspot,
         hubspot_origins=hubspot_origins,
         current_viewer=current_viewer, protected_owner=protected_playback_owner, protection=protection,
+        editor_actor=lambda con: team_accounts.actor_id(team_member(con)),
     )
 
     @app.get("/api/library/header")

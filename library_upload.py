@@ -32,6 +32,7 @@ import account_notices
 from stock_assets import normalize_upload
 import stock_catalog
 from team_accounts import actor_id
+from team_audit import note
 
 IMAGE_INPUT = {"png": "png_pipe", "jpg": "jpeg_pipe", "jpeg": "jpeg_pipe", "webp": "webp_pipe", "gif": "gif"}
 AUDIO_INPUT = {"mp3": "mp3", "wav": "wav", "flac": "flac", "ogg": "ogg", "m4a": "mov"}
@@ -368,6 +369,8 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                         library_share.apply_upload_default(con, uid, choices, expiry_days)
                     if folder:
                         folder_slack_queue.enqueue(con, uid, "upload")
+                if kind == "video":
+                    note(con, actor, "video_uploaded", uid)
                 receipt = upload_receipt(con, uid, kind)
             remember_work(work)
         return receipt, 201

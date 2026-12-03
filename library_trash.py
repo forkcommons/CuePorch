@@ -7,6 +7,7 @@ import uuid
 from flask import abort, request
 
 import folder_slack_queue
+from team_audit import note
 
 RECOVERY_SECONDS = 30 * 24 * 3600
 SCHEMA = """
@@ -139,6 +140,10 @@ def remove(con, actor, body, read_works, *, authorize=None):
             folder_slack_queue.enqueue(con, item, "delete")
     deleted_at = time.time()
     for batch_kind, item, title, members in batches:
+        action = "folder_removal_requested"
+        if batch_kind == "work":
+            action = "video_removal_requested" if item in videos else "library_item_removal_requested"
+        note(con, actor, action, item)
         deletion = uuid.uuid4().hex
         con.execute(
             """INSERT INTO library_deletion(id,kind,item,title,actor,deleted_at,state)
