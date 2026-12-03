@@ -65,6 +65,13 @@ def _reset(client, member_id, operator=OWNER):
     )
 
 
+def _cancel_reset(client, member_id, operator=OWNER):
+    return client.delete(
+        "/desktop/api/organization/members/" + member_id + "/sign-in/reset",
+        headers=_headers(operator),
+    )
+
+
 def _signed_in(home, login="sam", password=PASSWORD):
     response = _sign_in(home, login=login, password=password)
     assert response.status_code == 200, response.get_data(as_text=True)
@@ -163,6 +170,113 @@ def test_owner_reset_replaces_one_member_credential_and_ends_only_their_sessions
         assert con.execute(
             "SELECT COUNT(*) FROM organization_session WHERE member=?", (alex_id,)
         ).fetchone()[0] == 1
+
+
+def test_owner_cancels_pending_reset_without_touching_credential_or_session(tmp_path):
+    home = tmp_path / "primary"
+    _workspace(home, "Primary station", OWNER)
+    client, created = _create(home)
+    owner_id = created["members"][0]["id"]
+
+    invited = _invite(client, "Sam")
+    member_id = invited.json["member"]["id"]
+    assert _claim(home, _token(invited)).status_code == 200
+    alex = _invite(client, "Alex")
+    alex_id = alex.json["member"]["id"]
+    assert _claim(home, _token(alex), name="Alex", login="alex").status_code == 200
+
+    first = _reset(client, member_id)
+    assert first.status_code == 200, first.get_data(as_text=True)
+    first_token = _token(first)
+    members = client.get(
+        "/desktop/api/organization/members", headers=_headers(OWNER),
+    ).json["members"]
+    assert next(row for row in members if row["id"] == member_id)["reset_pending"] is True
+    sam_session = _signed_in(home)
+    assert sam_session.get("/api/organization/me").status_code == 200
+
+    assert _cancel_reset(client, member_id, operator=CHILD_OWNER).status_code == 403
+    assert _cancel_reset(client, owner_id).status_code == 409
+    assert _cancel_reset(client, alex_id).status_code == 409
+    canceled = _cancel_reset(client, member_id)
+    assert canceled.status_code == 204
+    assert canceled.get_data() == b""
+
+    assert _claim(home, first_token).status_code == 404
+    assert sam_session.get("/api/organization/me").status_code == 200
+    assert _sign_in(home, login="sam", password=PASSWORD).status_code == 200
+    members = client.get(
+        "/desktop/api/organization/members", headers=_headers(OWNER),
+    ).json["members"]
+    assert next(row for row in members if row["id"] == member_id)["reset_pending"] is False
+
+    second = _reset(client, member_id)
+    assert second.status_code == 200, second.get_data(as_text=True)
+    second_token = _token(second)
+    assert second_token != first_token
+    assert _claim(home, first_token).status_code == 404
+    members = client.get(
+        "/desktop/api/organization/members", headers=_headers(OWNER),
+    ).json["members"]
+    assert next(row for row in members if row["id"] == member_id)["reset_pending"] is True
+
+    actions = [event[0] for event in _events(home)]
+    assert actions.count("sign_in_reset_issued") == 2
+    assert actions.count("sign_in_reset_canceled") == 1
+    assert actions.count("sign_in_reset") == 0
+    events = repr(_events(home))
+    assert first_token not in events
+    assert second_token not in events
+
+
+def test_suspension_invalidates_only_pending_reset_across_reactivation(tmp_path):
+    home = tmp_path / "primary"
+    _workspace(home, "Primary station", OWNER)
+    client, _created = _create(home)
+
+    sam = _invite(client, "Sam")
+    sam_id = sam.json["member"]["id"]
+    assert _claim(home, _token(sam)).status_code == 200
+
+    reset = _reset(client, sam_id)
+    assert reset.status_code == 200, reset.get_data(as_text=True)
+    reset_token = _token(reset)
+    members = client.get(
+        "/desktop/api/organization/members", headers=_headers(OWNER),
+    ).json["members"]
+    assert next(row for row in members if row["id"] == sam_id)["reset_pending"] is True
+
+    assert client.post(
+        "/desktop/api/organization/members/" + sam_id + "/suspend",
+        headers=_headers(OWNER),
+    ).status_code == 200
+    assert client.post(
+        "/desktop/api/organization/members/" + sam_id + "/reactivate",
+        headers=_headers(OWNER),
+    ).status_code == 200
+    assert _claim(home, reset_token).status_code == 404
+    assert _sign_in(home, login="sam", password=PASSWORD).status_code == 200
+    members = client.get(
+        "/desktop/api/organization/members", headers=_headers(OWNER),
+    ).json["members"]
+    assert next(row for row in members if row["id"] == sam_id)["reset_pending"] is False
+
+    fresh = _reset(client, sam_id)
+    assert fresh.status_code == 200, fresh.get_data(as_text=True)
+    fresh_token = _token(fresh)
+    assert fresh_token != reset_token
+    assert _claim(
+        home, reset_token, name="Ignored", login="sam.new",
+        password="new synthetic password",
+    ).status_code == 404
+    assert _claim(
+        home, fresh_token, name="Ignored", login="sam.new",
+        password="new synthetic password",
+    ).status_code == 200
+    actions = [event[0] for event in _events(home)]
+    assert actions.count("member_suspended") == 1
+    assert actions.count("member_reactivated") == 1
+    assert actions.count("sign_in_reset") == 1
 
 
 def test_reset_does_not_change_workspace_accounts_sessions_or_files(tmp_path):
