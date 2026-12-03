@@ -5,7 +5,7 @@ on:
       suite:
         description: Installed acceptance suite
         type: choice
-        options: [cutover, full, hosted, macos-host-retest, visual-presets-retest]
+        options: [cutover, full, hosted, archived-host-retest, visual-presets-retest]
         default: cutover
       platform:
         description: Native runner selection
@@ -61,7 +61,7 @@ jobs:
       - name: Check release identity
         run: python packaging/release_identity.py
       - name: Validate exact Unix package retest inputs
-        if: inputs.suite == 'macos-host-retest' || inputs.suite == 'visual-presets-retest' || inputs.archived_run != '' || inputs.archived_candidate != '' || inputs.archived_sha256 != ''
+        if: inputs.suite == 'archived-host-retest' || inputs.suite == 'visual-presets-retest' || inputs.archived_run != '' || inputs.archived_candidate != '' || inputs.archived_sha256 != ''
         env:
           RETEST_RUN: ${{ inputs.archived_run }}
           RETEST_CANDIDATE: ${{ inputs.archived_candidate }}
@@ -71,8 +71,8 @@ jobs:
         shell: bash
         run: |
           case "$RETEST_SUITE" in
-            full|macos-host-retest) [[ "$RETEST_PLATFORM" == "macos-15" ]] ;;
-            visual-presets-retest) [[ "$RETEST_PLATFORM" == "macos-15" || "$RETEST_PLATFORM" == "ubuntu-24.04" ]] ;;
+            full) [[ "$RETEST_PLATFORM" == "macos-15" ]] ;;
+            archived-host-retest|visual-presets-retest) [[ "$RETEST_PLATFORM" == "macos-15" || "$RETEST_PLATFORM" == "ubuntu-24.04" ]] ;;
             *) exit 1 ;;
           esac
           [[ "$RETEST_RUN" =~ ^[0-9]+$ && "$RETEST_CANDIDATE" =~ ^[0-9a-f]{40}$ && "$RETEST_HASH" =~ ^[0-9a-f]{64}$ ]]
@@ -194,7 +194,15 @@ jobs:
           tools="$GITHUB_WORKSPACE/build/media-tools"
           if [[ ! -x "$tools/ffmpeg" ]]; then
             mkdir -p "$tools"
-            ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$tools/ffmpeg"
+            if [[ "$RUNNER_OS" == "Linux" ]]; then
+              if [[ ! -x /usr/bin/ffmpeg ]]; then
+                sudo apt-get update
+                sudo apt-get install -y --no-install-recommends ffmpeg
+              fi
+              ln -s /usr/bin/ffmpeg "$tools/ffmpeg"
+            else
+              ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$tools/ffmpeg"
+            fi
           fi
           test -x "$tools/ffmpeg"
           echo "$tools" >> "$GITHUB_PATH"
@@ -261,7 +269,7 @@ jobs:
           python acceptance/installed_matrix.py "$LAUNCHER" "$TESTED_PACKAGE" dist/installed-workflows \
             --case visual-highlights --case portable-presets
       - name: Verify installed LAN edge playback and shared delivery
-        if: inputs.suite == 'full' || inputs.suite == 'visual-presets-retest'
+        if: inputs.suite == 'full' || inputs.suite == 'visual-presets-retest' || (inputs.suite == 'archived-host-retest' && runner.os == 'Linux')
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -270,11 +278,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not install the acceptance runner.' }
           acceptance/run_installed_lan_edge.ps1 -Launcher $env:LAUNCHER -Report dist/installed-lan-edge.xml
       - name: Provision disposable PeerTube host
-        if: (inputs.suite == 'full' || inputs.suite == 'hosted' || inputs.suite == 'macos-host-retest' || inputs.suite == 'visual-presets-retest') && runner.os != 'Windows'
+        if: (inputs.suite == 'full' || inputs.suite == 'hosted' || inputs.suite == 'archived-host-retest' || inputs.suite == 'visual-presets-retest') && runner.os != 'Windows'
         shell: bash
         run: bash acceptance/ci-host.sh
       - name: Publish and play an actual PeerTube embed from the installed app
-        if: (inputs.suite == 'full' || inputs.suite == 'macos-host-retest' || inputs.suite == 'visual-presets-retest') && runner.os != 'Windows'
+        if: (inputs.suite == 'full' || inputs.suite == 'archived-host-retest' || inputs.suite == 'visual-presets-retest') && runner.os != 'Windows'
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -320,7 +328,7 @@ jobs:
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-failsafe.json \
             --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --event-failsafe-dash
       - name: Complete previously skipped hosted cases on the archived Linux package
-        if: inputs.suite == 'visual-presets-retest' && runner.os == 'Linux'
+        if: (inputs.suite == 'visual-presets-retest' || inputs.suite == 'archived-host-retest') && runner.os == 'Linux'
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
