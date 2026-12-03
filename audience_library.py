@@ -8,6 +8,7 @@ from flask import abort, render_template, request, url_for
 
 import community_analytics
 import creator_blocks
+import folder_slack_queue
 from library_discovery import entry_payload
 
 SCHEMA = """
@@ -191,5 +192,8 @@ def register(app, tx, viewer, mutation, listing, private):
                 abort(403)
             if creator_blocks.video_blocked(con, account["id"], kind, slug):
                 abort(403, "You cannot add this video to a collection.")
-            con.execute("INSERT OR IGNORE INTO audience_collection_video VALUES(?,?,?,?)", (uid, kind, slug, time.time()))
+            added = con.execute("INSERT OR IGNORE INTO audience_collection_video VALUES(?,?,?,?)",
+                                (uid, kind, slug, time.time()))
+            if added.rowcount and kind == "work":
+                folder_slack_queue.enqueue(con, slug, "collection")
             return private(dict(included=True))

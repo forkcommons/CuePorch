@@ -33,7 +33,8 @@ export async function editFolderSlack(folder, opts) {
     const enabled = setting("Send Slack notifications", settings.enabled);
     const recursive = setting("Include subfolders", settings.recursive);
     const topics = { upload: "New uploads", comment: "Review comments", approval: "Approvals",
-        edit: "Titles, thumbnails and removals", privacy: "Privacy changes", showcase: "Additions to showcases" };
+        edit: "Titles, thumbnails and removals", privacy: "Privacy changes", showcase: "Additions to showcases",
+        collection: "Additions to collections" };
     for (const [value, label] of Object.entries(topics)) {
         const wrapper = document.createElement("label");
         const option = document.createElement("input");

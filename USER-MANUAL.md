@@ -293,7 +293,7 @@ Open a Library folder and choose **Slack notifications**. Select uploads, review
 
 Contributors and Contributors Plus can choose an editable folder on the **Team Library** page and select **Slack notifications**. Direct and group edit access includes the folder's visible subfolders. CuePorch checks the current grant again when you return from Slack.
 
-The same dialog can include subfolders, change the message language between English and Spanish and send notices for title, thumbnail, removal, privacy and showcase changes. Clear **Send Slack notifications** and save to pause delivery and keep the channel for later.
+The same dialog can include subfolders, change the message language between English and Spanish and send notices for title, thumbnail, removal, privacy, showcase and collection changes. Collection notices say only that a video was added to a collection, never which account or collection. Clear **Send Slack notifications** and save to pause delivery and keep the channel for later.
 
 For a configured Marketo tenant, open the webinar occurrence and expand **Attendees for this occurrence**. Under **Send consented registrations to Marketo**, choose **Load programs and fields**, select the program, and map any custom answers you want to share. Save delivery for that occurrence. CuePorch sends only from registrations that opt in to sharing with Marketo and skips contacts whose provider record disallows it. Delivery is automatic by default. Enable **Event registration delivery** approval to hold jobs. Use **Refresh delivery status** to check results and **Stop Marketo delivery** to cancel pending jobs.
 

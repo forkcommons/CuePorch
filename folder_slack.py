@@ -38,14 +38,15 @@ TOPICS = {
     "edit": "A video was edited.",
     "privacy": "A video's privacy settings changed.",
     "showcase": "A video was added to a showcase.",
+    "collection": "A video was added to a collection.",
 }
 LANGUAGES = {
     "en": TOPICS | {"delete": "A video was removed.", "open": "Open in CuePorch"},
     "es": {"upload": "Hay un video nuevo disponible.", "comment": "Un revisor dejó un comentario.",
            "approval": "Se aprobó una versión del video.", "edit": "Se editó un video.",
            "privacy": "Cambió la configuración de privacidad de un video.",
-           "showcase": "Se añadió un video a una galería.", "delete": "Se eliminó un video.",
-           "open": "Abrir en CuePorch"},
+           "showcase": "Se añadió un video a una galería.", "collection": "Se añadió un video a una colección.",
+           "delete": "Se eliminó un video.", "open": "Abrir en CuePorch"},
 }
 WEBHOOK = re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9]{2,40}/[A-Za-z0-9]{2,40}/[A-Za-z0-9_-]{16,100}")
 RETRY_SECONDS = (10, 30, 120, 300)
