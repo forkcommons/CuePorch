@@ -2,6 +2,7 @@
 
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from hmac import digest
 import json
 import os
@@ -155,6 +156,36 @@ def register(app, tx, origin, owner, staff, signing_key):
                 for row in events.values() for phase in PHASES
             )))
         return private(period | {"events": list(events.values())})
+
+    @app.get("/api/team/analytics/occurrences")
+    def workspace_occurrences_report():
+        same_origin(secure_site(origin))
+        staff()
+        period, start, end = dates()
+        occurrences = {}
+        with tx() as con:
+            rows = con.execute("""SELECT e.id, json_extract(e.settings, '$.title') AS title,
+                    p.opens, p.phase, COUNT(*) AS loads, SUM(p.played) AS plays, SUM(p.watched) AS watched_ms
+                FROM live_playback p JOIN live_event e ON e.id=p.event
+                WHERE p.opens>=? AND p.opens<? AND p.phase IN ('live','replay')
+                GROUP BY e.id,p.opens,p.phase ORDER BY p.opens DESC,title COLLATE NOCASE,e.id""",
+                (start, end))
+            for row in rows:
+                key = (row["id"], row["opens"])
+                if key not in occurrences:
+                    occurrences[key] = dict(
+                        id=row["id"], title=row["title"], opens=row["opens"],
+                        starts=datetime.fromtimestamp(row["opens"], timezone.utc).isoformat(),
+                        state="measured", metrics=empty_metrics())
+                occurrences[key]["metrics"][row["phase"]] = {name: row[name] for name in COUNTS}
+        if request.args.get("format") == "csv":
+            return private(csv_download("team-live-occurrences",
+                ("from", "to", "event", "occurrence_utc", "phase", "state", *COUNTS), (
+                    (period["from"], period["to"], csv_cell(row["title"]), row["starts"], phase, row["state"],
+                     *(row["metrics"][phase][name] for name in COUNTS))
+                    for row in occurrences.values() for phase in PHASES
+                )))
+        return private(period | {"occurrences": list(occurrences.values())})
 
     def source(row, period):
         try:
