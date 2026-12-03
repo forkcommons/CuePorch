@@ -88,6 +88,8 @@ focused.add_argument("--caption-generation-only", action="store_true",
                      help="Test real local TextFlowKit captions and their approval gate after fresh setup")
 focused.add_argument("--parity-journeys-only", action="store_true",
                      help="Test the installed four-role parity journey and section 2 navigation/help/activity")
+focused.add_argument("--webinar-mail-only", action="store_true",
+                     help="Check localized webinar mail through a local TLS relay")
 p.add_argument("--analytics-region-proxy", action="store_true",
                help="Exercise the trusted region source and tracking opt-outs using a second loopback IP")
 p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real ranged and full media responses")
@@ -106,6 +108,8 @@ if args.caption_generation_only and (args.only != "fresh" or not args.caption_sp
     p.error("--caption-generation-only requires --only fresh and --caption-speech")
 if args.parity_journeys_only and args.only != "fresh":
     p.error("--parity-journeys-only requires --only fresh")
+if args.webinar_mail_only and args.only != "fresh":
+    p.error("--webinar-mail-only requires --only fresh")
 results = []
 first_use_accessibility = None
 
@@ -474,6 +478,11 @@ class Museum(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
     root = Path(tmp)
     push_fixture = None
+    mail_env = {}
+    if args.webinar_mail_only:
+        from installed_webinar_mail import check_webinar_mail, webinar_relay
+
+        mail_env, mail_relay = setup.enter_context(webinar_relay(root))
     if args.review_push:
         from installed_review_push import check_review_push, push_receiver
 
@@ -482,7 +491,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
     caption_video = speech_video(args.caption_speech, root / "caption-speech.mp4") if args.caption_speech else None
     if not (args.analytics_only or args.discovery_only or args.audience_accounts_only or args.audio_tracks_only
             or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
-            or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only):
+            or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only
+            or args.webinar_mail_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
@@ -536,7 +546,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                 CUEPORCH_DESKTOP_PORT=str(port),
                 CUEPORCH_OPERATOR_KEYS=json.dumps({"Second operator": "fixture-distinct-operator-key"}),
                 CUEPORCH_SIMULATOR=source,
-            ) | (push_fixture["env"] if push_fixture else {}) | analytics_env
+            ) | (push_fixture["env"] if push_fixture else {}) | analytics_env | mail_env
             proc = start_candidate(home, candidate_env)
             try:
                 desktop = wait_for_desktop(proc, home)
@@ -553,6 +563,13 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     else:
                         page.get_by_role("link", name="Open operator console").click()
                         page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
+                    if args.webinar_mail_only:
+                        keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
+                        results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
+                        browser.close()
+                        shut_down(proc, base, desktop, home)
+                        save_report()
+                        continue
                     if not upgrade and not args.caption_generation_only:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         approval_steps = check_approval_controls(browser, base, keys["operator"])
