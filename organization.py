@@ -1,8 +1,10 @@
 """Opt-in local organization directory and copied-invitation member roster.
 
-This records one local organization, explicit workspace enrollment and a
-member roster. Membership is metadata only. It creates no workspace accounts,
-sessions, grants or policy, and it never reads or changes a workspace library.
+This records one local organization, explicit workspace enrollment, a member
+roster and advisory workspace-access requests. Membership and requests are
+metadata only. They create no workspace accounts, sessions, grants or policy.
+Access is established only by the destination workspace owner's ordinary
+workspace invitation and the member's normal workspace sign-up.
 """
 
 import hashlib
@@ -24,6 +26,7 @@ DATABASE = "organization.sqlite"
 NAME_LIMIT = 80
 INVITE_SECONDS = 7 * 24 * 60 * 60
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+ACCESS_ROLES = ("viewer", "contributor", "contributor_plus")
 POLICY_TITLE = "Contributor private sharing"
 POLICY_DESCRIPTION = (
     "Contributors and Viewers may share only privately. Embed settings, "
@@ -110,6 +113,25 @@ CREATE TABLE IF NOT EXISTS organization_event(
 );
 CREATE INDEX IF NOT EXISTS organization_event_time
  ON organization_event(organization, sequence);
+CREATE TABLE IF NOT EXISTS organization_access(
+ id TEXT PRIMARY KEY,
+ organization TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+ workspace TEXT NOT NULL,
+ member TEXT NOT NULL REFERENCES organization_member(id) ON DELETE CASCADE,
+ role TEXT NOT NULL CHECK(role IN ('viewer','contributor','contributor_plus')),
+ state TEXT NOT NULL CHECK(state IN ('proposed','invited','declined','canceled')),
+ invitation TEXT,
+ proposed_by TEXT NOT NULL,
+ decided_by TEXT,
+ created REAL NOT NULL,
+ decided REAL,
+ revision TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_access_current
+ ON organization_access(organization, workspace, member)
+ WHERE state='proposed';
+CREATE INDEX IF NOT EXISTS organization_access_workspace
+ ON organization_access(organization, workspace, state);
 """
 
 
@@ -347,6 +369,103 @@ def _member(con, organization, target):
     return row
 
 
+def _access_target(target):
+    try:
+        return UUID(target).hex
+    except (TypeError, ValueError):
+        abort(404)
+
+
+def _access_body(body):
+    if not isinstance(body, dict):
+        abort(400, "Choose an active member, enrolled workspace and workspace role.")
+    member = body.get("member")
+    workspace = body.get("workspace")
+    role = body.get("role")
+    if not isinstance(member, str):
+        abort(400, "Choose an active organization member.")
+    try:
+        member = UUID(member).hex
+    except ValueError:
+        abort(400, "Choose an active organization member.")
+    if (
+        not isinstance(workspace, str)
+        or desktop_workspaces.WORKSPACE_ID.fullmatch(workspace) is None
+    ):
+        abort(400, "Choose an enrolled workspace.")
+    if role not in ACCESS_ROLES:
+        abort(400, "Choose a member workspace role. Administrator and owner access are granted directly in the destination workspace.")
+    return member, workspace, role
+
+
+def _access_proposal(con, organization, target):
+    row = con.execute(
+        """SELECT * FROM organization_access
+           WHERE organization=? AND id=?""",
+        (organization["id"], _access_target(target)),
+    ).fetchone()
+    if row is None:
+        abort(404)
+    return row
+
+
+def _access_rows(con, organization, workspace=None):
+    clause = "" if workspace is None else " AND a.workspace=?"
+    parameters = [organization] + ([workspace] if workspace is not None else [])
+    rows = con.execute(
+        f"""SELECT a.id,a.workspace,a.member,a.role,a.state,a.invitation,
+                   a.created,a.decided,m.name AS member_name,
+                   w.name AS workspace_name
+            FROM organization_access a
+            JOIN organization_member m ON m.id=a.member
+            LEFT JOIN organization_workspace w
+              ON w.organization=a.organization AND w.workspace=a.workspace
+            WHERE a.organization=?{clause}
+            ORDER BY CASE a.state WHEN 'proposed' THEN 0 ELSE 1 END,
+                     a.created DESC, a.id
+            LIMIT 40""",
+        parameters,
+    ).fetchall()
+    return [dict(
+        id=row["id"],
+        workspace=row["workspace"],
+        workspace_name=row["workspace_name"] or "Workspace",
+        member=row["member"],
+        member_name=row["member_name"],
+        role=row["role"],
+        state=row["state"],
+        invitation=row["invitation"],
+        created=row["created"],
+        decided=row["decided"],
+    ) for row in rows]
+
+
+def _workspace_invitation(workspace, invitation, role):
+    try:
+        identifier = str(UUID(invitation))
+    except (TypeError, ValueError):
+        abort(400, "Choose a workspace invitation created by this workspace.")
+    database = workspace / "institution.sqlite"
+    if not database.is_file():
+        abort(409, "Set up this workspace before creating an invitation.")
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as con:
+            con.row_factory = sqlite3.Row
+            row = con.execute(
+                "SELECT role,expires FROM team_invitation WHERE id=?",
+                (identifier,),
+            ).fetchone()
+    except sqlite3.Error:
+        abort(503, "Could not check the workspace invitation. Try again.")
+    if row is None:
+        abort(409, "Create a workspace invitation in this workspace first.")
+    if row["role"] != role:
+        abort(409, "Create the workspace invitation with the proposed role.")
+    if row["expires"] <= time.time():
+        abort(409, "Create a new workspace invitation. This one has expired.")
+    return identifier
+
+
 def _invitation_path(token):
     return "/organization/join#" + token
 
@@ -384,6 +503,7 @@ def _payload(con, root, workspace, owner_view):
             ),
             members=[],
             workspaces=[],
+            access=[],
             events=[],
             policy=None,
         )
@@ -430,6 +550,13 @@ def _payload(con, root, workspace, owner_view):
         ),
         workspaces=entries if owner_view else [],
         members=_members(con, organization["id"]) if owner_view else [],
+        access=(
+            _access_rows(con, organization["id"])
+            if owner_view
+            else _access_rows(con, organization["id"], current_id)
+            if current_id is not None
+            else []
+        ),
         events=_events(con, organization["id"]) if owner_view else [],
         policy=dict(
             policy,
@@ -456,6 +583,7 @@ def _empty_payload(root, workspace):
         ),
         members=[],
         workspaces=[],
+        access=[],
         events=[],
         policy=None,
     )
@@ -614,6 +742,222 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 return jsonify(_payload(con, root, workspace, root == workspace))
         except sqlite3.Error:
             abort(503, "The local organization directory is unavailable. Try again.")
+
+    @shell.post("/desktop/api/organization/access")
+    def propose_organization_access():
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Propose workspace access from the primary workspace.")
+        if not _database(root).is_file():
+            abort(409, "Create the local organization from the primary workspace first.")
+        member_id, workspace_id, role = _access_body(request.get_json(silent=True))
+        inventory, conflicts = _inventory(root, {workspace_id})
+        if workspace_id in conflicts:
+            abort(409, "This workspace has conflicting local identities. Resolve the conflict first.")
+        if workspace_id not in inventory:
+            abort(409, "Enroll the destination workspace before proposing access.")
+        now = time.time()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(409, "Create the local organization from the primary workspace first.")
+                member = _member(con, organization, member_id)
+                if member["role"] != "member" or member["state"] != "active":
+                    con.rollback()
+                    abort(409, "Choose an active organization member.")
+                workspace_row = con.execute(
+                    """SELECT * FROM organization_workspace
+                       WHERE organization=? AND workspace=? AND state='active'""",
+                    (organization["id"], workspace_id),
+                ).fetchone()
+                if workspace_row is None:
+                    con.rollback()
+                    abort(409, "Enroll the destination workspace before proposing access.")
+                existing = con.execute(
+                    """SELECT 1 FROM organization_access
+                       WHERE organization=? AND workspace=? AND member=?
+                         AND state='proposed'""",
+                    (organization["id"], workspace_id, member_id),
+                ).fetchone()
+                if existing is not None:
+                    con.rollback()
+                    abort(409, "An access request already exists for this member and workspace.")
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    """INSERT INTO organization_access
+                       (id,organization,workspace,member,role,state,invitation,
+                        proposed_by,decided_by,created,decided,revision)
+                       VALUES(?,?,?,?,?,'proposed',NULL,?,NULL,?,NULL,?)""",
+                    (uuid4().hex, organization["id"], workspace_id, member_id,
+                     role, owner["id"], now, uuid4().hex),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "access_proposed", workspace_id, role)
+                con.commit()
+        except sqlite3.IntegrityError:
+            abort(409, "An access request already exists for this member and workspace.")
+        except sqlite3.Error:
+            abort(503, "Could not save the workspace access request. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, True)), 201
+
+    @shell.post("/desktop/api/organization/access/<string:target>/approve")
+    def approve_organization_access(target):
+        same_origin(False)
+        authorized()
+        if not _database(root).is_file():
+            abort(404)
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "Restore this workspace's workspace.json before approving access.")
+        body = request.get_json(silent=True)
+        invitation = body.get("invitation") if isinstance(body, dict) else None
+        if not isinstance(invitation, str):
+            abort(400, "Choose a workspace invitation created by this workspace.")
+        now = time.time()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                proposal = _access_proposal(con, organization, target)
+                if proposal["workspace"] != identity["id"]:
+                    con.rollback()
+                    abort(403, "Only the destination workspace owner can approve this request.")
+                if proposal["state"] != "proposed":
+                    con.rollback()
+                    abort(409, "This access request is no longer waiting for approval.")
+                member = con.execute(
+                    "SELECT state FROM organization_member WHERE id=?",
+                    (proposal["member"],),
+                ).fetchone()
+                if member is None or member["state"] != "active":
+                    con.rollback()
+                    abort(409, "The organization member is not active.")
+                workspace_row = con.execute(
+                    """SELECT 1 FROM organization_workspace
+                       WHERE organization=? AND workspace=? AND state='active'""",
+                    (organization["id"], identity["id"]),
+                ).fetchone()
+                if workspace_row is None:
+                    con.rollback()
+                    abort(409, "Enroll this workspace in the organization before approving access.")
+                invitation = _workspace_invitation(
+                    workspace, invitation, proposal["role"],
+                )
+                con.execute(
+                    """UPDATE organization_access
+                       SET state='invited',invitation=?,decided_by=?,decided=?,revision=?
+                       WHERE organization=? AND id=?""",
+                    (invitation, "workspace:" + identity["id"], now, uuid4().hex,
+                     organization["id"], proposal["id"]),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "workspace:" + identity["id"],
+                       "access_invited", identity["id"], proposal["role"])
+                con.commit()
+        except sqlite3.IntegrityError:
+            abort(409, "Could not approve this access request. Try again.")
+        except sqlite3.Error:
+            abort(503, "Could not approve this access request. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, root == workspace))
+
+    @shell.post("/desktop/api/organization/access/<string:target>/decline")
+    def decline_organization_access(target):
+        same_origin(False)
+        authorized()
+        if not _database(root).is_file():
+            abort(404)
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "Restore this workspace's workspace.json before declining access.")
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                proposal = _access_proposal(con, organization, target)
+                if proposal["workspace"] != identity["id"]:
+                    con.rollback()
+                    abort(403, "Only the destination workspace owner can decline this request.")
+                if proposal["state"] != "proposed":
+                    con.rollback()
+                    abort(409, "This access request is no longer waiting for approval.")
+                now = time.time()
+                con.execute(
+                    """UPDATE organization_access
+                       SET state='declined',decided_by=?,decided=?,revision=?
+                       WHERE organization=? AND id=?""",
+                    ("workspace:" + identity["id"], now, uuid4().hex,
+                     organization["id"], proposal["id"]),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "workspace:" + identity["id"],
+                       "access_declined", identity["id"], proposal["role"])
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not decline this access request. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, root == workspace))
+
+    @shell.post("/desktop/api/organization/access/<string:target>/cancel")
+    def cancel_organization_access(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Cancel access requests from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                proposal = _access_proposal(con, organization, target)
+                if proposal["state"] != "proposed":
+                    con.rollback()
+                    abort(409, "Only a request awaiting workspace-owner approval can be canceled.")
+                owner = _ensure_owner(con, organization, workspace)
+                now = time.time()
+                con.execute(
+                    """UPDATE organization_access
+                       SET state='canceled',decided_by=?,decided=?,revision=?
+                       WHERE organization=? AND id=?""",
+                    ("member:" + owner["id"], now, uuid4().hex,
+                     organization["id"], proposal["id"]),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "access_canceled", proposal["workspace"], proposal["role"])
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not cancel this access request. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, True))
 
     @shell.post("/desktop/api/organization")
     def create_local_organization():
@@ -839,6 +1183,13 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                         "UPDATE organization SET revision=? WHERE id=?",
                         (uuid4().hex, organization["id"]),
                     )
+                    con.execute(
+                        """UPDATE organization_access
+                           SET state='canceled',decided_by=?,decided=?,revision=?
+                           WHERE organization=? AND workspace=? AND state='proposed'""",
+                        ("workspace:" + (current_id or "unknown"), time.time(),
+                         uuid4().hex, organization["id"], identifier),
+                    )
                     _audit(con, organization["id"],
                            "workspace:" + (current_id or "unknown"),
                            "workspace_unenrolled", identifier)
@@ -996,6 +1347,13 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 )
                 owner = _ensure_owner(con, organization, workspace)
                 con.execute(
+                    """UPDATE organization_access
+                       SET state='canceled',decided_by=?,decided=?,revision=?
+                       WHERE organization=? AND member=? AND state='proposed'""",
+                    ("member:" + owner["id"], time.time(), uuid4().hex,
+                     organization["id"], member["id"]),
+                )
+                con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
@@ -1078,6 +1436,13 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     (member["id"],),
                 )
                 owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    """UPDATE organization_access
+                       SET state='canceled',decided_by=?,decided=?,revision=?
+                       WHERE organization=? AND member=? AND state='proposed'""",
+                    ("member:" + owner["id"], time.time(), uuid4().hex,
+                     organization["id"], member["id"]),
+                )
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),

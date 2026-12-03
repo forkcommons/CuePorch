@@ -81,7 +81,7 @@ class StoreConnection(Connection):
         )
         return Connection.prepare(c, secure, current, {"shop": shop})
 
-    def complete(self, secure, current, allow=None):
+    def complete(self, secure, current, allow=None, after=None):
         shop = verified_shop(request.args, self.secret)
         state = request.args.get("state", "")
 
@@ -101,7 +101,7 @@ class StoreConnection(Connection):
 
         c = copy.copy(self)
         c.authorizing_shop = shop
-        return Connection.complete(c, secure, current, allow)
+        return Connection.complete(c, secure, current, allow, after)
 
     def store_for(self, con):
         row = self.connection(con)

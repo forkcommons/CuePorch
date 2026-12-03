@@ -53,6 +53,7 @@ import event_api
 import event_imported_replay
 import organization_live_analytics
 import event_series_pages
+import vimeo_cutover_disposition
 import vimeo_event_series
 import vimeo_group_recreation
 import event_series_translation
@@ -230,6 +231,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             + library_discovery.SCHEMA
             + audience_accounts.SCHEMA
             + vimeo_group_recreation.SCHEMA
+            + vimeo_cutover_disposition.SCHEMA
             + account_totp.SCHEMA
             + account_email.SCHEMA
             + account_notices.SCHEMA
@@ -626,6 +628,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
                             viewer_account["id"] if viewer_account else None,
                             state == "transferred",
                         )
+                        vimeo_cutover_disposition.annotate(
+                            con, account, "group", source_groups)
                 status.update(live_event_archives=live_events,
                               live_event_archives_issue=data.get("live_event_archives_issue"),
                               profile_available=bool(data.get("source_profile")))
@@ -715,6 +719,41 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 {work["id"]: work for work in read_library_works()})
         return private(result, 201 if result["created"] else 200)
 
+    @app.route("/api/migration/dispositions/<resource>/<source_id>", methods=["POST", "DELETE"])
+    def migration_disposition(resource, source_id):
+        actor = staff()
+        if resource not in vimeo_cutover_disposition.RESOURCES:
+            abort(404, "That cutover resource type has no manual disposition.")
+        if not transfer_lock.acquire(blocking=False):
+            abort(409, "Wait for the current migration operation to finish.")
+        try:
+            account = migration_account()
+            snapshot = transfer_snapshot(transfer_status["state"])
+            if not account or snapshot is None:
+                abort(409, "Preview the Vimeo account before recording a manual follow-up.")
+            try:
+                data = json.loads(snapshot.read_text(encoding="utf8"))
+            except (OSError, ValueError):
+                abort(409, "The saved inventory is unavailable. Preview the transfer again.")
+            group = next((item for item in data.get("groups", [])
+                          if isinstance(item, dict) and item.get("source_id") == source_id), None)
+            if group is None:
+                abort(404, "That group is not in the saved Vimeo inventory.")
+            with tx() as con:
+                if request.method == "DELETE":
+                    result = vimeo_cutover_disposition.clear(
+                        con, account, resource, source_id)
+                else:
+                    body = request.get_json(silent=True)
+                    if not isinstance(body, dict):
+                        abort(400, "Choose a manual disposition and enter a follow-up note.")
+                    result = vimeo_cutover_disposition.save(
+                        con, account, resource, source_id, group.get("uri", ""),
+                        body.get("disposition"), body.get("note"), actor)
+            return private(result)
+        finally:
+            transfer_lock.release()
+
     @app.get("/api/migration/profile")
     def migration_profile():
         staff()
@@ -801,9 +840,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     def resource_reconciliation_rows(con, data, current):
         def row(kind, source_id, title, target, state, detail="", *, source_collection="", destination_collection="",
-                source_position="", destination_position="", destination_occurrence=""):
+                source_position="", destination_position="", destination_occurrence="", manual_disposition=""):
             return (kind, source_id, title, target, state, detail, source_collection, destination_collection,
-                    source_position, destination_position, destination_occurrence)
+                    source_position, destination_position, destination_occurrence, manual_disposition)
 
         def retained_playback(uid):
             video = library_privacy.playback(current[uid]) if uid in current else None
@@ -813,6 +852,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
             return retained_playback(uid) and not library_privacy.blocked(con, uid)
 
         group_targets = vimeo_group_recreation.targets(con, migration_account())
+        manual_dispositions = vimeo_cutover_disposition.records(
+            con, migration_account(), "group")
 
         def recovery_row(kind, item, *, label, parent, target):
             state = item.get("state", "unknown").replace("_", " ")
@@ -873,6 +914,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
         for group in data.get("groups", []):
             complete = group.get("membership_complete", False)
             target = group_targets.get(group["source_id"])
+            manual = manual_dispositions.get(group["source_id"])
+            manual_text = (f"{manual['disposition']}: {manual['note']}" if manual else "")
             if target and target["slug"]:
                 definition = target["definition"]
                 state = "mapped private draft"
@@ -889,7 +932,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 if group.get("issues"):
                     detail += " " + " ".join(group["issues"])
                 yield row("group", group["source_id"], group["title"], target["destination"],
-                          state, detail, source_collection=group["uri"])
+                          state, detail, source_collection=group["uri"],
+                          manual_disposition=manual_text)
                 continue
             if target:
                 state = "private draft removed locally"
@@ -914,7 +958,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
             if group.get("issues"):
                 detail += " " + " ".join(group["issues"])
             yield row("group", group["source_id"], group["title"], "",
-                      state, detail, source_collection=group["uri"])
+                      state, detail, source_collection=group["uri"],
+                      manual_disposition=manual_text)
 
         for series in vimeo_event_series.reconciliation(con, migration_account()):
             detail = f"{series['event_count']} listed source events."
@@ -1035,7 +1080,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
             if resources:
                 writer.writerow(["resource", "source_id", "title", "destination_id", "state", "detail",
                                  "source_collection_id", "destination_collection_id",
-                                 "source_position", "destination_position", "destination_occurrence_utc"])
+                                 "source_position", "destination_position", "destination_occurrence_utc",
+                                 "manual_disposition"])
             else:
                 writer.writerow([
                     "source_id", "work_id", "title", "source_visibility", "source_folder",

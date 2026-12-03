@@ -160,6 +160,16 @@ const copyOrganizationInvitation = document.getElementById("copyOrganizationInvi
 const inviteOrganizationMember = document.querySelector("#inviteOrganizationMember");
 const organizationHistory = document.getElementById("organizationHistory");
 const organizationEvents = document.getElementById("organizationEvents");
+const organizationAccess = document.getElementById("organizationAccess");
+const organizationAccessHelp = document.getElementById("organizationAccessHelp");
+const proposeOrganizationAccess = document.querySelector("#proposeOrganizationAccess");
+const organizationAccessMember = document.querySelector("#organizationAccessMember");
+const organizationAccessWorkspace = document.querySelector("#organizationAccessWorkspace");
+const organizationAccessList = document.getElementById("organizationAccessList");
+const organizationAccessStatus = document.getElementById("organizationAccessStatus");
+const organizationAccessInvitation = document.getElementById("organizationAccessInvitation");
+const organizationAccessInvitationLink = document.getElementById("organizationAccessInvitationLink");
+const copyOrganizationAccessInvitation = document.getElementById("copyOrganizationAccessInvitation");
 const createOrganization = document.querySelector("#createOrganization");
 const enrollOrganization = document.getElementById("enrollOrganization");
 const leaveOrganization = document.getElementById("leaveOrganization");
@@ -173,6 +183,106 @@ function organizationStateLabel(state) {
     if (state === "unenrolled")
         return "not enrolled";
     return state;
+}
+function accessRoleLabel(role) {
+    if (role === "viewer")
+        return "Viewer";
+    if (role === "contributor")
+        return "Contributor";
+    if (role === "contributor_plus")
+        return "Contributor Plus";
+    return role;
+}
+function accessStateLabel(state) {
+    if (state === "proposed")
+        return "awaiting workspace owner";
+    if (state === "invited")
+        return "workspace invitation created";
+    if (state === "declined")
+        return "declined by workspace owner";
+    if (state === "canceled")
+        return "canceled by organization owner";
+    return state;
+}
+function showOrganizationAccessInvitation(path) {
+    organizationAccessInvitationLink.value = path.startsWith("http")
+        ? path
+        : location.origin + path;
+    organizationAccessInvitation.hidden = false;
+    organizationAccessInvitationLink.focus();
+    organizationAccessInvitationLink.select();
+}
+async function cancelOrganizationAccess(request) {
+    organizationAccessStatus.textContent = "Canceling access request...";
+    try {
+        const response = await fetch("/desktop/api/organization/access/" + request.id + "/cancel", { method: "POST", headers: ownerHeaders() });
+        if (!response.ok) {
+            organizationAccessStatus.textContent = await organizationError(response, "Could not cancel this access request.");
+            return;
+        }
+        organizationAccessStatus.textContent = "Access request canceled.";
+        await refreshOrganization();
+    }
+    catch {
+        organizationAccessStatus.textContent = "Could not cancel this access request. Try again.";
+    }
+}
+async function declineOrganizationAccess(request) {
+    organizationAccessStatus.textContent = "Declining access request...";
+    try {
+        const response = await fetch("/desktop/api/organization/access/" + request.id + "/decline", { method: "POST", headers: ownerHeaders() });
+        if (!response.ok) {
+            organizationAccessStatus.textContent = await organizationError(response, "Could not decline this access request.");
+            return;
+        }
+        organizationAccessStatus.textContent = "Access request declined. No workspace account was created.";
+        await refreshOrganization();
+    }
+    catch {
+        organizationAccessStatus.textContent = "Could not decline this access request. Try again.";
+    }
+}
+async function approveOrganizationAccess(request, email) {
+    const operator = sessionStorage.getItem("cueporchOperator") || "";
+    if (!operator) {
+        organizationAccessStatus.textContent = "Open CuePorch from the application shortcut to sign in.";
+        return;
+    }
+    organizationAccessStatus.textContent = "Creating the workspace invitation...";
+    try {
+        const invitationResponse = await fetch("/api/team/invitations", {
+            method: "POST",
+            headers: {
+                Authorization: "Bearer " + operator,
+                "X-CuePorch-Team": "1",
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ email, role: request.role }),
+        });
+        if (!invitationResponse.ok) {
+            organizationAccessStatus.textContent = await organizationError(invitationResponse, "Could not create the workspace invitation.");
+            return;
+        }
+        const invitation = await invitationResponse.json();
+        organizationAccessStatus.textContent = "Recording workspace-owner approval...";
+        const approvalResponse = await fetch("/desktop/api/organization/access/" + request.id + "/approve", {
+            method: "POST",
+            headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ invitation: invitation.id }),
+        });
+        if (!approvalResponse.ok) {
+            showOrganizationAccessInvitation(invitation.path);
+            organizationAccessStatus.textContent = await organizationError(approvalResponse, "The workspace invitation was created, but the organization request was not updated.");
+            return;
+        }
+        organizationAccessStatus.textContent =
+            "Access approved. A normal workspace invitation was created; no existing account or session was changed.";
+        await refreshOrganization();
+        showOrganizationAccessInvitation(invitation.path);
+    }
+    catch {
+        organizationAccessStatus.textContent = "Could not complete workspace approval. Try again.";
+    }
 }
 async function organizationError(response, fallback) {
     const text = new DOMParser().parseFromString(await response.text(), "text/html")
@@ -295,12 +405,14 @@ async function refreshOrganization() {
             : "No local organization is available. Create one from the primary workspace.";
         organizationReady.hidden = true;
         organizationRoster.hidden = true;
+        organizationAccess.hidden = true;
         createOrganization.hidden = !data.can_create;
         return;
     }
     organizationNoOrganization.hidden = true;
     createOrganization.hidden = true;
     organizationReady.hidden = false;
+    organizationAccess.hidden = false;
     organizationName.textContent = data.organization.name;
     organizationCurrent.textContent = data.identity_missing
         ? "This workspace's identity file is missing. Restore workspace.json from a backup."
@@ -383,6 +495,88 @@ async function refreshOrganization() {
         }
         organizationMembers.append(item);
     }
+    organizationAccessHelp.textContent = data.owner_view
+        ? "Propose member access for an active member. The destination workspace owner must approve it by creating a normal workspace invitation. The organization does not create, link or change workspace accounts, and it cannot propose administrator or owner access."
+        : "A member of the organization asked for access to this workspace. Approving creates a normal workspace invitation; it does not link or change an existing account.";
+    proposeOrganizationAccess.hidden = !data.owner_view;
+    organizationAccessMember.replaceChildren();
+    const memberChoices = data.members.filter(member => member.role === "member" && member.state === "active");
+    organizationAccessMember.append(new Option(memberChoices.length ? "Choose a member" : "No active members", ""));
+    for (const member of memberChoices) {
+        organizationAccessMember.append(new Option(member.name, member.id));
+    }
+    organizationAccessWorkspace.replaceChildren();
+    const workspaceChoices = data.workspaces.filter(entry => entry.state === "active");
+    organizationAccessWorkspace.append(new Option(workspaceChoices.length ? "Choose a workspace" : "No enrolled workspaces", ""));
+    for (const entry of workspaceChoices) {
+        organizationAccessWorkspace.append(new Option(entry.name, entry.workspace));
+    }
+    proposeOrganizationAccess.querySelector("button").disabled =
+        !memberChoices.length || !workspaceChoices.length;
+    organizationAccessList.replaceChildren();
+    if (!data.access.length) {
+        const item = document.createElement("li");
+        item.textContent = data.owner_view
+            ? "No access requests."
+            : "No access requests for this workspace.";
+        organizationAccessList.append(item);
+    }
+    for (const request of data.access) {
+        const item = document.createElement("li");
+        item.dataset.accessId = request.id;
+        const label = document.createElement("span");
+        label.textContent =
+            request.member_name + " → " + request.workspace_name + " · " +
+                accessRoleLabel(request.role) + " · " + accessStateLabel(request.state);
+        item.append(label);
+        if (data.owner_view && request.state === "proposed") {
+            const cancel = document.createElement("button");
+            cancel.type = "button";
+            cancel.textContent = "Cancel request";
+            cancel.onclick = () => cancelOrganizationAccess(request);
+            item.append(" ", cancel);
+        }
+        if (request.workspace === data.current.workspace && request.state === "proposed") {
+            const form = document.createElement("form");
+            form.setAttribute("aria-label", "Approve workspace access");
+            const emailLabel = document.createElement("label");
+            emailLabel.textContent = "Workspace invitation email";
+            const email = document.createElement("input");
+            email.type = "email";
+            email.name = "email";
+            email.required = true;
+            email.maxLength = 254;
+            email.autocomplete = "email";
+            emailLabel.append(email);
+            const note = document.createElement("p");
+            note.textContent =
+                "Use the email the member asks you to use. The organization roster does not verify it, and this invitation is not proof that the recipient is the selected member.";
+            const approve = document.createElement("button");
+            approve.textContent = "Approve and create invitation";
+            const decline = document.createElement("button");
+            decline.type = "button";
+            decline.textContent = "Decline";
+            decline.onclick = () => declineOrganizationAccess(request);
+            form.append(emailLabel, note, approve, " ", decline);
+            form.onsubmit = async (event) => {
+                event.preventDefault();
+                const address = String(new FormData(form).get("email") || "").trim();
+                if (!address) {
+                    organizationAccessStatus.textContent = "Enter the workspace invitation email.";
+                    return;
+                }
+                approve.disabled = decline.disabled = true;
+                try {
+                    await approveOrganizationAccess(request, address);
+                }
+                finally {
+                    approve.disabled = decline.disabled = false;
+                }
+            };
+            item.append(form);
+        }
+        organizationAccessList.append(item);
+    }
     organizationEvents.replaceChildren();
     for (const event of data.events) {
         const item = document.createElement("li");
@@ -404,15 +598,23 @@ async function refreshOrganization() {
                                         ? "Removed member"
                                         : event.action === "owner_registered"
                                             ? "Registered owner"
-                                            : event.action === "policy_published"
-                                                ? "Published sharing policy"
-                                                : event.action === "policy_withdrawn"
-                                                    ? "Withdrew sharing policy"
-                                                    : event.action === "policy_accepted"
-                                                        ? "Workspace accepted policy"
-                                                        : event.action === "policy_declined"
-                                                            ? "Workspace declined policy"
-                                                            : "Created organization";
+                                            : event.action === "access_proposed"
+                                                ? "Proposed workspace access"
+                                                : event.action === "access_invited"
+                                                    ? "Workspace invitation created"
+                                                    : event.action === "access_declined"
+                                                        ? "Workspace access declined"
+                                                        : event.action === "access_canceled"
+                                                            ? "Workspace access request canceled"
+                                                            : event.action === "policy_published"
+                                                                ? "Published sharing policy"
+                                                                : event.action === "policy_withdrawn"
+                                                                    ? "Withdrew sharing policy"
+                                                                    : event.action === "policy_accepted"
+                                                                        ? "Workspace accepted policy"
+                                                                        : event.action === "policy_declined"
+                                                                            ? "Workspace declined policy"
+                                                                            : "Created organization";
         item.textContent = action + " · " + new Date(event.at * 1000).toLocaleString();
         organizationEvents.append(item);
     }
@@ -501,6 +703,43 @@ inviteOrganizationMember.onsubmit = async (event) => {
         button.disabled = false;
     }
 };
+proposeOrganizationAccess.onsubmit = async (event) => {
+    event.preventDefault();
+    const form = new FormData(proposeOrganizationAccess);
+    const member = String(form.get("member") || "");
+    const workspace = String(form.get("workspace") || "");
+    const role = String(form.get("role") || "");
+    if (!member || !workspace || !role) {
+        organizationAccessStatus.textContent = "Choose a member, workspace and role.";
+        return;
+    }
+    const button = proposeOrganizationAccess.querySelector("button");
+    button.disabled = true;
+    organizationAccessStatus.textContent = "Sending access request...";
+    try {
+        const response = await fetch("/desktop/api/organization/access", {
+            method: "POST",
+            headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ member, workspace, role }),
+        });
+        if (!response.ok) {
+            organizationAccessStatus.textContent = await organizationError(response, "Could not propose workspace access.");
+            return;
+        }
+        organizationAccessStatus.textContent =
+            "Access request sent to the destination workspace owner.";
+        proposeOrganizationAccess.reset();
+        await refreshOrganization();
+    }
+    catch {
+        organizationAccessStatus.textContent = "Could not propose workspace access. Try again.";
+    }
+    finally {
+        button.disabled =
+            organizationAccessMember.options.length < 2 ||
+                organizationAccessWorkspace.options.length < 2;
+    }
+};
 copyOrganizationInvitation.onclick = async () => {
     const value = organizationInvitationLink.value;
     if (!value)
@@ -512,6 +751,19 @@ copyOrganizationInvitation.onclick = async () => {
     catch {
         organizationInvitationLink.select();
         message.textContent = "Copy the selected invitation link.";
+    }
+};
+copyOrganizationAccessInvitation.onclick = async () => {
+    const value = organizationAccessInvitationLink.value;
+    if (!value)
+        return;
+    try {
+        await navigator.clipboard.writeText(value);
+        organizationAccessStatus.textContent = "Workspace invitation link copied.";
+    }
+    catch {
+        organizationAccessInvitationLink.select();
+        organizationAccessStatus.textContent = "Copy the selected workspace invitation link.";
     }
 };
 enrollOrganization.onclick = async () => {

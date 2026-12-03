@@ -258,6 +258,15 @@ def register(app, tx, staff, read, selected_open):
         return private(dict(occurrence=opens, attendees=attendees, total=matching, offset=offset, page_size=PAGE,
                             attendance=attendance))
 
+    @app.get("/api/live-events/<uid>/<int:opens>/attendance")
+    def event_occurrence_attendance(uid, opens):
+        staff()
+        with tx() as con:
+            _, event = read(con, uid)
+            selected_open(event, opens)
+            attendance = live_attendance(con, uid, opens)
+        return private(dict(event=uid, occurrence=opens, attendance=attendance))
+
     @app.get("/api/live-events/<uid>/<int:opens>/registration/export")
     def export_event_occurrence_registrants(uid, opens):
         staff()
