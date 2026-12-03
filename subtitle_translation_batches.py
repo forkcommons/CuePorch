@@ -99,8 +99,12 @@ def restore_history(archive, database):
     if hashes.get(rights.name) != checksum(rights):
         raise ValueError("Portable rights and routes checksum does not match")
     document = json.loads(rights.read_text(encoding="utf8"))
-    if document.get("schema") != 1 or not isinstance(document.get("subtitle_translation_batches"), list):
-        raise ValueError("This archive contains no portable subtitle translation history")
+    if not isinstance(document, dict) or document.get("schema") != 1:
+        raise ValueError("This archive contains no usable portable subtitle translation history")
+    # Archives written before translation history was exported have no such key; they restore nothing.
+    history = document.get("subtitle_translation_batches", [])
+    if not isinstance(history, list):
+        raise ValueError("This archive contains no usable portable subtitle translation history")
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as con, con:
         con.row_factory = sqlite3.Row
         con.execute("BEGIN IMMEDIATE")
@@ -109,7 +113,7 @@ def restore_history(archive, database):
             raise ValueError("Portable archive and destination institutions do not match")
         restored = 0
         try:
-            for value in document["subtitle_translation_batches"]:
+            for value in history:
                 record = archived_report(value)
                 uid = record["id"]
                 active = con.execute("SELECT * FROM subtitle_translation_batch WHERE id=?", (uid,)).fetchone()
