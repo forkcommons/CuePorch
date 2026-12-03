@@ -2175,7 +2175,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
 
     app.extensions["stop_folder_slack"] = folder_slack.register(
         app, tx, team_origin, operator, database, folder_slack_access,
-        folder_slack_membership, folder_slack_authorize, folder_slack_contributor_folders,
+        folder_slack_membership, folder_slack_authorize, folder_slack_contributor_folders, public_listing,
     )
     vimeo_privacy.register(app, tx, staff, action, read_library_works, enforce_sharing)
     def protected_playback_owner(con):

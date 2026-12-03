@@ -56,10 +56,13 @@ export async function editFolderSlack(
     option.type = "checkbox";
     option.name = "topics";
     option.value = value;
-    option.checked = !settings.revision || settings.topics.includes(value);
+    option.checked = settings.revision ? settings.topics.includes(value) : value !== "collection";
     wrapper.append(option, label);
     fields.append(wrapper);
   }
+  const hint = document.createElement("small");
+  hint.textContent = "Collection notices say only that a video was added to a collection, never who added it or which collection.";
+  fields.append(hint);
   const label = document.createElement("label");
   label.textContent = "Message language";
   const language = document.createElement("select");

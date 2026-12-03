@@ -44,12 +44,18 @@ class FolderSlackCollection(unittest.TestCase):
             service = make_server("127.0.0.1", 0, remote, request_handler=QuietHandler, threaded=True,
                                   ssl_context=(str(cert), str(key)))
             base = f"https://127.0.0.1:{service.server_port}"
-            delivered = []
+            delivered, attempts = [], []
+            retrying = {"work": ""}
 
             @remote.post("/slack")
             def notice():
                 assert "Authorization" not in request.headers
-                delivered.append(request.get_json())
+                message = request.get_json()
+                attempts.append(message)
+                if (retrying["work"] and f"/team/video/{retrying['work']}" in message["text"]
+                        and sum(f"/team/video/{retrying['work']}" in entry["text"] for entry in attempts) == 1):
+                    return "rate_limited", 429, {"Retry-After": "1"}
+                delivered.append(message)
                 return "ok"
 
             original_post = requests.Session.post
@@ -62,6 +68,7 @@ class FolderSlackCollection(unittest.TestCase):
                                      verify=str(cert), **options)
 
             cleanup.enter_context(patch.object(folder_slack.requests.Session, "post", route_slack))
+            cleanup.enter_context(patch.object(folder_slack, "RETRY_SECONDS", (1, 1)))
             cleanup.enter_context(patch.dict("os.environ", {
                 "CUEPORCH_PUBLIC_URL": base, "REQUESTS_CA_BUNDLE": str(cert),
             }))
@@ -116,13 +123,23 @@ class FolderSlackCollection(unittest.TestCase):
                 page.get_by_role("button", name="Slack notifications").click()
                 dialog = page.locator("#workDialog")
                 dialog.get_by_label("Slack incoming webhook").fill(hook)
-                collection = dialog.get_by_label("Additions to collections")
-                expect(collection).to_be_checked()
-                collection.uncheck()
+                expect(dialog.get_by_label("New uploads")).to_be_checked()
+                expect(dialog.get_by_label("Additions to showcases")).to_be_checked()
+                expect(dialog.get_by_label("Additions to collections")).not_to_be_checked()
+                expect(dialog.get_by_text("never who added it or which collection")).to_be_visible()
                 dialog.get_by_role("button", name="Save Slack settings").click()
                 expect(dialog.get_by_role("status")).to_have_text("Slack settings saved.")
                 self.assertEqual(sorted(["upload", "comment", "approval", "edit", "privacy", "showcase"]),
                                  api.get(path, headers=auth).json()["topics"])
+
+                mark = {"X-CuePorch-Slack": "1"}
+                current = api.get(path, headers=auth).json()
+                for topics in (None, "collection", ["collection "], ["Collection"], ["upload", "unknown"]):
+                    body = {"revision": current["revision"], "topics": topics, "webhook": "",
+                            "enabled": True, "recursive": False, "language": "en"}
+                    rejected = api.put(path, headers=auth | mark, data=body)
+                    self.assertEqual(400, rejected.status, topics)
+                self.assertEqual(current["topics"], api.get(path, headers=auth).json()["topics"])
 
                 viewer_marker = {"X-CuePorch-Viewer": "1"}
                 signup = api.post(base + "/api/viewer/signup", headers=viewer_marker, data={
@@ -139,7 +156,7 @@ class FolderSlackCollection(unittest.TestCase):
                 expect(dialog.get_by_role("status")).to_have_text("Slack settings saved.")
                 notices(0)
                 sleep(2)
-                self.assertEqual([], delivered, "A saved folder must not post until its collection topic is enabled.")
+                self.assertEqual([], delivered, "A newly connected folder must not post collections by default.")
 
                 dialog.get_by_label("Additions to collections").check()
                 dialog.get_by_role("button", name="Save Slack settings").click()
@@ -173,7 +190,28 @@ class FolderSlackCollection(unittest.TestCase):
                 self.assertTrue(delivered[1]["text"].startswith(folder_slack.LANGUAGES["es"]["collection"] + " <"))
                 expect(dialog.get_by_text("Additions to collections · delivered")).to_be_visible()
 
+                revised = api.get(path, headers=auth).json()["revision"]
+                self.assertTrue(api.put(path, headers=auth | mark, data={
+                    "revision": revised, "topics": ["collection"], "webhook": "",
+                    "enabled": True, "recursive": False, "language": "en",
+                }).ok)
+                retrying["work"] = upload(watched)
+                self.assertTrue(api.put(add + retrying["work"], headers=viewer_marker, data={}).ok)
+                deadline = monotonic() + 15
+                while not any(f"/team/video/{retrying['work']}" in entry["text"] for entry in attempts) \
+                        and monotonic() < deadline:
+                    sleep(.05)
+                self.assertTrue(any(f"/team/video/{retrying['work']}" in entry["text"] for entry in attempts),
+                                "The fixture must see the first delivery attempt.")
+                self.assertTrue(api.put(base + f"/api/library/work/{retrying['work']}/privacy", headers=auth,
+                                        data={"visibility": "private", "embed": "disabled"}).ok)
+                sleep(4)
+                self.assertFalse(any(f"/team/video/{retrying['work']}" in entry["text"] for entry in delivered),
+                                 "A collection notice must not post after the video stops being public.")
+
                 with closing(sqlite3.connect(database)) as connection:
                     stored = connection.execute("SELECT topic,state FROM folder_slack_notice ORDER BY id").fetchall()
-                self.assertEqual([("collection", "delivered")] * 2, stored)
-        print("Collection Slack notices are opt-in, folder-scoped, anonymous, deduplicated and localized.")
+                self.assertEqual([("collection", "delivered"), ("collection", "delivered"),
+                                  ("collection", "canceled")], stored)
+        print("Collection Slack notices default off, reject malformed topics, stay folder-scoped and anonymous,"
+              " deduplicate, localize, and stop when the video stops being public.")

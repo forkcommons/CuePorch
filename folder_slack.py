@@ -155,7 +155,7 @@ def send(cipher, job, origin):
             return 503, 0
 
 
-def deliver_next(tx, cipher, origin):
+def deliver_next(tx, cipher, origin, public_listing):
     with tx() as con:
         job = con.execute("""SELECT n.*,s.address,s.language,s.recursive,
                              EXISTS(SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=n.work) AS hidden
@@ -168,7 +168,9 @@ def deliver_next(tx, cipher, origin):
         current = con.execute(FOLDERS_FOR_WORK + """SELECT 1 FROM folders WHERE folder=? AND (depth=0 OR ?=1)
             AND NOT EXISTS (SELECT 1 FROM library_deleted_item WHERE kind='folder' AND item=?)""",
             (job["work"], job["folder"], job["recursive"], job["folder"])).fetchone()
-        if not current or (job["hidden"] and job["topic"] != "delete"):
+        if (not current or (job["hidden"] and job["topic"] != "delete")
+                or (job["topic"] == "collection"
+                    and ("work", job["work"]) not in public_listing(con, ("work", job["work"])))):
             con.execute("UPDATE folder_slack_notice SET state='canceled' WHERE id=?", (job["id"],))
             return True
     result, delay = send(cipher, job, origin)
@@ -184,7 +186,8 @@ def deliver_next(tx, cipher, origin):
     return True
 
 
-def register(app, tx, origin, operator, database, access, membership, authorize_member, contributor_folders):
+def register(app, tx, origin, operator, database, access, membership, authorize_member, contributor_folders,
+             public_listing):
     configured = origin.startswith("https://")
     cipher = Fernet(base64.urlsafe_b64encode(hmac.digest(operator.encode(), b"CuePorch Slack webhooks", "sha256")))
     consent = ChannelConsent(tx, operator, cipher, authorize_member)
@@ -195,7 +198,7 @@ def register(app, tx, origin, operator, database, access, membership, authorize_
         while not stop.is_set():
             try:
                 with lock:
-                    if deliver_next(tx, cipher, origin):
+                    if deliver_next(tx, cipher, origin, public_listing):
                         continue
             except Timeout:
                 pass
