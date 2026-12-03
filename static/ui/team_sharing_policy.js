@@ -9,7 +9,14 @@ const modes = ["private", "password", "unlisted", "public", "embed_only"];
 const features = ["domains", "outbound", "file_links"];
 const prohibitSearch = settings.querySelector("[name=prohibit_public_search]");
 const limitEditing = settings.querySelector("[name=limit_account_editing]");
+const organizationSection = document.querySelector("#organizationSharingPolicy");
+const organizationTitle = document.querySelector("#organizationSharingPolicyTitle");
+const organizationDescription = document.querySelector("#organizationSharingPolicyDescription");
+const organizationDecision = document.querySelector("#organizationSharingPolicyDecision");
+const acceptOrganization = document.querySelector("#acceptOrganizationSharingPolicy");
+const declineOrganization = document.querySelector("#declineOrganizationSharingPolicy");
 let revision = "";
+let organizationRevision = "";
 function checkbox(row, name) {
     return row.querySelector(`input[name=${name}]`);
 }
@@ -37,10 +44,50 @@ function render(policy) {
     access.hidden = true;
     settings.hidden = false;
 }
+function renderOrganizationPolicy(policy) {
+    organizationSection.hidden = !policy.available;
+    if (!policy.available)
+        return;
+    organizationRevision = policy.revision || "";
+    organizationTitle.textContent = policy.title || "Organization sharing policy";
+    organizationDescription.textContent = policy.description || "";
+    const decision = policy.decision || "pending";
+    organizationDecision.textContent = decision === "accepted"
+        ? "Accepted. This exact revision now restricts new Contributor and Viewer sharing choices; existing visibility is unchanged."
+        : decision === "declined"
+            ? "Declined. Your local sharing policy remains unchanged."
+            : "Not yet accepted. Your local sharing policy remains unchanged until you accept this revision.";
+    acceptOrganization.disabled = decision === "accepted";
+    declineOrganization.disabled = decision === "declined";
+}
+async function loadOrganizationPolicy() {
+    try {
+        const response = await checked(await teamRequest("organization-policy", "GET", {}, key.value));
+        renderOrganizationPolicy(await response.json());
+    }
+    catch (error) {
+        status.textContent = error instanceof Error ? error.message : String(error);
+    }
+}
+async function decideOrganizationPolicy(accepted) {
+    acceptOrganization.disabled = declineOrganization.disabled = true;
+    try {
+        const response = await checked(await teamRequest(accepted ? "organization-policy/accept" : "organization-policy/decline", "POST", { revision: organizationRevision }, key.value));
+        renderOrganizationPolicy(await response.json());
+        status.textContent = accepted
+            ? "Organization sharing policy accepted for this revision."
+            : "Organization sharing policy declined. Your local policy remains unchanged.";
+    }
+    catch (error) {
+        status.textContent = error instanceof Error ? error.message : String(error);
+        await loadOrganizationPolicy();
+    }
+}
 async function load() {
     try {
         const response = await checked(await teamRequest("sharing-policy", "GET", {}, key.value));
         render(await response.json());
+        await loadOrganizationPolicy();
         sessionStorage.setItem("cueporchOperator", key.value);
         status.textContent = "";
     }
@@ -49,6 +96,8 @@ async function load() {
     }
 }
 access.onsubmit = event => { event.preventDefault(); void load(); };
+acceptOrganization.onclick = () => { void decideOrganizationPolicy(true); };
+declineOrganization.onclick = () => { void decideOrganizationPolicy(false); };
 roles[0].onchange = narrowContributorOptions;
 settings.onsubmit = async (event) => {
     event.preventDefault();

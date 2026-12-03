@@ -44,6 +44,7 @@ export function createAudioControls(panel: HTMLElement, video: HTMLVideoElement,
     const rate = video.playbackRate;
     const playing = !video.paused && !video.ended;
     const modes = Array.from(video.textTracks, track => track.mode);
+    const pickerHadFocus = document.activeElement === choice;
     choice.disabled = true;
     video.autoplay = false;
     notice.textContent = "Loading audio…";
@@ -75,7 +76,7 @@ export function createAudioControls(panel: HTMLElement, video: HTMLVideoElement,
     let failure: Error | undefined;
     try {
       await load(next);
-      notice.textContent = "";
+      notice.textContent = `${next.text} selected.`;
     } catch {
       if (signal.aborted) return;
       failure = new Error("The requested audio track could not load.");
@@ -90,9 +91,16 @@ export function createAudioControls(panel: HTMLElement, video: HTMLVideoElement,
         choice.value = selected.value;
         video.dispatchEvent(new Event("cueporch-audio-change"));
         if (playing && video.readyState >= HTMLMediaElement.HAVE_METADATA) {
-          await video.play().catch(() => { notice.textContent ||= "Select Play to resume."; });
+          await video.play().catch(() => {
+            notice.textContent = `${notice.textContent} Select Play to resume.`.trim();
+          });
         }
-        if (!signal.aborted) choice.disabled = false;
+        if (!signal.aborted) {
+          choice.disabled = false;
+          const focusWasLost = pickerHadFocus &&
+            (document.activeElement === document.body || document.activeElement === null);
+          if (focusWasLost && document.contains(choice)) choice.focus({preventScroll: true});
+        }
       }
     }
     if (failure) throw failure;

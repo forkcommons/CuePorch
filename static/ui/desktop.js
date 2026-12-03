@@ -148,6 +148,11 @@ const organizationName = document.getElementById("organizationName");
 const organizationCurrent = document.getElementById("organizationCurrent");
 const organizationWorkspaces = document.getElementById("organizationWorkspaces");
 const organizationRoster = document.getElementById("organizationRoster");
+const organizationPolicy = document.getElementById("organizationPolicy");
+const organizationPolicyEnabled = document.getElementById("organizationPolicyEnabled");
+const organizationPolicyStatus = document.getElementById("organizationPolicyStatus");
+const organizationPolicyStates = document.getElementById("organizationPolicyStates");
+const organizationPolicyForm = document.querySelector("#organizationPolicyForm");
 const organizationMembers = document.getElementById("organizationMembers");
 const organizationInvitation = document.getElementById("organizationInvitation");
 const organizationInvitationLink = document.getElementById("organizationInvitationLink");
@@ -416,6 +421,20 @@ async function refreshOrganization() {
             : "This workspace is not enrolled.";
     enrollOrganization.hidden = !data.current.can_enroll;
     leaveOrganization.hidden = !data.current.can_unenroll;
+    organizationPolicy.hidden = !data.owner_view || !data.policy;
+    organizationPolicyStates.replaceChildren();
+    if (data.policy) {
+        organizationPolicyEnabled.checked = data.policy.enabled;
+        organizationPolicyStatus.textContent = data.policy.enabled
+            ? "Published. Each workspace Owner must accept this revision before it affects new sharing choices."
+            : "No organization sharing policy is published.";
+        for (const [workspace, state] of Object.entries(data.policy.states || {})) {
+            const entry = data.workspaces.find(row => row.workspace === workspace);
+            const item = document.createElement("li");
+            item.textContent = (entry?.name || "Workspace") + ": " + state;
+            organizationPolicyStates.append(item);
+        }
+    }
     organizationWorkspaces.replaceChildren();
     if (data.owner_view) {
         for (const entry of data.workspaces) {
@@ -587,7 +606,15 @@ async function refreshOrganization() {
                                                         ? "Workspace access declined"
                                                         : event.action === "access_canceled"
                                                             ? "Workspace access request canceled"
-                                                            : "Created organization";
+                                                            : event.action === "policy_published"
+                                                                ? "Published sharing policy"
+                                                                : event.action === "policy_withdrawn"
+                                                                    ? "Withdrew sharing policy"
+                                                                    : event.action === "policy_accepted"
+                                                                        ? "Workspace accepted policy"
+                                                                        : event.action === "policy_declined"
+                                                                            ? "Workspace declined policy"
+                                                                            : "Created organization";
         item.textContent = action + " · " + new Date(event.at * 1000).toLocaleString();
         organizationEvents.append(item);
     }
@@ -614,6 +641,35 @@ createOrganization.onsubmit = async (event) => {
     }
     catch {
         message.textContent = "Could not create the local organization. Try again.";
+    }
+    finally {
+        button.disabled = false;
+    }
+};
+organizationPolicyForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const button = organizationPolicyForm.querySelector("button");
+    button.disabled = true;
+    try {
+        const response = await fetch("/desktop/api/organization/policy", {
+            method: "POST",
+            headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({
+                enabled: organizationPolicyEnabled.checked,
+                revision: organizationState?.policy?.revision || "",
+            }),
+        });
+        if (!response.ok) {
+            message.textContent = await organizationError(response, "Could not save the organization sharing policy.");
+            return;
+        }
+        message.textContent = organizationPolicyEnabled.checked
+            ? "Organization sharing policy published. Workspace Owners must accept it."
+            : "Organization sharing policy withdrawn.";
+        await refreshOrganization();
+    }
+    catch {
+        message.textContent = "Could not save the organization sharing policy. Try again.";
     }
     finally {
         button.disabled = false;

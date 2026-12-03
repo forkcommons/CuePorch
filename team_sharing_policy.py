@@ -87,14 +87,53 @@ def withdraw_removed_modes(con, removed):
     return withdrawn
 
 
-def register(app, tx, origin, team_member, operator_name):
+def _stricter(allowed, cap):
+    """Return the intersection of local sharing rules and an organization cap."""
+    if not isinstance(cap, dict):
+        return allowed
+    modes = cap.get("modes")
+    if not isinstance(modes, list):
+        return allowed
+    return {
+        "modes": [mode for mode in MODES if mode in allowed["modes"] and mode in modes],
+        "domains": allowed["domains"] and cap.get("domains") is True,
+        "outbound": allowed["outbound"] and cap.get("outbound") is True,
+        "file_links": allowed["file_links"] and cap.get("file_links") is True,
+    }
+
+
+def register(app, tx, origin, team_member, operator_name, organization_policy=None):
+    def policy_provider():
+        value = organization_policy() if callable(organization_policy) else organization_policy
+        return value
+
     def access(con, member=None):
         member = member if member is not None else team_member(con)
         if member and member["role"] != "owner":
             _, rules = load(con)
             role = "contributor" if member["role"] in CONTRIBUTORS else member["role"]
-            return rules.get(role, DEFAULTS["contributor"])
+            allowed = rules.get(role, DEFAULTS["contributor"])
+            provider = policy_provider()
+            if provider is not None and role == "contributor":
+                current = provider.current()
+                if current and current.get("decision") == "accepted":
+                    allowed = _stricter(
+                        allowed,
+                        (current.get("rules") or {}).get("contributor"),
+                    )
+            return allowed
         return UNRESTRICTED
+
+    def policy_actor(con):
+        member = team_member(con)
+        if member:
+            if member["role"] != "owner":
+                abort(403, "Only the workspace Owner can decide the organization sharing policy.")
+            return "member:" + member["id"]
+        actor = operator_name(con)
+        if actor:
+            return actor
+        abort(403, "Only the workspace Owner can decide the organization sharing policy.")
 
     def enforce(con, *, settings=None, prior=None, feature=None):
         allowed = access(con)
@@ -154,5 +193,42 @@ def register(app, tx, origin, team_member, operator_name):
             return private(dict(revision=revision, rules=rules, withdrawn=withdrawn,
                                 prohibit_public_search=search_prohibited(con),
                                 limit_account_editing=account_editing_limited(con)))
+
+    @app.get("/api/team/organization-policy")
+    def organization_sharing_policy():
+        secure = secure_site(origin)
+        same_origin(secure)
+        with tx() as con:
+            policy_actor(con)
+            provider = policy_provider()
+            current = provider.current() if provider is not None else None
+        if current is None:
+            return private(dict(available=False))
+        return private(dict(available=True, **current))
+
+    def decide_organization_sharing_policy(accepted):
+        secure = secure_site(origin)
+        same_origin(secure)
+        body = json_mutation(secure, "X-CuePorch-Team")
+        revision = body.get("revision") if isinstance(body, dict) else None
+        if not isinstance(revision, str):
+            abort(400, "Reload the organization sharing policy before deciding.")
+        with tx() as con:
+            actor = policy_actor(con)
+            provider = policy_provider()
+            if provider is None:
+                abort(404, "This workspace is not connected to an organization policy.")
+            current = provider.decide(revision, accepted, actor)
+        if current is None:
+            abort(409, "The organization sharing policy is no longer available.")
+        return private(dict(available=True, **current))
+
+    @app.post("/api/team/organization-policy/accept")
+    def accept_organization_sharing_policy():
+        return decide_organization_sharing_policy(True)
+
+    @app.post("/api/team/organization-policy/decline")
+    def decline_organization_sharing_policy():
+        return decide_organization_sharing_policy(False)
 
     return access, enforce

@@ -2,6 +2,14 @@ import {checked, teamRequest} from "./team_api.js";
 
 interface SharingRule {modes: string[]; domains: boolean; outbound: boolean; file_links: boolean}
 interface Policy {revision: string; rules: Record<string, SharingRule>; withdrawn: number; prohibit_public_search: boolean; limit_account_editing: boolean}
+interface OrganizationPolicy {
+  available: boolean;
+  revision?: string;
+  title?: string;
+  description?: string;
+  decision?: "accepted" | "declined" | "pending";
+  rules?: {contributor?: SharingRule};
+}
 
 const access = document.querySelector<HTMLFormElement>("#sharingPolicyAccess")!;
 const key = access.querySelector<HTMLInputElement>("input")!;
@@ -13,7 +21,14 @@ const modes = ["private", "password", "unlisted", "public", "embed_only"];
 const features = ["domains", "outbound", "file_links"] as const;
 const prohibitSearch = settings.querySelector<HTMLInputElement>("[name=prohibit_public_search]")!;
 const limitEditing = settings.querySelector<HTMLInputElement>("[name=limit_account_editing]")!;
+const organizationSection = document.querySelector<HTMLElement>("#organizationSharingPolicy")!;
+const organizationTitle = document.querySelector<HTMLElement>("#organizationSharingPolicyTitle")!;
+const organizationDescription = document.querySelector<HTMLElement>("#organizationSharingPolicyDescription")!;
+const organizationDecision = document.querySelector<HTMLElement>("#organizationSharingPolicyDecision")!;
+const acceptOrganization = document.querySelector<HTMLButtonElement>("#acceptOrganizationSharingPolicy")!;
+const declineOrganization = document.querySelector<HTMLButtonElement>("#declineOrganizationSharingPolicy")!;
 let revision = "";
+let organizationRevision = "";
 
 function checkbox(row: HTMLFieldSetElement, name: string) {
   return row.querySelector<HTMLInputElement>(`input[name=${name}]`)!;
@@ -42,10 +57,53 @@ function render(policy: Policy) {
   settings.hidden = false;
 }
 
+function renderOrganizationPolicy(policy: OrganizationPolicy) {
+  organizationSection.hidden = !policy.available;
+  if (!policy.available) return;
+  organizationRevision = policy.revision || "";
+  organizationTitle.textContent = policy.title || "Organization sharing policy";
+  organizationDescription.textContent = policy.description || "";
+  const decision = policy.decision || "pending";
+  organizationDecision.textContent = decision === "accepted"
+    ? "Accepted. This exact revision now restricts new Contributor and Viewer sharing choices; existing visibility is unchanged."
+    : decision === "declined"
+      ? "Declined. Your local sharing policy remains unchanged."
+      : "Not yet accepted. Your local sharing policy remains unchanged until you accept this revision.";
+  acceptOrganization.disabled = decision === "accepted";
+  declineOrganization.disabled = decision === "declined";
+}
+
+async function loadOrganizationPolicy() {
+  try {
+    const response = await checked(await teamRequest("organization-policy", "GET", {}, key.value));
+    renderOrganizationPolicy(await response.json());
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function decideOrganizationPolicy(accepted: boolean) {
+  acceptOrganization.disabled = declineOrganization.disabled = true;
+  try {
+    const response = await checked(await teamRequest(
+      accepted ? "organization-policy/accept" : "organization-policy/decline",
+      "POST", {revision: organizationRevision}, key.value,
+    ));
+    renderOrganizationPolicy(await response.json());
+    status.textContent = accepted
+      ? "Organization sharing policy accepted for this revision."
+      : "Organization sharing policy declined. Your local policy remains unchanged.";
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : String(error);
+    await loadOrganizationPolicy();
+  }
+}
+
 async function load() {
   try {
     const response = await checked(await teamRequest("sharing-policy", "GET", {}, key.value));
     render(await response.json());
+    await loadOrganizationPolicy();
     sessionStorage.setItem("cueporchOperator", key.value);
     status.textContent = "";
   } catch (error) {
@@ -54,6 +112,8 @@ async function load() {
 }
 
 access.onsubmit = event => { event.preventDefault(); void load(); };
+acceptOrganization.onclick = () => { void decideOrganizationPolicy(true); };
+declineOrganization.onclick = () => { void decideOrganizationPolicy(false); };
 roles[0].onchange = narrowContributorOptions;
 settings.onsubmit = async event => {
   event.preventDefault();

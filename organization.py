@@ -27,6 +27,20 @@ NAME_LIMIT = 80
 INVITE_SECONDS = 7 * 24 * 60 * 60
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 ACCESS_ROLES = ("viewer", "contributor", "contributor_plus")
+POLICY_TITLE = "Contributor private sharing"
+POLICY_DESCRIPTION = (
+    "Contributors and Viewers may share only privately. Embed settings, "
+    "external publishing and direct file links are unavailable to them. "
+    "Existing public links and current visibility are not changed."
+)
+POLICY_RULES = {
+    "contributor": {
+        "modes": ["private"],
+        "domains": False,
+        "outbound": False,
+        "file_links": False,
+    },
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization(
  id TEXT PRIMARY KEY,
@@ -45,6 +59,24 @@ CREATE TABLE IF NOT EXISTS organization_workspace(
  enrolled REAL NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('active','unenrolled')),
  revision TEXT NOT NULL,
+ PRIMARY KEY(organization, workspace)
+);
+CREATE TABLE IF NOT EXISTS organization_policy(
+ organization TEXT PRIMARY KEY REFERENCES organization(id) ON DELETE CASCADE,
+ revision TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ rules TEXT NOT NULL,
+ updated_by TEXT NOT NULL,
+ updated REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS organization_policy_decision(
+ organization TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+ workspace TEXT NOT NULL,
+ policy_revision TEXT NOT NULL,
+ workspace_revision TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('accepted','declined')),
+ actor TEXT NOT NULL,
+ updated REAL NOT NULL,
  PRIMARY KEY(organization, workspace)
 );
 CREATE TABLE IF NOT EXISTS organization_member(
@@ -197,6 +229,71 @@ def _events(con, organization):
     ).fetchall()
     return [dict(action=row["action"], workspace=row["workspace"],
                  detail=row["detail"], at=row["at"]) for row in rows]
+
+
+def _policy(con, organization):
+    row = con.execute(
+        "SELECT * FROM organization_policy WHERE organization=?",
+        (organization,),
+    ).fetchone()
+    if row is None:
+        return dict(enabled=False, revision="", rules=POLICY_RULES)
+    try:
+        rules = json.loads(row["rules"])
+    except (TypeError, ValueError):
+        rules = POLICY_RULES
+    return dict(enabled=bool(row["enabled"]), revision=row["revision"],
+                rules=rules, updated=row["updated"])
+
+
+def _policy_decision(con, organization, workspace, policy_revision,
+                     workspace_revision):
+    if not policy_revision or workspace_revision is None:
+        return "pending"
+    row = con.execute(
+        """SELECT state,policy_revision,workspace_revision
+           FROM organization_policy_decision
+           WHERE organization=? AND workspace=?""",
+        (organization, workspace),
+    ).fetchone()
+    if (
+        row is None
+        or row["policy_revision"] != policy_revision
+        or row["workspace_revision"] != workspace_revision
+    ):
+        return "pending"
+    return row["state"]
+
+
+def _policy_payload(con, organization, current_row, owner_view):
+    policy = _policy(con, organization)
+    if not policy["enabled"]:
+        policy.update(decision=None, states={} if owner_view else None)
+        return policy
+    current_id = current_row["workspace"] if current_row else None
+    policy["decision"] = (
+        _policy_decision(
+            con, organization, current_id, policy["revision"],
+            current_row["revision"],
+        )
+        if current_row else None
+    )
+    if not owner_view:
+        policy["states"] = None
+        return policy
+    rows = con.execute(
+        """SELECT workspace,revision FROM organization_workspace
+           WHERE organization=? AND state='active'""",
+        (organization,),
+    ).fetchall()
+    policy["states"] = {
+        row["workspace"]: _policy_decision(
+            con, organization, row["workspace"], policy["revision"],
+            row["revision"],
+        )
+        for row in rows
+    }
+    return policy
 
 
 def _token_hash(token):
@@ -408,6 +505,7 @@ def _payload(con, root, workspace, owner_view):
             workspaces=[],
             access=[],
             events=[],
+            policy=None,
         )
 
     if owner_view:
@@ -429,6 +527,7 @@ def _payload(con, root, workspace, owner_view):
     entries = [_entry(row, inventory, conflicts, owner_view) for row in rows]
     if owner_view:
         entries.sort(key=lambda row: (row["name"].casefold(), row["workspace"]))
+    policy = _policy_payload(con, organization["id"], current_row, owner_view)
     return dict(
         organization=dict(
             id=organization["id"],
@@ -459,6 +558,11 @@ def _payload(con, root, workspace, owner_view):
             else []
         ),
         events=_events(con, organization["id"]) if owner_view else [],
+        policy=dict(
+            policy,
+            title=POLICY_TITLE,
+            description=POLICY_DESCRIPTION,
+        ),
     )
 
 
@@ -481,6 +585,7 @@ def _empty_payload(root, workspace):
         workspaces=[],
         access=[],
         events=[],
+        policy=None,
     )
 
 
@@ -500,6 +605,121 @@ def _name(body):
     if not 1 <= len(name) <= NAME_LIMIT or any(ord(character) < 32 for character in name):
         abort(400, "Enter an organization name of up to 80 characters.")
     return name
+
+
+def sharing_policy(root, workspace):
+    """Return the accepted organization sharing cap for one workspace, if any.
+
+    This is a read-only view used by the workspace sharing-policy enforcement.
+    Enrollment, policy revision and workspace revision must all still match an
+    explicit owner decision. A changed policy never applies automatically.
+    """
+    database = _database(root)
+    if not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(database, timeout=5)) as con:
+            con.row_factory = sqlite3.Row
+            organization = _organization(con)
+            if organization is None or organization["state"] != "active":
+                return None
+            workspace_row = con.execute(
+                """SELECT * FROM organization_workspace
+                   WHERE organization=? AND workspace=? AND state='active'""",
+                (organization["id"], workspace),
+            ).fetchone()
+            if workspace_row is None:
+                return None
+            policy_row = con.execute(
+                """SELECT * FROM organization_policy
+                   WHERE organization=? AND enabled=1""",
+                (organization["id"],),
+            ).fetchone()
+            if policy_row is None:
+                return None
+            decision = _policy_decision(
+                con, organization["id"], workspace, policy_row["revision"],
+                workspace_row["revision"],
+            )
+            try:
+                rules = json.loads(policy_row["rules"])
+            except (TypeError, ValueError):
+                return None
+            return dict(
+                enabled=True,
+                revision=policy_row["revision"],
+                rules=rules,
+                decision=decision,
+                workspace_revision=workspace_row["revision"],
+                title=POLICY_TITLE,
+                description=POLICY_DESCRIPTION,
+            )
+    except sqlite3.Error:
+        return None
+
+
+class WorkspaceSharingPolicy:
+    """Explicit workspace-owner acceptance of one immutable organization policy."""
+
+    def __init__(self, root, workspace):
+        self.root = root
+        self.workspace = workspace
+
+    def current(self):
+        return sharing_policy(self.root, self.workspace)
+
+    def decide(self, revision, accepted, actor):
+        if not _database(self.root).is_file():
+            abort(404)
+        state = "accepted" if accepted else "declined"
+        try:
+            with closing(_connect(self.root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None or organization["state"] != "active":
+                    con.rollback()
+                    abort(404)
+                workspace = con.execute(
+                    """SELECT * FROM organization_workspace
+                       WHERE organization=? AND workspace=? AND state='active'""",
+                    (organization["id"], self.workspace),
+                ).fetchone()
+                if workspace is None:
+                    con.rollback()
+                    abort(409, "This workspace is not enrolled in the organization.")
+                policy = con.execute(
+                    """SELECT * FROM organization_policy
+                       WHERE organization=? AND enabled=1""",
+                    (organization["id"],),
+                ).fetchone()
+                if policy is None:
+                    con.rollback()
+                    abort(409, "The organization has not published a sharing policy.")
+                if revision != policy["revision"]:
+                    con.rollback()
+                    abort(409, "The organization sharing policy changed. Reload before deciding.")
+                con.execute(
+                    """INSERT INTO organization_policy_decision
+                       (organization,workspace,policy_revision,workspace_revision,
+                        state,actor,updated)
+                       VALUES(?,?,?,?,?,?,?)
+                       ON CONFLICT(organization,workspace) DO UPDATE SET
+                       policy_revision=excluded.policy_revision,
+                       workspace_revision=excluded.workspace_revision,
+                       state=excluded.state,actor=excluded.actor,
+                       updated=excluded.updated""",
+                    (organization["id"], self.workspace, policy["revision"],
+                     workspace["revision"], state, actor, time.time()),
+                )
+                _audit(
+                    con, organization["id"], actor,
+                    "policy_accepted" if accepted else "policy_declined",
+                    self.workspace, policy["revision"],
+                )
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not record the organization policy decision. Try again.")
+        return self.current()
 
 
 def register(shell, root, workspace, initialized, owner, save, same_origin):
@@ -797,6 +1017,64 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         with closing(_connect(root)) as con:
             return jsonify(_payload(con, root, workspace, True)), 201
 
+    @shell.post("/desktop/api/organization/policy")
+    def set_local_organization_policy():
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Publish the organization sharing policy from the primary workspace.")
+        if not _database(root).is_file():
+            abort(409, "Create the local organization from the primary workspace first.")
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
+            abort(400, "Choose whether to publish the organization sharing policy.")
+        revision = body.get("revision")
+        if not isinstance(revision, str):
+            abort(400, "Reload the organization before changing its sharing policy.")
+        identity = desktop_workspaces.workspace_identity(workspace)
+        actor = "workspace:" + (identity["id"] if identity else "unknown")
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(409, "Create the local organization from the primary workspace first.")
+                current = con.execute(
+                    "SELECT * FROM organization_policy WHERE organization=?",
+                    (organization["id"],),
+                ).fetchone()
+                current_revision = current["revision"] if current else ""
+                if revision != current_revision:
+                    con.rollback()
+                    abort(409, "The organization sharing policy changed. Reload before saving.")
+                identifier = uuid4().hex
+                con.execute(
+                    """INSERT INTO organization_policy
+                       (organization,revision,enabled,rules,updated_by,updated)
+                       VALUES(?,?,?,?,?,?)
+                       ON CONFLICT(organization) DO UPDATE SET
+                       revision=excluded.revision,enabled=excluded.enabled,
+                       rules=excluded.rules,updated_by=excluded.updated_by,
+                       updated=excluded.updated""",
+                    (organization["id"], identifier, int(body["enabled"]),
+                     json.dumps(POLICY_RULES), actor, time.time()),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(
+                    con, organization["id"], actor,
+                    "policy_published" if body["enabled"] else "policy_withdrawn",
+                    None, identifier,
+                )
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not save the organization sharing policy. Try again.")
+        with closing(_connect(root)) as con:
+            return jsonify(_payload(con, root, workspace, True))
+
     @shell.post("/desktop/api/organization/workspaces")
     def enroll_local_workspace():
         same_origin(False)
@@ -842,6 +1120,11 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                         (name, time.time(), uuid4().hex, organization["id"],
                          identity["id"]),
                     )
+                con.execute(
+                    """DELETE FROM organization_policy_decision
+                       WHERE organization=? AND workspace=?""",
+                    (organization["id"], identity["id"]),
+                )
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
@@ -890,6 +1173,11 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                            SET state='unenrolled',revision=?
                            WHERE organization=? AND workspace=?""",
                         (uuid4().hex, organization["id"], identifier),
+                    )
+                    con.execute(
+                        """DELETE FROM organization_policy_decision
+                           WHERE organization=? AND workspace=?""",
+                        (organization["id"], identifier),
                     )
                     con.execute(
                         "UPDATE organization SET revision=? WHERE id=?",
