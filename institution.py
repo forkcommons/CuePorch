@@ -190,7 +190,8 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def create_app(root, database, operator, institution, simulation=None, *, initial_branding=None):
+def create_app(root, database, operator, institution, simulation=None, *,
+               initial_branding=None, organization_policy=None):
     if len(operator) < 24:
         raise ValueError(
             "Supply a private operator credential of at least 24 characters"
@@ -393,7 +394,9 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
     vimeo_seller_exports.register(app, tx, credential_owner, team_origin)
     workspace_brand = team_branding.register(app, tx, staff, institution, team_origin)
     ai_actor = team_ai_policy.register(app, tx, team_origin, operator_name, team_member)
-    sharing_access, enforce_sharing = team_sharing_policy.register(app, tx, team_origin, team_member, operator_name)
+    sharing_access, enforce_sharing = team_sharing_policy.register(
+        app, tx, team_origin, team_member, operator_name, organization_policy,
+    )
     workspace_preset_import.register(app, tx, staff, credential_owner, team_origin, enforce_sharing)
     workspace_help.register(app, tx, team_origin, team_member, operator_name,
                             os.environ.get("CUEPORCH_SUPPORT_CONTACT", "Institutional support inbox"),

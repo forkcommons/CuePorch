@@ -50,6 +50,16 @@
         <p id="organizationCurrent"></p>
         <button type="button" id="enrollOrganization" hidden>Add this workspace to the directory</button>
         <button type="button" id="leaveOrganization" hidden>Remove this workspace from the directory</button>
+        <div id="organizationPolicy" hidden>
+          <h3>Sharing policy</h3>
+          <p>This policy can only restrict. It limits Contributors and Viewers to Private sharing in enrolled workspaces after each workspace Owner accepts the exact revision. It does not change existing public links or current video visibility, and it does not create an account or grant access.</p>
+          <form id="organizationPolicyForm">
+            <label><input type="checkbox" id="organizationPolicyEnabled"> Publish the Contributor private-sharing policy</label>
+            <button>Save policy</button>
+          </form>
+          <p id="organizationPolicyStatus"></p>
+          <ul id="organizationPolicyStates" aria-label="Workspace policy decisions"></ul>
+        </div>
         <ul id="organizationWorkspaces" aria-label="Enrolled workspaces"></ul>
         <div id="organizationRoster" hidden>
           <h3>Members</h3>
