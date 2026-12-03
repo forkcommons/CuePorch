@@ -10,6 +10,15 @@ type Member = {
   };
 };
 
+type MemberLink = {
+  id: string;
+  workspace: {id: string; name: string};
+  state: string;
+  requested: number;
+  expires: number;
+  revision: string;
+};
+
 const form = document.querySelector<HTMLFormElement>("#organizationSignIn")!;
 const login = document.querySelector<HTMLInputElement>("#organizationLogin")!;
 const password = document.querySelector<HTMLInputElement>("#organizationPassword")!;
@@ -22,9 +31,76 @@ const role = document.querySelector<HTMLElement>("#organizationMemberRole")!;
 const state = document.querySelector<HTMLElement>("#organizationMemberState")!;
 const joined = document.querySelector<HTMLElement>("#organizationMemberJoined")!;
 const signOut = document.querySelector<HTMLButtonElement>("#organizationSignOut")!;
+const linkList = document.querySelector<HTMLUListElement>("#organizationLinkList")!;
+const linkMessage = document.querySelector<HTMLParagraphElement>("#organizationLinkMessage")!;
 const button = form.querySelector("button")!;
 
 const mutationHeaders = {"X-CuePorch-Organization": "1"};
+
+function linkLabel(value: string) {
+  return value.replaceAll("_", " ");
+}
+
+async function loadLinks() {
+  linkMessage.textContent = "";
+  try {
+    const response = await fetch("/api/organization/links", {cache: "no-store"});
+    if (!response.ok) {
+      linkMessage.textContent = "Workspace account links are unavailable right now.";
+      return;
+    }
+    const data = await response.json() as {links: MemberLink[]};
+    linkList.replaceChildren();
+    if (data.links.length === 0) {
+      const empty = document.createElement("li");
+      empty.textContent = "No workspace accounts are linked to this organization membership.";
+      linkList.append(empty);
+      return;
+    }
+    for (const link of data.links) {
+      const item = document.createElement("li");
+      const title = document.createElement("strong");
+      title.textContent = link.workspace.name + ": " + linkLabel(link.state);
+      item.append(title);
+      if (link.state === "proposed") {
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.textContent = "Cancel pending link";
+        cancel.onclick = () => void linkAction(link, "cancel");
+        item.append(" ", cancel);
+      } else if (link.state === "active") {
+        const unlink = document.createElement("button");
+        unlink.type = "button";
+        unlink.textContent = "Unlink this account";
+        unlink.onclick = () => void linkAction(link, "unlink");
+        item.append(" ", unlink);
+      }
+      linkList.append(item);
+    }
+  } catch {
+    linkMessage.textContent = "Workspace account links are unavailable right now.";
+  }
+}
+
+async function linkAction(link: MemberLink, action: "cancel" | "unlink") {
+  linkMessage.textContent = action === "cancel" ? "Canceling the pending link..." : "Unlinking the account...";
+  try {
+    const response = await fetch("/api/organization/links/" + link.id + "/" + action, {
+      method: "POST",
+      headers: mutationHeaders,
+    });
+    if (!response.ok && response.status !== 401) {
+      linkMessage.textContent = "Could not update the workspace account link. Try again.";
+      return;
+    }
+    linkMessage.textContent = action === "cancel"
+      ? "The pending link was canceled."
+      : "The workspace account was unlinked.";
+    await loadLinks();
+  } catch {
+    linkMessage.textContent = "Could not update the workspace account link. Try again.";
+  }
+}
 
 function show(data: Member) {
   form.hidden = true;
@@ -39,12 +115,15 @@ function show(data: Member) {
     : "";
   view.hidden = false;
   password.value = "";
+  void loadLinks();
 }
 
 function signedOut(text = "") {
   view.hidden = true;
   form.hidden = false;
   password.value = "";
+  linkList.replaceChildren();
+  linkMessage.textContent = "";
   message.textContent = text;
 }
 

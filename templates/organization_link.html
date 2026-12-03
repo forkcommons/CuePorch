@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/cueporch.css">
+<title>Organization identity · CuePorch</title>
+<main>
+  <nav aria-label="Workspace navigation">
+    <a href="/team">Team workspace</a>
+  </nav>
+  <h1>Organization identity</h1>
+  <p>This local link records that an organization member and this workspace account belong to the same person on this computer. It does not grant workspace access, change a role, session or file permission, or prove an email address or an external identity. The destination workspace Owner must approve each link.</p>
+  <p role="status" id="organizationLinkMessage"></p>
+  <section id="organizationLinkSignIn" hidden>
+    <p>Sign in to this workspace account first, then return to this page.</p>
+    <p><a href="/team">Sign in to the workspace</a></p>
+  </section>
+  <section id="organizationLinkReady" hidden>
+    <dl>
+      <dt>Workspace</dt><dd id="organizationLinkWorkspace"></dd>
+      <dt>Workspace account</dt><dd id="organizationLinkAccount"></dd>
+      <dt>Organization</dt><dd id="organizationLinkOrganization"></dd>
+      <dt>Organization member</dt><dd id="organizationLinkMember"></dd>
+    </dl>
+    <section id="organizationLinkOwn">
+      <h2>This account</h2>
+      <p id="organizationLinkState"></p>
+      <button type="button" id="organizationLinkPropose">Link this workspace account</button>
+      <button type="button" id="organizationLinkCancel" hidden>Cancel pending link</button>
+      <button type="button" id="organizationLinkUnlink" hidden>Unlink this account</button>
+    </section>
+    <section id="organizationLinkNoOrganization" hidden>
+      <p>Sign in to the organization first. Open <a href="/organization">Organization membership</a> on the primary workspace, sign in, then return to this page.</p>
+    </section>
+    <section id="organizationLinkOwner" hidden>
+      <h2>Owner approvals</h2>
+      <p>Only the workspace Owner can approve or decline a link. Approving records the link; it does not invite, admit or change the account.</p>
+      <div id="organizationLinkApprovals"></div>
+    </section>
+  </section>
+</main>
+<script type="module" src="/static/ui/organization_link.js"></script>
+</html>
