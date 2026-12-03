@@ -115,6 +115,15 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
             context.route("https://express.adobe.com/static/add-on-sdk/sdk.js",
                           lambda route: route.fulfill(content_type="text/javascript", body=sdk,
                                                       headers={"Access-Control-Allow-Origin": panel_origin}))
+            observed_sign_in = []
+
+            def first_session_check(route):
+                if not observed_sign_in:
+                    observed_sign_in.append(route.request.frame.page.get_by_role(
+                        "button", name="Use operator credential").is_disabled())
+                route.continue_()
+
+            context.route(api + "/settings", first_session_check)
             page = context.new_page()
             page.goto(f"http://127.0.0.1:{host_server.server_port}/")
             locator = page.frame_locator('iframe[title="Adobe Express add-on"]')
@@ -134,6 +143,7 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
             chooser = popup("Add a Library video")
             authorize(chooser)
             expect(chooser.get_by_label("Library video")).to_have_value("")
+            assert observed_sign_in == [True]
             expect(chooser.get_by_role("button", name="Send selected video to Adobe Express")).to_be_hidden()
             # The page ignores a forged transfer even when the nonce is visible to the popup's own page.
             frame.evaluate("""nonce => window.postMessage({request: nonce, type: 'cueporch-express-video',
