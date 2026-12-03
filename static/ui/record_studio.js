@@ -198,7 +198,8 @@ function paint(now) {
     const options = { layout: select("recordLayout").value, color: input("recordColor").value,
         background: select("recordBackground").value, transparentCamera };
     const graphic = engagement?.graphic();
-    const painted = scenes?.draw(context, presenter, screen?.preview || null, Boolean(graphic), transparentCamera);
+    const feeds = [...guests, ...(localCamera ? [localCamera] : [])];
+    const painted = scenes?.draw(context, presenter, screen?.preview || null, Boolean(graphic), transparentCamera, feeds);
     if (!painted && guests.length > 1) {
         const local = [screen?.preview, localCamera].filter(item => item != null);
         drawTileGrid(context, [...guests, ...local], options.color);

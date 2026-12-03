@@ -29,6 +29,7 @@ TEMPLATES = (
     dict(title="Side by side", layout="side", background="solid", color="#203235", subtitle=""),
     dict(title="Camera only", layout="camera", background="solid", color="#203235", subtitle=""),
     dict(title="Presentation focus", layout="focus", background="solid", color="#244b4d", subtitle=""),
+    dict(title="Guest grid", layout="grid", background="solid", color="#203235", subtitle=""),
 )
 LAYOUTS = frozenset(template["layout"] for template in TEMPLATES)
 
@@ -118,7 +119,7 @@ def settings(body, choices, playable, presentations, fonts=()):
             abort(422, "Choose a presentation added to this event.")
         if presentation and clip:
             abort(422, "Choose a scene video or presentation as the primary source.")
-        if layout == "camera" and (presentation or clip):
+        if layout in ("camera", "grid") and (presentation or clip):
             abort(422, "Use a presentation layout to include a video or slides.")
         scenes.append(dict(id=identifier, layout=layout, background=background, color=color(scene.get("color")),
                            title=text_field(scene.get("title"), "a scene title", 72, True),
