@@ -1,6 +1,8 @@
 """Operator-configured webinar notifications sent through the workspace TLS relay."""
 
+import base64
 from datetime import datetime, timezone
+from html import escape
 import json
 from threading import Event, Thread
 from time import time
@@ -11,9 +13,11 @@ from filelock import FileLock, Timeout
 from flask import abort, request
 
 from browser_account_security import private, secure_site
+import event_player
 import mail_relay
 from registration_locale import LANGUAGES
 from team_accounts import note
+from team_branding import ACCENT, TYPES
 
 
 SCHEMA = """
@@ -30,6 +34,8 @@ DEFAULT = dict(confirmation=False, reminder_minutes=[], follow_up_hours=None)
 RETRY_SECONDS = (15, 60, 300)
 WATCHABLE = ("public", "password", "unlisted")
 BRAND_FIELDS = {"from_name": 80, "footer": 1000}
+DESIGN_FIELDS = (*BRAND_FIELDS, "messages", "accent", "logo_source")
+LOGO_SOURCES = ("workspace", "event", "none")
 MAIL_KINDS = ("confirmation", "reminder", "follow-up")
 COPY_FIELDS = {"subject": 180, "body": 2000}
 
@@ -69,7 +75,7 @@ def settings(con, event):
 
 def copy_design(con, source, target):
     _, original = settings(con, source)
-    design = {field: original[field] for field in (*BRAND_FIELDS, "messages") if field in original}
+    design = {field: original[field] for field in DESIGN_FIELDS if field in original}
     if design:
         con.execute("INSERT INTO live_event_mail_setting VALUES(?,?,?)",
                     (target, uuid.uuid4().hex, json.dumps(DEFAULT | design)))
@@ -127,7 +133,40 @@ def validate(config):
                   follow_up_hours=follow_up) | text_settings(config, BRAND_FIELDS)
     if "messages" in config:
         result["messages"] = validate_copy(config["messages"])
+    if "accent" in config:
+        accent = config["accent"]
+        if not isinstance(accent, str) or (accent and not ACCENT.fullmatch(accent.lower())):
+            abort(422, "Choose a six-digit email accent color.")
+        result["accent"] = accent.lower()
+    if "logo_source" in config:
+        if config["logo_source"] not in LOGO_SOURCES:
+            abort(422, "Choose a workspace logo, event logo, or no logo.")
+        result["logo_source"] = config["logo_source"]
     return result
+
+
+def visual_design(con, event, rules):
+    workspace = con.execute("SELECT accent,logo FROM team_branding WHERE id=1").fetchone()
+    accent = rules.get("accent") or (workspace["accent"] if workspace else None)
+    source = rules.get("logo_source", "workspace")
+    digest = event_player.settings(con, event)["logo"] if source == "event" else (
+        workspace["logo"] if workspace and source == "workspace" else None)
+    logo = None
+    if digest:
+        image = con.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
+        if image and image["mime"] in TYPES.values():
+            logo = (image["mime"], image["content"])
+    return accent, logo
+
+
+def html_message(subject, content, link, accent, logo):
+    style = f"border-top:6px solid {accent};padding-top:12px;" if accent else ""
+    image = '<img src="cid:cueporch-logo" alt="Logo" width="160" style="max-width:100%;height:auto">' if logo else ""
+    lines = (f'<a href="{escape(line)}">{escape(line)}</a>' if link and line == link else escape(line)
+             for line in content.splitlines())
+    body = "<br>\n".join(lines)
+    return (f'<!doctype html><html><body><main style="{style}">{image}'
+            f'<h1>{escape(subject)}</h1><p>{body}</p></main></body></html>')
 
 
 def schedule(con, link, opens, expires, config, now, confirmation=False):
@@ -161,7 +200,8 @@ def message(origin, row, definition, signer, replay, unlisted_key, rules):
     custom = rules.get("messages", {}).get(row["language"] or "en", {}).get(row["kind"], {})
     if row["kind"] == "follow-up":
         watch = urlencode({"occurrence": row["opens"], **({"key": unlisted_key} if unlisted_key else {})})
-        replay_hint = f"\n\n{replay_label}\n{path}?{watch}" if replay else ""
+        link = f"{path}?{watch}" if replay else None
+        replay_hint = f"\n\n{replay_label}\n{link}" if link else ""
         subject = follow_up.format(title=title)
         content = (custom.get("body") or subject + ".") + replay_hint
     else:
@@ -171,7 +211,7 @@ def message(origin, row, definition, signer, replay, unlisted_key, rules):
         content = f"{lead}\n{occurrence}\n\n{join_label}\n{link}"
     if rules.get("footer"):
         content += "\n\n" + rules["footer"]
-    return custom.get("subject") or subject, content, rules.get("from_name")
+    return custom.get("subject") or subject, content, rules.get("from_name"), link
 
 
 def next_job(con, now):
@@ -202,7 +242,14 @@ def dispatch(con, row, now, origin, signer):
     if row["approval"] == "waiting":
         return "waiting", None
     key = row["link_key"] if definition["visibility"] == "unlisted" else None
-    return "ready", message(origin, row, definition, signer, row["delivery"] == "replay", key, rules)
+    subject, content, sender, link = message(origin, row, definition, signer, row["delivery"] == "replay", key, rules)
+    accent, logo = visual_design(con, row["event"], rules)
+    options = {"sender_name": sender} if sender else {}
+    if accent or logo:
+        options["html"] = html_message(subject, content, link, accent, logo)
+        if logo:
+            options["inline_logo"] = (logo[0].split("/", 1)[1], logo[1])
+    return "ready", (subject, content, options)
 
 
 def finish(con, row, state, due, attempts):
@@ -229,8 +276,7 @@ def start(app, tx, database, origin, signer):
                             if state != "ready":
                                 finish(con, row, "queued" if state == "waiting" else state, now + 15, row["attempts"])
                     if row and state == "ready":
-                        subject, content, sender = mail
-                        mail_options = {"sender_name": sender} if sender else {}
+                        subject, content, mail_options = mail
                         accepted = mail_relay.deliver(config, row["email"], subject, content, **mail_options)
                         attempts = row["attempts"] + 1
                         retry = not accepted and attempts <= len(RETRY_SECONDS)
@@ -268,9 +314,11 @@ def register(app, tx, database, origin, staff, read, signer):
         draft = validate(body.get("settings"))
         with tx() as con:
             event, definition = read(con, uid)
+            accent, logo = visual_design(con, uid, draft)
         example = dict(kind=body["kind"], language=body["language"], opens=int(time()), slug=event["slug"], link=None)
-        subject, content, sender = message(origin, example, definition, signer, False, None, draft)
-        return private(dict(subject=subject, body=content, sender=sender))
+        subject, content, sender, _ = message(origin, example, definition, signer, False, None, draft)
+        image = f"data:{logo[0]};base64,{base64.b64encode(logo[1]).decode('ascii')}" if logo else None
+        return private(dict(subject=subject, body=content, sender=sender, accent=accent, logo=image))
 
     @app.route("/api/live-events/<uid>/registration/email", methods=["GET", "PUT"])
     def event_mail_settings(uid):
@@ -290,7 +338,7 @@ def register(app, tx, database, origin, staff, read, signer):
                         abort(409, "These email settings changed. Reload them before saving.")
                     if enabled(updated) and (not ready or definition["visibility"] not in WATCHABLE):
                         abort(409, "Use a configured secure mail relay and a separate event watch page.")
-                    for field in (*BRAND_FIELDS, "messages"):
+                    for field in DESIGN_FIELDS:
                         if field not in updated and field in current:
                             updated[field] = current[field]
                     if current != updated:

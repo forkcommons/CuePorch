@@ -3,7 +3,7 @@
 from contextlib import ExitStack, closing, contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,7 @@ from unittest.mock import patch
 from urllib.parse import urljoin
 import unittest
 
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 import requests
 from werkzeug.serving import make_server
@@ -255,6 +256,12 @@ class WebinarEmail(unittest.TestCase):
             register(quiet, "no-mail@example.invalid")
             event, settings_url = create("mail-webinar", "Mail webinar")
             assert requests.get(settings_url, verify=str(certificate), timeout=8).status_code == 403
+            logo = BytesIO()
+            Image.new("RGB", (32, 16), "teal").save(logo, format="PNG")
+            uploaded = client.post(origin + "/api/review-logos", timeout=8,
+                                   files={"logo": ("arts.png", logo.getvalue(), "image/png")})
+            uploaded.raise_for_status()
+            client.put(f"{api}/{event['id']}/player", json={"logo": uploaded.json()["logo"]}, timeout=8).raise_for_status()
             with sync_playwright() as pw, chromium(pw) as browser:
                 organizer = browser.new_page(ignore_https_errors=True)
                 organizer.goto(origin + "/operator/live-events")
@@ -274,6 +281,8 @@ class WebinarEmail(unittest.TestCase):
                 panel.get_by_label("Hours after the end", exact=False).fill("0")
                 panel.get_by_label("Sender display name").fill("Atelier local")
                 panel.get_by_label("Email footer").fill("From the arts program team.")
+                panel.get_by_label("Email logo", exact=True).select_option("event")
+                panel.get_by_label("Email accent color").fill("#146A72")
                 panel.get_by_label("Email type").select_option("reminder")
                 panel.get_by_label("Email language").select_option("es")
                 panel.get_by_label("Custom email subject").fill("Nos vemos en el webinar")
@@ -284,6 +293,8 @@ class WebinarEmail(unittest.TestCase):
                 expect(preview.locator("[data-preview-body]")).to_contain_text("[Personal link appears here]")
                 expect(preview.locator("[data-preview-body]")).to_contain_text("<em>Reserva tu sitio.</em>")
                 expect(preview.locator("em")).to_have_count(0)
+                expect(preview.get_by_role("img", name="Email logo")).to_be_visible()
+                expect(preview).to_have_css("border-top-color", "rgb(20, 106, 114)")
                 assert not relay.deliveries
                 panel.get_by_role("button", name="Save webinar emails").click()
                 expect(panel.locator("#eventMailStatus")).to_have_text("Webinar email settings saved.")
@@ -292,7 +303,7 @@ class WebinarEmail(unittest.TestCase):
                 assert copied["deliveries"] == {}
                 assert copied["settings"] == dict(
                     confirmation=False, reminder_minutes=[], follow_up_hours=None, from_name="Atelier local",
-                    footer="From the arts program team.", messages={"es": {
+                    footer="From the arts program team.", accent="#146a72", logo_source="event", messages={"es": {
                         "reminder": {"subject": "Nos vemos en el webinar",
                                      "body": "El programa comienza pronto. <em>Reserva tu sitio.</em>"},
                     }},
@@ -313,10 +324,17 @@ class WebinarEmail(unittest.TestCase):
                 assert "no-mail@example.invalid" not in delivered
                 mail = delivered["browser-attendee@example.invalid"]
                 assert mail["Subject"] == "Te has registrado para Mail webinar"
-                assert "Tu enlace personal de acceso" in mail.get_content()
+                plain = mail.get_body(preferencelist=("plain",)).get_content()
+                assert "Tu enlace personal de acceso" in plain
                 assert mail["From"].addresses[0].display_name == "Atelier local"
                 assert mail["From"].addresses[0].addr_spec == delivered["api-attendee@example.invalid"]["From"].addresses[0].addr_spec
-                assert "From the arts program team." in mail.get_content()
+                assert "From the arts program team." in plain
+                html = mail.get_body(preferencelist=("html",)).get_content()
+                assert 'src="cid:cueporch-logo"' in html and "6px solid #146a72" in html
+                (inline,) = [part for part in mail.walk() if part.get_content_maintype() == "image"]
+                assert inline["Content-ID"] == "<cueporch-logo>" and inline.get_content_type() == "image/png"
+                with Image.open(BytesIO(inline.get_content())) as artwork:
+                    assert artwork.size == (32, 16) and artwork.getpixel((0, 0))[:3] == (0, 128, 128)
                 current = client.get(settings_url, timeout=8).json()
                 assert current["settings"]["from_name"] == "Atelier local"
                 injected = current["settings"] | {"from_name": "Arts\nBcc: injection@example.invalid"}
@@ -330,8 +348,9 @@ class WebinarEmail(unittest.TestCase):
                 assert requests.post(settings_url + "/preview", verify=str(certificate), timeout=8, json={
                     "language": "es", "kind": "reminder", "settings": current["settings"],
                 }).status_code == 403
-                href = next(line for line in mail.get_content().splitlines() if line.startswith("https://"))
+                href = next(line for line in plain.splitlines() if line.startswith("https://"))
                 assert href.startswith(origin + "/events/mail-webinar/join#")
+                assert f'href="{href}"' in html
                 assert "browser-attendee@example.invalid" not in href
                 personal = browser.new_page(ignore_https_errors=True)
                 personal.goto(href)
@@ -347,8 +366,11 @@ class WebinarEmail(unittest.TestCase):
                     "Reminder about Mail webinar", "Nos vemos en el webinar",
                 }
                 assert {str(mail["To"]) for mail in reminders} == {"api-attendee@example.invalid", "browser-attendee@example.invalid"}
-                localized = next(mail.get_content() for mail in reminders if str(mail["To"]).startswith("browser-"))
+                localized_mail = next(mail for mail in reminders if str(mail["To"]).startswith("browser-"))
+                localized = localized_mail.get_body(preferencelist=("plain",)).get_content()
                 assert href in localized and "El programa comienza pronto." in localized
+                localized_html = localized_mail.get_body(preferencelist=("html",)).get_content()
+                assert "&lt;em&gt;Reserva tu sitio.&lt;/em&gt;" in localized_html
                 clock[0] = int(end.timestamp()) + 1
                 expired = browser.new_page(ignore_https_errors=True)
                 expired.goto(href)
@@ -359,8 +381,8 @@ class WebinarEmail(unittest.TestCase):
                 assert {str(mail["Subject"]) for mail in followups} == {
                     "Thank you for registering for Mail webinar", "Gracias por registrarte para Mail webinar",
                 }
-                assert all("/join#" not in mail.get_content() and "From the arts program team." in mail.get_content()
-                           for mail in followups)
+                followup_text = [mail.get_body(preferencelist=("plain",)).get_content() for mail in followups]
+                assert all("/join#" not in body and "From the arts program team." in body for body in followup_text)
                 wait_until(lambda: client.get(settings_url, timeout=8).json()["deliveries"] == dict(accepted=7, canceled=2))
             clock[0] = None
             policy = origin + "/api/policy/publication"

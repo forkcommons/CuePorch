@@ -10,12 +10,15 @@ export function setupEventMail(request) {
     const followUp = form.elements.namedItem("followUp");
     const fromName = form.elements.namedItem("fromName");
     const footer = form.elements.namedItem("footer");
+    const accent = form.elements.namedItem("emailAccent");
+    const logoSource = form.elements.namedItem("logoSource");
     const kind = form.elements.namedItem("mailKind");
     const language = form.elements.namedItem("mailLanguage");
     const subject = form.elements.namedItem("mailSubject");
     const message = form.elements.namedItem("mailBody");
     const previewButton = form.querySelector("#previewWebinarEmail");
     const preview = form.querySelector("#webinarEmailPreview");
+    const previewLogo = preview.querySelector("[data-preview-logo]");
     let event;
     let revision;
     let generation = 0;
@@ -38,7 +41,7 @@ export function setupEventMail(request) {
         }
         return { confirmation: confirmation.checked, reminder_minutes: values.map(Number),
             follow_up_hours: followUp.value ? Number(followUp.value) : null, from_name: fromName.value,
-            footer: footer.value, messages: copy };
+            footer: footer.value, messages: copy, accent: accent.value, logo_source: logoSource.value };
     }
     async function update(method = "GET", body) {
         if (!event)
@@ -56,6 +59,8 @@ export function setupEventMail(request) {
             followUp.value = result.settings.follow_up_hours?.toString() ?? "";
             fromName.value = result.settings.from_name ?? "";
             footer.value = result.settings.footer ?? "";
+            accent.value = result.settings.accent ?? "";
+            logoSource.value = result.settings.logo_source ?? "workspace";
             copy = result.settings.messages ?? {};
             displayCopy();
             relay.textContent = result.ready ? "The secure workspace mail relay is configured."
@@ -89,6 +94,7 @@ export function setupEventMail(request) {
     language.addEventListener("change", displayCopy);
     subject.addEventListener("input", saveCopy);
     message.addEventListener("input", saveCopy);
+    form.addEventListener("input", () => { preview.hidden = true; });
     previewButton.addEventListener("click", async () => {
         const settings = payload();
         if (!event || !settings || !form.reportValidity())
@@ -104,6 +110,12 @@ export function setupEventMail(request) {
             preview.querySelector("[data-preview-sender]").textContent = result.sender ?? "Workspace sender";
             preview.querySelector("[data-preview-subject]").textContent = result.subject;
             preview.querySelector("[data-preview-body]").textContent = result.body;
+            previewLogo.hidden = !result.logo;
+            if (result.logo)
+                previewLogo.src = result.logo;
+            else
+                previewLogo.removeAttribute("src");
+            preview.style.borderTop = result.accent ? `6px solid ${result.accent}` : "";
             preview.hidden = false;
         }
         catch (error) {

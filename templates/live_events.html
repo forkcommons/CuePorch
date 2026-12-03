@@ -469,6 +469,15 @@
             </label>
             <label>Sender display name <input name="fromName" maxlength="80" autocomplete="organization"></label>
             <label>Email footer <textarea name="footer" maxlength="1000" rows="2"></textarea></label>
+            <label for="emailLogoSource">Email logo</label>
+            <select id="emailLogoSource" name="logoSource">
+              <option value="workspace">Workspace logo</option>
+              <option value="event">Event player logo</option>
+              <option value="none">No logo</option>
+            </select>
+            <label>Email accent color <input name="emailAccent" maxlength="7" placeholder="Workspace color"
+              pattern="#[0-9A-Fa-f]{6}" aria-describedby="emailAccentHelp"></label>
+            <small id="emailAccentHelp">Enter a six-digit hex color such as #005b50, or leave blank to use the workspace color.</small>
             <fieldset>
               <legend>Email copy and preview</legend>
               <label>Email type
@@ -495,6 +504,7 @@
               <p>Leave either field blank to use the standard message in that language.</p>
               <button type="button" id="previewWebinarEmail">Preview email</button>
               <section id="webinarEmailPreview" aria-label="Email preview" hidden>
+                <img data-preview-logo alt="Email logo" width="160" style="max-width: 100%; height: auto" hidden>
                 <p data-preview-sender></p>
                 <h3 data-preview-subject></h3>
                 <pre data-preview-body style="white-space: pre-wrap; overflow-wrap: anywhere"></pre>
