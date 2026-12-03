@@ -44,6 +44,8 @@ const captionForm = element("productionCaptions");
 const captionEnabled = captionForm.elements.namedItem("enabled");
 const captionLanguage = captionForm.elements.namedItem("language");
 const captionVocabulary = captionForm.elements.namedItem("vocabulary");
+let captionSettingsGeneration = 0;
+let captionVocabularyLoaded = "";
 const captionVocabularySample = element("captionVocabularySample");
 const captionVocabularyPreview = element("captionVocabularyPreview");
 const captionStatus = element("productionCaptionStatus");
@@ -378,6 +380,8 @@ function choose(event, instance) {
     hostedAnalyticsStatus.textContent = "";
     captionSettings.open = false;
     captionForm.reset();
+    captionSettingsGeneration += 1;
+    captionVocabularyLoaded = "";
     captionStatus.textContent = "";
     captionContributor.reset();
     contributorUrl.value = contributorKey.value = contributorStatus.textContent = "";
@@ -1950,12 +1954,18 @@ async function previewCaptionVocabulary() {
         captionVocabularyPreview.textContent += " The local runtime does not accept recognition hints; this correction applies after transcription.";
 }
 async function updateCaptionSettings(update = false) {
+    const generation = ++captionSettingsGeneration;
     const value = update ? { enabled: captionEnabled.checked, language: captionLanguage.value,
         vocabulary: readVocabulary(captionVocabulary.value) } : undefined;
     const result = await request(mediaPath("captions"), update ? "PUT" : "GET", value);
+    if (generation !== captionSettingsGeneration)
+        return;
     captionEnabled.checked = result.enabled;
     captionLanguage.value = result.language;
-    captionVocabulary.value = showVocabulary(result.vocabulary);
+    const vocabulary = showVocabulary(result.vocabulary);
+    if (update || captionVocabulary.value === captionVocabularyLoaded)
+        captionVocabulary.value = vocabulary;
+    captionVocabularyLoaded = vocabulary;
     const detail = {
         waiting_for_stream: "Waiting for the event stream",
         engine_unavailable: "Connect a local TextFlowKit streaming runtime",

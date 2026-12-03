@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import secrets
+import threading
 
+from flask import request
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
@@ -177,6 +179,59 @@ def test_caption_vocabulary_preview_in_browser(station):
         assert response.value.ok
         expect(preview).to_contain_text("No change.")
         expect(preview).to_contain_text("does not accept recognition hints")
+
+
+def test_caption_vocabulary_edit_survives_slow_settings_load(station):
+    app, token, _ = station
+    client = app.test_client()
+    auth = {"Authorization": "Bearer " + token}
+    now = datetime.now(timezone.utc)
+    event = dict(title="Vocabulary slow-load rehearsal", visibility="public", type="live", latency="standard",
+                 save_replay=True,
+                 schedule=dict(timezone="UTC", repeat="none",
+                               start=(now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M"),
+                               end=(now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M")))
+    started = threading.Event()
+    delayed = threading.Event()
+    release = threading.Event()
+
+    @app.before_request
+    def slow_caption_settings():
+        if delayed.is_set() and request.method == "GET" and request.path.endswith("/captions"):
+            started.set()
+            release.wait(5)
+
+    saved = client.post("/api/live-events", headers=auth,
+                        json=event | {"slug": "vocabulary-slow-load-rehearsal"})
+    assert saved.status_code == 201, saved.get_data(as_text=True)
+
+    server = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
+    with service_worker(server), sync_playwright() as playwright, chromium(playwright) as browser:
+        page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(token)})")
+        page.goto(f"http://127.0.0.1:{server.server_port}/operator/live-events")
+        page.get_by_role("button", name="Open production for Vocabulary slow-load rehearsal").first.click()
+        delayed.set()
+        page.get_by_text("Live captions", exact=True).click()
+        assert started.wait(5), "The caption settings load did not start."
+        vocabulary = page.get_by_label("Caption vocabulary for this date")
+        sample = page.get_by_label("Test a recognized phrase")
+        preview = page.locator("#captionVocabularyPreview")
+        vocabulary.evaluate("""element => {
+            element.value = "Gold order => Call to Order";
+            element.dispatchEvent(new Event("input", {bubbles: true}));
+        }""")
+        release.set()
+        page.wait_for_function(
+            "document.querySelector('#productionCaptionStatus').textContent.trim() !== ''", timeout=5000)
+        expect(vocabulary).to_have_value("Gold order => Call to Order")
+        sample.fill("The Gold order was approved.")
+        with page.expect_response(lambda response: response.request.method == "POST"
+                                  and response.url.endswith("/captions/vocabulary-preview")) as response:
+            page.get_by_role("button", name="Test vocabulary").click()
+        assert response.value.ok
+        expect(preview).to_contain_text("Corrected cue: “The Call to Order was approved.”")
+        expect(preview).to_contain_text("1 of 1 entries change this phrase")
 
 
 def test_event_caption_vocabulary_live_and_replay(station, monkeypatch, tmp_path, record_property):
