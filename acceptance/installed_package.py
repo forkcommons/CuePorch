@@ -826,6 +826,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             recovery += ({work["id"] for work in inventory.json()}, rendition_link)
                         if args.cutover_only:
                             src.live_event_fixture = True
+                            src.event_unsupported_schedule = dict(
+                                start_time="2030-01-07T10:00:00-07:00",
+                                end_time="2030-01-07T11:00:00-07:00",
+                                time_zone="America/Denver", rrule="FREQ=HOURLY;INTERVAL=6",
+                            )
                             try:
                                 from installed_vimeo_events import check_vimeo_event_reconstruction
 
@@ -837,6 +842,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                                 )
                             finally:
                                 src.live_event_fixture = False
+                                src.event_unsupported_schedule = None
                         shut_down(proc, base, desktop, home)
                         if args.cutover_only:
                             isolated_restore_started = time.monotonic()

@@ -333,6 +333,9 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                         if series_schedule:
                             values[0]["title"] = "Council public questions"
                             values[0]["schedule"] = series_schedule
+                        unsupported_schedule = getattr(self.server, "event_unsupported_schedule", None)
+                        if unsupported_schedule:
+                            values[0]["schedule"] = unsupported_schedule
                 elif path == "/users/10/projects" and getattr(self.server, "folder_fixture", False):
                     page = parse_qs(urlsplit(self.path).query).get("page", ["1"])[0]
                     root_uri, root_title = "/users/10/projects/100", "Foundation archive"
