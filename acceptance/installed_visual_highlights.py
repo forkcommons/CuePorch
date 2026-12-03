@@ -119,17 +119,36 @@ def check_visual_highlights(browser, base, operator, root, model):
         assert (cue["start"], cue["end"], cue["text"]) == (0, 1800, "Music"), cue
         form.get_by_role("link", name="Preview private reel").click()
         video = page.locator("video").filter(visible=True).first
-        rgb = video.evaluate("""async v => {
-          v.muted = true;
-          await v.play();
-          const canvas = document.createElement('canvas');
-          canvas.width = canvas.height = 1;
-          const painter = canvas.getContext('2d');
-          painter.drawImage(v, 0, 0, 1, 1);
-          v.pause();
-          return Array.from(painter.getImageData(0, 0, 1, 1).data);
+        frame = video.evaluate("""async video => {
+          video.muted = true;
+          const presented = new Promise((resolve, reject) => {
+            let request;
+            const timeout = setTimeout(() => {
+              video.cancelVideoFrameCallback(request);
+              reject(new Error("No presented highlight frame."));
+            }, 8000);
+            const sample = (_now, frame) => {
+              if (frame.mediaTime < 0.25) {
+                request = video.requestVideoFrameCallback(sample);
+                return;
+              }
+              clearTimeout(timeout);
+              const canvas = document.createElement('canvas');
+              canvas.width = canvas.height = 1;
+              const painter = canvas.getContext('2d');
+              painter.drawImage(video, Math.floor(video.videoWidth / 2), Math.floor(video.videoHeight / 2),
+                                1, 1, 0, 0, 1, 1);
+              resolve({time: frame.mediaTime, rgba: Array.from(painter.getImageData(0, 0, 1, 1).data)});
+            };
+            request = video.requestVideoFrameCallback(sample);
+          });
+          await video.play();
+          const sample = await presented;
+          video.pause();
+          return sample;
         }""")
-        assert rgb[2] > 200 and rgb[0] < 30
+        red_channel, _, blue_channel, alpha = frame["rgba"]
+        assert blue_channel > 200 and red_channel < 30 and alpha == 255, frame
     return dict(actual_frames_sampled=True, prior_ranges_sent=True, draft_review_optional=True,
                 configured_approval_holds_job=True, automatic_private_render=True,
                 rendered_blue_shot=True, subtitles_retimed=True)
