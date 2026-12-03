@@ -39,6 +39,22 @@
         <button>Create workspace</button></form>
       <ul id="workspaceList"></ul>
     </details>
+    <details id="localOrganization" hidden>
+      <summary>Local organization</summary>
+      <p>Keep a directory of workspaces on this computer. Enrollment is optional. It does not grant access to a workspace, change its accounts or move its library.</p>
+      <p id="organizationNoOrganization" hidden>No local organization has been created.</p>
+      <form id="createOrganization" hidden><label>Organization name <input name="organization" maxlength="80" required></label>
+        <button>Create organization</button></form>
+      <div id="organizationReady" hidden>
+        <p><strong id="organizationName"></strong></p>
+        <p id="organizationCurrent"></p>
+        <button type="button" id="enrollOrganization" hidden>Add this workspace to the directory</button>
+        <button type="button" id="leaveOrganization" hidden>Remove this workspace from the directory</button>
+        <ul id="organizationWorkspaces" aria-label="Enrolled workspaces"></ul>
+        <details id="organizationHistory" hidden><summary>Enrollment history</summary>
+          <ul id="organizationEvents"></ul></details>
+      </div>
+    </details>
   </section>
   <p role="status" id="message"></p>
   <p id="data"></p>

@@ -13,6 +13,30 @@ const message = document.getElementById("message")!;
 const setup = document.querySelector("form")!;
 const branding = document.querySelector<HTMLFieldSetElement>("#setupBranding")!;
 const submit = setup.querySelector("button")!;
+type OrganizationWorkspace = {
+  workspace: string;
+  name: string;
+  state: string;
+  enrolled: number;
+  revision: string;
+  can_unenroll: boolean;
+};
+type OrganizationStatus = {
+  organization: {id: string; name: string; revision: string; created: number} | null;
+  owner_view: boolean;
+  can_create: boolean;
+  identity_missing: boolean;
+  current: {
+    workspace: string | null;
+    enrolled: boolean;
+    state: string;
+    can_enroll: boolean;
+    can_unenroll: boolean;
+  };
+  workspaces: OrganizationWorkspace[];
+  events: {action: string; workspace: string | null; detail: string; at: number}[];
+};
+let organizationState: OrganizationStatus | null = null;
 async function refresh() {
   const response = await fetch("/desktop/api/status", { headers });
   if (!response.ok) {
@@ -41,6 +65,7 @@ async function refresh() {
       : "Local library ready. Connect a host to publish publicly.";
     document.querySelector<HTMLFormElement>("#newWorkspace")!.hidden = data.can_create === false;
     setup.hidden = Boolean(data.origin);
+    localOrganization.hidden = false;
   }
 }
 setup.onsubmit = async (event) => {
@@ -72,6 +97,7 @@ setup.onsubmit = async (event) => {
     message.textContent = "Setup saved.";
     await refresh();
     await showWorkspaces();
+    await refreshOrganization();
   } catch {
     message.textContent = "Could not reach CuePorch. Open the application and try again.";
   } finally {
@@ -132,6 +158,167 @@ async function showWorkspaces() {
   }
 }
 
+const organizationNoOrganization = document.getElementById("organizationNoOrganization")!;
+const localOrganization = document.getElementById("localOrganization")!;
+const organizationReady = document.getElementById("organizationReady")!;
+const organizationName = document.getElementById("organizationName")!;
+const organizationCurrent = document.getElementById("organizationCurrent")!;
+const organizationWorkspaces = document.getElementById("organizationWorkspaces")!;
+const organizationHistory = document.getElementById("organizationHistory")!;
+const organizationEvents = document.getElementById("organizationEvents")!;
+const createOrganization = document.querySelector<HTMLFormElement>("#createOrganization")!;
+const enrollOrganization = document.getElementById("enrollOrganization") as HTMLButtonElement;
+const leaveOrganization = document.getElementById("leaveOrganization") as HTMLButtonElement;
+
+function organizationStateLabel(state: string) {
+  if (state === "active") return "available";
+  if (state === "missing") return "missing";
+  if (state === "conflict") return "identity conflict";
+  if (state === "unenrolled") return "not enrolled";
+  return state;
+}
+
+async function organizationError(response: Response, fallback: string) {
+  const text = new DOMParser().parseFromString(await response.text(), "text/html")
+    .querySelector("p")?.textContent;
+  return text || fallback;
+}
+
+async function removeOrganizationWorkspace(workspace: string) {
+  try {
+    const response = await fetch("/desktop/api/organization/workspaces/" + workspace, {
+      method: "DELETE", headers: ownerHeaders(),
+    });
+    if (!response.ok) {
+      message.textContent = await organizationError(response, "Could not remove this workspace from the directory.");
+      return;
+    }
+    message.textContent = "Workspace removed from the directory. Its files and accounts are unchanged.";
+    await refreshOrganization();
+  } catch {
+    message.textContent = "Could not remove this workspace from the directory. Try again.";
+  }
+}
+
+async function refreshOrganization() {
+  const response = await fetch("/desktop/api/organization", {headers: ownerHeaders()});
+  if (!response.ok) {
+    organizationNoOrganization.hidden = false;
+    organizationNoOrganization.textContent = "The local organization directory is unavailable.";
+    organizationReady.hidden = true;
+    createOrganization.hidden = true;
+    return;
+  }
+  const data = await response.json() as OrganizationStatus;
+  organizationState = data;
+  if (!data.organization) {
+    organizationNoOrganization.hidden = false;
+    organizationNoOrganization.textContent = data.can_create
+      ? "No local organization has been created."
+      : "No local organization is available. Create one from the primary workspace.";
+    organizationReady.hidden = true;
+    createOrganization.hidden = !data.can_create;
+    return;
+  }
+  organizationNoOrganization.hidden = true;
+  createOrganization.hidden = true;
+  organizationReady.hidden = false;
+  organizationName.textContent = data.organization.name;
+  organizationCurrent.textContent = data.identity_missing
+    ? "This workspace's identity file is missing. Restore workspace.json from a backup."
+    : data.current.enrolled
+      ? "This workspace is enrolled."
+      : "This workspace is not enrolled.";
+  enrollOrganization.hidden = !data.current.can_enroll;
+  leaveOrganization.hidden = !data.current.can_unenroll;
+
+  organizationWorkspaces.replaceChildren();
+  if (data.owner_view) {
+    for (const entry of data.workspaces) {
+      const item = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = entry.name + " (" + organizationStateLabel(entry.state) + ")";
+      item.append(label);
+      if (entry.can_unenroll) {
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove from directory";
+        remove.onclick = () => removeOrganizationWorkspace(entry.workspace);
+        item.append(" ", remove);
+      }
+      organizationWorkspaces.append(item);
+    }
+  }
+
+  organizationEvents.replaceChildren();
+  for (const event of data.events) {
+    const item = document.createElement("li");
+    const action = event.action === "workspace_enrolled"
+      ? "Enrolled"
+      : event.action === "workspace_unenrolled"
+        ? "Removed from directory"
+        : "Created organization";
+    item.textContent = action + " · " + new Date(event.at * 1000).toLocaleString();
+    organizationEvents.append(item);
+  }
+  organizationHistory.hidden = !data.events.length;
+}
+
+createOrganization.onsubmit = async event => {
+  event.preventDefault();
+  const name = String(new FormData(createOrganization).get("organization") || "").trim();
+  const button = createOrganization.querySelector("button")!;
+  button.disabled = true;
+  try {
+    const response = await fetch("/desktop/api/organization", {
+      method: "POST",
+      headers: {...ownerHeaders(), "Content-Type": "application/json"},
+      body: JSON.stringify({name}),
+    });
+    if (!response.ok) {
+      message.textContent = await organizationError(response, "Could not create the local organization.");
+      return;
+    }
+    createOrganization.reset();
+    message.textContent = "Local organization created.";
+    await refreshOrganization();
+  } catch {
+    message.textContent = "Could not create the local organization. Try again.";
+  } finally {
+    button.disabled = false;
+  }
+};
+
+enrollOrganization.onclick = async () => {
+  enrollOrganization.disabled = true;
+  try {
+    const response = await fetch("/desktop/api/organization/workspaces", {
+      method: "POST", headers: ownerHeaders(),
+    });
+    if (!response.ok) {
+      message.textContent = await organizationError(response, "Could not add this workspace to the directory.");
+      return;
+    }
+    message.textContent = "Workspace added to the directory. Access and accounts are unchanged.";
+    await refreshOrganization();
+  } catch {
+    message.textContent = "Could not add this workspace to the directory. Try again.";
+  } finally {
+    enrollOrganization.disabled = false;
+  }
+};
+
+leaveOrganization.onclick = async () => {
+  const workspace = organizationState?.current.workspace;
+  if (!workspace) return;
+  leaveOrganization.disabled = true;
+  try {
+    await removeOrganizationWorkspace(workspace);
+  } finally {
+    leaveOrganization.disabled = false;
+  }
+};
+
 const createWorkspace = document.querySelector<HTMLFormElement>("#newWorkspace")!;
 createWorkspace.onsubmit = async event => {
   event.preventDefault();
@@ -153,4 +340,7 @@ createWorkspace.onsubmit = async event => {
   } catch {message.textContent = "Check the workspace list before trying again.";}
   finally {button.disabled = false; await showWorkspaces();}
 };
-void refresh().then(showWorkspaces);
+void refresh().then(async () => {
+  await showWorkspaces();
+  await refreshOrganization();
+});
