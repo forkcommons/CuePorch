@@ -134,7 +134,7 @@ def register(app, tx, get_work, action, request_actor):
                             for feature in ("caption", "translation")}
         return dict(available=bool(caption_adapter.command()[0]) and not restrictions["caption"],
                     translation_available=bool(caption_adapter.translation_runtime()) and not restrictions["translation"],
-                    restrictions=restrictions, jobs=jobs)
+                    setup=caption_adapter.setup_status(), restrictions=restrictions, jobs=jobs)
 
 
 def start(app, root, tx, remember_work):
