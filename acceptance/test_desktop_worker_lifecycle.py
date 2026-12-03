@@ -7,6 +7,7 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -16,6 +17,7 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 import desktop_service
+import desktop_workspaces
 from browser import chromium
 from test_transfer_restart import wait_for
 
@@ -371,47 +373,170 @@ def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
         assert page.get_by_alt_text("Current workspace logo").evaluate(
             "async image => { await image.decode(); return image.naturalWidth; }") == 810
 
+def test_workspace_creation_commits_atomically(tmp_path):
+    from uuid import uuid4
+
+    home = tmp_path / "owner"
+    home.mkdir()
+    app = Flask("workspace-owner")
+    app.testing = True
+
+    def save(path, values):
+        if values["institution"] == "Fail":
+            raise OSError("disk full")
+        path.write_text(json.dumps(values), encoding="utf8")
+
+    desktop_workspaces.register(app, home, lambda: True, lambda: True, save, lambda secure: None)
+    client = app.test_client()
+    failed = uuid4()
+    with pytest.raises(OSError, match="disk full"):
+        client.put(f"/desktop/api/workspaces/{failed}", json={"name": "Fail"})
+    assert not (home / "workspaces" / failed.hex).exists()
+    assert not list((home / "workspaces").glob(".create-*"))
+
+    blocked = uuid4()
+    blocked_directory = home / "workspaces" / blocked.hex
+    blocked_directory.mkdir(parents=True)
+    (blocked_directory / "keep.txt").write_text("keep", encoding="utf8")
+    assert client.put(f"/desktop/api/workspaces/{blocked}", json={"name": "Blocked"}).status_code == 409
+    assert (blocked_directory / "keep.txt").read_text(encoding="utf8") == "keep"
+
+    created = uuid4()
+    response = client.put(f"/desktop/api/workspaces/{created}", json={"name": "Archive"})
+    assert response.status_code == 201
+    created_directory = home / "workspaces" / created.hex
+    assert [item.name for item in created_directory.iterdir()] == ["operator.json"]
+    record = json.loads((created_directory / "operator.json").read_text(encoding="utf8"))
+    assert record["institution"] == "Archive"
+    assert all(len(record[role]) == 43 for role in ("operator", "creator", "station", "publisher"))
+    assert not list((home / "workspaces").glob(".create-*"))
+    assert client.put(f"/desktop/api/workspaces/{uuid4()}", json={"name": "archive"}).status_code == 409
+
+
 def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
     from uuid import UUID, uuid4
+
     home = tmp_path / "owner"
+
+    def clip(path, color):
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+             "-i", f"color=c={color}:s=160x90:r=4:d=1", "-c:v", "libx264",
+             "-threads", "1", str(path)],
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+
     with sync_playwright() as playwright, chromium(playwright) as browser:
         with launch_desktop(home) as (base, url, headers):
             page = browser.new_page()
             page.goto(url)
             page.get_by_label("Institution name").fill("Primary station")
             page.get_by_role("button", name="Save setup").click()
+            expect(page.get_by_role("status")).to_have_text("Setup saved.")
+            expect(page.locator("#org")).to_have_text("Primary station")
+            page.wait_for_function("sessionStorage.getItem('cueporchOperator')")
+            owner = json.loads((home / "operator.json").read_text())["operator"]
+            owner_headers = headers | {"X-CuePorch-Operator": owner}
+            owner_auth = {"Authorization": "Bearer " + owner}
+            api = base + "/desktop/api/workspaces"
+            assert requests.get(api, timeout=5).status_code == 403
+            assert requests.get(api, headers=headers, timeout=5).status_code == 403
+            assert requests.get(api, headers=owner_headers | {
+                "X-CuePorch-Operator": "not-the-owner",
+            }, timeout=5).status_code == 403
+            assert requests.put(api + "/" + str(uuid4()), headers=headers,
+                                json={"name": "Unauthorized"}, timeout=5).status_code == 403
+            assert requests.put(api + "/" + str(uuid4()), headers=owner_headers | {
+                "Origin": "https://elsewhere.test",
+            }, json={"name": "Foreign"}, timeout=5).status_code == 403
+
+            primary_clip = tmp_path / "primary.mp4"
+            clip(primary_clip, "black")
+            with primary_clip.open("rb") as stream:
+                primary_upload = requests.post(
+                    base + "/api/library/uploads", headers=owner_auth, timeout=30,
+                    data={"upload_id": uuid4().hex},
+                    files={"file": ("Primary program.mp4", stream, "video/mp4")},
+                )
+            assert primary_upload.status_code == 201, primary_upload.text
+            primary_work = primary_upload.json()["id"]
+            invitation = requests.post(
+                base + "/api/team/invitations",
+                headers=owner_auth | {"X-CuePorch-Team": "1"}, timeout=10,
+                json={"email": "primary-only@example.test", "role": "viewer"},
+            )
+            assert invitation.status_code == 201, invitation.text
+
             page.get_by_text("More workspaces on this computer").click()
             page.get_by_label("New workspace name").fill("Arts collective")
             page.get_by_role("button", name="Create workspace").click()
             open_button = page.get_by_role("button", name="Open Arts collective")
             expect(open_button).to_be_visible()
-            api = base + "/desktop/api/workspaces"
-            assert requests.get(api, timeout=5).status_code == 403
-            entries = requests.get(api, headers=headers, timeout=5).json()["workspaces"]
+            entries = requests.get(api, headers=owner_headers, timeout=5).json()["workspaces"]
             assert len(entries) == 1
             workspace = entries[0]["id"]
             directory = home / "workspaces" / UUID(workspace).hex
             name = {"name": "Arts collective"}
-            assert requests.put(api + "/" + workspace, headers=headers, json=name, timeout=5).status_code == 200
-            assert requests.put(api + "/" + str(uuid4()), headers=headers, json=name, timeout=5).status_code == 409
+            assert requests.put(api + "/" + workspace, headers=owner_headers,
+                                json=name, timeout=5).status_code == 200
+            assert requests.put(api + "/" + str(uuid4()), headers=owner_headers,
+                                json=name, timeout=5).status_code == 409
+            assert requests.post(api + "/" + workspace + "/open", headers=owner_headers | {
+                "X-CuePorch-Operator": "not-the-owner",
+            }, timeout=5).status_code == 403
             open_button.click()
             page.wait_for_url(lambda u: not u.startswith(base + "/"), timeout=60000)
             child_url = json.loads((directory / "desktop-session.json").read_text())["url"]
-            child_status = child_url.split("#")[0] + "/api/status"
-            child_auth = {"Authorization": "Bearer " + child_url.split("#")[1]}
+            child_parts = urlsplit(child_url)
+            child_base = f"{child_parts.scheme}://{child_parts.netloc}"
+            child_status = child_base + "/desktop/api/status"
+            child_auth = {"Authorization": "Bearer " + child_parts.fragment}
             assert requests.get(child_status, headers=headers, timeout=5).status_code == 403
             assert requests.get(base + "/desktop/api/status", headers=child_auth, timeout=5).status_code == 403
             page.get_by_role("link", name="Open operator console").click()
             expect(page.get_by_role("heading", name="Arts collective · CuePorch")).to_be_visible()
+
             keys = json.loads((directory / "operator.json").read_text())
             primary = json.loads((home / "operator.json").read_text())
             assert all(keys[role] != primary[role] for role in ("operator", "creator", "station", "publisher"))
+            child_owner = keys["operator"]
+            child_auth = {"Authorization": "Bearer " + child_owner}
+            assert requests.get(child_base + "/api/library", headers=child_auth, timeout=10).json() == []
+            child_roster = requests.get(child_base + "/api/team/members", headers=child_auth, timeout=10).json()
+            assert child_roster["members"] == [] and child_roster["invitations"] == []
+            assert requests.get(base + "/api/library", headers=child_auth, timeout=10).status_code == 403
+
+            child_clip = tmp_path / "arts.mp4"
+            clip(child_clip, "white")
+            with child_clip.open("rb") as stream:
+                child_upload = requests.post(
+                    child_base + "/api/library/uploads", headers=child_auth, timeout=30,
+                    data={"upload_id": uuid4().hex},
+                    files={"file": ("Arts program.mp4", stream, "video/mp4")},
+                )
+            assert child_upload.status_code == 201, child_upload.text
+            child_work = child_upload.json()["id"]
+            child_library = requests.get(child_base + "/api/library", headers=child_auth, timeout=10).json()
+            assert [work["id"] for work in child_library] == [child_work]
+            primary_library = requests.get(base + "/api/library", headers=owner_auth, timeout=10).json()
+            assert [work["id"] for work in primary_library] == [primary_work]
+            primary_roster = requests.get(base + "/api/team/members", headers=owner_auth, timeout=10).json()
+            assert [row["email"] for row in primary_roster["invitations"]] == ["primary-only@example.test"]
+
         assert not (directory / "desktop-session.json").exists()
         with launch_desktop(home) as (base, url, headers):
             page.goto(url)
+            expect(page.locator("#org")).to_have_text("Primary station")
+            page.wait_for_function("sessionStorage.getItem('cueporchOperator')")
             page.get_by_text("More workspaces on this computer").click()
             page.get_by_role("button", name="Open Arts collective").click()
             page.wait_for_url(lambda u: not u.startswith(base + "/"), timeout=60000)
             page.get_by_role("link", name="Open operator console").click()
             expect(page.get_by_role("heading", name="Arts collective · CuePorch")).to_be_visible()
             assert keys == json.loads((directory / "operator.json").read_text())
+            reopened = urlsplit(json.loads((directory / "desktop-session.json").read_text())["url"])
+            reopened_base = f"{reopened.scheme}://{reopened.netloc}"
+            persisted = requests.get(reopened_base + "/api/library",
+                                     headers={"Authorization": "Bearer " + child_owner}, timeout=10).json()
+            assert [work["id"] for work in persisted] == [child_work]

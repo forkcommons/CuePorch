@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 from uuid import UUID
 from threading import Lock
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
@@ -16,13 +18,18 @@ from flask import abort, request
 
 
 SESSION_URL = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/desktop#[A-Za-z0-9_-]{43}")
+OWNER_HEADER = "X-CuePorch-Operator"
 
 
-def register(shell, home, initialized, save, same_origin):
+def register(shell, home, initialized, owner, save, same_origin):
     root = home / "workspaces"
     service = Path(__file__).with_name("desktop_service.py")
     children = {}
     lock = Lock()
+
+    def authorized():
+        if not owner():
+            abort(403, "Only the owner of this workspace can manage workspaces on this computer.")
 
     def list_entries():
         if not root.is_dir():
@@ -30,17 +37,19 @@ def register(shell, home, initialized, save, same_origin):
         entries = []
         for directory in root.iterdir():
             if re.fullmatch("[a-f0-9]{32}", directory.name) and (directory / "operator.json").is_file():
-                owner = json.loads((directory / "operator.json").read_text(encoding="utf8"))
-                entries.append(dict(id=str(UUID(directory.name)), name=owner["institution"]))
+                record = json.loads((directory / "operator.json").read_text(encoding="utf8"))
+                entries.append(dict(id=str(UUID(directory.name)), name=record["institution"]))
         return sorted(entries, key=lambda row: row["name"].casefold())
 
     @shell.get("/desktop/api/workspaces")
     def local_workspaces():
+        authorized()
         return dict(workspaces=list_entries())
 
     @shell.put("/desktop/api/workspaces/<uuid:workspace>")
     def create_workspace(workspace):
         same_origin(False)
+        authorized()
         if not initialized():
             abort(409, "Set up the primary workspace first.")
         body = request.get_json()
@@ -55,16 +64,29 @@ def register(shell, home, initialized, save, same_origin):
                 if entry["id"] == str(workspace) or entry["name"].casefold() == name.casefold():
                     abort(409, "That workspace already exists.")
             directory = root / workspace.hex
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if any(directory.iterdir()):
-                abort(409, "This workspace directory already contains data.")
-            keys = {key: secrets.token_urlsafe(32) for key in ("operator", "creator", "station", "publisher")}
-            save(directory / "operator.json", keys | dict(institution=name))
+            if directory.is_symlink():
+                abort(409, "This workspace directory is unavailable.")
+            if directory.exists():
+                if not directory.is_dir() or any(directory.iterdir()):
+                    abort(409, "This workspace directory already contains data.")
+                directory.rmdir()
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix=".create-", dir=root))
+            try:
+                os.chmod(staging, 0o700)
+                keys = {key: secrets.token_urlsafe(32)
+                        for key in ("operator", "creator", "station", "publisher")}
+                save(staging / "operator.json", keys | dict(institution=name))
+                os.rename(staging, directory)
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
             return dict(id=str(workspace), name=name), 201
 
     @shell.post("/desktop/api/workspaces/<uuid:workspace>/open")
     def open_workspace(workspace):
         same_origin(False)
+        authorized()
         directory = root / workspace.hex
         with lock:
             if not (directory / "operator.json").is_file():
