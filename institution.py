@@ -841,13 +841,13 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             target = event_targets.get(source_id, "")
             yield row("live event", source_id, event["title"], target, "mapped" if target else "requires manual mapping",
                       " ".join(event["issues"]))
-            if event.get("registration_required"):
+            if event.get("registration_required") or event.get("registration_form"):
                 active = target and library_registration.active(con, "event", target)
                 yield row("event registration", source_id, event["title"], target,
                           "configured locally" if active else "requires manual setup",
                           "Review the local form against the owner-supplied Vimeo definition." if active else
                           "Load an owner-supplied form definition in Live Events and review its consent settings.")
-            if event.get("registration_required") or target in event_archives:
+            if event.get("registration_required") or event.get("registration_form") or target in event_archives:
                 count = event_archives.get(target, 0)
                 yield row("event registrants", source_id, event["title"], target,
                           "archived" if count else "owner export needed",

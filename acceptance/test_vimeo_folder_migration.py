@@ -1853,6 +1853,87 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual(("configured locally", saved["id"]),
                              (registration["state"], registration["destination_id"]))
 
+    def test_vimeo_optional_event_form_is_flagged_without_enabling_or_rewriting(self):
+        self.source.live_event_fixture = True
+        self.source.event_optional_registration = True
+        form = dict(email="required", heading="Optional registration",
+                    first_name="optional", privacy_url="https://council.example/privacy",
+                    fields=[dict(type="checkbox", label="Send me updates", required=False)])
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(self.base + "/operator/migration")
+            page.get_by_role("button", name="Preview transfer").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            source = page.locator("details").filter(has=page.get_by_text("Council replay archive", exact=False))
+            source.locator("summary").click()
+            expect(source).to_contain_text("Vimeo reports a registration form.")
+            expect(source).not_to_contain_text("Vimeo reports required registration.")
+            source.get_by_role("link", name="Set up in Live Events").click()
+            self.assertFalse(page.locator('#newEventForm [name="registration"]').is_checked())
+            page.goto(self.base + "/operator/migration")
+            page.locator("#inventory").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            page.locator("#transfer").click()
+            expect(page.locator("#status")).to_have_text("transferred", timeout=15000)
+
+            migration = self.client.get("/api/migration", headers=self.auth).json
+            archive = migration["live_event_archives"][0]
+            saved = self.client.post("/api/live-events?from=2030-01-07&to=2030-01-26", headers=self.auth, json=dict(
+                title=archive["title"], visibility="private", type="live", latency="standard",
+                schedule=archive["schedule"], vimeo_event=archive["source_id"],
+            ))
+            self.assertEqual(201, saved.status_code, saved.text)
+            saved = saved.json
+            event = f"/api/live-events/{saved['id']}/registration"
+            config = self.client.get(event, headers=self.auth).json
+            self.assertEqual("/live_events/801", config["vimeo_source"])
+            self.assertFalse(config["settings"]["enabled"])
+            self.assertIsNone(config["revision"])
+            self.assertEqual(404, self.client.get(saved["watch"]).status_code)
+
+            document = dict(version=1, source="/live_events/801", form=form)
+            loaded = self.client.post(event, headers=self.auth, json=document)
+            self.assertEqual(200, loaded.status_code, loaded.text)
+            self.assertIsNone(loaded.json["source_enabled"])
+            self.assertFalse(loaded.json["settings"]["enabled"])
+            self.assertEqual(["Send me updates"], [field["label"] for field in loaded.json["settings"]["fields"]])
+            self.assertIsNone(self.client.get(event, headers=self.auth).json["revision"])
+            report = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            self.assertEqual(200, report.status_code, report.text)
+            registration = next(row for row in csv.DictReader(io.StringIO(report.text))
+                                if row["resource"] == "event registration")
+            self.assertEqual(("requires manual setup", saved["id"]),
+                             (registration["state"], registration["destination_id"]))
+
+            changed = self.client.put(event, headers=self.auth, json=dict(
+                revision=config["revision"], settings=loaded.json["settings"] | {"enabled": True},
+            ))
+            self.assertEqual(200, changed.status_code, changed.text)
+            after = self.client.get(event, headers=self.auth).json
+            self.assertTrue(after["settings"]["enabled"])
+            self.assertEqual(200, self.client.post(event, headers=self.auth, json=document).status_code)
+            self.assertEqual(after, self.client.get(event, headers=self.auth).json)
+            self.assertEqual(404, self.client.get(saved["watch"]).status_code)
+
+            wrong = document | {"source": "/live_events/802"}
+            self.assertEqual(409, self.client.post(event, headers=self.auth, json=wrong).status_code)
+            unsupported = form | {"fields": [dict(type="checkbox", label="Consent without required flag")]}
+            self.assertEqual(422, self.client.post(event, headers=self.auth, json=document | {"form": unsupported}).status_code)
+
+            page.goto(self.base + "/operator/migration")
+            page.locator("#inventory").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            page.locator("#transfer").click()
+            expect(page.locator("#status")).to_have_text("transferred", timeout=15000)
+            self.assertEqual(after, self.client.get(event, headers=self.auth).json)
+            report = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            registration = next(row for row in csv.DictReader(io.StringIO(report.text))
+                                if row["resource"] == "event registration")
+            self.assertEqual(("configured locally", saved["id"]),
+                             (registration["state"], registration["destination_id"]))
+
     def test_explicit_event_series_reconstructs_privately_when_all_events_map(self):
         self.source.live_event_fixture = True
         start = (datetime.now(timezone.utc) + timedelta(days=14)).replace(second=0, microsecond=0)

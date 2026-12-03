@@ -323,6 +323,9 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                                                   {"uri": "/videos/998", "title": "Archive-only meeting",
                                                    "streamed_on": None}],
                                    "streamable_clip": "/videos/72", "stream_key": "fixture-ingest-key"}]
+                        if getattr(self.server, "event_optional_registration", False):
+                            values[0]["has_registration"] = True
+                            values[0]["has_forced_lead_capture_form"] = False
                     else:
                         values = [{"uri": "/live_events/802", "title": "No past streams", "recordings": [],
                                    "stream_description": "Archive open house", "chat_enabled": False, "dvr": False,
