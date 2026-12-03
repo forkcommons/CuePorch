@@ -635,7 +635,10 @@ class PrivateLiveEventTest(unittest.TestCase):
             expect(row.get_by_role("cell", name="personal@example.test")).to_be_visible()
             expect(row.get_by_role("cell", name="1", exact=True)).to_be_visible()
             expect(operator.locator("#eventAttendanceSummary")).to_contain_text(
-                "1 of 1 registrations had confirmed live attendance (100%)"
+                "1 of 1 registration had confirmed live attendance (100% at minimum)."
+            )
+            expect(operator.locator("#eventAttendanceSummary")).to_contain_text(
+                "1 shared consented live watch data; 0 had no live measurement."
             )
             with operator.expect_download() as downloaded:
                 operator.get_by_role("button", name="Download occurrence CSV").click()
@@ -644,11 +647,22 @@ class PrivateLiveEventTest(unittest.TestCase):
                 operator.get_by_role("button", name="Download live attendance summary CSV").click()
             [attendance] = csv.DictReader(StringIO(downloaded.value.path().read_text(encoding="utf8")))
             self.assertEqual(1.0, float(attendance["live_attendance_fraction"]))
+            self.assertEqual(("1", "1", "0"), (attendance["measured_live"], attendance["confirmed_live"],
+                                               attendance["unmeasured_live"]))
 
             revoked = self.client.delete(f"{roster}/{join['id']}/join", headers=self.auth)
             self.assertEqual(204, revoked.status_code, revoked.text)
             self.assertIsNone(self.client.get(roster, headers=self.auth).json["attendees"][0]["watch_time"])
-            self.assertIsNone(self.client.get(roster, headers=self.auth).json["attendance"]["live_attendance_fraction"])
+            attendance = self.client.get(roster, headers=self.auth).json["attendance"]
+            self.assertEqual((0, 1, 0), (attendance["measured_live"], attendance["unmeasured_live"],
+                                        attendance["confirmed_live"]))
+            self.assertIsNone(attendance["live_attendance_fraction"])
+            self.assertIsNone(attendance["measured_live_attendance_fraction"])
+            operator.get_by_text("Attendees for this occurrence", exact=True).click()
+            operator.get_by_text("Attendees for this occurrence", exact=True).click()
+            expect(operator.locator("#eventAttendanceSummary")).to_contain_text(
+                "No consented live attendance measurements for 1 registration. Live attendance is unknown."
+            )
             late = page.request.post(response.url, headers={
                 "X-CuePorch-Playback": response.request.headers["x-cueporch-playback"],
             }, data={**measured, "sequence": measured["sequence"] + 1})

@@ -131,16 +131,20 @@ def test_enrolled_workspaces_report_only_aggregate_data(tmp_path, monkeypatch):
                         live_share = share
         summary = call(alpha, "GET", roster_path + "/registrants?email=replay").json
         assert summary["total"] == 1 and summary["attendance"] == {
-            "registered": 3, "confirmed_live": 1, "live_attendance_fraction": 1 / 3,
+            "registered": 3, "measured_live": 1, "unmeasured_live": 2, "confirmed_live": 1,
+            "live_attendance_fraction": 1 / 3, "measured_live_attendance_fraction": 1.0,
         }
         summary_csv = call(alpha, "GET", roster_path + "/registration/export?summary=1")
         [summary_row] = csv.DictReader(StringIO(summary_csv.text))
+        assert summary_row["measured_live"] == "1" and summary_row["unmeasured_live"] == "2"
         assert float(summary_row["live_attendance_fraction"]) == summary["attendance"]["live_attendance_fraction"]
+        assert float(summary_row["measured_live_attendance_fraction"]) == 1.0
         assert "@fixture.test" not in summary_csv.text
         with closing(sqlite3.connect(alpha[3])) as con, con:
             event_registrants.stop_sharing(con, live_share)
         assert call(alpha, "GET", roster_path + "/registrants").json["attendance"] == {
-            "registered": 3, "confirmed_live": 0, "live_attendance_fraction": None,
+            "registered": 3, "measured_live": 0, "unmeasured_live": 3, "confirmed_live": 0,
+            "live_attendance_fraction": None, "measured_live_attendance_fraction": None,
         }
         assert call(alpha, "GET", WORKSPACE_REPORT + period, ordinary_read).status_code == 403
         assert call(alpha, "GET", "/api/v1/live-events", alpha_share).status_code == 403
