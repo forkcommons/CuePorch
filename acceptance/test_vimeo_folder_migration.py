@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -97,9 +98,16 @@ class VimeoFolderInventory(unittest.TestCase):
         result = event_schedule_draft(source)
         self.assertEqual(("2030-01-07T10:00", "2030-01-07T11:00", "none"),
                          (result["start"], result["end"], result["repeat"]))
-        for rrule in ("FREQ=YEARLY", "FREQ=WEEKLY;BYDAY=TU"):
+        for rrule in ("FREQ=WEEKLY;BYDAY=TU", "FREQ=YEARLY;BYDAY=TU", "FREQ=YEARLY;BYMONTH=2",
+                      "FREQ=YEARLY;BYMONTHDAY=8", "FREQ=YEARLY;INTERVAL=5"):
             with self.assertRaises(ValueError):
                 event_schedule_draft(dict(source, rrule=rrule))
+        for rrule in ("FREQ=YEARLY", "FREQ=YEARLY;INTERVAL=2;COUNT=2",
+                      "FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=7"):
+            yearly = event_schedule_draft(dict(source, rrule=rrule))
+            self.assertEqual(("months", 12 if "INTERVAL" not in rrule else 24),
+                             (yearly["repeat"], yearly["interval"]))
+            self.assertEqual(2 if "COUNT" in rrule else None, yearly["count"])
         with self.assertRaises(ValueError):
             event_schedule_draft(dict(source, start_time="2030-11-03T01:30:00-07:00",
                                       end_time="2030-11-03T03:00:00-07:00"))
@@ -1725,7 +1733,7 @@ class VimeoFolderMigration(unittest.TestCase):
         self.assertIn("2 historical rows", archived["detail"])
         self.assertNotIn("@example.test", reconciliation)
         database = self.collection.parent / "workspace.sqlite"
-        with sqlite3.connect(database) as con:
+        with closing(sqlite3.connect(database)) as con:
             for table in ("viewer_registrant", "live_attendance_link", "live_event_registrant", "live_event_mail_job"):
                 self.assertEqual(0, con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], table)
 
@@ -1849,7 +1857,8 @@ class VimeoFolderMigration(unittest.TestCase):
         self.source.live_event_fixture = True
         start = (datetime.now(timezone.utc) + timedelta(days=14)).replace(second=0, microsecond=0)
         self.source.event_series_schedule = dict(
-            start_time=start.isoformat(), end_time=(start + timedelta(hours=1)).isoformat(), time_zone="UTC",
+            start_time=start.isoformat(), end_time=(start + timedelta(hours=1)).isoformat(),
+            time_zone="UTC", rrule="FREQ=YEARLY",
         )
         intake = "/api/migration/event-series"
         event_url = "/api/live-events?from=2030-01-07&to=2030-01-26"
@@ -1912,6 +1921,9 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual(200, same_title.status_code, same_title.text)
 
             events = {}
+            annual = sources["802"]["schedule"]
+            self.assertEqual((start.strftime("%Y-%m-%dT%H:%M"), "months", 12),
+                             (annual["start"], annual["repeat"], annual["interval"]))
             for source_id in ("801", "802"):
                 source = sources[source_id]
                 saved = self.client.post(event_url, headers=self.auth, json=dict(
@@ -2336,6 +2348,9 @@ class VimeoFolderMigration(unittest.TestCase):
 
     def test_vimeo_schedule_reconstruction(self):
         self.source.live_event_fixture = True
+        self.source.event_unsupported_schedule = dict(
+            start_time="2030-01-07T10:00:00-07:00", end_time="2030-01-07T11:00:00-07:00",
+            time_zone="America/Denver", rrule="FREQ=HOURLY;INTERVAL=6")
         with sync_playwright() as playwright, chromium(playwright) as browser:
             page = browser.new_page()
             page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
@@ -2382,6 +2397,51 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual(404, self.client.get(event["watch"]).status_code)
 
             check_vimeo_event_reconstruction(page, self.base, self.auth)
+
+    def test_vimeo_annual_event_recovers_exact_occurrences(self):
+        self.source.live_event_fixture = True
+        endpoint = "/api/live-events"
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(self.base + "/operator/migration")
+            page.get_by_role("button", name="Preview transfer").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            source = page.locator("details").filter(has=page.get_by_text("No past streams", exact=False))
+            source.locator("summary").click()
+            source.get_by_role("link", name="Set up in Live Events").click()
+            form = page.locator("#newEventForm")
+            for name, value in dict(title="No past streams", description="Archive open house",
+                                    timezone="America/Denver", start="2030-01-07T10:00",
+                                    end="2030-01-07T11:00", repeat="months", interval="12",
+                                    visibility="private", embed_mode="disabled").items():
+                expect(form.locator(f'[name="{name}"]')).to_have_value(value)
+            with page.expect_response(lambda response: response.request.method == "POST"
+                                      and response.url.endswith(endpoint)) as saved:
+                form.get_by_role("button", name="Save event", exact=True).click()
+            self.assertEqual(201, saved.value.status, saved.value.text())
+            recovered = saved.value.json()
+            self.assertEqual("private", recovered["event"]["visibility"])
+            self.assertIsNone(recovered["embed"])
+            self.assertEqual(404, self.client.get(recovered["watch"]).status_code)
+            for first, last, expected in (
+                ("2030-01-01", "2030-01-31", "2030-01-07T17:00:00+00:00"),
+                ("2031-01-01", "2031-01-31", "2031-01-07T17:00:00+00:00"),
+            ):
+                event, = self.client.get(f"{endpoint}?from={first}&to={last}",
+                                         headers=self.auth).get_json()["events"]
+                self.assertEqual((recovered["id"], [expected]),
+                                 (event["id"], [entry["start"] for entry in event["occurrences"]]))
+
+            page.goto(self.base + "/operator/migration")
+            page.get_by_role("button", name="Preview transfer").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            source = page.locator("details").filter(has=page.get_by_text("No past streams", exact=False))
+            source.locator("summary").click()
+            expect(source.get_by_role("link", name="Open saved event")).to_have_attribute(
+                "href", f"/operator/live-events?event={recovered['id']}")
+            self.assertEqual([recovered["id"]],
+                             [entry["id"] for entry in self.client.get(endpoint, headers=self.auth).get_json()["events"]])
 
     def test_preserves_folders_and_local_changes(self):
         local = self.client.post("/api/library/folders", headers=self.auth,

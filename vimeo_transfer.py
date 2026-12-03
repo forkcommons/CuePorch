@@ -1399,10 +1399,12 @@ def event_schedule_draft(value):
         parts = {}
         for part in rule.strip().upper().removeprefix("RRULE:").split(";"):
             name, sep, content = part.partition("=")
-            if not sep or not content or name in parts or name not in {"FREQ", "INTERVAL", "BYDAY", "COUNT", "UNTIL"}:
+            if (not sep or not content or name in parts
+                    or name not in {"FREQ", "INTERVAL", "BYDAY", "BYMONTH", "BYMONTHDAY", "COUNT", "UNTIL"}):
                 raise ValueError("Unsupported recurrence rule")
             parts[name] = content
-        repeat = {"DAILY": "days", "WEEKLY": "weeks", "MONTHLY": "months"}.get(parts.get("FREQ"))
+        frequency = parts.get("FREQ")
+        repeat = {"DAILY": "days", "WEEKLY": "weeks", "MONTHLY": "months", "YEARLY": "months"}.get(frequency)
         if repeat is None:
             raise ValueError("Unsupported recurrence frequency")
         schedule["repeat"] = repeat
@@ -1411,6 +1413,20 @@ def event_schedule_draft(value):
                 if not re.fullmatch(r"[1-9][0-9]{0,4}", parts[name]):
                     raise ValueError("Invalid recurrence number")
                 schedule[name.lower()] = int(parts[name])
+        if frequency == "YEARLY":
+            start = datetime.fromisoformat(schedule["start"])
+            for name, expected in (("BYMONTH", start.month), ("BYMONTHDAY", start.day)):
+                if name in parts and (not re.fullmatch(r"[0-9]{1,2}", parts[name])
+                                      or int(parts[name]) != expected):
+                    raise ValueError("Unsupported yearly recurrence")
+            if "BYDAY" in parts:
+                raise ValueError("Unsupported recurrence weekdays")
+            interval = schedule.get("interval", 1) * 12
+            if interval > 52:
+                raise ValueError("Unsupported yearly recurrence interval")
+            schedule["interval"] = interval
+        elif "BYMONTH" in parts or "BYMONTHDAY" in parts:
+            raise ValueError("Unsupported recurrence month")
         if "BYDAY" in parts:
             names = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
             days = parts["BYDAY"].split(",")
