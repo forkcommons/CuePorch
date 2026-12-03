@@ -27,6 +27,9 @@ TOPICS = (
      "/operator/library", "unlisted private password sharing permissions hosting playback"),
     ("Captions and subtitles", "Open a video’s Languages and subtitles page to upload and edit tracks.",
      "/operator/library", "textflow accessibility languages transcripts"),
+    ("Set up local captions", "Automatic subtitles need a separate local TextFlowKit runtime and Whistle speech model. Uploaded subtitle files work without it.",
+     "https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md#set-up-local-captions-on-windows",
+     "textflow textflowkit local captions subtitles install runtime model offline"),
     ("Schedule or stream an event", "Open Live events to schedule a session or prepare an encoder or browser studio.",
      "/operator/live-events", "live webinar event rtmp replay broadcast"),
     ("Invite teammates", "Open Team members to invite people and assign access to a shared folder or video.",
@@ -36,7 +39,7 @@ TOPICS = (
     ("Report a problem with a video", "Open the support and appeals page to report a specific work or follow an appeal.",
      "/support", "moderation complaint safety appeal report abuse"),
 )
-POPULAR = ("move from Vimeo", "privacy", "captions", "live events")
+POPULAR = ("move from Vimeo", "privacy", "captions", "local captions", "live events")
 PAGE_SIZE = 50
 
 

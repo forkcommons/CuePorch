@@ -110,6 +110,19 @@ def command():
     return [], env
 
 
+def setup_status():
+    """Describe the installed local runtime without claiming recognition works."""
+    args, env = command()
+    if not args:
+        return dict(runtime="missing", speech_model="not_checked", state="runtime_missing")
+    models = env.get("TEXTFLOWKIT_MODELS_DIR")
+    if not models:
+        return dict(runtime="found", speech_model="not_checked", state="runtime_found")
+    if (Path(models).expanduser() / "whistle.cact").is_file():
+        return dict(runtime="found", speech_model="found", state="ready")
+    return dict(runtime="found", speech_model="missing", state="model_missing")
+
+
 def wait_for_transcription(args, env, timeout, stopping, *, stdin=None, stdout=subprocess.DEVNULL):
     options = dict(env=env, stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
