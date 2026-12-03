@@ -5,7 +5,7 @@ on:
       suite:
         description: Installed acceptance suite
         type: choice
-        options: [cutover, full, hosted, macos-host-retest]
+        options: [cutover, full, hosted, archived-host-retest, visual-presets-retest]
         default: cutover
       platform:
         description: Native runner selection
@@ -24,16 +24,16 @@ on:
         description: Build commit when retesting exact signed bytes with a newer test harness
         type: string
         default: ''
-      macos_retest_run:
-        description: Prior Native packages run holding the exact macOS package to retest
+      archived_run:
+        description: Prior Native packages run holding the exact macOS or Linux package to retest
         type: string
         default: ''
-      macos_retest_candidate:
-        description: Build commit of the existing macOS package
+      archived_candidate:
+        description: Build commit of the existing macOS or Linux package
         type: string
         default: ''
-      macos_retest_sha256:
-        description: SHA-256 of the existing macOS package
+      archived_sha256:
+        description: SHA-256 of the existing macOS or Linux package
         type: string
         default: ''
 permissions:
@@ -60,19 +60,28 @@ jobs:
           node-version: '22'
       - name: Check release identity
         run: python packaging/release_identity.py
-      - name: Validate exact macOS retest inputs
-        if: inputs.suite == 'macos-host-retest' || inputs.macos_retest_run != '' || inputs.macos_retest_candidate != '' || inputs.macos_retest_sha256 != ''
+      - name: Validate exact Unix package retest inputs
+        if: inputs.suite == 'archived-host-retest' || inputs.suite == 'visual-presets-retest' || inputs.archived_run != '' || inputs.archived_candidate != '' || inputs.archived_sha256 != ''
         env:
-          RETEST_RUN: ${{ inputs.macos_retest_run }}
-          RETEST_CANDIDATE: ${{ inputs.macos_retest_candidate }}
-          RETEST_HASH: ${{ inputs.macos_retest_sha256 }}
+          RETEST_RUN: ${{ inputs.archived_run }}
+          RETEST_CANDIDATE: ${{ inputs.archived_candidate }}
+          RETEST_HASH: ${{ inputs.archived_sha256 }}
           RETEST_PLATFORM: ${{ inputs.platform }}
           RETEST_SUITE: ${{ inputs.suite }}
         shell: bash
         run: |
-          [[ "$RETEST_PLATFORM" == "macos-15" && ( "$RETEST_SUITE" == "full" || "$RETEST_SUITE" == "macos-host-retest" ) ]]
+          case "$RETEST_SUITE" in
+            full) [[ "$RETEST_PLATFORM" == "macos-15" ]] ;;
+            archived-host-retest|visual-presets-retest) [[ "$RETEST_PLATFORM" == "macos-15" || "$RETEST_PLATFORM" == "ubuntu-24.04" ]] ;;
+            *) exit 1 ;;
+          esac
           [[ "$RETEST_RUN" =~ ^[0-9]+$ && "$RETEST_CANDIDATE" =~ ^[0-9a-f]{40}$ && "$RETEST_HASH" =~ ^[0-9a-f]{64}$ ]]
-          git cat-file -e "$RETEST_CANDIDATE^{commit}"
+          git merge-base --is-ancestor "$RETEST_CANDIDATE" HEAD
+          git diff --quiet "$RETEST_CANDIDATE" HEAD -- . \
+            ':(exclude).github/workflows/native.yml' ':(exclude)acceptance/installed_host.py' \
+            ':(exclude)acceptance/installed_matrix.py' ':(exclude)acceptance/installed_package.py' \
+            ':(exclude)acceptance/installed_portable_presets.py' ':(exclude)acceptance/test_portable_presets.py' \
+            ':(exclude)acceptance/installed_visual_highlights.py' ':(exclude)acceptance/run_signed_windows_acceptance.ps1'
       - name: Install build dependencies
         run: |
           python -m pip install -r requirements.txt pyinstaller==6.17.0 imageio-ffmpeg==0.6.0
@@ -108,43 +117,47 @@ jobs:
           if (!(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 is unavailable on this runner.' }
           "ISCC=$iscc" >> $env:GITHUB_ENV
       - name: Build native layout and installer
-        if: inputs.macos_retest_run == ''
+        if: inputs.archived_run == ''
         run: |
           python packaging/build.py build
           python packaging/build.py package
           python packaging/package_receipt.py dist
       - uses: actions/download-artifact@v4
-        if: inputs.macos_retest_run != ''
+        if: inputs.archived_run != ''
         with:
-          name: CuePorch-development-macOS-${{ inputs.macos_retest_candidate }}
-          path: build/macos-retest
+          name: CuePorch-development-${{ runner.os }}-${{ inputs.archived_candidate }}
+          path: build/archived-package
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.macos_retest_run }}
+          run-id: ${{ inputs.archived_run }}
       - name: Verify and stage only the exact existing package
-        if: inputs.macos_retest_run != ''
+        if: inputs.archived_run != ''
         env:
-          RETEST_CANDIDATE: ${{ inputs.macos_retest_candidate }}
-          RETEST_HASH: ${{ inputs.macos_retest_sha256 }}
+          RETEST_CANDIDATE: ${{ inputs.archived_candidate }}
+          RETEST_HASH: ${{ inputs.archived_sha256 }}
         shell: bash
         run: |
           python - <<'PY'
           import hashlib, json, os, shutil, subprocess
           from pathlib import Path
 
-          root = Path("build/macos-retest")
+          root = Path("build/archived-package")
           receipt_path, = root.rglob("package-receipt.json")
-          package, = root.rglob("*.pkg")
+          platform, machine, extension = {
+              "macOS": ("Darwin", "arm64", "pkg"),
+              "Linux": ("Linux", "x86_64", "deb"),
+          }[os.environ["RUNNER_OS"]]
+          package, = root.rglob(f"*.{extension}")
           receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
           candidate = os.environ["RETEST_CANDIDATE"]
           tree = subprocess.check_output(["git", "rev-parse", candidate + "^{tree}"], text=True).strip()
-          expected = (candidate, tree, package.name, package.stat().st_size, "Darwin", "arm64", False)
+          expected = (candidate, tree, package.name, package.stat().st_size, platform, machine, False)
           if tuple(receipt[key] for key in ("commit", "git_tree", "artifact", "bytes", "platform", "machine",
                                             "source_dirty")) != expected:
               raise SystemExit("The receipt does not identify the requested clean build.")
           with package.open("rb") as stream:
               digest = hashlib.file_digest(stream, "sha256").hexdigest()
           if digest != receipt["sha256"] or digest != os.environ["RETEST_HASH"]:
-              raise SystemExit("The archived PKG does not match the expected SHA-256.")
+              raise SystemExit("The archived package does not match the expected SHA-256.")
           destination = Path("dist")
           destination.mkdir(exist_ok=True)
           for file in (receipt_path, package):
@@ -181,12 +194,20 @@ jobs:
           tools="$GITHUB_WORKSPACE/build/media-tools"
           if [[ ! -x "$tools/ffmpeg" ]]; then
             mkdir -p "$tools"
-            ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$tools/ffmpeg"
+            if [[ "$RUNNER_OS" == "Linux" ]]; then
+              if [[ ! -x /usr/bin/ffmpeg ]]; then
+                sudo apt-get update
+                sudo apt-get install -y --no-install-recommends ffmpeg
+              fi
+              ln -s /usr/bin/ffmpeg "$tools/ffmpeg"
+            else
+              ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$tools/ffmpeg"
+            fi
           fi
           test -x "$tools/ffmpeg"
           echo "$tools" >> "$GITHUB_PATH"
       - name: Select a DASH-capable independent decoder on macOS
-        if: runner.os == 'macOS' && inputs.suite != 'macos-host-retest'
+        if: runner.os == 'macOS' && (inputs.suite == 'full' || inputs.suite == 'cutover')
         shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -241,8 +262,14 @@ jobs:
         run: |
           $package = if ($IsWindows) { (Get-Item dist/*-Setup.exe).FullName } else { $env:TESTED_PACKAGE }
           python acceptance/installed_matrix.py $env:LAUNCHER $package dist/installed-workflows
+      - name: Retest presented visual highlights and workspace preset transfer
+        if: inputs.suite == 'visual-presets-retest'
+        shell: bash
+        run: |
+          python acceptance/installed_matrix.py "$LAUNCHER" "$TESTED_PACKAGE" dist/installed-workflows \
+            --case visual-highlights --case portable-presets
       - name: Verify installed LAN edge playback and shared delivery
-        if: inputs.suite == 'full'
+        if: inputs.suite == 'full' || inputs.suite == 'visual-presets-retest' || (inputs.suite == 'archived-host-retest' && runner.os == 'Linux')
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -251,15 +278,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not install the acceptance runner.' }
           acceptance/run_installed_lan_edge.ps1 -Launcher $env:LAUNCHER -Report dist/installed-lan-edge.xml
       - name: Provision disposable PeerTube host
-        if: (inputs.suite == 'full' || inputs.suite == 'hosted' || inputs.suite == 'macos-host-retest') && runner.os != 'Windows'
+        if: (inputs.suite == 'full' || inputs.suite == 'hosted' || inputs.suite == 'archived-host-retest' || inputs.suite == 'visual-presets-retest') && runner.os != 'Windows'
         shell: bash
         run: bash acceptance/ci-host.sh
       - name: Publish and play an actual PeerTube embed from the installed app
-        if: (inputs.suite == 'full' || inputs.suite == 'macos-host-retest') && runner.os != 'Windows'
+        if: (inputs.suite == 'full' || inputs.suite == 'archived-host-retest' || inputs.suite == 'visual-presets-retest') && runner.os != 'Windows'
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
-          RETEST_CANDIDATE: ${{ inputs.macos_retest_candidate }}
+          RETEST_CANDIDATE: ${{ inputs.archived_candidate }}
         run: |
           candidate=()
           if [[ -n "$RETEST_CANDIDATE" ]]; then
@@ -300,6 +327,23 @@ jobs:
         run: |
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-failsafe.json \
             --tested-package "$TESTED_PACKAGE" --live-rtmp-port 11935 --event-failsafe-dash
+      - name: Complete previously skipped hosted cases on the archived Linux package
+        if: (inputs.suite == 'visual-presets-retest' || inputs.suite == 'archived-host-retest') && runner.os == 'Linux'
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          RETEST_CANDIDATE: ${{ inputs.archived_candidate }}
+        run: |
+          docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > dist/host-image-digests.txt
+          check_hosted() {
+            local report="$1"
+            shift
+            python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 "dist/$report.json" \
+              --tested-package "$TESTED_PACKAGE" --package-candidate "$RETEST_CANDIDATE" "$@"
+          }
+          check_hosted hosted-roles-recovery --roles-and-recovery
+          check_hosted live-production-parity --live-rtmp-port 11935 --production-parity
+          check_hosted installed-replay --live-rtmp-port 11935 --event-failsafe-dash
       - name: Uninstall and verify macOS or Linux test build
         if: always() && runner.os != 'Windows' && env.TESTED_PACKAGE != ''
         shell: bash
@@ -401,7 +445,11 @@ jobs:
           if ($candidate -cnotmatch '^[a-f0-9]{40}$') { throw 'Expected the full signed package build commit.' }
           git merge-base --is-ancestor $candidate $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'The package build must be in this checkout history.' }
-          git diff --quiet $candidate $env:GITHUB_SHA -- . ':(exclude).github/workflows/native.yml' ':(exclude)acceptance/run_signed_windows_acceptance.ps1'
+          git diff --quiet $candidate $env:GITHUB_SHA -- . `
+            ':(exclude).github/workflows/native.yml' ':(exclude)acceptance/run_signed_windows_acceptance.ps1' `
+            ':(exclude)acceptance/installed_host.py' ':(exclude)acceptance/installed_matrix.py' `
+            ':(exclude)acceptance/installed_package.py' ':(exclude)acceptance/installed_portable_presets.py' `
+            ':(exclude)acceptance/test_portable_presets.py' ':(exclude)acceptance/installed_visual_highlights.py'
           if ($LASTEXITCODE -ne 0) { throw 'The retest checkout changed outside the signed acceptance harness.' }
           $tree = git rev-parse "$candidate^{tree}"
           if ($receipt.source_dirty -ne $false -or $receipt.commit -cne $candidate -or $receipt.git_tree -cne $tree -or
@@ -433,6 +481,7 @@ jobs:
           Copy-Item -LiteralPath $encoder -Destination (Join-Path $media.FullName 'ffmpeg.exe')
           $media.FullName >> $env:GITHUB_PATH
       - name: Stage the pinned TextFlowKit caption runtime
+        if: inputs.suite != 'visual-presets-retest'
         shell: pwsh
         continue-on-error: true
         run: |

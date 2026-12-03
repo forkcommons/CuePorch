@@ -15,6 +15,7 @@ import institution
 from browser import chromium
 from export_institution import export
 from installed_brand_kits import FIXTURE_FONT, PROBE
+from installed_portable_presets import transfer_workspace_presets
 import library_registration
 from media_tools import LOCAL_FFMPEG, run_media
 from test_studio_scripts import serve
@@ -60,33 +61,7 @@ def test_browser_transfers_workspace_preset_families(tmp_path, monkeypatch):
         assert client.put("/api/review-defaults", headers=auth, json={"auto_create": False, "dark": True}).status_code == 200
         assert client.put("/api/library/upload-defaults", headers=auth,
                           json={"upload_metadata": {"allow_public_comments": False}}).status_code == 200
-        sender.reload()
-        family_labels = ("Watch appearance and page theme · Festival", "Embed appearance · Festival",
-                         "Registration · Festival", "Review defaults", "My upload defaults")
-        for label in family_labels:
-            sender.get_by_label("Saved preset").select_option(label=label)
-            with sender.expect_download() as downloaded:
-                sender.get_by_role("button", name="Download preset").click()
-            path = downloaded.value.path()
-            content = path.read_bytes()
-            assert secret.encode() not in content and b"password_hash" not in content and b'"actor"' not in content
-            if label.startswith("Registration"):
-                invalid = json.loads(content)
-                invalid["assets"]["background_image"]["data"] = base64.b64encode(b"bad bytes").decode()
-                receiver.get_by_label("Preset file").set_input_files(
-                    {"name": "damaged.json", "mimeType": "application/json", "buffer": json.dumps(invalid).encode()})
-                receiver.get_by_role("button", name="Import preset").click()
-                expect(receiver.get_by_role("status")).to_contain_text("asset does not match its checksum")
-            receiver.get_by_label("Preset file").set_input_files(path)
-            expect(receiver.locator("#presetFileSelection")).to_have_text(label)
-            if label in ("Review defaults", "My upload defaults"):
-                receiver.get_by_label("New password").fill("destination station password")
-            receiver.get_by_role("button", name="Import preset").click()
-            if label in ("Review defaults", "My upload defaults"):
-                expect(receiver.get_by_role("status")).to_contain_text("Approve replacing")
-                receiver.get_by_label("Replace existing settings with this preset").check()
-                receiver.get_by_role("button", name="Import preset").click()
-            expect(receiver.get_by_role("status")).to_have_text(label + " imported.")
+        transfer_workspace_presets(sender, receiver, secret)
 
         with closing(sqlite3.connect(destination)) as db:
             for table in ("review_defaults", "library_upload_defaults"):
