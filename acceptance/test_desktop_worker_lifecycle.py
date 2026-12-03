@@ -2,6 +2,7 @@ import json
 import os
 import random
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -12,12 +13,13 @@ from urllib.parse import urlsplit
 import pytest
 import requests
 from filelock import FileLock
-from flask import Flask
+from flask import Flask, request
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 import desktop_service
 import desktop_workspaces
+import team_branding
 from browser import chromium
 from test_transfer_restart import wait_for
 
@@ -413,6 +415,102 @@ def test_workspace_creation_commits_atomically(tmp_path):
     assert client.put(f"/desktop/api/workspaces/{uuid4()}", json={"name": "archive"}).status_code == 409
 
 
+def test_workspace_rename_preserves_identity_and_rejects_duplicates(tmp_path):
+    from uuid import UUID, uuid4
+
+    home = tmp_path / "owner"
+    home.mkdir()
+    keys = {
+        "institution": "Original",
+        "operator": "op",
+        "creator": "cr",
+        "station": "st",
+        "publisher": "pub",
+    }
+    operator = home / "operator.json"
+    operator.write_text(json.dumps(keys), encoding="utf8")
+    with sqlite3.connect(home / "institution.sqlite") as con:
+        con.executescript(team_branding.SCHEMA)
+        con.execute(
+            "INSERT INTO team_branding VALUES(1,?,?,?,?)",
+            ("Original", team_branding.DEFAULT_ACCENT, None, uuid4().hex),
+        )
+
+    app = Flask("workspace-rename")
+    app.testing = True
+
+    def owner():
+        return request.headers.get("X-CuePorch-Operator") == "op"
+
+    desktop_workspaces.register(app, home, lambda: True, owner,
+                                lambda path, values: None, lambda secure: None)
+    client = app.test_client()
+    endpoint = "/desktop/api/workspace"
+    original = operator.read_bytes()
+
+    assert client.patch(endpoint, json={"name": "Renamed"}).status_code == 403
+    assert client.patch(endpoint, headers={"X-CuePorch-Operator": "wrong"},
+                        json={"name": "Renamed"}).status_code == 403
+    assert client.patch(endpoint, headers={"X-CuePorch-Operator": "op"},
+                        json={"name": " "}).status_code == 400
+    assert client.patch(endpoint, headers={"X-CuePorch-Operator": "op"},
+                        json={"name": "x" * 33}).status_code == 400
+
+    renamed = client.patch(endpoint, headers={"X-CuePorch-Operator": "op"},
+                           json={"name": " Renamed "})
+    assert renamed.status_code == 200
+    assert renamed.json == {"name": "Renamed"}
+    assert operator.read_bytes() == original
+    assert json.loads(operator.read_text(encoding="utf8")) == keys
+    with sqlite3.connect(home / "institution.sqlite") as con:
+        assert con.execute("SELECT label FROM team_branding WHERE id=1").fetchone()[0] == "Renamed"
+    assert desktop_workspaces.workspace_name(home, "Original") == "Renamed"
+
+    child = home / "workspaces" / uuid4().hex
+    child.mkdir(parents=True)
+    (child / "operator.json").write_text(json.dumps({"institution": "Other"}), encoding="utf8")
+    assert client.patch(endpoint, headers={"X-CuePorch-Operator": "op"},
+                        json={"name": " other "}).status_code == 409
+
+    target = tmp_path / "linked"
+    target.mkdir()
+    (target / "operator.json").write_text(json.dumps({"institution": "Linked"}), encoding="utf8")
+    link = home / "workspaces" / uuid4().hex
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        listed = client.get("/desktop/api/workspaces",
+                            headers={"X-CuePorch-Operator": "op"}).get_json()["workspaces"]
+        assert [row["name"] for row in listed] == ["Other"]
+        assert client.post(f"/desktop/api/workspaces/{UUID(link.name)}/open",
+                           headers={"X-CuePorch-Operator": "op"}).status_code == 409
+
+
+def test_nested_workspace_is_listed_but_cannot_create(tmp_path):
+    from uuid import uuid4
+
+    home = tmp_path / "primary" / "workspaces" / ("a" * 32)
+    nested = home / "workspaces" / ("b" * 32)
+    nested.mkdir(parents=True)
+    (home / "operator.json").write_text(json.dumps({"institution": "Parent"}), encoding="utf8")
+    (nested / "operator.json").write_text(json.dumps({"institution": "Existing nested"}), encoding="utf8")
+
+    app = Flask("workspace-nested")
+    app.testing = True
+    desktop_workspaces.register(app, home, lambda: True, lambda: True,
+                                lambda path, values: None, lambda secure: None)
+    client = app.test_client()
+
+    assert desktop_workspaces.can_create(tmp_path / "primary") is True
+    assert desktop_workspaces.can_create(home) is False
+    listed = client.get("/desktop/api/workspaces").get_json()["workspaces"]
+    assert [row["name"] for row in listed] == ["Existing nested"]
+    assert client.put(f"/desktop/api/workspaces/{uuid4()}",
+                      json={"name": "Grandchild"}).status_code == 409
+
+
 def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
     from uuid import UUID, uuid4
 
@@ -445,11 +543,46 @@ def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
             assert requests.get(api, headers=owner_headers | {
                 "X-CuePorch-Operator": "not-the-owner",
             }, timeout=5).status_code == 403
+            assert requests.get(api, headers=owner_headers | {
+                "X-CuePorch-Operator": "caf\u00e9",
+            }, timeout=5).status_code == 403
+            assert requests.get(api, headers=owner_headers | {
+                "X-CuePorch-Operator": "\u00ff",
+            }, timeout=5).status_code == 403
+            assert requests.get(api, headers=owner_headers | {
+                "Origin": "https://elsewhere.test",
+            }, timeout=5).status_code == 403
             assert requests.put(api + "/" + str(uuid4()), headers=headers,
                                 json={"name": "Unauthorized"}, timeout=5).status_code == 403
             assert requests.put(api + "/" + str(uuid4()), headers=owner_headers | {
                 "Origin": "https://elsewhere.test",
             }, json={"name": "Foreign"}, timeout=5).status_code == 403
+            assert requests.patch(base + "/desktop/api/workspace", headers=headers,
+                                  json={"name": "Renamed"}, timeout=5).status_code == 403
+            assert requests.patch(base + "/desktop/api/workspace",
+                                  headers=owner_headers | {"Origin": "https://elsewhere.test"},
+                                  json={"name": "Renamed"}, timeout=5).status_code == 403
+
+            invitation = requests.post(
+                base + "/api/team/invitations",
+                headers=owner_auth | {"X-CuePorch-Team": "1"}, timeout=10,
+                json={"email": "primary-only@example.test", "role": "viewer"},
+            )
+            assert invitation.status_code == 201, invitation.text
+            primary_operator = (home / "operator.json").read_bytes()
+            page.get_by_text("Rename this workspace").click()
+            page.get_by_label("Workspace name", exact=True).fill("Primary renamed")
+            page.get_by_role("button", name="Rename workspace").click()
+            expect(page.get_by_role("status")).to_have_text("Workspace renamed.")
+            expect(page.locator("#org")).to_have_text("Primary renamed")
+            assert (home / "operator.json").read_bytes() == primary_operator
+            page.get_by_label("Workspace name", exact=True).fill("Primary station")
+            page.get_by_role("button", name="Rename workspace").click()
+            expect(page.get_by_role("status")).to_have_text("Workspace renamed.")
+            expect(page.locator("#org")).to_have_text("Primary station")
+            assert [row["email"] for row in requests.get(
+                base + "/api/team/members", headers=owner_auth, timeout=10,
+            ).json()["invitations"]] == ["primary-only@example.test"]
 
             primary_clip = tmp_path / "primary.mp4"
             clip(primary_clip, "black")
@@ -461,12 +594,6 @@ def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
                 )
             assert primary_upload.status_code == 201, primary_upload.text
             primary_work = primary_upload.json()["id"]
-            invitation = requests.post(
-                base + "/api/team/invitations",
-                headers=owner_auth | {"X-CuePorch-Team": "1"}, timeout=10,
-                json={"email": "primary-only@example.test", "role": "viewer"},
-            )
-            assert invitation.status_code == 201, invitation.text
 
             page.get_by_text("More workspaces on this computer").click()
             page.get_by_label("New workspace name").fill("Arts collective")
@@ -494,14 +621,29 @@ def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
             child_auth = {"Authorization": "Bearer " + child_parts.fragment}
             assert requests.get(child_status, headers=headers, timeout=5).status_code == 403
             assert requests.get(base + "/desktop/api/status", headers=child_auth, timeout=5).status_code == 403
+            expect(page.locator("#newWorkspace")).to_be_hidden()
+            child_operator = (directory / "operator.json").read_bytes()
+            page.get_by_text("Rename this workspace").click()
+            page.get_by_label("Workspace name", exact=True).fill("Arts renamed")
+            page.get_by_role("button", name="Rename workspace").click()
+            expect(page.get_by_role("status")).to_have_text("Workspace renamed.")
+            expect(page.locator("#org")).to_have_text("Arts renamed")
+            assert (directory / "operator.json").read_bytes() == child_operator
             page.get_by_role("link", name="Open operator console").click()
-            expect(page.get_by_role("heading", name="Arts collective · CuePorch")).to_be_visible()
+            expect(page.get_by_role("heading", name="Arts renamed · CuePorch")).to_be_visible()
 
             keys = json.loads((directory / "operator.json").read_text())
             primary = json.loads((home / "operator.json").read_text())
             assert all(keys[role] != primary[role] for role in ("operator", "creator", "station", "publisher"))
             child_owner = keys["operator"]
             child_auth = {"Authorization": "Bearer " + child_owner}
+            child_desktop = {"Authorization": "Bearer " + child_parts.fragment,
+                             "X-CuePorch-Operator": child_owner}
+            assert requests.get(child_base + "/desktop/api/workspaces",
+                                headers=child_desktop, timeout=5).json()["workspaces"] == []
+            assert requests.put(child_base + "/desktop/api/workspaces/" + str(uuid4()),
+                                headers=child_desktop, json={"name": "Nested"},
+                                timeout=5).status_code == 409
             assert requests.get(child_base + "/api/library", headers=child_auth, timeout=10).json() == []
             child_roster = requests.get(child_base + "/api/team/members", headers=child_auth, timeout=10).json()
             assert child_roster["members"] == [] and child_roster["invitations"] == []
@@ -530,10 +672,10 @@ def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
             expect(page.locator("#org")).to_have_text("Primary station")
             page.wait_for_function("sessionStorage.getItem('cueporchOperator')")
             page.get_by_text("More workspaces on this computer").click()
-            page.get_by_role("button", name="Open Arts collective").click()
+            page.get_by_role("button", name="Open Arts renamed").click()
             page.wait_for_url(lambda u: not u.startswith(base + "/"), timeout=60000)
             page.get_by_role("link", name="Open operator console").click()
-            expect(page.get_by_role("heading", name="Arts collective · CuePorch")).to_be_visible()
+            expect(page.get_by_role("heading", name="Arts renamed · CuePorch")).to_be_visible()
             assert keys == json.loads((directory / "operator.json").read_text())
             reopened = urlsplit(json.loads((directory / "desktop-session.json").read_text())["url"])
             reopened_base = f"{reopened.scheme}://{reopened.netloc}"

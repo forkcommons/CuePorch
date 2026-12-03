@@ -28,10 +28,11 @@ async function refresh() {
         field("name").value = data.institution;
         field("name").readOnly = true;
         branding.hidden = branding.disabled = true;
-        document.getElementById("org").textContent = data.institution;
+        document.getElementById("org").textContent = data.workspace_name || data.institution;
         document.getElementById("hosting").textContent = data.origin
             ? "Publishing to " + data.origin
             : "Local library ready. Connect a host to publish publicly.";
+        document.querySelector("#newWorkspace").hidden = data.can_create === false;
         setup.hidden = Boolean(data.origin);
     }
 }
@@ -70,6 +71,34 @@ setup.onsubmit = async (event) => {
     }
     finally {
         submit.disabled = false;
+    }
+};
+const renameWorkspace = document.querySelector("#renameWorkspaceForm");
+renameWorkspace.onsubmit = async (event) => {
+    event.preventDefault();
+    const name = String(new FormData(renameWorkspace).get("name") || "").trim();
+    const button = renameWorkspace.querySelector("button");
+    button.disabled = true;
+    try {
+        const response = await fetch("/desktop/api/workspace", {
+            method: "PATCH",
+            headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ name }),
+        });
+        if (!response.ok) {
+            message.textContent = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p")?.textContent || "Could not rename this workspace.";
+            return;
+        }
+        const result = await response.json();
+        document.getElementById("org").textContent = result.name || name;
+        renameWorkspace.reset();
+        message.textContent = "Workspace renamed.";
+    }
+    catch {
+        message.textContent = "Could not rename this workspace. Try again.";
+    }
+    finally {
+        button.disabled = false;
     }
 };
 document.getElementById("quit").onclick = async () => {
