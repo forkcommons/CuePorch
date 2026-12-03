@@ -75,6 +75,26 @@
             <button type="button" id="copyOrganizationInvitation">Copy this-device link</button>
           </div>
         </div>
+        <div id="organizationAccess">
+          <h3>Workspace access</h3>
+          <p id="organizationAccessHelp">Propose member access for an active member. The destination workspace owner must approve it by creating a normal workspace invitation. The organization does not create, link or change workspace accounts, and it cannot propose administrator or owner access.</p>
+          <form id="proposeOrganizationAccess">
+            <label>Member <select id="organizationAccessMember" name="member" required></select></label>
+            <label>Workspace <select id="organizationAccessWorkspace" name="workspace" required></select></label>
+            <label>Access role <select name="role">
+              <option value="viewer">Viewer</option><option value="contributor">Contributor</option>
+              <option value="contributor_plus">Contributor Plus</option>
+            </select></label>
+            <button>Propose access</button>
+          </form>
+          <p id="organizationAccessStatus" role="status" aria-live="polite"></p>
+          <ul id="organizationAccessList" aria-label="Workspace access requests"></ul>
+          <div id="organizationAccessInvitation" hidden>
+            <p>This is a normal single-use workspace invitation. It is not proof that the recipient is the selected organization member, and it does not link an existing account.</p>
+            <label>Workspace invitation link <input id="organizationAccessInvitationLink" readonly></label>
+            <button type="button" id="copyOrganizationAccessInvitation">Copy invitation</button>
+          </div>
+        </div>
         <details id="organizationHistory" hidden><summary>Organization history</summary>
           <ul id="organizationEvents"></ul></details>
       </div>
