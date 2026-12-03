@@ -164,12 +164,21 @@ def main():
             logo = pending.get("logo")
             image = (logo["mime"], base64.b64decode(logo["data"])) if logo else None
             options["initial_branding"] = (pending["accent"], image)
+        def organization_policy():
+            identity = desktop_workspaces.workspace_identity(home)
+            if identity is None:
+                return None
+            return organization.WorkspaceSharingPolicy(
+                organization_root, identity["id"],
+            )
+
         app = create_app(
             collection,
             home / "institution.sqlite",
             keys["operator"],
             keys["institution"],
             os.environ.get("CUEPORCH_SIMULATOR"),
+            organization_policy=organization_policy,
             **options,
         )
         organization.register_claim(app, organization_root, same_origin)

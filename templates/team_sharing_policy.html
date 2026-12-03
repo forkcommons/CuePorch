@@ -6,6 +6,13 @@
 <main>
   {% include "team_navigation.html" %}
   <h1>Sharing restrictions</h1>
+  <section id="organizationSharingPolicy" hidden>
+    <h2 id="organizationSharingPolicyTitle">Organization sharing policy</h2>
+    <p id="organizationSharingPolicyDescription"></p>
+    <p id="organizationSharingPolicyDecision"></p>
+    <button type="button" id="acceptOrganizationSharingPolicy">Accept this policy</button>
+    <button type="button" id="declineOrganizationSharingPolicy">Decline</button>
+  </section>
   <form id="sharingPolicyAccess">
     <label>Operator credential <input type="password" required autocomplete="current-password"></label>
     <button>Open sharing restrictions</button>
