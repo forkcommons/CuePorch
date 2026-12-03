@@ -51,9 +51,10 @@ async function request(method: Method, body: object = {}, path = "authenticator"
 async function perform(action: () => Promise<void>, feedback = status) {
   if (busy) return;
   busy = true;
+  sendCode.disabled = true;
   security.setAttribute("aria-busy", "true");
   try { await action(); } catch (error) { feedback.textContent = error instanceof Error ? error.message : String(error); }
-  finally { busy = false; security.removeAttribute("aria-busy"); }
+  finally { busy = false; security.removeAttribute("aria-busy"); sendCode.disabled = false; }
 }
 
 function disposeSetup() {

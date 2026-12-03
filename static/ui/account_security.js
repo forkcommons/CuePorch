@@ -43,6 +43,7 @@ async function perform(action, feedback = status) {
     if (busy)
         return;
     busy = true;
+    sendCode.disabled = true;
     security.setAttribute("aria-busy", "true");
     try {
         await action();
@@ -53,6 +54,7 @@ async function perform(action, feedback = status) {
     finally {
         busy = false;
         security.removeAttribute("aria-busy");
+        sendCode.disabled = false;
     }
 }
 function disposeSetup() {
