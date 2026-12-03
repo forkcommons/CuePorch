@@ -51,6 +51,7 @@ import audience_comments
 import content_rating
 import event_api
 import event_imported_replay
+import organization_access
 import organization_live_analytics
 import event_series_pages
 import vimeo_cutover_disposition
@@ -2148,6 +2149,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
         library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access,
         social_publication.remove_member, protection, viewing_preferences, action, enforce_sharing,
     )
+    organization_access.register(app, tx, team_origin, root,
+                                 library_actions.title_for, team_accounts.current, team_works)
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)
     library_folders.register(app, tx, staff, action, read_library_works, enforce_sharing)

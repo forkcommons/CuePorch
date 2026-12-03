@@ -13,9 +13,24 @@ const cancel = document.querySelector("#organizationLinkCancel");
 const unlink = document.querySelector("#organizationLinkUnlink");
 const owner = document.querySelector("#organizationLinkOwner");
 const approvals = document.querySelector("#organizationLinkApprovals");
+const grantSection = document.querySelector("#organizationGrant");
+const grantEmpty = document.querySelector("#organizationGrantEmpty");
+const grantLink = document.querySelector("#organizationGrantLink");
+const grantWork = document.querySelector("#organizationGrantWork");
+const grantCreate = document.querySelector("#organizationGrantCreate");
+const grantList = document.querySelector("#organizationGrantList");
 const headers = { "Content-Type": "application/json", "X-CuePorch-Team": "1" };
 function label(value) {
     return value.replaceAll("_", " ");
+}
+const grantReasons = {
+    member_inactive: "the organization member is no longer active",
+    workspace_inactive: "this workspace is no longer enrolled in the organization",
+    link_inactive: "the organization link is no longer active",
+    link_changed: "the link no longer matches this grant",
+};
+function grantReason(value) {
+    return grantReasons[value] || "this grant is not effective";
 }
 function date(value) {
     return new Date(value * 1000).toLocaleString();
@@ -23,7 +38,7 @@ function date(value) {
 function setMessage(value) {
     message.textContent = value;
 }
-async function request(path, body) {
+async function request(path, body, fallback = "The account link could not be updated.") {
     const response = await fetch(path, {
         method: body ? "POST" : "GET",
         headers: body ? headers : undefined,
@@ -37,7 +52,7 @@ async function request(path, body) {
     }
     if (!response.ok) {
         const data = await response.json().catch(() => ({}));
-        setMessage(typeof data.error === "string" ? data.error : "The account link could not be updated.");
+        setMessage(typeof data.error === "string" ? data.error : fallback);
         return null;
     }
     return response;
@@ -56,6 +71,7 @@ function render(data) {
     noOrganization.hidden = data.member !== null;
     own.hidden = data.member === null;
     owner.hidden = !data.owner;
+    grantSection.hidden = true;
     propose.hidden = true;
     cancel.hidden = true;
     unlink.hidden = true;
@@ -162,23 +178,77 @@ function renderApprovals(data) {
         approvals.append(item);
     }
 }
-async function act(path, body) {
-    setMessage("Saving the account link...");
+function renderGrants(data) {
+    grantSection.hidden = !data.owner || (!data.available && data.grants.length === 0);
+    grantList.replaceChildren();
+    if (!data.owner)
+        return;
+    grantLink.replaceChildren();
+    for (const link of data.links) {
+        const option = document.createElement("option");
+        option.value = link.id;
+        option.textContent = link.member.name + " → " + (link.account.name || link.account.email);
+        grantLink.append(option);
+    }
+    grantWork.replaceChildren();
+    for (const work of data.works) {
+        const option = document.createElement("option");
+        option.value = work.id;
+        option.textContent = work.title;
+        grantWork.append(option);
+    }
+    grantEmpty.hidden = data.links.length > 0 && data.works.length > 0;
+    grantEmpty.textContent = data.links.length === 0
+        ? "No active linked account is available for a new grant."
+        : "No private video is available for a new grant. Withdraw an existing grant below to free its video.";
+    grantCreate.disabled = data.links.length === 0 || data.works.length === 0;
+    grantCreate.onclick = () => {
+        if (!grantLink.value || !grantWork.value)
+            return;
+        void act("/api/team/organization-grants", {
+            link: grantLink.value,
+            work: grantWork.value,
+            confirm: true,
+        }, "The organization-derived grant was created.", "Could not create the organization-derived grant.");
+    };
+    for (const grant of data.grants) {
+        const item = document.createElement("article");
+        const title = document.createElement("h3");
+        title.textContent = grant.work.title;
+        const detail = document.createElement("p");
+        detail.textContent = grant.effective
+            ? "View-only for " + grant.member.name + ". Granted " + date(grant.granted) + "."
+            : "No access for " + grant.member.name + ": " + grantReason(grant.reason)
+                + ". Withdraw this grant to free the video for a new link. Granted "
+                + date(grant.granted) + ".";
+        const withdraw = document.createElement("button");
+        withdraw.type = "button";
+        withdraw.textContent = "Withdraw";
+        withdraw.onclick = () => void act("/api/team/organization-grants/" + grant.id + "/withdraw", { revision: grant.revision, confirm: true }, "The organization-derived grant was withdrawn.", "Could not withdraw the organization-derived grant.");
+        item.append(title, detail, withdraw);
+        grantList.append(item);
+    }
+}
+async function act(path, body, success = "The account link was updated.", failure = "Could not update the account link. Check your connection and try again.") {
+    setMessage("Saving...");
     try {
-        const response = await request(path, body);
+        const response = await request(path, body, failure);
         if (!response)
             return;
-        setMessage(path.endsWith("/decline") ? "The account link was declined." : "The account link was updated.");
+        setMessage(path.endsWith("/decline") ? "The account link was declined." : success);
         await load();
     }
     catch {
-        setMessage("Could not update the account link. Check your connection and try again.");
+        setMessage(failure);
     }
 }
 async function load() {
     try {
-        const response = await fetch("/api/team/organization-link", { cache: "no-store" });
-        if (response.status === 401) {
+        const [response, grantsResponse] = await Promise.all([
+            fetch("/api/team/organization-link", { cache: "no-store" }),
+            fetch("/api/team/organization-grants", { cache: "no-store" }),
+        ]);
+        if (response.status === 401 || grantsResponse.status === 401) {
             showSignIn();
             return;
         }
@@ -187,6 +257,9 @@ async function load() {
             return;
         }
         render(await response.json());
+        if (grantsResponse.ok) {
+            renderGrants(await grantsResponse.json());
+        }
     }
     catch {
         setMessage("Organization identity is unavailable right now.");

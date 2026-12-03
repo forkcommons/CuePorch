@@ -43,6 +43,7 @@ from catalog import video_version_key
 from library_privacy import blocked, can_view_region, current_settings, editable, playback, protected_route
 from library_privacy import withdraw_creator_publication
 import library_protected_media
+import organization_access
 
 
 SCHEMA = """
@@ -1098,7 +1099,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         if row["role"] in MANAGERS:
             selected = {work_id} if work_id else None
         else:
-            selected = shared_ids(con, row["id"]) | inherited_works(con, row["id"])
+            selected = (shared_ids(con, row["id"]) | inherited_works(con, row["id"])
+                        | organization_access.derived_works(root, row["id"]))
             if row["role"] in CONTRIBUTORS:
                 selected.update(item[0] for item in con.execute("SELECT work FROM team_owned_work WHERE member=?", (row["id"],)))
             if work_id:
