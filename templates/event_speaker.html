@@ -18,6 +18,14 @@
       <button type="button" id="leaveSpeaker" hidden>Leave speaker room</button>
     </div>
     <video id="guestSpeakerPreview" muted playsinline autoplay hidden aria-label="My camera preview"></video>
+    <section id="guestDeviceCheck" hidden aria-labelledby="guestDeviceCheckTitle">
+      <h2 id="guestDeviceCheckTitle">Local device check</h2>
+      <label>Microphone input level
+        <meter id="guestMicLevel" min="0" max="1" low="0.02" high="0.2" optimum="0.4"></meter>
+      </label>
+      <p id="guestMicStatus" role="status">Checking the microphone…</p>
+      <p>Local check only. This does not mean you are on air or that the producer can hear you.</p>
+    </section>
     <details id="guestPresentation" hidden>
       <summary>Presentation</summary>
       <form id="guestSlideUpload">
