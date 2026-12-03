@@ -497,7 +497,7 @@ def _member_name(body):
 def _members(con, organization):
     rows = con.execute(
         """SELECT m.id,m.name,m.login,m.password_hash,m.role,m.state,m.joined,
-                  i.expires AS invite_expires
+                  i.expires AS invite_expires,i.reset AS invite_reset
            FROM organization_member m
            LEFT JOIN organization_invitation i ON i.member=m.id
            WHERE m.organization=? AND m.state<>'removed'
@@ -505,10 +505,15 @@ def _members(con, organization):
                     m.name COLLATE NOCASE, m.id""",
         (organization,),
     ).fetchall()
+    now = time.time()
     return [dict(id=row["id"], name=row["name"], login=row["login"],
                  sign_in_ready=bool(row["password_hash"]),
                  role=row["role"], state=row["state"], joined=row["joined"],
-                 invite_expires=row["invite_expires"]) for row in rows]
+                 invite_expires=row["invite_expires"],
+                 reset_pending=bool(
+                     row["invite_reset"] and row["invite_expires"]
+                     and row["invite_expires"] > now
+                 )) for row in rows]
 
 
 def _ensure_owner(con, organization, workspace):
@@ -1826,6 +1831,49 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
             abort(503, "Could not prepare organization sign-in reset. Try again.")
         return jsonify(_invitation_response(row, token, "credential", reset=True))
 
+    @shell.delete("/desktop/api/organization/members/<string:target>/sign-in/reset")
+    def cancel_organization_sign_in_reset(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                member = _member(con, organization, target)
+                if member["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner has no reset link to cancel.")
+                if member["state"] != "active":
+                    con.rollback()
+                    abort(409, "Only active members can have a reset link canceled.")
+                invitation = con.execute(
+                    """SELECT id FROM organization_invitation
+                       WHERE organization=? AND member=? AND reset=1""",
+                    (organization["id"], member["id"]),
+                ).fetchone()
+                if invitation is None:
+                    con.rollback()
+                    abort(409, "There is no pending reset link to cancel.")
+                con.execute(
+                    "DELETE FROM organization_invitation WHERE id=?",
+                    (invitation["id"],),
+                )
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "sign_in_reset_canceled", None, "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not cancel this organization sign-in reset. Try again.")
+        return "", 204
+
     @shell.post("/desktop/api/organization/members/<string:target>/suspend")
     def suspend_organization_member(target):
         same_origin(False)
@@ -1856,6 +1904,10 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 )
                 con.execute(
                     "DELETE FROM organization_session WHERE member=?", (member["id"],)
+                )
+                con.execute(
+                    "DELETE FROM organization_invitation WHERE member=? AND reset=1",
+                    (member["id"],),
                 )
                 owner = _ensure_owner(con, organization, workspace)
                 con.execute(

@@ -62,6 +62,7 @@ def test_owner_invites_and_claim_changes_only_the_roster(tmp_path):
         "state": "active",
         "joined": created["members"][0]["joined"],
         "invite_expires": None,
+        "reset_pending": False,
     }]
     assert created["members"][0]["joined"] is not None
     assert created["members"][0]["id"] != identity["id"]
@@ -441,3 +442,51 @@ def test_owner_resets_member_sign_in_in_browser(tmp_path):
             expect(page.get_by_role(
                 "button", name="Reset organization sign-in"
             )).to_have_count(1)
+
+
+def test_owner_cancels_pending_reset_in_browser(tmp_path):
+    home = tmp_path / "desktop"
+    owner = "primary-owner-cancel-0000000000000000"
+    _workspace(home, "Primary station", owner)
+    client = _app(home, owner).test_client()
+    created = client.post(
+        "/desktop/api/organization",
+        headers=_headers(owner),
+        json={"name": "North Shore"},
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    invited = client.post(
+        "/desktop/api/organization/members",
+        headers=_headers(owner),
+        json={"name": "Sam"},
+    )
+    assert invited.status_code == 201, invited.get_data(as_text=True)
+    assert _claim(home, _token(invited), "Sam").status_code == 200
+
+    with launch_desktop(home) as (_base, url, _desktop_headers):
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.set_default_timeout(15000)
+            page.goto(url)
+            page.get_by_text("Local organization", exact=True).click()
+            expect(page.get_by_text(
+                "Sam (member, organization sign-in ready)", exact=True
+            )).to_be_visible()
+            assert page.get_by_role(
+                "button", name="Cancel reset link"
+            ).count() == 0
+
+            page.get_by_role("button", name="Reset organization sign-in").click()
+            expect(page.locator("#organizationInvitationLabel")).to_have_text(
+                "Organization sign-in reset link"
+            )
+            expect(page.get_by_role(
+                "button", name="Cancel reset link"
+            )).to_be_visible()
+            page.get_by_role("button", name="Cancel reset link").click()
+            expect(page.locator("#message")).to_have_text(
+                "Reset link canceled. The older link no longer works."
+            )
+            expect(page.get_by_role(
+                "button", name="Cancel reset link"
+            )).to_have_count(0)
