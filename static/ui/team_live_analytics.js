@@ -1,6 +1,7 @@
 const states = {
     ready: "Included", complete: "Complete", partial: "Partial", unavailable: "Unavailable",
     grant_refused: "Grant expired or refused", origin_disabled: "Origin disabled", enrollment_changed: "Enrollment changed",
+    measured: "Measured",
 };
 export function setupTeamLiveAnalytics(call) {
     const panel = document.querySelector("#teamLiveAnalytics");
@@ -8,6 +9,7 @@ export function setupTeamLiveAnalytics(call) {
     const status = panel.querySelector("#teamLiveAnalyticsStatus");
     const result = panel.querySelector("#teamLiveAnalyticsResults");
     const heading = panel.querySelector("#teamLiveAnalyticsGroup");
+    const occurrenceHeading = panel.querySelector("#teamLiveAnalyticsOccurrence");
     const rows = panel.querySelector("#teamLiveAnalyticsRows");
     const scope = form.elements.namedItem("scope");
     const from = form.elements.namedItem("from");
@@ -24,15 +26,21 @@ export function setupTeamLiveAnalytics(call) {
         status.textContent = "";
         rows.replaceChildren();
     }
-    function addRows(name, metrics, state) {
+    function addRows(name, metrics, state, occurrence = "") {
         for (const phase of ["live", "replay"]) {
             const value = metrics?.[phase];
             const row = rows.insertRow();
             const numbers = value ? [value.loads, value.plays, value.watched_ms / 1000].map(item => number.format(item)) : ["—", "—", "—"];
-            for (const cell of [name, phase === "live" ? "Live" : "Replay", states[state] || state, ...numbers]) {
+            const cells = [name];
+            if (!occurrenceHeading.hidden)
+                cells.push(occurrence || "—");
+            cells.push(phase === "live" ? "Live" : "Replay", states[state] || state, ...numbers);
+            for (const cell of cells)
                 row.insertCell().textContent = cell;
-            }
         }
+    }
+    function occurrenceLabel(starts) {
+        return starts.replace("T", " ").replace("+00:00", " UTC");
     }
     function path(mode, period) {
         const query = new URLSearchParams();
@@ -53,11 +61,21 @@ export function setupTeamLiveAnalytics(call) {
                 return;
             from.value = data.from;
             to.value = data.to;
+            occurrenceHeading.hidden = !("occurrences" in data);
             if ("events" in data) {
                 heading.textContent = "Event";
                 for (const item of data.events)
                     addRows(item.title, item.metrics, "");
                 status.textContent = data.events.length ? "" : "No measured event activity in this date range.";
+            }
+            else if ("occurrences" in data) {
+                heading.textContent = "Event";
+                for (const item of data.occurrences) {
+                    addRows(item.title, item.metrics, item.state, occurrenceLabel(item.starts));
+                }
+                status.textContent = data.occurrences.length
+                    ? "Only occurrences with measured playback are listed. Missing playback data is not reported as zero."
+                    : "No measured occurrence activity in this date range. Missing playback data is not reported as zero.";
             }
             else {
                 heading.textContent = "Workspace";
@@ -66,7 +84,8 @@ export function setupTeamLiveAnalytics(call) {
                     addRows(item.name, item.metrics, item.state);
                 status.textContent = data.complete ? "All enrolled workspaces included." : "Partial report. Review each workspace’s status.";
             }
-            loaded = { path: path(mode, data), filename: mode === "events" ? "team-live-events.csv" : "organization-live-analytics.csv" };
+            loaded = { path: path(mode, data), filename: mode === "events" ? "team-live-events.csv"
+                    : mode === "occurrences" ? "team-live-occurrences.csv" : "organization-live-analytics.csv" };
             download.disabled = false;
             result.hidden = !rows.rows.length;
         }

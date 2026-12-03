@@ -23,6 +23,7 @@
       <label for="teamLiveAnalyticsScope">Report</label>
       <select id="teamLiveAnalyticsScope" name="scope">
         <option value="events">By event in this workspace</option>
+        <option value="occurrences">By occurrence in this workspace</option>
         <option value="organization">By workspace in this organization</option>
       </select>
       <label>From (UTC) <input type="date" name="from"></label>
@@ -33,7 +34,9 @@
     <p id="teamLiveAnalyticsStatus" role="status"></p>
     <div class="analytics-table" id="teamLiveAnalyticsResults" hidden>
       <table>
-        <thead><tr><th scope="col" id="teamLiveAnalyticsGroup">Event</th><th scope="col">Phase</th>
+        <thead><tr><th scope="col" id="teamLiveAnalyticsGroup">Event</th>
+          <th scope="col" id="teamLiveAnalyticsOccurrence" hidden>Occurrence (UTC)</th>
+          <th scope="col">Phase</th>
           <th scope="col">Status</th><th scope="col">Loads</th><th scope="col">Plays</th>
           <th scope="col">Time watched (seconds)</th></tr></thead>
         <tbody id="teamLiveAnalyticsRows"></tbody>
