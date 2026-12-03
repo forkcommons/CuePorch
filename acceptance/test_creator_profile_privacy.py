@@ -94,7 +94,7 @@ def test_private_profile_edits_public_updates_and_portable_assets(tmp_path, monk
             set_visibility(foreign, "public")
 
             alice.goto(origin + "/team/profile")
-            assert alice.get_by_label("Video to describe").locator("option").count() == 3
+            expect(alice.get_by_label("Video to describe").locator("option")).to_have_count(3)
             alice.get_by_label("Profile handle").fill("alice-films")
             alice.get_by_label("Location").fill("Boulder")
             alice.get_by_label("Profile avatar").set_input_files(artwork("purple"))
