@@ -38,7 +38,7 @@ let meter = null;
 let meterFrame = 0;
 let meterSamples = new Float32Array(0);
 let meterStarted = 0;
-let lastSignal = 0;
+let heardSignal = false;
 const chat = speakerChat(endpoint, () => token);
 const prompter = new StudioPrompter(() => stream?.getAudioTracks().find(track => track.enabled && track.readyState === "live"), () => token, endpoint + "/teleprompter/voice");
 let previousFrame = performance.now();
@@ -130,10 +130,10 @@ function checkMic() {
     micLevel.value = level;
     const now = performance.now();
     if (level > 0.02) {
-        lastSignal = now;
+        heardSignal = true;
         setMicStatus("Microphone is picking up sound. This is a local check only.");
     }
-    else if (now - meterStarted > 3500 && now - lastSignal > 2000) {
+    else if (!heardSignal && now - meterStarted > 3500) {
         setMicStatus("No microphone signal yet. Check the selected microphone or unmute it.");
     }
     meterFrame = requestAnimationFrame(checkMic);
@@ -142,7 +142,7 @@ function startMicCheck(media) {
     stopMicCheck();
     deviceCheck.hidden = false;
     meterStarted = performance.now();
-    lastSignal = 0;
+    heardSignal = false;
     setMicStatus("Checking the microphone…");
     const track = media.getAudioTracks()[0];
     if (!track) {
