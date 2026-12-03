@@ -11,15 +11,15 @@ let current: AbortController | undefined;
 let active: HTMLElement | undefined;
 
 function follow() {
-  let found: HTMLElement | undefined;
+  let reached = -1;
   let start = -1;
-  for (const row of list.children) {
-    const at = Number((row as HTMLElement).dataset.start);
-    if (at <= video.currentTime * 1000 && at >= start) {
-      found = row as HTMLElement;
-      start = at;
+  cues.forEach((cue, at) => {
+    if (cue.start <= video.currentTime * 1000 && cue.start >= start) {
+      reached = at;
+      start = cue.start;
     }
-  }
+  });
+  const found = reached < 0 ? undefined : list.querySelector<HTMLElement>(`li[data-cue="${reached}"]`) ?? undefined;
   if (found === active) return;
   active?.removeAttribute("aria-current");
   active = found;
@@ -29,10 +29,10 @@ function follow() {
 function render() {
   const query = search.value.trim().toLocaleLowerCase();
   const rows = document.createDocumentFragment();
-  for (const cue of cues) {
+  for (const [at, cue] of cues.entries()) {
     if (!cue.text.toLocaleLowerCase().includes(query)) continue;
     const row = document.createElement("li");
-    row.dataset.start = String(cue.start);
+    row.dataset.cue = String(at);
     const seconds = Math.floor(cue.start / 1000);
     const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
     if (transcript.dataset.seek === "yes") {

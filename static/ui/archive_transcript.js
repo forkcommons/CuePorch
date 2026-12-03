@@ -8,15 +8,15 @@ let cues = [];
 let current;
 let active;
 function follow() {
-    let found;
+    let reached = -1;
     let start = -1;
-    for (const row of list.children) {
-        const at = Number(row.dataset.start);
-        if (at <= video.currentTime * 1000 && at >= start) {
-            found = row;
-            start = at;
+    cues.forEach((cue, at) => {
+        if (cue.start <= video.currentTime * 1000 && cue.start >= start) {
+            reached = at;
+            start = cue.start;
         }
-    }
+    });
+    const found = reached < 0 ? undefined : list.querySelector(`li[data-cue="${reached}"]`) ?? undefined;
     if (found === active)
         return;
     active?.removeAttribute("aria-current");
@@ -26,11 +26,11 @@ function follow() {
 function render() {
     const query = search.value.trim().toLocaleLowerCase();
     const rows = document.createDocumentFragment();
-    for (const cue of cues) {
+    for (const [at, cue] of cues.entries()) {
         if (!cue.text.toLocaleLowerCase().includes(query))
             continue;
         const row = document.createElement("li");
-        row.dataset.start = String(cue.start);
+        row.dataset.cue = String(at);
         const seconds = Math.floor(cue.start / 1000);
         const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
         if (transcript.dataset.seek === "yes") {

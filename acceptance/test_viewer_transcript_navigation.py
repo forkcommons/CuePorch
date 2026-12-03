@@ -77,11 +77,30 @@ def test_transcript_marks_the_line_that_playback_reaches(tmp_path, monkeypatch):
         expect(rows.nth(1)).to_have_attribute("aria-current", "true")
         expect(rows.nth(0)).not_to_have_attribute("aria-current", "true")
 
-        # Filtering must keep the playback line marked rather than starting over.
+        # A visible reached line stays marked while the list is filtered.
         transcript.get_by_role("searchbox").fill("second")
         expect(rows).to_have_count(1)
         expect(rows.nth(0)).to_have_attribute("aria-current", "true")
         expect(rows.nth(0)).to_contain_text("Second agenda item")
+        transcript.get_by_role("searchbox").fill("")
+        expect(rows).to_have_count(3)
+
+        # The playhead reaches the last line, which a filter can hide.
+        video.evaluate("video => { video.currentTime = 4.5; }")
+        page.wait_for_function("() => document.querySelector('video').currentTime >= 4.4")
+        expect(rows.nth(2)).to_have_attribute("aria-current", "true")
+        expect(rows.nth(2)).to_contain_text("Closing remarks")
+        expect(rows.nth(1)).not_to_have_attribute("aria-current", "true")
+
+        # Hiding the reached line leaves no line marked; clearing restores it.
+        transcript.get_by_role("searchbox").fill("second")
+        expect(rows).to_have_count(1)
+        expect(rows.nth(0)).to_contain_text("Second agenda item")
+        assert transcript.locator("li[aria-current]").count() == 0
+        transcript.get_by_role("searchbox").fill("")
+        expect(rows).to_have_count(3)
+        expect(rows.nth(2)).to_have_attribute("aria-current", "true")
+        expect(rows.nth(2)).to_contain_text("Closing remarks")
 
         # The Watch player keeps its no-download rule; this change adds no link.
         assert page.get_by_role("link", name="Download video").count() == 0
