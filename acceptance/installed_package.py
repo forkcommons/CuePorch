@@ -89,7 +89,7 @@ focused.add_argument("--caption-generation-only", action="store_true",
 focused.add_argument("--parity-journeys-only", action="store_true",
                      help="Test the installed four-role parity journey and section 2 navigation/help/activity")
 focused.add_argument("--webinar-mail-only", action="store_true",
-                     help="Check localized webinar mail through a local TLS relay")
+                     help="Check localized webinar mail and sign-in fallback through a local TLS relay")
 focused.add_argument("--organization-analytics-only", action="store_true",
                      help="Check aggregate reporting from an enrolled HTTPS workspace")
 p.add_argument("--analytics-region-proxy", action="store_true",
@@ -575,6 +575,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         if args.webinar_mail_only:
                             results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
+                            from installed_authenticator import check_email_fallback
+
+                            with browser.new_context() as fallback_account:
+                                results.append(dict(authenticator_email_fallback=check_email_fallback(
+                                    browser, base, mail_relay, fallback_account)))
                         else:
                             results.append(dict(organization_analytics=check_organization_analytics(
                                 browser, base, keys["operator"], remote)))
