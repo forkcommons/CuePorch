@@ -2015,7 +2015,7 @@ class VimeoFolderMigration(unittest.TestCase):
             duplicate = self.client.post(endpoint, headers=self.auth, json={**payload, "title": "Duplicate"})
             self.assertEqual(200, duplicate.status_code)
             self.assertEqual((saved["id"], saved["revision"]), (duplicate.json["id"], duplicate.json["revision"]))
-            unavailable = self.client.post(endpoint, headers=self.auth, json={**payload, "vimeo_event": "802"})
+            unavailable = self.client.post(endpoint, headers=self.auth, json={**payload, "vimeo_event": "999"})
             self.assertEqual(409, unavailable.status_code)
             self.assertEqual(403, self.client.post(endpoint, json=payload).status_code)
 
