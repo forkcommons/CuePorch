@@ -63,9 +63,20 @@ def test_camera_effects_on_record_and_live_studio_takes(tmp_path, monkeypatch):
             expect(recording_status).to_have_text("Recording devices connected.")
 
         def record_pixels(points=((256, 145), (52, 130), (59, 130))):
+            page.evaluate("""() => {
+                window.__recordTimer?.disconnect();
+                window.__recordTimes = [];
+                const clock = document.querySelector("#recordTime");
+                window.__recordTimer = new MutationObserver(() => {
+                    if (clock.textContent) window.__recordTimes.push(clock.textContent);
+                });
+                window.__recordTimer.observe(clock, {childList: true, characterData: true, subtree: true});
+            }""")
             start.click()
             expect(recording_status).to_have_text("Recording.")
-            expect(page.locator("#recordTime")).to_have_text("0:01")
+            # The timer starts with MediaRecorder, while "Recording." is published
+            # by the first data event; capture the exact timer transition directly.
+            assert "0:01" in page.evaluate("window.__recordTimes")
             expect(take).to_be_hidden()
             page.get_by_role("button", name="Stop", exact=True).click()
             expect(take).to_be_visible()
