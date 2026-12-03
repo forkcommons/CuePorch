@@ -281,7 +281,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
             prompt = body.get("prompt")
             if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 1200 or "\x00" in prompt:
                 abort(400, "Describe which parts of the video to include in the highlight reel.")
-            prompt, apply_now = prompt.strip(), False
+            prompt = prompt.strip()
         pending = con.execute("""SELECT 1 FROM library_ai_draft j JOIN action a ON a.id=j.id
             WHERE j.work=? AND j.version=? AND j.step=? AND j.state IN ('queued','running','rendering') AND a.status<>'rejected'""",
             (work["id"], body["version"], step)).fetchone()
@@ -410,10 +410,12 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                     work = available(con, job)
                     if not work:
                         return
-                    apply_now = job["step"] != library_ai_highlights.STEP and job["apply_now"]
-                    if apply_now:
-                        save_result(con, root, work, job, result, title_for, save_title, remember_work)
-                    status(con, job, "saved" if apply_now else "draft", result=result)
+                    if job["apply_now"] and job["step"] == library_ai_highlights.STEP:
+                        status(con, job, "rendering", result=result)
+                    else:
+                        if job["apply_now"]:
+                            save_result(con, root, work, job, result, title_for, save_title, remember_work)
+                        status(con, job, "saved" if job["apply_now"] else "draft", result=result)
                     ai_usage.record(con, job["id"], job["step"], backend, work=job["work"])
             except InterruptedError:
                 return

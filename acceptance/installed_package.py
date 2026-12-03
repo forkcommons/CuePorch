@@ -92,6 +92,8 @@ focused.add_argument("--webinar-mail-only", action="store_true",
                      help="Check localized webinar mail and sign-in fallback through a local TLS relay")
 focused.add_argument("--organization-analytics-only", action="store_true",
                      help="Check aggregate reporting from an enrolled HTTPS workspace")
+focused.add_argument("--visual-highlights-only", action="store_true",
+                     help="Generate and render a private reel through a controlled visual model")
 p.add_argument("--analytics-region-proxy", action="store_true",
                help="Exercise the trusted region source and tracking opt-outs using a second loopback IP")
 p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real ranged and full media responses")
@@ -114,6 +116,8 @@ if args.webinar_mail_only and args.only != "fresh":
     p.error("--webinar-mail-only requires --only fresh")
 if args.organization_analytics_only and args.only != "fresh":
     p.error("--organization-analytics-only requires --only fresh")
+if args.visual_highlights_only and args.only != "fresh":
+    p.error("--visual-highlights-only requires --only fresh")
 results = []
 first_use_accessibility = None
 
@@ -496,6 +500,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
         from installed_organization_analytics import check_organization_analytics, reporting_workspace
 
         focused_env, remote = setup.enter_context(reporting_workspace(root))
+    if args.visual_highlights_only:
+        from installed_visual_highlights import check_visual_highlights, visual_model_fixture
+
+        focused_env, model = setup.enter_context(visual_model_fixture())
     if args.review_push:
         from installed_review_push import check_review_push, push_receiver
 
@@ -505,7 +513,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
     if not (args.analytics_only or args.discovery_only or args.audience_accounts_only or args.audio_tracks_only
             or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
             or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only
-            or args.webinar_mail_only or args.organization_analytics_only):
+            or args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
@@ -576,7 +584,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     else:
                         page.get_by_role("link", name="Open operator console").click()
                         page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
-                    if args.webinar_mail_only or args.organization_analytics_only:
+                    if args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         if args.webinar_mail_only:
                             results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
@@ -585,9 +593,12 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             with browser.new_context() as fallback_account:
                                 results.append(dict(authenticator_email_fallback=check_email_fallback(
                                     browser, base, mail_relay, fallback_account)))
-                        else:
+                        elif args.organization_analytics_only:
                             results.append(dict(organization_analytics=check_organization_analytics(
                                 browser, base, keys["operator"], remote)))
+                        else:
+                            results.append(dict(visual_highlights=check_visual_highlights(
+                                browser, base, keys["operator"], root, model)))
                         browser.close()
                         shut_down(proc, base, desktop, home)
                         save_report()
