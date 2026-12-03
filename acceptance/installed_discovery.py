@@ -616,7 +616,8 @@ def check_operator_home(browser, base, auth, sample, first_pick, second_pick):
             expect(overview).to_be_visible()
             page.locator(".workspace-home-actions summary").click()
             overview.get_by_role("link", name=label, exact=True).click()
-            expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name=heading, exact=True,
+                                    **({"level": 1} if heading == "Library" else {}))).to_be_visible()
             if heading == "Library":
                 expect(page.locator("#timelineProjectCreate")).to_be_visible()
 
