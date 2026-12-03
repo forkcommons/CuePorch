@@ -264,6 +264,11 @@ class Connection:
         return workspace_session_cookie(private(dict(authorization_url=url)), self.cookie, secure, ATTEMPT_TTL, browser)
 
     def save_authorization(self, con, tokens, context):
+        """Store the grant and report (revision, previous revision).
+
+        Providers that store something other than a token connection row keep
+        this hook void, so callers must accept a missing pair.
+        """
         revision = uuid.uuid4().hex
         token = self.cipher.encrypt(json.dumps(tokens).encode())
         if context and context.get("reconnect"):
@@ -314,7 +319,7 @@ class Connection:
                         if not con.execute("""SELECT 1 FROM workspace_integration_attempt
                                              WHERE provider=? AND state=? AND claimed=1""", selection).fetchone():
                             abort(409, "This connection request was replaced or cancelled.")
-                        revision, previous = self.save_authorization(con, tokens, context)
+                        revision, previous = self.save_authorization(con, tokens, context) or (None, None)
                         if after is not None:
                             after(con, previous, revision)
                 result = "connected"
