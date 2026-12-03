@@ -1853,6 +1853,21 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual(("configured locally", saved["id"]),
                              (registration["state"], registration["destination_id"]))
 
+    def test_vimeo_event_inventory_retries_without_unavailable_registration_field(self):
+        self.source.live_event_fixture = True
+        self.source.event_reject_registration_field = True
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(self.base + "/operator/migration")
+            page.get_by_role("button", name="Preview transfer").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            source = page.locator("details").filter(has=page.get_by_text("Council replay archive", exact=False))
+            source.locator("summary").click()
+            expect(source).to_contain_text("Vimeo reports required registration.")
+            migration = self.client.get("/api/migration", headers=self.auth).json
+            self.assertEqual({"801", "802"}, {event["source_id"] for event in migration["live_event_archives"]})
+
     def test_vimeo_optional_event_form_is_flagged_without_enabling_or_rewriting(self):
         self.source.live_event_fixture = True
         self.source.event_optional_registration = True

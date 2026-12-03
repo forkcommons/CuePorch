@@ -1499,9 +1499,17 @@ def live_event_archive_inventory(institution, source, account, video_ids):
     try:
         events = list(source.pages(account + "/live_events", fields=fields))
     except SourceFailure as exc:
-        if exc.status in (401, 403, 404):
-            return [], f"Live event inventory returned HTTP {exc.status}. Check the account's Live API access."
-        raise
+        if exc.status not in (400, 403):
+            if exc.status in (401, 404):
+                return [], f"Live event inventory returned HTTP {exc.status}. Check the account's Live API access."
+            raise
+        fields = fields.replace(",has_registration", "")
+        try:
+            events = list(source.pages(account + "/live_events", fields=fields))
+        except SourceFailure as exc:
+            if exc.status in (401, 403, 404):
+                return [], f"Live event inventory returned HTTP {exc.status}. Check the account's Live API access."
+            raise
 
     inventory = []
     event_ids = set()

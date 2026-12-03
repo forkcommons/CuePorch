@@ -299,6 +299,11 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                     self.send_error(403)
                     return
                 elif path == "/users/10/live_events" and getattr(self.server, "live_event_fixture", False):
+                    requested = parse_qs(urlsplit(self.path).query).get("fields", [""])[0]
+                    if (getattr(self.server, "event_reject_registration_field", False)
+                            and "has_registration" in requested):
+                        self.send_error(400)
+                        return
                     if getattr(self.server, "live_event_denied", False):
                         self.send_error(403)
                         return
