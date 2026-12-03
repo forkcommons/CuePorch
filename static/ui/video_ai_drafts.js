@@ -2,7 +2,7 @@ const active = ["queued", "waiting", "running", "rendering"];
 const messages = {
     queued: "Generation queued.", waiting: "Waiting for operator approval.", running: "Generating with the local model.",
     saved: "Generated result saved.", draft: "Draft ready. Edit it here before saving.",
-    rendering: "Rendering the reviewed highlight ranges.",
+    rendering: "Rendering the private highlight reel.",
     rejected: "The operator rejected this job.",
 };
 export function videoAIDrafts(call, previewSource, updateDetails) {
@@ -126,6 +126,7 @@ export function videoAIDrafts(call, previewSource, updateDetails) {
                     version: state.version, step, source_language: track.value, apply: auto.checked,
                     ...(step === "ai_highlights" ? {
                         prompt: new FormData(form).get("prompt"), sample_frames: new FormData(form).has("sampleFrames"),
+                        apply: new FormData(form).has("saveHighlights"),
                         refine: state.jobs[step]?.state === "draft" ? state.jobs[step]?.id : undefined,
                     } : {}),
                 }));

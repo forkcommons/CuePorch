@@ -24,7 +24,7 @@ from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 from browser import chromium
-from installed_authenticator import app_code
+from installed_authenticator import app_code, check_email_fallback
 from installed_simulcast import tls_certificate
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -156,57 +156,6 @@ class InvitationDelivery(unittest.TestCase):
             section.get_by_role("button", name="Turn off email sign-in codes").click()
             expect(status).to_have_text("Email sign-in codes are off.")
             self.assertEqual(fresh.request.get(api + "/account").status, 401)
-
-    def verify_dual_factor(self, browser, base, relay, authenticated):
-        scope, prefix = "viewer", "/account"
-        api = base + "/api/viewer"
-        headers = {"X-CuePorch-Viewer": "1"}
-        email, password = "alternative-factor@example.test", "Synthetic dual-factor passphrase"
-        credentials = {"email": email, "password": password}
-        created = authenticated.request.post(api + "/signup", headers=headers, data=credentials | {"name":"Fallback user"})
-        self.assertTrue(created.ok, created.text())
-        verification = api + "/email-verification"
-        self.assertTrue(authenticated.request.post(verification, headers=headers, data={}).ok)
-        code = next(line for line in relay.deliveries[-1].get_content().splitlines() if re.fullmatch(r"[0-9]{8}", line))
-        self.assertTrue(authenticated.request.put(verification, headers=headers, data={"code": code}).ok)
-        # Enable an authenticator, then prove possession before adding email as an alternative.
-        from base64 import b32decode
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.twofactor.totp import TOTP
-        import time as clock
-
-        auth_api = api + "/authenticator"
-        setup = authenticated.request.post(auth_api, headers=headers, data={"password": password}).json()
-        seed = setup["setup_key"]
-        first_code = TOTP(b32decode(seed), 6, hashes.SHA1(), 30).generate(int(clock.time())).decode()
-        saved = authenticated.request.put(auth_api, headers=headers,
-                                          data={"setup_ticket": setup["setup_ticket"], "code": first_code})
-        self.assertTrue(saved.ok, saved.text())
-        spare = saved.json()["recovery_codes"]
-        self.assertEqual(authenticated.request.put(api + "/email-factor", headers=headers,
-                                                  data={"password": password}).status, 428)
-        enabled = authenticated.request.put(api + "/email-factor", headers=headers,
-                                            data={"password": password, "code": spare[0]})
-        self.assertTrue(enabled.ok, enabled.text())
-        with browser.new_context() as fallback:
-            login = fallback.new_page()
-            login.goto(base + prefix)
-            form = login.locator("#teamSignIn" if scope == "team" else "#viewerSignIn")
-            form.get_by_label("Email").fill(email)
-            form.get_by_label("Password").fill(password)
-            form.get_by_role("button", name="Sign in" if scope == "viewer" else "Sign in to team", exact=True).click()
-            form.get_by_role("button", name="Use email instead").click()
-            expect(form.get_by_label("Email security code or recovery code")).to_be_visible()
-            code = next(line for line in relay.deliveries[-1].get_content().splitlines() if re.fullmatch(r"[0-9]{8}", line))
-            form.get_by_label("Email security code or recovery code").fill(code)
-            form.get_by_role("button", name="Sign in" if scope == "viewer" else "Sign in to team", exact=True).click()
-            expect(form).to_be_hidden()
-            self.assertTrue(fallback.request.get(api + "/account").ok)
-        self.assertTrue(authenticated.request.delete(api + "/email-factor", headers=headers,
-                                                     data={"password": password, "code": spare[1]}).ok)
-        self.assertTrue(authenticated.request.get(auth_api, headers=headers).json()["enabled"])
-        self.assertFalse(authenticated.request.get(api + "/email-factor", headers=headers).json()["enabled"])
-        self.assertTrue(authenticated.request.delete(auth_api, headers=headers, data={"password": password, "code": spare[2]}).ok)
 
     def verify_password_recovery(self, browser, base, relay, db, live_account, scope, address, password):
         prefix = "/team" if scope == "team" else "/account"
@@ -534,7 +483,7 @@ class InvitationDelivery(unittest.TestCase):
                     ).fetchall(), [("group-one@example.test", "contributor"), ("group-two@example.test", "contributor")])
                 self.verify_account_email(browser, f"http://127.0.0.1:{service.server_port}", relay, db, operator)
                 with browser.new_context() as other_account:
-                    self.verify_dual_factor(browser, f"http://127.0.0.1:{service.server_port}", relay, other_account)
+                    check_email_fallback(browser, f"http://127.0.0.1:{service.server_port}", relay, other_account)
 
 
 if __name__ == "__main__":
