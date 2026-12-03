@@ -38,14 +38,15 @@ TOPICS = {
     "edit": "A video was edited.",
     "privacy": "A video's privacy settings changed.",
     "showcase": "A video was added to a showcase.",
+    "collection": "A video was added to a collection.",
 }
 LANGUAGES = {
     "en": TOPICS | {"delete": "A video was removed.", "open": "Open in CuePorch"},
     "es": {"upload": "Hay un video nuevo disponible.", "comment": "Un revisor dejó un comentario.",
            "approval": "Se aprobó una versión del video.", "edit": "Se editó un video.",
            "privacy": "Cambió la configuración de privacidad de un video.",
-           "showcase": "Se añadió un video a una galería.", "delete": "Se eliminó un video.",
-           "open": "Abrir en CuePorch"},
+           "showcase": "Se añadió un video a una galería.", "collection": "Se añadió un video a una colección.",
+           "delete": "Se eliminó un video.", "open": "Abrir en CuePorch"},
 }
 WEBHOOK = re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9]{2,40}/[A-Za-z0-9]{2,40}/[A-Za-z0-9_-]{16,100}")
 RETRY_SECONDS = (10, 30, 120, 300)
@@ -154,7 +155,7 @@ def send(cipher, job, origin):
             return 503, 0
 
 
-def deliver_next(tx, cipher, origin):
+def deliver_next(tx, cipher, origin, public_listing):
     with tx() as con:
         job = con.execute("""SELECT n.*,s.address,s.language,s.recursive,
                              EXISTS(SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=n.work) AS hidden
@@ -167,7 +168,9 @@ def deliver_next(tx, cipher, origin):
         current = con.execute(FOLDERS_FOR_WORK + """SELECT 1 FROM folders WHERE folder=? AND (depth=0 OR ?=1)
             AND NOT EXISTS (SELECT 1 FROM library_deleted_item WHERE kind='folder' AND item=?)""",
             (job["work"], job["folder"], job["recursive"], job["folder"])).fetchone()
-        if not current or (job["hidden"] and job["topic"] != "delete"):
+        if (not current or (job["hidden"] and job["topic"] != "delete")
+                or (job["topic"] == "collection"
+                    and ("work", job["work"]) not in public_listing(con, ("work", job["work"])))):
             con.execute("UPDATE folder_slack_notice SET state='canceled' WHERE id=?", (job["id"],))
             return True
     result, delay = send(cipher, job, origin)
@@ -183,7 +186,8 @@ def deliver_next(tx, cipher, origin):
     return True
 
 
-def register(app, tx, origin, operator, database, access, membership, authorize_member, contributor_folders):
+def register(app, tx, origin, operator, database, access, membership, authorize_member, contributor_folders,
+             public_listing):
     configured = origin.startswith("https://")
     cipher = Fernet(base64.urlsafe_b64encode(hmac.digest(operator.encode(), b"CuePorch Slack webhooks", "sha256")))
     consent = ChannelConsent(tx, operator, cipher, authorize_member)
@@ -194,7 +198,7 @@ def register(app, tx, origin, operator, database, access, membership, authorize_
         while not stop.is_set():
             try:
                 with lock:
-                    if deliver_next(tx, cipher, origin):
+                    if deliver_next(tx, cipher, origin, public_listing):
                         continue
             except Timeout:
                 pass
