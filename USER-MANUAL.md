@@ -892,7 +892,7 @@ For live use, `live_destination.py ORIGIN TITLE PRIVATE_SETTINGS_FILE` creates a
 
 Shut down CuePorch and run the desktop launcher with `--export-archive` followed by a new directory outside the collection. The archive includes media, checksums and private rights records. Choose a location accessible only to people authorized to handle those records. To transfer private Vimeo live-event and Event Series bindings into another initialized workspace for the same institution, shut down that instance and run its launcher with `--restore-live-bindings` and the archive directory. Restored events start private. Preserve the entire private data directory and host backup for disaster recovery. [Recovery instructions](OPERATIONS.md)
 
-Use `--restore-translation-history` with the archive directory to bring back earlier subtitle translation reports. Open **Subtitle translation batches** in the destination Library to view the results and states at export. To start translation on the destination, select the work or folder and create a new batch.
+Use `--restore-translation-history` with the archive directory to bring back earlier subtitle translation reports. Open **Subtitle translation batches** in the destination Library to view the results and states at export. Restored reports are read-only and do not resume the saved jobs. An older archive without translation reports restores nothing. To start translation on the destination, select the work or folder and create a new batch.
 
 ### HTTP integrations
 
