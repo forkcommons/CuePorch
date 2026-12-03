@@ -5,6 +5,10 @@ sessionStorage.setItem("desktop", token);
 const headers = {
     Authorization: "Bearer " + token,
 };
+const ownerHeaders = () => ({
+    ...headers,
+    "X-CuePorch-Operator": sessionStorage.getItem("cueporchOperator") || "",
+});
 const message = document.getElementById("message");
 const setup = document.querySelector("form");
 const branding = document.querySelector("#setupBranding");
@@ -73,7 +77,7 @@ document.getElementById("quit").onclick = async () => {
         message.textContent = "CuePorch has closed. You can close this tab.";
 };
 async function showWorkspaces() {
-    const result = await fetch("/desktop/api/workspaces", { headers });
+    const result = await fetch("/desktop/api/workspaces", { headers: ownerHeaders() });
     if (!result.ok)
         return;
     const list = document.getElementById("workspaceList");
@@ -87,7 +91,9 @@ async function showWorkspaces() {
         open.onclick = async () => {
             open.disabled = true;
             try {
-                const reply = await fetch("/desktop/api/workspaces/" + entry.id + "/open", { method: "POST", headers });
+                const reply = await fetch("/desktop/api/workspaces/" + entry.id + "/open", {
+                    method: "POST", headers: ownerHeaders(),
+                });
                 if (!reply.ok)
                     throw new Error();
                 location.assign((await reply.json()).url);
@@ -111,7 +117,9 @@ createWorkspace.onsubmit = async (event) => {
     button.disabled = true;
     try {
         const response = await fetch("/desktop/api/workspaces/" + crypto.randomUUID(), {
-            method: "PUT", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ name })
+            method: "PUT",
+            headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ name }),
         });
         if (!response.ok) {
             message.textContent = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p")?.textContent || "Could not create workspace.";

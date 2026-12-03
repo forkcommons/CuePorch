@@ -317,7 +317,18 @@ def main():
             institution = activate()
             return jsonify(ok=True)
 
-    stop_workspaces = desktop_workspaces.register(shell, home, lambda: institution is not None, save, same_origin)
+    def workspace_owner():
+        try:
+            keys = read(owner)
+        except (OSError, ValueError):
+            return False
+        stored = keys.get("operator") if isinstance(keys, dict) else None
+        supplied = request.headers.get(desktop_workspaces.OWNER_HEADER, "")
+        return isinstance(stored, str) and bool(stored) and hmac.compare_digest(supplied, stored)
+
+    stop_workspaces = desktop_workspaces.register(
+        shell, home, lambda: institution is not None, workspace_owner, save, same_origin,
+    )
 
     @shell.post("/desktop/api/quit")
     def quit_app():

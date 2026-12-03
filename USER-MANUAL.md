@@ -14,7 +14,7 @@ CuePorch 0.3.0 is in development. There is currently no downloadable installer. 
 
 Enter an institution name of up to 32 characters and choose a workspace accent. You can add a JPEG or PNG logo up to 5 MB. Select **Save setup**, then open the operator console. You can change the branding later in **Team settings**. To publish video, connect a PeerTube host using its address and publishing account, or use **Set up a local video host** with a running Docker-compatible engine. The local desktop console opens on this computer. The operations guide describes the separate deployment for a public institutional site.
 
-To keep a second library on this computer, expand **More workspaces on this computer**, enter its name and choose **Create workspace**. Open it from the list. Each workspace has separate credentials, media and settings. Reopen the main desktop shortcut to switch libraries. Back up each directory under the **workspaces** folder in the primary data directory together with its media.
+To keep a second library on this computer, expand **More workspaces on this computer**, enter its name and choose **Create workspace**. Only the owner of the current workspace can create or open another workspace on this computer. A new workspace starts empty and does not inherit members, media, rights or credentials from the primary workspace. Open it from the list. Each workspace has separate credentials, media and settings. Reopen the main desktop shortcut to switch libraries. Back up each directory under the **workspaces** folder in the primary data directory together with its media.
 
 ### Use the operator Home
 
