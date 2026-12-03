@@ -44,6 +44,8 @@ const captionForm = element("productionCaptions");
 const captionEnabled = captionForm.elements.namedItem("enabled");
 const captionLanguage = captionForm.elements.namedItem("language");
 const captionVocabulary = captionForm.elements.namedItem("vocabulary");
+const captionVocabularySample = element("captionVocabularySample");
+const captionVocabularyPreview = element("captionVocabularyPreview");
 const captionStatus = element("productionCaptionStatus");
 const captionContributor = element("eventCaptionContributor");
 const contributorLanguage = captionContributor.elements.namedItem("language");
@@ -1929,6 +1931,24 @@ hostedAnalyticsDownload.addEventListener("click", () => {
         await downloadEventFile(mediaPath(suffix), filename);
     });
 });
+async function previewCaptionVocabulary() {
+    const text = captionVocabularySample.value.trim();
+    if (!text) {
+        captionVocabularyPreview.textContent = "Enter a phrase as the recognizer might hear it.";
+        return;
+    }
+    const result = await request(mediaPath("captions/vocabulary-preview"), "POST", {
+        text, language: captionLanguage.value, vocabulary: readVocabulary(captionVocabulary.value)
+    });
+    const changed = result.entries.filter(entry => entry.changes).length;
+    captionVocabularyPreview.textContent = result.changed
+        ? `Corrected cue: “${result.text}” ${changed} of ${result.entries.length} entries change this phrase.`
+        : result.entries.length
+            ? `No change. None of the ${result.entries.length} entries matches this phrase.`
+            : "No vocabulary entries. Add heard phrase => preferred phrase.";
+    if (!result.recognition_hints)
+        captionVocabularyPreview.textContent += " The local runtime does not accept recognition hints; this correction applies after transcription.";
+}
 async function updateCaptionSettings(update = false) {
     const value = update ? { enabled: captionEnabled.checked, language: captionLanguage.value,
         vocabulary: readVocabulary(captionVocabulary.value) } : undefined;
@@ -1970,6 +1990,7 @@ captionSettings.ontoggle = () => {
         });
 };
 captionForm.onsubmit = event => { event.preventDefault(); void action(() => updateCaptionSettings(true)); };
+button("previewCaptionVocabulary").onclick = () => void action(previewCaptionVocabulary);
 button("refreshLiveCaptions").onclick = () => void action(async () => {
     await updateCaptionSettings();
     await updateCaptionContributor();
