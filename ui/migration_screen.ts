@@ -195,6 +195,121 @@ async function createGroupDraft(sourceId: string, button: HTMLButtonElement) {
   }
 }
 
+interface ManualDisposition {
+  disposition: string;
+  note: string;
+  source_uri: string;
+  updated: number;
+}
+
+const manualLabels: Record<string, string> = {
+  "manual recreation": "Manual recreation",
+  "owner input needed": "Owner input needed",
+  "not migrating": "Not migrating",
+};
+
+function manualDispositionEditor(sourceId: string, current?: ManualDisposition) {
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = current
+    ? `Manual follow-up: ${manualLabels[current.disposition] || current.disposition}`
+    : "Record manual follow-up";
+  details.append(summary);
+  if (current) {
+    const saved = document.createElement("p");
+    saved.textContent = current.note;
+    const source = document.createElement("p");
+    source.textContent = `Source: ${current.source_uri}`;
+    details.append(saved, source);
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.textContent = "Clear manual follow-up";
+    clear.onclick = async () => {
+      clear.disabled = true;
+      groupIssue.hidden = false;
+      groupIssue.textContent = "";
+      try {
+        const response = await fetch(
+          `/api/migration/dispositions/group/${encodeURIComponent(sourceId)}`,
+          {method: "DELETE", headers: headers()},
+        );
+        const result = await response.json().catch(() => null) as
+          {message?: string; detail?: string} | null;
+        if (!response.ok) {
+          throw new Error(result?.message || result?.detail ||
+            `Could not clear the manual follow-up (${response.status})`);
+        }
+        await poll();
+        groupIssue.textContent = "Manual follow-up cleared. The source state was not changed.";
+      } catch (error) {
+        groupIssue.textContent = error instanceof Error ? error.message : String(error);
+      } finally {
+        clear.disabled = false;
+      }
+    };
+    details.append(clear);
+  }
+
+  const form = document.createElement("form");
+  const dispositionLabel = document.createElement("label");
+  dispositionLabel.textContent = "Disposition";
+  const disposition = document.createElement("select");
+  disposition.name = "disposition";
+  for (const [value, label] of Object.entries(manualLabels)) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    option.selected = value === current?.disposition;
+    disposition.append(option);
+  }
+  dispositionLabel.append(disposition);
+  const noteLabel = document.createElement("label");
+  noteLabel.textContent = "Follow-up note";
+  const note = document.createElement("textarea");
+  note.name = "note";
+  note.rows = 2;
+  note.maxLength = 1000;
+  note.required = true;
+  note.value = current?.note || "";
+  noteLabel.append(note);
+  const save = document.createElement("button");
+  save.type = "submit";
+  save.textContent = current ? "Update manual follow-up" : "Save manual follow-up";
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  form.append(dispositionLabel, noteLabel, save, status);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    save.disabled = true;
+    status.textContent = "";
+    try {
+      const response = await fetch(
+        `/api/migration/dispositions/group/${encodeURIComponent(sourceId)}`,
+        {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({disposition: disposition.value, note: note.value}),
+        },
+      );
+      const result = await response.json().catch(() => null) as
+        {message?: string; detail?: string} | null;
+      if (!response.ok) {
+        throw new Error(result?.message || result?.detail ||
+          `Could not save the manual follow-up (${response.status})`);
+      }
+      await poll();
+      groupIssue.hidden = false;
+      groupIssue.textContent = "Manual follow-up saved. It does not mark the source as transferred or complete.";
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      save.disabled = false;
+    }
+  };
+  details.append(form);
+  return details;
+}
+
 async function poll(page = currentPage) {
   const r = await fetch("/api/migration?page=" + page, { headers: headers() });
   if (!r.ok) throw new Error(`Could not read migration progress (${r.status})`);
@@ -507,6 +622,10 @@ async function poll(page = currentPage) {
         recreation.changed.join(", ") + ". The draft was not changed.";
       target.append(note);
     }
+    target.append(manualDispositionEditor(
+      group.source_id,
+      group.manual_disposition as ManualDisposition | undefined,
+    ));
   }
   const archives = data.live_event_archives || [];
   liveEvents.hidden = !archives.length && !data.live_event_archives_issue;
