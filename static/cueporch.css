@@ -730,3 +730,10 @@ body:has(>video) { background: #111; color: white; max-width: none; padding: 0; 
   outline: 2px solid #164e5a;
   outline-offset: 2px;
 }
+
+[data-archive-transcript] li[aria-current="true"] {
+  font-weight: 600;
+}
+[data-archive-transcript] li[aria-current="true"] button {
+  text-decoration: underline;
+}
