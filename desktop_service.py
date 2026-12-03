@@ -194,14 +194,20 @@ def main():
     @shell.get("/desktop")
     def desktop():
         return render_template("desktop.html", logo_bytes=team_branding.LOGO_BYTES,
-                               logo_mb=team_branding.LOGO_BYTES // 1_000_000)
+                               logo_mb=team_branding.LOGO_BYTES // 1_000_000,
+                               can_create=desktop_workspaces.can_create(home))
 
     @shell.get("/desktop/api/status")
     def status():
         keys = read(owner) if institution is not None else {}
+        institution_name = keys.get("institution")
+        name = (desktop_workspaces.workspace_name(home, institution_name)
+                if isinstance(institution_name, str) and institution_name else None)
         return jsonify(
-            institution=keys.get("institution"),
+            institution=institution_name,
+            workspace_name=name,
             operator=keys.get("operator"),
+            can_create=desktop_workspaces.can_create(home),
             origin=settings.get("origin") or os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"),
             data=str(home),
         )
@@ -324,7 +330,12 @@ def main():
             return False
         stored = keys.get("operator") if isinstance(keys, dict) else None
         supplied = request.headers.get(desktop_workspaces.OWNER_HEADER, "")
-        return isinstance(stored, str) and bool(stored) and hmac.compare_digest(supplied, stored)
+        if not isinstance(stored, str) or not stored or not isinstance(supplied, str):
+            return False
+        try:
+            return hmac.compare_digest(supplied.encode("utf8"), stored.encode("utf8"))
+        except UnicodeError:
+            return False
 
     stop_workspaces = desktop_workspaces.register(
         shell, home, lambda: institution is not None, workspace_owner, save, same_origin,
