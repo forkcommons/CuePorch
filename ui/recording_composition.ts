@@ -1,4 +1,4 @@
-export type Layout = "inset" | "side" | "screen" | "camera" | "focus";
+export type Layout = "inset" | "side" | "screen" | "camera" | "focus" | "grid";
 
 export interface Composition {
   layout: Layout;
@@ -32,7 +32,7 @@ export function drawStudioLogo(context: CanvasRenderingContext2D, logo: HTMLImag
 
 export function drawRecording(
   context: CanvasRenderingContext2D, options: Composition,
-  camera: CameraVisual | null, screen: VisualSource | null,
+  camera: CameraVisual | null, screen: VisualSource | null, guests: CameraVisual[] = [],
 ) {
   const {width, height} = context.canvas;
   if (options.background === "gradient") {
@@ -44,6 +44,10 @@ export function drawRecording(
     context.fillStyle = options.color;
   }
   context.fillRect(0, 0, width, height);
+  if (options.layout === "grid") {
+    drawTileGrid(context, guests.length ? guests : camera ? [camera] : [], options.color);
+    return;
+  }
   if (options.layout === "camera") {
     if (camera) fit(context, camera, 0, 0, width, height);
     return;
@@ -84,11 +88,12 @@ export function recordingSize(shortSide: number, aspect: string) {
 
 export function drawTileGrid(context: CanvasRenderingContext2D, sources: CameraVisual[], color: string) {
   const {width, height} = context.canvas;
+  context.fillStyle = color;
+  context.fillRect(0, 0, width, height);
+  if (sources.length === 1) { fit(context, sources[0], 0, 0, width, height); return; }
   const columns = Math.ceil(Math.sqrt(sources.length * width / height));
   const rows = Math.ceil(sources.length / columns);
   const tileWidth = width / columns, tileHeight = height / rows;
-  context.fillStyle = color;
-  context.fillRect(0, 0, width, height);
   for (const [index, source] of sources.entries()) {
     fit(context, source, index % columns * tileWidth, Math.floor(index / columns) * tileHeight, tileWidth, tileHeight);
   }

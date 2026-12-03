@@ -15,7 +15,7 @@ export function drawStudioLogo(context, logo) {
     const { width, height } = context.canvas;
     fit(context, logo, width * .85, height * .82, width * .12, height * .14);
 }
-export function drawRecording(context, options, camera, screen) {
+export function drawRecording(context, options, camera, screen, guests = []) {
     const { width, height } = context.canvas;
     if (options.background === "gradient") {
         const gradient = context.createLinearGradient(0, 0, width, height);
@@ -27,6 +27,10 @@ export function drawRecording(context, options, camera, screen) {
         context.fillStyle = options.color;
     }
     context.fillRect(0, 0, width, height);
+    if (options.layout === "grid") {
+        drawTileGrid(context, guests.length ? guests : camera ? [camera] : [], options.color);
+        return;
+    }
     if (options.layout === "camera") {
         if (camera)
             fit(context, camera, 0, 0, width, height);
@@ -67,11 +71,15 @@ export function recordingSize(shortSide, aspect) {
 }
 export function drawTileGrid(context, sources, color) {
     const { width, height } = context.canvas;
+    context.fillStyle = color;
+    context.fillRect(0, 0, width, height);
+    if (sources.length === 1) {
+        fit(context, sources[0], 0, 0, width, height);
+        return;
+    }
     const columns = Math.ceil(Math.sqrt(sources.length * width / height));
     const rows = Math.ceil(sources.length / columns);
     const tileWidth = width / columns, tileHeight = height / rows;
-    context.fillStyle = color;
-    context.fillRect(0, 0, width, height);
     for (const [index, source] of sources.entries()) {
         fit(context, source, index % columns * tileWidth, Math.floor(index / columns) * tileHeight, tileWidth, tileHeight);
     }

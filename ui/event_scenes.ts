@@ -33,14 +33,15 @@ function placeImage(context: CanvasRenderingContext2D, image: HTMLImageElement, 
 }
 
 function paint(context: CanvasRenderingContext2D, frame: SceneFrame, camera: CameraVisual | null,
-  screen: HTMLVideoElement | null, lowerThird: boolean, transparentCamera: boolean) {
+  screen: HTMLVideoElement | null, lowerThird: boolean, transparentCamera: boolean,
+  guests: CameraVisual[] = []) {
   const {scene, brand, image, logo, video, slide} = frame;
   const {width, height} = context.canvas;
   const font = frame.font?.family ?? (brand.font === "mono" ? "monospace" : brand.font === "serif" ? "serif" : "system-ui");
   const isTitle = scene.layout === "title";
   const layout = scene.layout === "title" ? "screen" : scene.layout;
   drawRecording(context, {layout, color: scene.color, background: scene.background, transparentCamera}, isTitle ? null : camera,
-    video || slide?.image || (isTitle ? null : screen));
+    video || slide?.image || (isTitle ? null : screen), guests);
   context.save();
   context.fillStyle = brand.text;
   context.textBaseline = "middle";
@@ -116,7 +117,7 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
   }
 
   function updateSceneMedia() {
-    sceneClip.disabled = presentationChoice.disabled = sceneLayout.value === "camera";
+    sceneClip.disabled = presentationChoice.disabled = sceneLayout.value === "camera" || sceneLayout.value === "grid";
     void loadSlidePreview();
   }
 
@@ -515,14 +516,14 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     ready() { return Boolean(current?.video || current?.slide || current?.scene.layout === "title"); },
     stage() { return {id: current?.scene.id ?? "", brand: current?.brand ?? deck?.brand}; },
     draw(context: CanvasRenderingContext2D, camera: CameraVisual | null, screen: HTMLVideoElement | null,
-      engagement: boolean, transparentCamera: boolean) {
+      engagement: boolean, transparentCamera: boolean, guests: CameraVisual[] = []) {
       if (deck && panel.open && !form.hidden) {
         const scene = readForm();
         const slide = previewSlide?.presentation.id === scene.presentation ? previewSlide : undefined;
         paint(preview, {scene, brand: deck.brand, image: previews.get(scene.image || "")?.image,
-          logo: previews.get(deck.brand.logo || "")?.image, slide, font: fonts.get(deck.brand.font || "")}, camera, screen, true, transparentCamera);
+          logo: previews.get(deck.brand.logo || "")?.image, slide, font: fonts.get(deck.brand.font || "")}, camera, screen, true, transparentCamera, guests);
       }
-      if (current) paint(context, current, camera, screen, lowerThird && !engagement, transparentCamera);
+      if (current) paint(context, current, camera, screen, lowerThird && !engagement, transparentCamera, guests);
       return Boolean(current);
     },
     close() {
