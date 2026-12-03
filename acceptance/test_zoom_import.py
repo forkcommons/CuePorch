@@ -42,7 +42,8 @@ class ZoomImport(unittest.TestCase):
             remote = Flask("mock-zoom")
             provider = make_server("127.0.0.1", 0, remote, request_handler=QuietHandler, threaded=True)
             provider_url = f"http://127.0.0.1:{provider.server_port}"
-            observed = dict(downloads=[], revoked=False, automatic=None)
+            observed = dict(downloads=[], revoked=False, withdrawn=False, connects=0,
+                            access="fixture-zoom", refreshes=0, automatic=None, resumed=None)
             selected = "/weekly+second//="
             initial_media_url = zoom.media_url
 
@@ -72,20 +73,32 @@ class ZoomImport(unittest.TestCase):
                 assert request.args["client_id"] == "zoom-public" and request.args["redirect_uri"] == callback
                 assert request.args["code_challenge_method"] == "S256"
                 observed["challenge"] = request.args["code_challenge"]
+                observed["withdrawn"] = False
                 return redirect(callback + "?" + urlencode(dict(state=request.args["state"], code="zoom-code")))
 
             @remote.post("/oauth/token")
             def token():
                 assert request.form["client_id"] == "zoom-public" and "client_secret" not in request.form
                 assert "Authorization" not in request.headers
+                if request.form["grant_type"] == "refresh_token":
+                    observed["refreshes"] += 1
+                    assert request.form["refresh_token"] in ("fixture-refresh", "fixture-refresh-restored")
+                    if observed["withdrawn"]:
+                        return dict(error="invalid_grant"), 400
+                    return dict(access_token=observed["access"], refresh_token="fixture-refresh-restored",
+                                scope=zoom.SCOPES, expires_in=3600, token_type="bearer")
                 hashed = hashlib.sha256(request.form["code_verifier"].encode()).digest()
                 assert base64.urlsafe_b64encode(hashed).decode().rstrip("=") == observed["challenge"]
-                return dict(access_token="fixture-zoom", refresh_token="fixture-refresh", scope=zoom.SCOPES,
-                            expires_in=3600, token_type="bearer")
+                observed["connects"] += 1
+                refreshed = observed["connects"] > 1
+                observed["access"] = "fixture-zoom-restored" if refreshed else "fixture-zoom"
+                return dict(access_token=observed["access"],
+                            refresh_token="fixture-refresh-restored" if refreshed else "fixture-refresh",
+                            scope=zoom.SCOPES, expires_in=3600, token_type="bearer")
 
             @remote.post("/oauth/revoke")
             def revoke():
-                assert dict(request.form) == {"client_id": "zoom-public", "token": "fixture-zoom"}
+                assert dict(request.form) == {"client_id": "zoom-public", "token": observed["access"]}
                 observed["revoked"] = True
                 return "", 200
 
@@ -104,24 +117,27 @@ class ZoomImport(unittest.TestCase):
 
             @remote.get("/v2/users/me/recordings")
             def recordings():
-                assert request.headers["Authorization"] == "Bearer fixture-zoom"
+                if observed["withdrawn"] and request.headers["Authorization"] == "Bearer fixture-zoom":
+                    return dict(code=124, message="Invalid access token."), 401
+                assert request.headers["Authorization"] == "Bearer " + observed["access"]
                 assert "from" in request.args and "to" in request.args
                 if request.args.get("next_page_token") == "oldest":
                     return dict(meetings=[first])
                 current = [second]
-                if observed["automatic"]:
-                    current.append(observed["automatic"])
+                for key in ("automatic", "resumed"):
+                    if observed[key]:
+                        current.append(observed[key])
                 return dict(meetings=current, next_page_token="oldest")
 
             @remote.get("/v2/meetings/<path:occurrence>/recordings")
             def selected_recording(occurrence):
-                assert request.headers["Authorization"] == "Bearer fixture-zoom"
-                assert unquote(occurrence) in (selected, "automatic")
-                return second if unquote(occurrence) == selected else observed["automatic"]
+                assert request.headers["Authorization"] == "Bearer " + observed["access"]
+                rows = dict({selected: second, "automatic": observed["automatic"], "resumed": observed["resumed"]})
+                return rows[unquote(occurrence)]
 
             @remote.get("/rec/download/<uid>")
             def download(uid):
-                assert request.headers["Authorization"] == "Bearer fixture-zoom"
+                assert request.headers["Authorization"] == "Bearer " + observed["access"]
                 assert uid.endswith("-speaker")
                 return redirect("https://cdn.zoomcdn.net/content/" + uid)
 
@@ -171,13 +187,53 @@ class ZoomImport(unittest.TestCase):
                     self.fail("The new Zoom occurrence did not finish automatic import.")
                 self.assertEqual(1, len(jobs))
                 self.assertEqual(["second-speaker", "automatic-speaker"], observed["downloads"])
+                saved = api.get(watch, timeout=5).json()
+
+                observed["withdrawn"] = True
+                deadline = monotonic() + 15
+                while monotonic() < deadline:
+                    state = api.get(watch, timeout=5).json()
+                    if state.get("reconnect"):
+                        break
+                    sleep(.1)
+                else:
+                    self.fail(f"Zoom withdrawal was not reported as a reconnect requirement: {state}")
+                self.assertTrue(state["enabled"], "The saved archive schedule must stay enabled.")
+                directory = api.get(base + "/api/integrations", timeout=5).json()["integrations"]
+                self.assertTrue(next(item for item in directory if item["id"] == "zoom")["reconnect"])
+                page.get_by_role("button", name="Refresh watch status").click()
+                expect(page.locator("#dropboxWatchStatus")).to_contain_text("Automatic archive is paused", timeout=10000)
+                page.get_by_role("button", name="Reconnect Zoom").click()
+                expect(page.locator("#integrationStatus")).to_have_text("Zoom is connected.", timeout=15000)
+
+                resumed = api.get(watch, timeout=5).json()
+                self.assertTrue(resumed["enabled"] and not resumed["reconnect"])
+                self.assertEqual(saved["destination"], resumed["destination"])
+                self.assertEqual([(job["id"], job["work"]) for job in saved["jobs"]],
+                                 [(job["id"], job["work"]) for job in resumed["jobs"]])
+                observed["resumed"] = meeting("resumed", "resumed", datetime.now(timezone.utc).isoformat())
+                deadline = monotonic() + 20
+                while monotonic() < deadline:
+                    jobs = api.get(watch, timeout=5).json()["jobs"]
+                    if len(jobs) == 2 and all(job["state"] == "imported" for job in jobs):
+                        break
+                    sleep(.1)
+                else:
+                    self.fail(f"The reconnected archive did not resume without duplicates: {jobs}")
+                self.assertEqual(["second-speaker", "automatic-speaker", "resumed-speaker"], observed["downloads"])
+                self.assertIn(saved["jobs"][0]["id"], [job["id"] for job in jobs])
+                self.assertNotEqual(saved["jobs"][0]["id"], jobs[0]["id"])
                 page.get_by_role("button", name="Disconnect Zoom", exact=True).click()
                 expect(page.locator("#integrationStatus")).to_have_text("Zoom disconnected.")
                 self.assertTrue(observed["revoked"])
                 self.assertEqual(409, api.get(base + "/api/integrations/zoom/files", timeout=5).status_code)
                 self.assertEqual({"enabled": False, "jobs": []}, api.get(watch, timeout=5).json())
+                closed = api.post(base + "/api/integrations/zoom/reconnect", json={},
+                                  headers={"X-CuePorch-Integration": "1"}, timeout=5)
+                self.assertEqual(409, closed.status_code, closed.text)
         print("Zoom public PKCE, pagination, recurring UUID, documented preferred view, credential-free CDN,"
-              " private 320px playback, automatic archive and revoke passed.")
+              " private 320px playback, automatic archive, withdrawn-grant reconnect without rebuilding the"
+              " destination or duplicating a job, and revoke passed.")
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ const watchJobs = document.querySelector("#dropboxWatchJobs");
 const enableWatch = document.querySelector("#enableDropboxWatch");
 const disableWatch = document.querySelector("#disableDropboxWatch");
 const refreshWatch = document.querySelector("#refreshDropboxWatch");
+const reconnectWatch = document.querySelector("#reconnectWatch");
 const heygenOptions = document.querySelector("#heygenSyncOptions");
 const heygenVisibility = document.querySelector("#heygenVisibility");
 const heygenComments = document.querySelector("#heygenComments");
@@ -139,7 +140,8 @@ function render() {
         description.textContent = item.description;
         const state = document.createElement("p");
         state.textContent = item.id === "frameio" ? "File transfer" :
-            item.connected ? "Connected" : !item.configured ? "Setup required" : item.method || "Available";
+            item.reconnect ? "Reconnect required" :
+                item.connected ? "Connected" : !item.configured ? "Setup required" : item.method || "Available";
         card.append(name, description, state);
         if (item.id === "heygen") {
             if (item.configured || item.connected) {
@@ -429,6 +431,12 @@ function renderWatch(data) {
         ? (data.enabled ? "Change archive destination" : "Enable automatic archive")
         : (data.enabled ? "Change watched folder or destination" : "Watch this folder");
     disableWatch.textContent = meeting ? "Stop automatic archive" : "Stop watching";
+    reconnectWatch.hidden = !(meeting && data.enabled && data.reconnect);
+    reconnectWatch.textContent = `Reconnect ${active.name}`;
+    if (meeting && active.reconnect !== data.reconnect) {
+        active.reconnect = data.reconnect;
+        render();
+    }
     if (heygen) {
         disableWatch.textContent = "Stop HeyGen sync";
         if (active.connected !== data.enabled) {
@@ -452,8 +460,11 @@ function renderWatch(data) {
     const mode = editor ? "Watching the configured export folder." : meeting ? `Archiving new ${active.name} recordings.`
         : heygen ? (data.source && JSON.parse(data.source).mode === "all" ? "Syncing all finished HeyGen videos." : "Syncing newly finished HeyGen videos.")
             : `Watching ${folder}.`;
-    watchState.textContent = data.enabled ? `${mode} Destination: ${target}.${checked}${data.error ? " " + data.error : ""}`
-        : meeting ? "Automatic archive is off." : heygen ? "HeyGen sync is off." : "Folder watching is off.";
+    watchState.textContent = !data.enabled
+        ? meeting ? "Automatic archive is off." : heygen ? "HeyGen sync is off." : "Folder watching is off."
+        : data.reconnect
+            ? `Automatic archive is paused because ${active.name} needs to be reconnected. Reconnect ${active.name} to resume the same destination and pending imports.${checked}`
+            : `${mode} Destination: ${target}.${checked}${data.error ? " " + data.error : ""}`;
     watchJobs.replaceChildren(...data.jobs.map(job => {
         const line = document.createElement("li");
         line.append(job.work ? videoLink(job.work, job.name) : job.name, ` — ${job.state}`);
@@ -579,6 +590,12 @@ enableWatch.onclick = () => void run(async () => {
 });
 disableWatch.onclick = () => void run(async () => {
     renderWatch(await api(pathFor(active, "watch"), { enabled: false }));
+});
+reconnectWatch.onclick = () => void run(async () => {
+    const result = await api(pathFor(active, "reconnect"), {});
+    if (!personal && credential === sessionMarker)
+        sessionStorage.setItem("cueporchCloudTeam", "1");
+    location.assign(result.authorization_url);
 });
 async function syncHeygen(mode) {
     watchState.textContent = mode === "all"

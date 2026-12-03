@@ -101,6 +101,13 @@ def check_provider(response):
         abort(502, "The storage provider could not complete the request. Try again.")
 
 
+class ReconnectRequired(HTTPException):
+    """The saved grant cannot be refreshed; the provider must be reconnected."""
+
+    code = 409
+    reconnect = True
+
+
 class Connection:
     def __init__(self, config, tx, operator):
         self.config = config
@@ -149,7 +156,9 @@ class Connection:
         try:
             return json.loads(self.cipher.decrypt(row["token"]))
         except (InvalidToken, ValueError):
-            abort(409, "Disconnect and reconnect using the current workspace credentials.")
+            raise ReconnectRequired(
+                "The saved authorization cannot be read with the current workspace credentials. Reconnect to continue."
+            )
 
     def scope_allowed(self, scope):
         return isinstance(scope, str) and set(self.config.scope.split()) <= set(scope.split())
@@ -178,7 +187,9 @@ class Connection:
                 check_provider(response)
             data = response_object(response)
             if data.get("error") == "invalid_grant":
-                abort(409, "Authorization expired or was withdrawn. Disconnect and reconnect to continue.")
+                raise ReconnectRequired(
+                    "Authorization expired or was withdrawn. Reconnect this integration to continue."
+                )
             if response.status_code != 200:
                 abort(502, "Authorization could not be completed.")
         refresh = data.get("refresh_token", previous_refresh)
@@ -229,15 +240,20 @@ class Connection:
             params.update(code_challenge=challenge, code_challenge_method="S256")
         return params
 
-    def prepare(self, secure, current, context=None):
+    def prepare(self, secure, current, context=None, reconnect=False):
         self.require_configured()
         state = secrets.token_urlsafe(32)
         browser = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(64) if self.config.pkce else ""
         redirect_uri = current + self.callback
+        if reconnect:
+            context = dict(context or {}, reconnect=True)
         with self.tx() as con:
             if self.connection(con):
-                abort(409, "Disconnect this provider before connecting another account.")
+                if not reconnect:
+                    abort(409, "Disconnect this provider before connecting another account.")
+            elif reconnect:
+                abort(409, "Connect this provider before reconnecting its automatic import.")
             con.execute("""INSERT OR REPLACE INTO workspace_integration_attempt
                            (provider,state,binding,verifier,redirect_uri,expires,context) VALUES(?,?,?,?,?,?,?)""", (
                 self.key, token_hash(state), token_hash(browser), verifier,
@@ -248,9 +264,17 @@ class Connection:
         return workspace_session_cookie(private(dict(authorization_url=url)), self.cookie, secure, ATTEMPT_TTL, browser)
 
     def save_authorization(self, con, tokens, context):
-        con.execute("INSERT INTO workspace_integration_connection VALUES(?,?,?)", (
-            self.key, uuid.uuid4().hex, self.cipher.encrypt(json.dumps(tokens).encode()),
-        ))
+        revision = uuid.uuid4().hex
+        token = self.cipher.encrypt(json.dumps(tokens).encode())
+        if context and context.get("reconnect"):
+            active = self.connection(con)
+            if not active:
+                abort(409, "Connect this provider before reconnecting its automatic import.")
+            con.execute("UPDATE workspace_integration_connection SET revision=?,token=? WHERE provider=?",
+                        (revision, token, self.key))
+            return revision, active["revision"]
+        con.execute("INSERT INTO workspace_integration_connection VALUES(?,?,?)", (self.key, revision, token))
+        return revision, None
 
     def return_path(self, result, context):
         path = "/team/integrations" if self.owner else DIRECTORY
@@ -259,7 +283,7 @@ class Connection:
     def callback_code(self):
         return request.args.get("code", "")
 
-    def complete(self, secure, current, allow=None):
+    def complete(self, secure, current, allow=None, after=None):
         state = request.args.get("state", "")
         binding = workspace_session(self.cookie, secure)
         if not binding or not TOKEN.fullmatch(state):
@@ -290,7 +314,9 @@ class Connection:
                         if not con.execute("""SELECT 1 FROM workspace_integration_attempt
                                              WHERE provider=? AND state=? AND claimed=1""", selection).fetchone():
                             abort(409, "This connection request was replaced or cancelled.")
-                        self.save_authorization(con, tokens, context)
+                        revision, previous = self.save_authorization(con, tokens, context)
+                        if after is not None:
+                            after(con, previous, revision)
                 result = "connected"
         finally:
             with self.tx() as con:
