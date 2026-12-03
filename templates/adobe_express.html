@@ -12,9 +12,9 @@
   <p>Add-on origin <strong>{{ source }}</strong></p>
   <form id="expressAccess">
     <a href="/team" target="_blank" rel="noopener">Sign in to the workspace</a>
-    <button type="button" id="expressTeam">Reload workspace session</button>
+    <button type="button" id="expressTeam" disabled>Reload workspace session</button>
     <label>Operator credential <input id="expressKey" type="password" autocomplete="off"></label>
-    <button type="submit">Use operator credential</button>
+    <button type="submit" disabled>Use operator credential</button>
   </form>
   <form id="expressImport" hidden>
     <label>Library video <select id="expressVideo" required></select></label>

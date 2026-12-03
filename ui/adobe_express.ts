@@ -5,6 +5,8 @@ const {source, request, operation} = document.body.dataset;
 const opener = window.opener as Window | null;
 const access = document.querySelector<HTMLFormElement>("#expressAccess")!;
 const key = document.querySelector<HTMLInputElement>("#expressKey")!;
+const team = document.querySelector<HTMLButtonElement>("#expressTeam")!;
+const operatorSignIn = access.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 const exchange = document.querySelector<HTMLFormElement>("#expressImport")!;
 const work = document.querySelector<HTMLSelectElement>("#expressVideo")!;
 const save = document.querySelector<HTMLFormElement>("#expressExport")!;
@@ -66,27 +68,32 @@ async function run(work: () => Promise<void>) {
   }
 }
 
-function connect(value: string) {
-  void run(async () => {
-    credential = value;
-    const policy: {confirm: boolean} = await (await call(prefix + "/settings")).json();
-    setConfirmation(policy.confirm);
-    if (operation === "import") {
-      const videos: {id: string; title: string}[] = await (await call(prefix + "/videos")).json();
-      work.replaceChildren(new Option("Choose a video", ""), ...videos.map(entry => new Option(entry.title, entry.id)));
-      exchange.hidden = !videos.length;
-      status.textContent = videos.length ? "Choose the video to copy into Adobe Express." : "No eligible Library videos.";
-      if (!videos.length) return;
-    } else {
-      const folders: UploadFolder[] = await (await call("/api/library/folders")).json();
-      folderChoices(folder, folders);
-      folder.prepend(new Option("Choose a folder", "-", true, true));
-      save.hidden = false;
-      status.textContent = rendition ? "Choose where to save the video." : "Waiting for the Adobe Express rendition.";
-      message("cueporch-express-ready");
-    }
-    access.hidden = true;
-  });
+async function connect(value: string) {
+  if (busy) return;
+  team.disabled = operatorSignIn.disabled = true;
+  try {
+    await run(async () => {
+      credential = value;
+      const policy: {confirm: boolean} = await (await call(prefix + "/settings")).json();
+      setConfirmation(policy.confirm);
+      if (operation === "import") {
+        const videos: {id: string; title: string}[] = await (await call(prefix + "/videos")).json();
+        work.replaceChildren(new Option("Choose a video", ""), ...videos.map(entry => new Option(entry.title, entry.id)));
+        exchange.hidden = !videos.length;
+        status.textContent = videos.length ? "Choose the video to copy into Adobe Express." : "No eligible Library videos.";
+      } else {
+        const folders: UploadFolder[] = await (await call("/api/library/folders")).json();
+        folderChoices(folder, folders);
+        folder.prepend(new Option("Choose a folder", "-", true, true));
+        save.hidden = false;
+        status.textContent = rendition ? "Choose where to save the video." : "Waiting for the Adobe Express rendition.";
+        message("cueporch-express-ready");
+      }
+      access.hidden = true;
+    });
+  } finally {
+    team.disabled = operatorSignIn.disabled = false;
+  }
 }
 
 function importSelection(confirmed: boolean) {
@@ -124,11 +131,12 @@ if (!opener || !source) {
 } else {
   access.onsubmit = event => {
     event.preventDefault();
+    if (operatorSignIn.disabled) return;
     const value = key.value.trim();
     key.value = "";
-    if (value) connect(value);
+    if (value) void connect(value);
   };
-  document.querySelector<HTMLButtonElement>("#expressTeam")!.onclick = () => connect(sessionMarker);
+  team.onclick = () => void connect(sessionMarker);
   window.addEventListener("message", event => {
     if (event.source !== opener || event.origin !== source || event.data?.request !== request ||
         operation !== "export" || event.data.type !== "cueporch-express-export" || rendition ||
@@ -150,5 +158,5 @@ if (!opener || !source) {
     event.preventDefault();
     if (event.isTrusted && confirm) exportSelection(true);
   };
-  connect(sessionMarker);
+  void connect(sessionMarker);
 }

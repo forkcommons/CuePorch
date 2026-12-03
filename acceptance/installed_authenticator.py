@@ -3,6 +3,7 @@
 from base64 import b32decode
 from hashlib import sha1
 import hmac
+import re
 from time import time
 
 from playwright.sync_api import expect
@@ -14,6 +15,61 @@ def app_code(seed, offset=0):
     start = digest[-1] & 15
     value = int.from_bytes(digest[start:start + 4], "big") & 0x7FFFFFFF
     return f"{value % 1000000:06d}"
+
+
+def check_email_fallback(browser, base, relay, authenticated):
+    api = base + "/api/viewer"
+    headers = {"X-CuePorch-Viewer": "1"}
+    email, password = "alternative-factor@example.test", "Synthetic dual-factor passphrase"
+    credentials = {"email": email, "password": password}
+    own = authenticated.request
+
+    def delivered_code():
+        mail = relay.deliveries[-1]
+        assert mail["To"].addresses[0].addr_spec == email
+        return next(line for line in mail.get_content().splitlines() if re.fullmatch(r"[0-9]{8}", line))
+
+    created = own.post(api + "/signup", headers=headers, data=credentials | {"name": "Fallback user"})
+    assert created.ok, created.text()
+    verification = api + "/email-verification"
+    assert own.post(verification, headers=headers, data={}).ok
+    assert own.put(verification, headers=headers, data={"code": delivered_code()}).ok
+    authenticator = api + "/authenticator"
+    setup = own.post(authenticator, headers=headers, data={"password": password})
+    assert setup.ok, setup.text()
+    saved = own.put(authenticator, headers=headers, data={
+        "setup_ticket": setup.json()["setup_ticket"], "code": app_code(setup.json()["setup_key"]),
+    })
+    assert saved.ok, saved.text()
+    spare = saved.json()["recovery_codes"]
+    fallback_url = api + "/email-factor"
+    assert own.put(fallback_url, headers=headers, data={"password": password}).status == 428
+    assert own.put(fallback_url, headers=headers, data={"password": password, "code": spare[0]}).ok
+    with browser.new_context() as fallback:
+        login = fallback.new_page()
+        login.goto(base + "/account")
+        form = login.locator("#viewerSignIn")
+        form.get_by_label("Email").fill(email)
+        form.get_by_label("Password").fill(password)
+        submit = form.get_by_role("button", name="Sign in", exact=True)
+        submit.click()
+        expect(form.get_by_label("Authenticator or recovery code")).to_be_visible()
+        assert fallback.request.get(api + "/account").status == 401
+        form.get_by_role("button", name="Use email instead").click()
+        code = form.get_by_label("Email security code or recovery code")
+        expect(code).to_be_visible()
+        code.fill(delivered_code())
+        submit.click()
+        expect(form).to_be_hidden()
+        assert fallback.request.get(api + "/account").ok
+        assert own.delete(fallback_url, headers=headers, data={"password": password, "code": spare[1]}).ok
+        assert fallback.request.get(api + "/account").status == 401
+    assert own.get(authenticator, headers=headers).json()["enabled"]
+    assert not own.get(fallback_url, headers=headers).json()["enabled"]
+    assert own.delete(authenticator, headers=headers, data={"password": password, "code": spare[2]}).ok
+    return dict(verified_email=True, authenticator_proof_required=True, password_only_denied=True,
+                alternate_email_sign_in=True, disable_revokes_other_session=True,
+                authenticator_stays_enabled=True)
 
 
 def check_authenticator(page, browser, base, scope, email, password):
