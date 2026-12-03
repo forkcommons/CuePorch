@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
@@ -46,6 +47,7 @@ class FolderSlackCollection(unittest.TestCase):
             base = f"https://127.0.0.1:{service.server_port}"
             delivered, attempts = [], []
             retrying = {"work": ""}
+            first_attempt, allow_retry = Event(), Event()
 
             @remote.post("/slack")
             def notice():
@@ -54,6 +56,8 @@ class FolderSlackCollection(unittest.TestCase):
                 attempts.append(message)
                 if (retrying["work"] and f"/team/video/{retrying['work']}" in message["text"]
                         and sum(f"/team/video/{retrying['work']}" in entry["text"] for entry in attempts) == 1):
+                    first_attempt.set()
+                    allow_retry.wait(30)
                     return "rate_limited", 429, {"Retry-After": "1"}
                 delivered.append(message)
                 return "ok"
@@ -82,6 +86,7 @@ class FolderSlackCollection(unittest.TestCase):
             service.app = app
             cleanup.enter_context(service_worker(service))
             cleanup.enter_context(service_worker(delivery_server))
+            cleanup.callback(allow_retry.set)
             with sync_playwright() as playwright, chromium(playwright) as browser:
                 page = browser.new_page(ignore_https_errors=True)
                 api = page.context.request
@@ -202,14 +207,10 @@ class FolderSlackCollection(unittest.TestCase):
                 }).ok)
                 retrying["work"] = upload(watched)
                 self.assertTrue(api.put(add + retrying["work"], headers=viewer_marker, data={}).ok)
-                deadline = monotonic() + 15
-                while not any(f"/team/video/{retrying['work']}" in entry["text"] for entry in attempts) \
-                        and monotonic() < deadline:
-                    sleep(.05)
-                self.assertTrue(any(f"/team/video/{retrying['work']}" in entry["text"] for entry in attempts),
-                                "The fixture must see the first delivery attempt.")
+                self.assertTrue(first_attempt.wait(15), "The fixture must see the first delivery attempt.")
                 self.assertTrue(api.put(base + f"/api/library/work/{retrying['work']}/privacy", headers=auth,
                                         data={"visibility": "private", "embed": "disabled"}).ok)
+                allow_retry.set()
                 sleep(4)
                 self.assertFalse(any(f"/team/video/{retrying['work']}" in entry["text"] for entry in delivered),
                                  "A collection notice must not post after the video stops being public.")
