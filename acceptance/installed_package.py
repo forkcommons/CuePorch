@@ -290,7 +290,7 @@ def prepare_recovery(base, auth, email):
     return group["id"], public["paths"]["watch"], restricted["embed"]
 
 
-def rehearse_workspace_switch(page, browser, base, home, env, auth, email, private_work, group):
+def rehearse_workspace_switch(page, browser, base, home, env, auth, email, private_work, group, source, museum, venue):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -298,6 +298,8 @@ def rehearse_workspace_switch(page, browser, base, home, env, auth, email, priva
     directory = home.with_name(home.name + "-arts")
     proc = start_candidate(directory, env | {"CUEPORCH_DESKTOP_PORT": str(port)})
     try:
+        from installed_workspace_cutover import check_workspace_cutover
+
         desktop = wait_for_desktop(proc, directory)
         shell = {"Authorization": "Bearer " + desktop.split("#", 1)[1]}
         requests.post(second + "/desktop/api/setup", headers=shell, timeout=15,
@@ -305,6 +307,9 @@ def rehearse_workspace_switch(page, browser, base, home, env, auth, email, priva
         keys = json.loads((directory / "operator.json").read_text(encoding="utf8"))
         other_auth = {"Authorization": "Bearer " + keys["operator"]}
         receipt = check_workspaces(page, browser, base, auth, second, other_auth, email, private_work, group)
+        receipt["migration_cutover"] = check_workspace_cutover(
+            browser, (base, auth), (second, other_auth), directory, source, museum, venue,
+        )
         shut_down(proc, second, desktop, directory)
         return receipt
     finally:
@@ -752,6 +757,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             recovery = prepare_recovery(base, auth, contributor_email)
                             results[-1]["workspaces"] = rehearse_workspace_switch(
                                 page, browser, base, home, candidate_env, auth, contributor_email, copy["work"], recovery[0],
+                                source, museum, venue,
                             )
                             files = check_file_links(page, browser, base, auth, venue, root, recovery[1], copy["work"])
                             rendition_link = files.pop("migrated_video_link")
