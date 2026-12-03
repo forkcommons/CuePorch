@@ -127,8 +127,15 @@ class FolderSlackCollection(unittest.TestCase):
                 expect(dialog.get_by_label("Additions to showcases")).to_be_checked()
                 expect(dialog.get_by_label("Additions to collections")).not_to_be_checked()
                 expect(dialog.get_by_text("never who added it or which collection")).to_be_visible()
-                dialog.get_by_role("button", name="Save Slack settings").click()
-                expect(dialog.get_by_role("status")).to_have_text("Slack settings saved.")
+
+                def save_settings():
+                    with page.expect_response(lambda response: response.url == path
+                                              and response.request.method == "PUT") as saved_response:
+                        dialog.get_by_role("button", name="Save Slack settings").click()
+                    self.assertTrue(saved_response.value.ok, saved_response.value.status)
+                    expect(dialog.get_by_role("status")).to_have_text("Slack settings saved.")
+
+                save_settings()
                 self.assertEqual(sorted(["upload", "comment", "approval", "edit", "privacy", "showcase"]),
                                  api.get(path, headers=auth).json()["topics"])
 
@@ -159,8 +166,7 @@ class FolderSlackCollection(unittest.TestCase):
                 self.assertEqual([], delivered, "A newly connected folder must not post collections by default.")
 
                 dialog.get_by_label("Additions to collections").check()
-                dialog.get_by_role("button", name="Save Slack settings").click()
-                expect(dialog.get_by_role("status")).to_have_text("Slack settings saved.")
+                save_settings()
                 self.assertIn("collection", api.get(path, headers=auth).json()["topics"])
 
                 self.assertTrue(api.put(add + stranger, headers=viewer_marker, data={}).ok)
@@ -183,8 +189,7 @@ class FolderSlackCollection(unittest.TestCase):
                 self.assertEqual(1, len(delivered), "Re-adding a saved video must not post twice.")
 
                 dialog.get_by_label("Message language").select_option("es")
-                dialog.get_by_role("button", name="Save Slack settings").click()
-                expect(dialog.get_by_role("status")).to_have_text("Slack settings saved.")
+                save_settings()
                 self.assertTrue(api.put(add + later, headers=viewer_marker, data={}).ok)
                 self.assertEqual(2, len(notices(2)))
                 self.assertTrue(delivered[1]["text"].startswith(folder_slack.LANGUAGES["es"]["collection"] + " <"))
