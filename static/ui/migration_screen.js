@@ -432,7 +432,9 @@ async function poll(page = currentPage) {
         ])
             row.insertCell().textContent = value;
         const target = row.insertCell();
-        target.textContent = group.membership_complete ? "Recreate manually" : "Inventory incomplete";
+        target.textContent = group.membership_complete
+            ? "Recreate manually"
+            : "Inventory incomplete";
         if (group.issues.length)
             target.append(" " + group.issues.join(" "));
     }
