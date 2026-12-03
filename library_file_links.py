@@ -14,6 +14,7 @@ from werkzeug.exceptions import HTTPException
 import file_link_media
 import creator_private_mode
 import library_analytics
+import library_audio
 import library_peer_handoff
 import library_protected_media
 import library_privacy
@@ -85,6 +86,14 @@ def state_for(work, row, privacy, settings):
             dict(width=item["width"], height=item["height"], bytes=item["bytes"], play=path(item["name"]),
                  download=path(item["name"], True) if settings["download"] else None)
             for item in renditions
+        ], audio=[
+            dict(language=track["language"], kind=track["kind"],
+                 label=f"{track['language']} · {library_audio.KINDS[track['kind']]}",
+                 play=url_for("direct_audio_file", link=row["id"], kind=track["kind"],
+                              language=track["language"]),
+                 download=url_for("direct_audio_file", link=row["id"], kind=track["kind"],
+                                  language=track["language"], download=1) if settings["download"] else None)
+            for track in library_audio.tracks_for(work)
         ])
     return state
 
@@ -163,6 +172,40 @@ def register(app, tx, root, get_work, permits, operator_name, authorize_editor, 
             return "", 204, CORS
         response = send_file(path, mimetype=MIME[path.suffix], conditional=True, as_attachment=download,
                              download_name=filename)
+        response.cache_control.no_store = True
+        response.headers.update({
+            **CORS,
+            "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow",
+        })
+        if download:
+            library_analytics.record_download_request(tx, row["work"], response, "file_link", proxies)
+        return media_bandwidth.measure(response, tx, row["work"])
+
+    @app.route("/file-links/<uuid:link>/audio/<kind>/<language>", methods=("GET", "OPTIONS"))
+    def direct_audio_file(link, kind, language):
+        with tx() as con:
+            row = con.execute("SELECT * FROM video_file_link WHERE id=? AND state='ready'", (str(link),)).fetchone()
+            if row is None:
+                abort(404)
+            if not library_privacy.can_view_region(con, row["work"], proxies):
+                return "", 403, {"Cache-Control": "no-store"}
+            work = get_work(con, row["work"])
+            privacy, settings = active_policy(con, work, permits)
+            if privacy != row["privacy"] or video_version_key(work) != row["version"]:
+                abort(404)
+            track = library_audio.get_track(library_audio.tracks_for(work), language, kind)
+            if track is None:
+                abort(404)
+            download = request.args.get("download") == "1"
+            if download and not settings["download"]:
+                abort(404)
+            path = root / "objects" / track["rendition"]["sha256"]
+            if not path.is_file():
+                abort(404)
+        if request.method == "OPTIONS":
+            return "", 204, CORS
+        response = send_file(path, mimetype="video/mp4", conditional=True, as_attachment=download,
+                             download_name=f"video-{language}-{kind}.mp4")
         response.cache_control.no_store = True
         response.headers.update({
             **CORS,
