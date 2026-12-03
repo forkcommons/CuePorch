@@ -3,7 +3,8 @@ import secrets
 from contextlib import ExitStack
 
 from werkzeug.serving import make_server
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import sync_playwright
+from installed_discovery import check_empty_operator_home
 
 import institution
 from institution import create_app
@@ -49,45 +50,5 @@ def test_first_use_sample_video(tmp_path, monkeypatch):
             base_url = f'http://127.0.0.1:{server.server_port}'
             page = browser.new_page()
 
-            page.goto(f'{base_url}/operator')
-            page.get_by_label('Operator credential').fill(operator)
-            page.get_by_role('button', name='Open workspace overview').click()
-
-            home = page.locator('#homeNoRecent')
-            expect(home).to_be_visible()
-            expect(home).to_contain_text('Upload or import to add your first work.')
-
-            video = home.locator('video')
-            expect(video).to_be_visible()
-            expect(video).to_have_attribute('controls', '')
-            expect(video).to_have_attribute('preload', 'none')
-            assert video.evaluate('v => v.autoplay') is False
-
-            video.evaluate('v => { v.muted = true; return v.play(); }')
-            page.wait_for_function(
-                '''() => {
-                    const v = document.querySelector('#homeNoRecent video');
-                    return !!v
-                        && v.readyState >= 2
-                        && v.error === null
-                        && !v.paused
-                        && v.videoWidth === 320
-                        && v.videoHeight === 180
-                        && v.duration > 2.8
-                        && v.duration < 3.2
-                        && v.currentTime > 0.05;
-                }'''
-            )
-
-            first_time = video.evaluate('v => v.currentTime')
-            page.wait_for_function(
-                '''(previous) => {
-                    const v = document.querySelector('#homeNoRecent video');
-                    return !!v && v.currentTime > previous + 0.05;
-                }''',
-                arg=first_time,
-            )
-            assert video.evaluate('v => v.error') is None
-            video.evaluate('v => v.pause()')
-
+            check_empty_operator_home(page, base_url, operator)
             assert_library_empty()

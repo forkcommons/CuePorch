@@ -295,11 +295,12 @@ def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
     name = "North Shore Community Television"
     assert len(name) == 32
     logo = tmp_path / "logo.png"
-    Image.new("RGB", (25, 40), "#c53b6d").save(logo)
-    oversized = tmp_path / "large-logo.png"
     pixels = random.Random(42).randbytes(900 * 900 * 3)
-    Image.frombytes("RGB", (900, 900), pixels).save(oversized)
-    assert 2_000_000 < oversized.stat().st_size < 5_000_000
+    Image.frombytes("RGB", (900, 900), pixels).save(logo)
+    assert 2_000_000 < logo.stat().st_size < 5_000_000
+    oversized = tmp_path / "large-logo.png"
+    with oversized.open("wb") as stream:
+        stream.truncate(5_000_001)
 
     with ExitStack() as cleanup, sync_playwright() as playwright, chromium(playwright) as browser:
         home = tmp_path / "primary"
@@ -314,12 +315,12 @@ def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
         save = page.get_by_role("button", name="Save setup")
         pick_logo.set_input_files(oversized)
         save.click()
-        expect(page.get_by_role("status")).to_have_text("Use a JPEG or PNG image up to 2 MB.")
+        expect(page.get_by_role("status")).to_have_text("Use a JPEG or PNG image up to 5 MB.")
         endpoint = base + "/desktop/api/setup"
         fields = {"institution": name, "accent": "#aa2266"}
         with oversized.open("rb") as stream:
             assert requests.post(endpoint, headers=headers, data=fields, files={
-                "logo": ("large.png", stream.read(2_000_001), "image/png"),
+                "logo": ("large.png", stream, "image/png"),
             }, timeout=10).status_code == 413
         assert requests.post(endpoint, headers=headers, data=fields | {"institution": name + "x"},
                              files={"logo": ("", b"")}, timeout=5).status_code == 400
@@ -336,7 +337,7 @@ def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
         expect(page.get_by_role("heading", name=name + " · CuePorch")).to_be_visible()
         brand = page.locator(".workspace-mark")
         assert brand.evaluate("(node) => getComputedStyle(node).getPropertyValue('--workspace-accent').trim()") == "#aa2266"
-        assert brand.locator("img").evaluate("async image => { await image.decode(); return image.naturalHeight; }") == 40
+        assert brand.locator("img").evaluate("async image => { await image.decode(); return image.naturalHeight; }") == 900
         credentials = json.loads((home / "operator.json").read_text(encoding="utf8"))
         assert "first_run_branding" not in credentials
         assert requests.post(endpoint, json=fields, headers=headers, timeout=5).status_code == 409
@@ -356,11 +357,19 @@ def test_first_run_workspace_branding_in_desktop_browser(tmp_path):
         assert page.goto(base + "/team/settings").ok
         expect(page.get_by_label("Workspace name")).to_have_value(name)
         expect(page.get_by_label("Accent color")).to_have_value("#aa2266")
-        page.get_by_label("Upload workspace logo").set_input_files(oversized)
-        page.get_by_role("button", name="Save workspace branding").click()
+        upload = page.get_by_label("Upload workspace logo")
+        save_branding = page.get_by_role("button", name="Save workspace branding")
+        upload.set_input_files(oversized)
+        save_branding.click()
+        expect(page.locator("#teamSettingsStatus")).to_have_text("Use a JPEG or PNG image up to 5 MB.")
+        replacement = tmp_path / "replacement.png"
+        Image.frombytes("RGB", (810, 1000), pixels).save(replacement)
+        assert 2_000_000 < replacement.stat().st_size < 5_000_000
+        upload.set_input_files(replacement)
+        save_branding.click()
         expect(page.locator("#teamSettingsStatus")).to_have_text("Workspace branding saved.")
         assert page.get_by_alt_text("Current workspace logo").evaluate(
-            "async image => { await image.decode(); return image.naturalWidth; }") == 900
+            "async image => { await image.decode(); return image.naturalWidth; }") == 810
 
 def test_operator_opens_isolated_workspace_and_reopens_after_restart(tmp_path):
     from uuid import UUID, uuid4

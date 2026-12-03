@@ -763,9 +763,22 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             return (kind, source_id, title, target, state, detail, source_collection, destination_collection,
                     source_position, destination_position, destination_occurrence)
 
-        def playable(uid):
+        def retained_playback(uid):
             video = library_privacy.playback(current[uid]) if uid in current else None
-            return video and (root / "objects" / video["sha256"]).is_file() and not library_privacy.blocked(con, uid)
+            return video and (root / "objects" / video["sha256"]).is_file()
+
+        def playable(uid):
+            return retained_playback(uid) and not library_privacy.blocked(con, uid)
+
+        def recovery_row(kind, item, *, label, parent, target):
+            state = item.get("state", "unknown").replace("_", " ")
+            if state == "recovered":
+                state = "recovered at transfer"
+            return row(kind, item.get("uri", ""), label, "", state, item.get("issue", ""),
+                       source_collection=parent, destination_collection=target)
+
+        def track_label(track):
+            return " ".join(value for value in (track.get("language"), track.get("kind")) if isinstance(value, str))
 
         for collection_type, issue in (("folder", "folder_issue"), ("showcase", "showcase_issue"),
                                        ("channel", "channel_issue"), ("live event", "live_event_archives_issue")):
@@ -868,6 +881,26 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
         registration_counts = dict(con.execute("SELECT work, COUNT(*) FROM vimeo_registration_history GROUP BY work"))
         for work in data["works"]:
             uid, source_id = work["id"], work["source_id"]
+            target = uid if uid in current else ""
+            video_uri = "/videos/" + source_id
+            media_state = "local playback ready" if retained_playback(uid) else "not playable"
+            if library_privacy.blocked(con, uid):
+                media_state = "held or withdrawn"
+            yield row("video", source_id, work["title"], target, media_state, work.get("disposition", ""))
+            for name, status in sorted(work.get("unavailable_metadata", {}).items()):
+                yield row("video metadata", name, work["title"], target, "inventory incomplete",
+                          f"Vimeo returned HTTP {status}.", source_collection=video_uri, destination_collection=target)
+
+            for version in work.get("version_recovery", []):
+                label = f"Version {version['number']}" if version.get("number") is not None else work["title"]
+                yield recovery_row("video version", version, label=label, parent=video_uri, target=target)
+                for track in version.get("text_tracks", []):
+                    yield recovery_row("version text track", track, label=track_label(track),
+                                       parent=version.get("uri") or video_uri, target=target)
+            for track in work.get("audio_recovery", []):
+                yield recovery_row("version audio track", track, label=track_label(track),
+                                   parent=track.get("version_uri") or video_uri, target=target)
+
             review = work.get("source_review", {})
             if review.get("state") == "unavailable":
                 detail = review.get("availability_issue") or "Check review access for the source account."
