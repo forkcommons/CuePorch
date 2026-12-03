@@ -90,6 +90,8 @@ focused.add_argument("--parity-journeys-only", action="store_true",
                      help="Test the installed four-role parity journey and section 2 navigation/help/activity")
 focused.add_argument("--webinar-mail-only", action="store_true",
                      help="Check localized webinar mail through a local TLS relay")
+focused.add_argument("--organization-analytics-only", action="store_true",
+                     help="Check aggregate reporting from an enrolled HTTPS workspace")
 p.add_argument("--analytics-region-proxy", action="store_true",
                help="Exercise the trusted region source and tracking opt-outs using a second loopback IP")
 p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real ranged and full media responses")
@@ -110,6 +112,8 @@ if args.parity_journeys_only and args.only != "fresh":
     p.error("--parity-journeys-only requires --only fresh")
 if args.webinar_mail_only and args.only != "fresh":
     p.error("--webinar-mail-only requires --only fresh")
+if args.organization_analytics_only and args.only != "fresh":
+    p.error("--organization-analytics-only requires --only fresh")
 results = []
 first_use_accessibility = None
 
@@ -478,11 +482,15 @@ class Museum(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
     root = Path(tmp)
     push_fixture = None
-    mail_env = {}
+    focused_env = {}
     if args.webinar_mail_only:
         from installed_webinar_mail import check_webinar_mail, webinar_relay
 
-        mail_env, mail_relay = setup.enter_context(webinar_relay(root))
+        focused_env, mail_relay = setup.enter_context(webinar_relay(root))
+    if args.organization_analytics_only:
+        from installed_organization_analytics import check_organization_analytics, reporting_workspace
+
+        focused_env, remote = setup.enter_context(reporting_workspace(root))
     if args.review_push:
         from installed_review_push import check_review_push, push_receiver
 
@@ -492,7 +500,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
     if not (args.analytics_only or args.discovery_only or args.audience_accounts_only or args.audio_tracks_only
             or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
             or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only
-            or args.webinar_mail_only):
+            or args.webinar_mail_only or args.organization_analytics_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
@@ -546,7 +554,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                 CUEPORCH_DESKTOP_PORT=str(port),
                 CUEPORCH_OPERATOR_KEYS=json.dumps({"Second operator": "fixture-distinct-operator-key"}),
                 CUEPORCH_SIMULATOR=source,
-            ) | (push_fixture["env"] if push_fixture else {}) | analytics_env | mail_env
+            ) | (push_fixture["env"] if push_fixture else {}) | analytics_env | focused_env
             proc = start_candidate(home, candidate_env)
             try:
                 desktop = wait_for_desktop(proc, home)
@@ -563,9 +571,13 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     else:
                         page.get_by_role("link", name="Open operator console").click()
                         page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
-                    if args.webinar_mail_only:
+                    if args.webinar_mail_only or args.organization_analytics_only:
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
-                        results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
+                        if args.webinar_mail_only:
+                            results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
+                        else:
+                            results.append(dict(organization_analytics=check_organization_analytics(
+                                browser, base, keys["operator"], remote)))
                         browser.close()
                         shut_down(proc, base, desktop, home)
                         save_report()

@@ -16,6 +16,7 @@ CASES = {
     'editor-design': ['--editor-design-only'],
     'catalog-scale': ['--catalog-scale-only'],
     'webinar-mail': ['--webinar-mail-only'],
+    'organization-analytics': ['--organization-analytics-only'],
 }
 
 
