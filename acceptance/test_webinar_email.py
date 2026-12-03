@@ -271,11 +271,13 @@ class WebinarEmail(unittest.TestCase):
                 expect(panel.locator("#eventMailStatus")).to_contain_text("distinct reminders")
                 panel.get_by_label("Minutes before start", exact=False).fill("1")
                 panel.get_by_label("Hours after the end", exact=False).fill("0")
+                panel.get_by_label("Sender display name").fill("Atelier local")
+                panel.get_by_label("Email footer").fill("From the arts program team.")
                 panel.get_by_role("button", name="Save webinar emails").click()
                 expect(panel.locator("#eventMailStatus")).to_have_text("Webinar email settings saved.")
                 assert client.put(settings_url, json=dict(revision=None, settings=dict(
                     confirmation=False, reminder_minutes=[], follow_up_hours=None)), timeout=8).status_code == 409
-                guest = browser.new_page(ignore_https_errors=True)
+                guest = browser.new_page(ignore_https_errors=True, locale="es-ES")
                 guest.goto(urljoin(origin, event["watch"]))
                 guest.get_by_label("Email").fill("browser-attendee@example.invalid")
                 guest.get_by_role("button", name="Register and watch").click()
@@ -288,7 +290,16 @@ class WebinarEmail(unittest.TestCase):
                 delivered = {str(mail["To"]): mail for mail in relay.deliveries}
                 assert "no-mail@example.invalid" not in delivered
                 mail = delivered["browser-attendee@example.invalid"]
-                assert mail["Subject"] == "You're registered for Mail webinar"
+                assert mail["Subject"] == "Te has registrado para Mail webinar"
+                assert "Tu enlace personal de acceso" in mail.get_content()
+                assert mail["From"].addresses[0].display_name == "Atelier local"
+                assert mail["From"].addresses[0].addr_spec == delivered["api-attendee@example.invalid"]["From"].addresses[0].addr_spec
+                assert "From the arts program team." in mail.get_content()
+                current = client.get(settings_url, timeout=8).json()
+                assert current["settings"]["from_name"] == "Atelier local"
+                injected = current["settings"] | {"from_name": "Arts\nBcc: injection@example.invalid"}
+                assert client.put(settings_url, json={"revision": current["revision"], "settings": injected},
+                                  timeout=8).status_code == 422
                 href = next(line for line in mail.get_content().splitlines() if line.startswith("https://"))
                 assert href.startswith(origin + "/events/mail-webinar/join#")
                 assert "browser-attendee@example.invalid" not in href
@@ -301,7 +312,10 @@ class WebinarEmail(unittest.TestCase):
                 clock[0] = opens - 59
                 wait_until(lambda: len(relay.deliveries) >= 5)
                 reminders = relay.deliveries[3:]
-                assert len(reminders) == 2 and all(mail["Subject"] == "Reminder about Mail webinar" for mail in reminders)
+                assert len(reminders) == 2
+                assert {str(mail["Subject"]) for mail in reminders} == {
+                    "Reminder about Mail webinar", "Recordatorio de Mail webinar",
+                }
                 assert {str(mail["To"]) for mail in reminders} == {"api-attendee@example.invalid", "browser-attendee@example.invalid"}
                 assert href in next(mail.get_content() for mail in reminders if str(mail["To"]).startswith("browser-"))
                 clock[0] = int(end.timestamp()) + 1
@@ -311,8 +325,11 @@ class WebinarEmail(unittest.TestCase):
                 wait_until(lambda: len(relay.deliveries) >= 7)
                 assert len(relay.deliveries) == 7
                 followups = relay.deliveries[5:]
-                assert all(mail["Subject"] == "Thank you for registering for Mail webinar" for mail in followups)
-                assert all("/join#" not in mail.get_content() for mail in followups)
+                assert {str(mail["Subject"]) for mail in followups} == {
+                    "Thank you for registering for Mail webinar", "Gracias por registrarte para Mail webinar",
+                }
+                assert all("/join#" not in mail.get_content() and "From the arts program team." in mail.get_content()
+                           for mail in followups)
                 wait_until(lambda: client.get(settings_url, timeout=8).json()["deliveries"] == dict(accepted=7, canceled=2))
             clock[0] = None
             policy = origin + "/api/policy/publication"

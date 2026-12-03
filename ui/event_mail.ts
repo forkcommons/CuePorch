@@ -3,7 +3,7 @@ type Request = <T>(path: string, method?: string, body?: object) => Promise<T>;
 interface WebinarEmail {
   ready: boolean;
   revision: string | null;
-  settings: {confirmation: boolean; reminder_minutes: number[]; follow_up_hours: number | null};
+  settings: {confirmation: boolean; reminder_minutes: number[]; follow_up_hours: number | null; from_name?: string; footer?: string};
   deliveries: Partial<Record<"queued" | "accepted" | "failed" | "canceled", number>>;
 }
 
@@ -17,6 +17,8 @@ export function setupEventMail(request: Request) {
   const confirmation = form.elements.namedItem("confirmation") as HTMLInputElement;
   const reminders = form.elements.namedItem("reminders") as HTMLInputElement;
   const followUp = form.elements.namedItem("followUp") as HTMLInputElement;
+  const fromName = form.elements.namedItem("fromName") as HTMLInputElement;
+  const footer = form.elements.namedItem("footer") as HTMLTextAreaElement;
   let event: string | undefined;
   let revision: string | null;
   let generation = 0;
@@ -33,6 +35,8 @@ export function setupEventMail(request: Request) {
       confirmation.checked = result.settings.confirmation;
       reminders.value = result.settings.reminder_minutes.join(", ");
       followUp.value = result.settings.follow_up_hours?.toString() ?? "";
+      fromName.value = result.settings.from_name ?? "";
+      footer.value = result.settings.footer ?? "";
       relay.textContent = result.ready ? "The secure workspace mail relay is configured."
         : "Configure the public HTTPS address and secure mail relay before enabling emails.";
       const {queued = 0, accepted = 0, failed = 0, canceled = 0} = result.deliveries;
@@ -58,7 +62,8 @@ export function setupEventMail(request: Request) {
       return;
     }
     void update("PUT", {revision, settings: {confirmation: confirmation.checked,
-      reminder_minutes: values.map(Number), follow_up_hours: followUp.value ? Number(followUp.value) : null}});
+      reminder_minutes: values.map(Number), follow_up_hours: followUp.value ? Number(followUp.value) : null,
+      from_name: fromName.value, footer: footer.value}});
   });
 
   return (next: string) => {
