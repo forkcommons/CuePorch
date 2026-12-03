@@ -29,7 +29,8 @@ from installed_vimeo_events import check_vimeo_event_reconstruction
 from test_drive_import import QuietHandler, service_worker
 from test_private_live_event import hear_frequency
 from vimeo_transfer import (SourceFailure, event_schedule_draft, folder_inventory,
-                            live_event_archive_inventory, resolve_archive_recordings)
+                            group_inventory, live_event_archive_inventory,
+                            resolve_archive_recordings)
 
 
 class VimeoFolderInventory(unittest.TestCase):
@@ -58,6 +59,78 @@ class VimeoFolderInventory(unittest.TestCase):
         inventory, _ = live_event_archive_inventory("station", Source(), "/users/10", set())
         self.assertEqual(dict(enabled=False), inventory[0]["captions"])
         self.assertIs(False, inventory[0]["chat_enabled"])
+
+    def test_group_inventory_scopes_membership_and_marks_partial_results(self):
+        account = "/users/10"
+        groups = [
+            dict(uri="/groups/601", name=" Local Filmmakers ", privacy="public",
+                 description="Public community group",
+                 metadata={"connections": {"users": {"total": 12}, "videos": {"total": 3}}}),
+            dict(uri="/groups/602", name="Archive Circle", privacy={"view": "members"},
+                 metadata={"connections": {"users": {"total": 4}, "videos": {"total": 2}}}),
+        ]
+        members = {
+            "/groups/601/videos": [{"uri": "/videos/72"}, {"uri": "/videos/71"},
+                                     {"uri": "/videos/999"}],
+            "/groups/602/videos": None,
+        }
+        calls = []
+
+        class Source:
+            def pages(self, path, *, fields=None, params=None):
+                calls.append((path, params))
+                if path == account + "/groups":
+                    if params != {"filter": "moderated"}:
+                        raise AssertionError(params)
+                    return groups
+                if members[path] is None:
+                    raise SourceFailure(403)
+                return members[path]
+        inventory, issue = group_inventory("station", Source(), account, {"71", "72"})
+        self.assertIsNone(issue)
+        self.assertEqual([account + "/groups", "/groups/601/videos", "/groups/602/videos"],
+                         [path for path, _ in calls])
+        first, second = inventory
+        self.assertEqual(("601", "/groups/601", "Local Filmmakers", "public"),
+                         (first["source_id"], first["uri"], first["title"], first["source_visibility"]))
+        self.assertEqual(work_id("station", "vimeo-group", "/groups/601"), first["id"])
+        self.assertEqual(([work_id("station", "vimeo", "72"), work_id("station", "vimeo", "71")], ["999"]),
+                         (first["members"], first["missing"]))
+        self.assertEqual((12, 3, True), (first["source_member_count"], first["source_video_count"],
+                                         first["membership_complete"]))
+        self.assertEqual(("members", {"view": "members"}),
+                         (second["source_visibility"], second["source_privacy"]))
+        self.assertEqual(([], 2, False), (second["members"], second["source_video_count"],
+                                          second["membership_complete"]))
+        self.assertIn("HTTP 403", second["issues"][0])
+
+        class Denied:
+            def pages(self, path, *, fields=None, params=None):
+                raise SourceFailure(403)
+        self.assertEqual(([], "Group inventory returned HTTP 403. Check the account's group access."),
+                         group_inventory("station", Denied(), account, set()))
+
+        groups[:] = [dict(uri="/groups/601", name="One"), dict(uri="/groups/601", name="Two")]
+        members["/groups/601/videos"] = []
+        with self.assertRaisesRegex(ValueError, "Duplicate group identity"):
+            group_inventory("station", Source(), account, set())
+
+        groups[:] = [dict(uri="/users/10/groups/601", name="Wrong scope")]
+        with self.assertRaisesRegex(ValueError, "Invalid group identity"):
+            group_inventory("station", Source(), account, set())
+
+    def test_group_inventory_reports_a_short_listing_as_incomplete(self):
+        group = dict(uri="/groups/601", name="Local Filmmakers",
+                     metadata={"connections": {"users": {"total": 12}, "videos": {"total": 3}}})
+
+        class Source:
+            def pages(self, path, *, fields=None, params=None):
+                return [group] if path.endswith("/groups") else [{"uri": "/videos/71"}]
+        inventory, _ = group_inventory("station", Source(), "/users/10", {"71"})
+        item, = inventory
+        self.assertFalse(item["membership_complete"])
+        self.assertEqual(["71"], item["source_members"])
+        self.assertIn("reported 3 group videos but the listing returned 1", item["issues"][0])
 
     def test_archive_only_owner_check(self):
         from io import BytesIO
@@ -1219,6 +1292,75 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertEqual("inventory incomplete", report()[("showcase", "805")]["state"])
             self.assertEqual(recovered, self.client.get(album_path, headers=self.auth).json)
             self.assertEqual(hashes, media_hashes())
+
+    def test_group_inventory_is_visible_and_repeat_safe_without_local_groups(self):
+        self.source.group_fixture = True
+        self.source.denied_group_members = {"/groups/602/videos"}
+
+        def report():
+            response = self.client.get("/api/migration/resources.csv", headers=self.auth)
+            self.assertEqual(200, response.status_code)
+            return {(row["resource"], row["source_id"]): row
+                    for row in csv.DictReader(io.StringIO(response.text))}
+
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(self.base + "/operator/migration")
+            page.locator("#inventory").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            section = page.locator("#groupInventory")
+            expect(section).to_be_visible()
+            expect(page.locator("#groupInventoryRows")).to_contain_text("Local Filmmakers")
+            expect(page.locator("#groupInventoryRows")).to_contain_text("Recreate manually")
+            expect(page.locator("#groupInventoryRows")).to_contain_text("Archive Circle")
+            expect(page.locator("#groupInventoryRows")).to_contain_text("Inventory incomplete")
+            expect(page.locator("#groupInventoryRows")).to_contain_text("HTTP 403")
+
+            preview = self.client.get("/api/migration", headers=self.auth).json
+            first, second = preview["groups"]
+            self.assertEqual(("601", "/groups/601", work_id("station", "vimeo-group", "/groups/601")),
+                             (first["source_id"], first["uri"], first["id"]))
+            self.assertEqual(([work_id("station", "vimeo", "72"), work_id("station", "vimeo", "71")], ["999"]),
+                             (first["members"], first["missing"]))
+            self.assertEqual((12, 3, True), (first["source_member_count"], first["source_video_count"],
+                                             first["membership_complete"]))
+            self.assertEqual(([], 2, False), (second["members"], second["source_video_count"],
+                                              second["membership_complete"]))
+            self.assertNotIn("fixture", json.dumps(preview))
+
+            page.locator("#transfer").click()
+            expect(page.locator("#status")).to_have_text("transferred", timeout=30000)
+            rows = report()
+            self.assertEqual("/groups/601", rows[("group", "601")]["source_collection_id"])
+            self.assertEqual("requires manual recreation", rows[("group", "601")]["state"])
+            self.assertIn("does not create or edit Vimeo groups", rows[("group", "601")]["detail"])
+            self.assertEqual("inventory incomplete", rows[("group", "602")]["state"])
+            self.assertIn("HTTP 403", rows[("group", "602")]["detail"])
+            with closing(sqlite3.connect(self.collection.parent / "workspace.sqlite")) as con:
+                self.assertEqual(0, con.execute("SELECT COUNT(*) FROM audience_group").fetchone()[0])
+
+            page.reload()
+            page.locator("#inventory").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            repeated = self.client.get("/api/migration", headers=self.auth).json["groups"]
+            self.assertEqual((first, second), tuple(repeated))
+
+            self.source.group_denied = True
+            page.locator("#inventory").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            expect(page.locator("#groupInventoryIssue")).to_contain_text("HTTP 403")
+            expect(page.locator("#groupInventoryRows tr")).to_have_count(0)
+            current = self.client.get("/api/migration", headers=self.auth).json
+            self.assertIn("HTTP 403", current["group_issue"])
+            self.assertEqual([], current["groups"])
+            page.locator("#transfer").click()
+            expect(page.locator("#status")).to_have_text("transferred", timeout=30000)
+            missing = report()[("group", "")]
+            self.assertEqual("inventory incomplete", missing["state"])
+            self.assertIn("HTTP 403", missing["detail"])
+            with closing(sqlite3.connect(self.collection.parent / "workspace.sqlite")) as con:
+                self.assertEqual(0, con.execute("SELECT COUNT(*) FROM audience_group").fetchone()[0])
 
     def test_showcase_style_migration_roundtrip(self):
         self.source.channel_fixture = True

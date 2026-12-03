@@ -13,6 +13,9 @@ const folderList = document.querySelector("#migrationFolderList");
 const showcases = document.querySelector("#showcaseInventory");
 const showcaseIssue = document.querySelector("#showcaseInventoryIssue");
 const showcaseRows = document.querySelector("#showcaseInventoryRows");
+const groups = document.querySelector("#groupInventory");
+const groupIssue = document.querySelector("#groupInventoryIssue");
+const groupRows = document.querySelector("#groupInventoryRows");
 const liveEvents = document.querySelector("#liveEventInventory");
 const liveEventIssue = document.querySelector("#liveEventInventoryIssue");
 const liveEventList = document.querySelector("#liveEventInventoryList");
@@ -404,6 +407,34 @@ async function poll(page = currentPage) {
             target.append(" Header recovered.");
         if (collection.issues.length)
             target.append(" " + collection.issues.join(" "));
+    }
+    const sourceGroups = data.groups || [];
+    groupIssue.textContent = data.group_issue || "";
+    groupIssue.hidden = !data.group_issue;
+    groups.hidden = !sourceGroups.length && !data.group_issue;
+    groupRows.replaceChildren();
+    for (const group of sourceGroups) {
+        const row = groupRows.insertRow();
+        const title = row.insertCell();
+        const link = document.createElement("a");
+        link.href = group.source_url;
+        link.rel = "noreferrer";
+        link.textContent = group.title;
+        title.append(link);
+        const listed = typeof group.source_video_count === "number"
+            ? `${group.source_members.length} of ${group.source_video_count}`
+            : String(group.source_members.length);
+        for (const value of [
+            group.source_visibility,
+            String(group.source_member_count ?? "Not listed"),
+            listed,
+            group.missing.join(", "),
+        ])
+            row.insertCell().textContent = value;
+        const target = row.insertCell();
+        target.textContent = group.membership_complete ? "Recreate manually" : "Inventory incomplete";
+        if (group.issues.length)
+            target.append(" " + group.issues.join(" "));
     }
     const archives = data.live_event_archives || [];
     liveEvents.hidden = !archives.length && !data.live_event_archives_issue;
