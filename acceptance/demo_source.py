@@ -325,6 +325,7 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                                    "streamable_clip": "/videos/72", "stream_key": "fixture-ingest-key"}]
                     else:
                         values = [{"uri": "/live_events/802", "title": "No past streams", "recordings": [],
+                                   "stream_description": "Archive open house", "chat_enabled": False, "dvr": False,
                                    "schedule": dict(start_time="2030-01-07T10:00:00-07:00",
                                                     end_time="2030-01-07T11:00:00-07:00",
                                                     time_zone="America/Denver", rrule="FREQ=YEARLY")}]
