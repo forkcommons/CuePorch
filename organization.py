@@ -1,10 +1,12 @@
 """Opt-in local organization directory and copied-invitation member roster.
 
 This records one local organization, explicit workspace enrollment, a member
-roster and advisory workspace-access requests. Membership and requests are
-metadata only. They create no workspace accounts, sessions, grants or policy.
-Access is established only by the destination workspace owner's ordinary
-workspace invitation and the member's normal workspace sign-up.
+roster and advisory workspace-access requests. A claimed member can set up a
+separate organization-scoped local sign-in. That sign-in reads only the
+member's own membership; it creates no workspace account, workspace session,
+grant or policy. Workspace access is established only by the destination
+workspace owner's ordinary invitation and the member's normal workspace
+sign-up.
 """
 
 import hashlib
@@ -18,14 +20,20 @@ from contextlib import closing
 from uuid import UUID, uuid4
 
 from flask import abort, jsonify, make_response, render_template, request
+from werkzeug.security import check_password_hash, generate_password_hash
 
 import desktop_workspaces
+from browser_account_security import account_cookie, cookie_session, password, private, set_session_cookie
 
 
 DATABASE = "organization.sqlite"
 NAME_LIMIT = 80
 INVITE_SECONDS = 7 * 24 * 60 * 60
+SESSION_SECONDS = 8 * 60 * 60
+IDLE_SECONDS = 30 * 60
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+LOGIN = re.compile(r"[a-z0-9][a-z0-9._-]*[a-z0-9]")
+MUTATION_HEADER = "X-CuePorch-Organization"
 ACCESS_ROLES = ("viewer", "contributor", "contributor_plus")
 POLICY_TITLE = "Contributor private sharing"
 POLICY_DESCRIPTION = (
@@ -83,6 +91,8 @@ CREATE TABLE IF NOT EXISTS organization_member(
  id TEXT PRIMARY KEY,
  organization TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
  name TEXT NOT NULL,
+ login TEXT NOT NULL DEFAULT '',
+ password_hash TEXT NOT NULL DEFAULT '',
  role TEXT NOT NULL CHECK(role IN ('owner','member')),
  state TEXT NOT NULL CHECK(state IN ('invited','active','suspended','removed')),
  joined REAL,
@@ -100,8 +110,26 @@ CREATE TABLE IF NOT EXISTS organization_invitation(
  expires REAL NOT NULL,
  invited_by TEXT NOT NULL,
  created REAL NOT NULL,
+ purpose TEXT NOT NULL DEFAULT 'claim' CHECK(purpose IN ('claim','credential')),
  UNIQUE(organization,member)
 );
+CREATE TABLE IF NOT EXISTS organization_session(
+ token_hash TEXT PRIMARY KEY,
+ member TEXT NOT NULL REFERENCES organization_member(id) ON DELETE CASCADE,
+ expires REAL NOT NULL,
+ last_active REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS organization_session_member
+ ON organization_session(member);
+CREATE INDEX IF NOT EXISTS organization_session_expiry
+ ON organization_session(expires);
+CREATE TABLE IF NOT EXISTS organization_auth_attempt(
+ bucket TEXT PRIMARY KEY,
+ expires REAL NOT NULL,
+ attempts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS organization_auth_attempt_expiry
+ ON organization_auth_attempt(expires);
 CREATE TABLE IF NOT EXISTS organization_event(
  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
  organization TEXT NOT NULL,
@@ -144,7 +172,37 @@ def _connect(root):
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
+
+
+def _migrate(con):
+    """Add the local sign-in columns without rewriting existing roster rows."""
+    member_columns = {
+        row[1] for row in con.execute("PRAGMA table_info(organization_member)")
+    }
+    if "login" not in member_columns:
+        con.execute(
+            "ALTER TABLE organization_member ADD COLUMN login TEXT NOT NULL DEFAULT ''"
+        )
+    if "password_hash" not in member_columns:
+        con.execute(
+            "ALTER TABLE organization_member "
+            "ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''"
+        )
+    invitation_columns = {
+        row[1] for row in con.execute("PRAGMA table_info(organization_invitation)")
+    }
+    if "purpose" not in invitation_columns:
+        con.execute(
+            "ALTER TABLE organization_invitation ADD COLUMN purpose TEXT NOT NULL "
+            "DEFAULT 'claim' CHECK(purpose IN ('claim','credential'))"
+        )
+    con.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS organization_member_login
+           ON organization_member(organization, login)
+           WHERE login<>'' AND state<>'removed'"""
+    )
 
 
 def _organization(con):
@@ -300,6 +358,100 @@ def _token_hash(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
+def _login(body):
+    value = body.get("login") if isinstance(body, dict) else None
+    if not isinstance(value, str):
+        abort(400, "Enter a sign-in name.")
+    value = value.strip().casefold()
+    if (
+        not 3 <= len(value) <= 40
+        or LOGIN.fullmatch(value) is None
+        or any(ord(character) < 32 for character in value)
+    ):
+        abort(400, "Use 3 to 40 lowercase letters, numbers, dots, dashes or underscores.")
+    return value
+
+
+def _anchor(con, workspace):
+    organization = _organization(con)
+    if organization is None:
+        abort(404)
+    identity = desktop_workspaces.workspace_identity(workspace)
+    if identity is None or identity["id"] != organization["anchor_workspace"]:
+        abort(404)
+    return organization
+
+
+def _organization_cookie(secure):
+    return account_cookie("org", secure)
+
+
+def _session_member(con, secure, organization, *, touch=True):
+    digest = cookie_session(_organization_cookie(secure))
+    if not digest:
+        return None
+    now = time.time()
+    row = con.execute(
+        """SELECT m.*,s.expires,s.last_active
+           FROM organization_session s
+           JOIN organization_member m ON m.id=s.member
+           WHERE s.token_hash=? AND s.expires>? AND s.last_active>?
+             AND m.state='active' AND m.organization=?""",
+        (digest, now, now - IDLE_SECONDS, organization),
+    ).fetchone()
+    if row is None:
+        con.execute(
+            """DELETE FROM organization_session
+               WHERE token_hash=? OR expires<=? OR member IN
+                 (SELECT id FROM organization_member WHERE state<>'active')""",
+            (digest, now),
+        )
+        return None
+    if touch:
+        con.execute(
+            """UPDATE organization_session SET last_active=?
+               WHERE token_hash=? AND expires>? AND last_active>?""",
+            (now, digest, now, now - IDLE_SECONDS),
+        )
+    return row
+
+
+def _limit(con, login):
+    now = time.time()
+    con.execute("DELETE FROM organization_auth_attempt WHERE expires<=?", (now,))
+    peer = request.remote_addr or ""
+    for value, maximum in ((peer, 120), (peer + "|" + login, 12)):
+        bucket = hashlib.sha256(("organization|" + value).encode("utf8")).hexdigest()
+        row = con.execute(
+            "SELECT attempts FROM organization_auth_attempt WHERE bucket=?", (bucket,)
+        ).fetchone()
+        if row and row[0] >= maximum:
+            abort(429, "Too many attempts. Try again later.")
+
+
+def _failed(con, login):
+    now = time.time()
+    peer = request.remote_addr or ""
+    for value in (peer, peer + "|" + login):
+        bucket = hashlib.sha256(("organization|" + value).encode("utf8")).hexdigest()
+        con.execute(
+            """INSERT INTO organization_auth_attempt VALUES(?,?,1)
+               ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1""",
+            (bucket, now + 600),
+        )
+
+
+def _member_payload(row):
+    return dict(
+        id=row["id"],
+        name=row["name"],
+        login=row["login"],
+        role=row["role"],
+        state=row["state"],
+        joined=row["joined"],
+    )
+
+
 def _member_name(body):
     name = body.get("name") if isinstance(body, dict) else None
     if not isinstance(name, str):
@@ -312,7 +464,8 @@ def _member_name(body):
 
 def _members(con, organization):
     rows = con.execute(
-        """SELECT m.id,m.name,m.role,m.state,m.joined,i.expires AS invite_expires
+        """SELECT m.id,m.name,m.login,m.password_hash,m.role,m.state,m.joined,
+                  i.expires AS invite_expires
            FROM organization_member m
            LEFT JOIN organization_invitation i ON i.member=m.id
            WHERE m.organization=? AND m.state<>'removed'
@@ -320,8 +473,9 @@ def _members(con, organization):
                     m.name COLLATE NOCASE, m.id""",
         (organization,),
     ).fetchall()
-    return [dict(id=row["id"], name=row["name"], role=row["role"],
-                 state=row["state"], joined=row["joined"],
+    return [dict(id=row["id"], name=row["name"], login=row["login"],
+                 sign_in_ready=bool(row["password_hash"]),
+                 role=row["role"], state=row["state"], joined=row["joined"],
                  invite_expires=row["invite_expires"]) for row in rows]
 
 
@@ -466,20 +620,21 @@ def _workspace_invitation(workspace, invitation, role):
     return identifier
 
 
-def _invitation_path(token):
-    return "/organization/join#" + token
+def _invitation_path(token, purpose="claim"):
+    query = "?setup=1" if purpose == "credential" else ""
+    return "/organization/join" + query + "#" + token
 
 
-def _invitation_url(token):
-    return request.host_url.rstrip("/") + _invitation_path(token)
+def _invitation_url(token, purpose="claim"):
+    return request.host_url.rstrip("/") + _invitation_path(token, purpose)
 
 
-def _invitation_response(member, token):
+def _invitation_response(member, token, purpose="claim"):
     return dict(
         member=dict(id=member["id"], name=member["name"], role=member["role"],
                     state=member["state"]),
-        path=_invitation_path(token),
-        url=_invitation_url(token),
+        path=_invitation_path(token, purpose),
+        url=_invitation_url(token, purpose),
     )
 
 
@@ -1247,8 +1402,8 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 )
                 con.execute(
                     """INSERT INTO organization_invitation
-                       (id,organization,member,token_hash,expires,invited_by,created)
-                       VALUES(?,?,?,?,?,?,?)""",
+                       (id,organization,member,token_hash,expires,invited_by,created,purpose)
+                       VALUES(?,?,?,?,?,?,?,'claim')""",
                     (uuid4().hex, organization["id"], member, _token_hash(token),
                      expires, owner["id"], now),
                 )
@@ -1294,12 +1449,12 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 owner = _ensure_owner(con, organization, workspace)
                 con.execute(
                     """INSERT INTO organization_invitation
-                       (id,organization,member,token_hash,expires,invited_by,created)
-                       VALUES(?,?,?,?,?,?,?)
+                       (id,organization,member,token_hash,expires,invited_by,created,purpose)
+                       VALUES(?,?,?,?,?,?,?,'claim')
                        ON CONFLICT(organization,member) DO UPDATE SET
                        id=excluded.id,token_hash=excluded.token_hash,
                        expires=excluded.expires,invited_by=excluded.invited_by,
-                       created=excluded.created""",
+                       created=excluded.created,purpose='claim'""",
                     (uuid4().hex, organization["id"], member["id"],
                      _token_hash(token), expires, owner["id"], now),
                 )
@@ -1316,6 +1471,54 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         except sqlite3.Error:
             abort(503, "Could not resend this invitation. Try again.")
         return jsonify(_invitation_response(row, token))
+
+    @shell.post("/desktop/api/organization/members/<string:target>/sign-in")
+    def issue_organization_sign_in(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        expires = now + INVITE_SECONDS
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                member = _member(con, organization, target)
+                if member["state"] != "active":
+                    con.rollback()
+                    abort(409, "Only active members can set up organization sign-in.")
+                if member["password_hash"]:
+                    con.rollback()
+                    abort(409, "Organization sign-in is already set up for this member.")
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    """INSERT INTO organization_invitation
+                       (id,organization,member,token_hash,expires,invited_by,created,purpose)
+                       VALUES(?,?,?,?,?,?,?,'credential')
+                       ON CONFLICT(organization,member) DO UPDATE SET
+                       id=excluded.id,token_hash=excluded.token_hash,
+                       expires=excluded.expires,invited_by=excluded.invited_by,
+                       created=excluded.created,purpose='credential'""",
+                    (uuid4().hex, organization["id"], member["id"],
+                     _token_hash(token), expires, owner["id"], now),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "sign_in_setup_issued", None, "member")
+                con.commit()
+                row = con.execute(
+                    "SELECT * FROM organization_member WHERE id=?", (member["id"],)
+                ).fetchone()
+        except sqlite3.Error:
+            abort(503, "Could not prepare organization sign-in. Try again.")
+        return jsonify(_invitation_response(row, token, "credential"))
 
     @shell.post("/desktop/api/organization/members/<string:target>/suspend")
     def suspend_organization_member(target):
@@ -1344,6 +1547,9 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                        SET state='suspended',revision=?
                        WHERE organization=? AND id=?""",
                     (uuid4().hex, organization["id"], member["id"]),
+                )
+                con.execute(
+                    "DELETE FROM organization_session WHERE member=?", (member["id"],)
                 )
                 owner = _ensure_owner(con, organization, workspace)
                 con.execute(
@@ -1435,6 +1641,9 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     "DELETE FROM organization_invitation WHERE member=?",
                     (member["id"],),
                 )
+                con.execute(
+                    "DELETE FROM organization_session WHERE member=?", (member["id"],)
+                )
                 owner = _ensure_owner(con, organization, workspace)
                 con.execute(
                     """UPDATE organization_access
@@ -1458,27 +1667,56 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
     return local_organization
 
 
-def register_claim(app, root, same_origin):
-    """Register the copied-invitation claim page on the workspace app."""
+def register_claim(app, root, same_origin, workspace):
+    """Register the copied claim and organization sign-in pages on the anchor."""
     root = root.resolve()
+    workspace = workspace.resolve()
+    dummy = generate_password_hash(secrets.token_urlsafe(24))
 
-    @app.get("/organization/join")
-    def organization_join_page():
-        response = make_response(render_template("organization_join.html"))
+    def page(name):
+        response = make_response(render_template(name))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
         return response
 
+    def mutation():
+        if not request.is_json or request.headers.get(MUTATION_HEADER) != "1":
+            abort(403)
+        same_origin(request.is_secure)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            abort(400)
+        return body
+
+    @app.get("/organization/join")
+    def organization_join_page():
+        if not _database(root).is_file():
+            abort(404)
+        with closing(_connect(root)) as con:
+            _anchor(con, workspace)
+        return page("organization_join.html")
+
+    @app.get("/organization")
+    def organization_member_page():
+        if not _database(root).is_file():
+            abort(404)
+        with closing(_connect(root)) as con:
+            _anchor(con, workspace)
+        return page("organization_member.html")
+
     @app.post("/api/organization/join")
     def organization_join():
-        same_origin(False)
+        same_origin(request.is_secure)
         body = request.get_json(silent=True)
-        token = body.get("token") if isinstance(body, dict) else None
+        if not isinstance(body, dict):
+            abort(400)
+        token = body.get("token")
         if not isinstance(token, str) or TOKEN.fullmatch(token) is None:
             abort(400, "Open the organization invitation again.")
-        name = _member_name(body)
+        login = _login(body)
+        entered = password(body, new=True)
         if not _database(root).is_file():
             abort(404)
         digest = _token_hash(token)
@@ -1486,9 +1724,12 @@ def register_claim(app, root, same_origin):
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
+                _anchor(con, workspace)
                 invitation = con.execute(
                     """SELECT i.id AS invitation_id,i.organization,i.member,
-                              i.expires,m.state AS member_state,m.role AS member_role,
+                              i.expires,i.purpose,m.state AS member_state,
+                              m.name AS member_name,m.role AS member_role,
+                              m.password_hash AS member_password,
                               o.name AS organization_name
                        FROM organization_invitation i
                        JOIN organization_member m ON m.id=i.member
@@ -1496,39 +1737,172 @@ def register_claim(app, root, same_origin):
                        WHERE i.token_hash=?""",
                     (digest,),
                 ).fetchone()
-                if (
-                    invitation is None
-                    or invitation["expires"] <= now
-                    or invitation["member_state"] != "invited"
-                    or invitation["member_role"] == "owner"
-                ):
+                if invitation is None or invitation["expires"] <= now:
                     con.rollback()
                     abort(404)
-                con.execute(
-                    """UPDATE organization_member
-                       SET name=?,state='active',joined=?,removed=NULL,revision=?
-                       WHERE organization=? AND id=?""",
-                    (name, now, uuid4().hex, invitation["organization"],
-                     invitation["member"]),
-                )
+                if invitation["purpose"] == "credential":
+                    if (
+                        invitation["member_state"] != "active"
+                        or invitation["member_password"]
+                    ):
+                        con.rollback()
+                        abort(409, "Organization sign-in is already set up for this member.")
+                    name = invitation["member_name"]
+                else:
+                    if (
+                        invitation["purpose"] != "claim"
+                        or invitation["member_state"] != "invited"
+                        or invitation["member_role"] == "owner"
+                    ):
+                        con.rollback()
+                        abort(404)
+                    name = _member_name(body)
+                encoded = generate_password_hash(entered)
+                if invitation["purpose"] == "credential":
+                    con.execute(
+                        """UPDATE organization_member
+                           SET login=?,password_hash=?,revision=?
+                           WHERE organization=? AND id=?""",
+                        (login, encoded, uuid4().hex, invitation["organization"],
+                         invitation["member"]),
+                    )
+                else:
+                    con.execute(
+                        """UPDATE organization_member
+                           SET name=?,login=?,password_hash=?,state='active',
+                               joined=?,removed=NULL,revision=?
+                           WHERE organization=? AND id=?""",
+                        (name, login, encoded, now, uuid4().hex,
+                         invitation["organization"], invitation["member"]),
+                    )
                 con.execute(
                     "DELETE FROM organization_invitation WHERE id=?",
                     (invitation["invitation_id"],),
                 )
                 con.execute(
+                    "DELETE FROM organization_session WHERE member=?",
+                    (invitation["member"],),
+                )
+                con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, invitation["organization"]),
                 )
-                _audit(con, invitation["organization"],
-                       "member:" + invitation["member"], "invitation_claimed",
-                       None, "member")
+                _audit(
+                    con, invitation["organization"], "member:" + invitation["member"],
+                    "sign_in_setup" if invitation["purpose"] == "credential"
+                    else "invitation_claimed",
+                    None, "member",
+                )
                 con.commit()
+        except sqlite3.IntegrityError:
+            abort(409, "That sign-in name is already in use.")
         except sqlite3.Error:
             abort(503, "Could not claim this invitation. Try again.")
-        response = jsonify(dict(
+        response = private(jsonify(dict(
             organization=invitation["organization_name"],
             member=dict(id=invitation["member"], name=name,
-                        role="member", state="active"),
-        ))
+                        role=invitation["member_role"], state="active"),
+        )))
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.post("/api/organization/session")
+    def organization_session():
+        body = mutation()
+        login = _login(body)
+        entered = password(body)
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                _limit(con, login)
+                row = con.execute(
+                    """SELECT * FROM organization_member
+                       WHERE organization=? AND login=? AND state<>'removed'""",
+                    (organization["id"], login),
+                ).fetchone()
+                valid = (
+                    row is not None
+                    and row["state"] == "active"
+                    and bool(row["password_hash"])
+                    and check_password_hash(row["password_hash"] or dummy, entered)
+                )
+                if not valid:
+                    _failed(con, login)
+                    con.commit()
+                    abort(401, "That sign-in name and password do not match an active member.")
+                now = time.time()
+                token = secrets.token_urlsafe(32)
+                con.execute(
+                    "DELETE FROM organization_session WHERE expires<=? OR last_active<=?",
+                    (now, now - IDLE_SECONDS),
+                )
+                con.execute(
+                    """INSERT INTO organization_session(token_hash,member,expires,last_active)
+                       VALUES(?,?,?,?)""",
+                    (_token_hash(token), row["id"], now + SESSION_SECONDS, now),
+                )
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not sign in to the organization. Try again.")
+        response = private(jsonify(dict(
+            organization=dict(name=organization["name"]),
+            member=_member_payload(row),
+        )))
+        set_session_cookie(
+            response, _organization_cookie(request.is_secure),
+            request.is_secure, SESSION_SECONDS, token,
+        )
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.delete("/api/organization/session")
+    def organization_sign_out():
+        if request.headers.get(MUTATION_HEADER) != "1":
+            abort(403)
+        same_origin(request.is_secure)
+        if not _database(root).is_file():
+            abort(404)
+        secure = request.is_secure
+        digest = cookie_session(_organization_cookie(secure))
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                _anchor(con, workspace)
+                if digest:
+                    con.execute(
+                        "DELETE FROM organization_session WHERE token_hash=?", (digest,)
+                    )
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not sign out of the organization. Try again.")
+        response = private("", 204)
+        set_session_cookie(
+            response, _organization_cookie(secure), secure, 0, None,
+        )
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/api/organization/me")
+    def organization_me():
+        if not _database(root).is_file():
+            abort(404)
+        secure = request.is_secure
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                member = _session_member(con, secure, organization["id"])
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not read this organization membership. Try again.")
+        if member is None:
+            abort(401, "Sign in to the organization.")
+        response = private(jsonify(dict(
+            organization=dict(name=organization["name"]),
+            member=_member_payload(member),
+        )))
         response.headers["Referrer-Policy"] = "no-referrer"
         return response

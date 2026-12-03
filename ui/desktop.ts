@@ -24,6 +24,8 @@ type OrganizationWorkspace = {
 type OrganizationMember = {
   id: string;
   name: string;
+  login: string;
+  sign_in_ready: boolean;
   role: string;
   state: string;
   joined: number | null;
@@ -202,6 +204,8 @@ const organizationPolicyStates = document.getElementById("organizationPolicyStat
 const organizationPolicyForm = document.querySelector<HTMLFormElement>("#organizationPolicyForm")!;
 const organizationMembers = document.getElementById("organizationMembers")!;
 const organizationInvitation = document.getElementById("organizationInvitation")!;
+const organizationInvitationHelp = document.getElementById("organizationInvitationHelp")!;
+const organizationInvitationLabel = document.getElementById("organizationInvitationLabel")!;
 const organizationInvitationLink = document.getElementById("organizationInvitationLink") as HTMLInputElement;
 const copyOrganizationInvitation = document.getElementById("copyOrganizationInvitation") as HTMLButtonElement;
 const inviteOrganizationMember = document.querySelector<HTMLFormElement>("#inviteOrganizationMember")!;
@@ -366,14 +370,22 @@ async function removeOrganizationWorkspace(workspace: string) {
 }
 
 function memberStateLabel(member: OrganizationMember) {
-  if (member.role === "owner") return "owner";
   if (member.state === "invited") return "invitation pending";
-  if (member.state === "active") return "member";
-  if (member.state === "suspended") return "suspended";
+  if (member.state === "suspended") return member.role === "owner" ? "owner, suspended" : "suspended";
+  if (member.state === "active") {
+    const role = member.role === "owner" ? "owner" : "member";
+    return role + (member.sign_in_ready ? ", organization sign-in ready" : ", organization sign-in not set up");
+  }
   return member.state;
 }
 
-function showOrganizationInvitation(url: string) {
+function showOrganizationInvitation(url: string, purpose: "claim" | "credential" = "claim") {
+  organizationInvitationHelp.textContent = purpose === "credential"
+    ? "Copy this single-use organization sign-in setup link. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer. It sets a separate organization sign-in and does not create or change a workspace account."
+    : "Copy this single-use invitation. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer; it is not an invitation another person can use on a different device.";
+  organizationInvitationLabel.textContent = purpose === "credential"
+    ? "Organization sign-in setup link"
+    : "Invitation link";
   organizationInvitationLink.value = url;
   organizationInvitation.hidden = false;
   organizationInvitationLink.focus();
@@ -411,6 +423,24 @@ async function resendOrganizationInvitation(member: OrganizationMember) {
     showOrganizationInvitation(data.url);
   } catch {
     message.textContent = "Could not replace this invitation. Try again.";
+  }
+}
+
+async function issueOrganizationSignIn(member: OrganizationMember) {
+  try {
+    const response = await fetch("/desktop/api/organization/members/" + member.id + "/sign-in", {
+      method: "POST", headers: ownerHeaders(),
+    });
+    if (!response.ok) {
+      message.textContent = await organizationError(response, "Could not create this organization sign-in link.");
+      return;
+    }
+    const data: {url: string} = await response.json();
+    message.textContent = "Single-use organization sign-in setup link created for this device.";
+    await refreshOrganization();
+    showOrganizationInvitation(data.url, "credential");
+  } catch {
+    message.textContent = "Could not create this organization sign-in link. Try again.";
   }
 }
 
@@ -526,6 +556,13 @@ async function refreshOrganization() {
     const label = document.createElement("span");
     label.textContent = member.name + " (" + memberStateLabel(member) + ")";
     item.append(label);
+    if (member.state === "active" && !member.sign_in_ready) {
+      const setup = document.createElement("button");
+      setup.type = "button";
+      setup.textContent = "Set up organization sign-in";
+      setup.onclick = () => issueOrganizationSignIn(member);
+      item.append(" ", setup);
+    }
     if (member.role !== "owner") {
       if (member.state === "invited") {
         const resend = document.createElement("button");

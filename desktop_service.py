@@ -181,7 +181,7 @@ def main():
             organization_policy=organization_policy,
             **options,
         )
-        organization.register_claim(app, organization_root, same_origin)
+        organization.register_claim(app, organization_root, same_origin, home)
         if pending:
             keys.pop("first_run_branding")
             try:

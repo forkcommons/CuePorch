@@ -1,11 +1,21 @@
 const token = location.hash.slice(1);
-history.replaceState(null, "", location.pathname);
+const setup = new URLSearchParams(location.search).get("setup") === "1";
+history.replaceState(null, "", location.pathname + (setup ? "?setup=1" : ""));
 const form = document.querySelector<HTMLFormElement>("#join")!;
+const nameLabel = document.querySelector<HTMLLabelElement>("#joinNameLabel")!;
 const field = document.querySelector<HTMLInputElement>("#joinName")!;
+const login = document.querySelector<HTMLInputElement>("#joinLogin")!;
+const password = document.querySelector<HTMLInputElement>("#joinPassword")!;
+const confirm = document.querySelector<HTMLInputElement>("#joinConfirm")!;
 const message = document.querySelector<HTMLParagraphElement>("#joinMessage")!;
 const done = document.querySelector<HTMLElement>("#joinDone")!;
 const organization = document.querySelector<HTMLElement>("#joinOrganization")!;
 const button = form.querySelector("button")!;
+
+if (setup) {
+  nameLabel.hidden = true;
+  button.textContent = "Save organization sign-in";
+}
 
 if (!token) {
   form.hidden = true;
@@ -15,17 +25,35 @@ if (!token) {
 form.onsubmit = async event => {
   event.preventDefault();
   const name = field.value.trim();
-  if (!name) {
+  const signInName = login.value.trim().toLowerCase();
+  if (!setup && !name) {
     message.textContent = "Enter your name.";
     return;
   }
+  if (signInName.length < 3) {
+    message.textContent = "Use at least 3 characters for the sign-in name.";
+    return;
+  }
+  if (password.value.length < 12) {
+    message.textContent = "Use a password of 12 to 256 characters.";
+    return;
+  }
+  if (password.value !== confirm.value) {
+    message.textContent = "The passwords do not match.";
+    return;
+  }
   button.disabled = true;
-  message.textContent = "Joining…";
+  message.textContent = "Saving…";
   try {
     const response = await fetch("/api/organization/join", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({token, name}),
+      body: JSON.stringify({
+        token,
+        name: setup ? "" : name,
+        login: signInName,
+        password: password.value,
+      }),
     });
     if (!response.ok) {
       const text = new DOMParser().parseFromString(await response.text(), "text/html")
@@ -39,7 +67,7 @@ form.onsubmit = async event => {
     organization.textContent = data.organization;
     done.hidden = false;
   } catch {
-    message.textContent = "Could not accept the invitation. Check your connection and try again.";
+    message.textContent = "Could not save the organization sign-in. Check your connection and try again.";
   } finally {
     button.disabled = false;
   }
