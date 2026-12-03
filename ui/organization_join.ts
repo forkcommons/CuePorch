@@ -1,7 +1,15 @@
 const token = location.hash.slice(1);
-const setup = new URLSearchParams(location.search).get("setup") === "1";
-history.replaceState(null, "", location.pathname + (setup ? "?setup=1" : ""));
+const params = new URLSearchParams(location.search);
+const setup = params.get("setup") === "1";
+const reset = setup && params.get("reset") === "1";
+history.replaceState(
+  null,
+  "",
+  location.pathname + (setup ? "?setup=1" + (reset ? "&reset=1" : "") : ""),
+);
 const form = document.querySelector<HTMLFormElement>("#join")!;
+const heading = document.querySelector<HTMLElement>("#joinHeading")!;
+const intro = document.querySelector<HTMLElement>("#joinIntro")!;
 const nameLabel = document.querySelector<HTMLLabelElement>("#joinNameLabel")!;
 const field = document.querySelector<HTMLInputElement>("#joinName")!;
 const login = document.querySelector<HTMLInputElement>("#joinLogin")!;
@@ -9,10 +17,21 @@ const password = document.querySelector<HTMLInputElement>("#joinPassword")!;
 const confirm = document.querySelector<HTMLInputElement>("#joinConfirm")!;
 const message = document.querySelector<HTMLParagraphElement>("#joinMessage")!;
 const done = document.querySelector<HTMLElement>("#joinDone")!;
+const doneText = document.querySelector<HTMLElement>("#joinDoneText")!;
 const organization = document.querySelector<HTMLElement>("#joinOrganization")!;
 const button = form.querySelector("button")!;
 
-if (setup) {
+if (reset) {
+  document.title = "Reset organization sign-in · CuePorch";
+  heading.textContent = "Reset organization sign-in";
+  intro.textContent = "This single-use link resets the local organization sign-in for one active member. Saving a new password ends every organization session for this member. It does not change a workspace account, role, session, link or file.";
+  nameLabel.hidden = true;
+  button.textContent = "Save new organization sign-in";
+  doneText.textContent = "Your local organization sign-in was reset. Every previous organization session for this member was ended.";
+} else if (setup) {
+  document.title = "Set up organization sign-in · CuePorch";
+  heading.textContent = "Set up organization sign-in";
+  intro.textContent = "This single-use link sets up the local organization sign-in for one active member. It does not create or change a workspace account, role, session, link or file.";
   nameLabel.hidden = true;
   button.textContent = "Save organization sign-in";
 }

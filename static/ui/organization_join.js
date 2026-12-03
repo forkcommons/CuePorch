@@ -1,7 +1,11 @@
 const token = location.hash.slice(1);
-const setup = new URLSearchParams(location.search).get("setup") === "1";
-history.replaceState(null, "", location.pathname + (setup ? "?setup=1" : ""));
+const params = new URLSearchParams(location.search);
+const setup = params.get("setup") === "1";
+const reset = setup && params.get("reset") === "1";
+history.replaceState(null, "", location.pathname + (setup ? "?setup=1" + (reset ? "&reset=1" : "") : ""));
 const form = document.querySelector("#join");
+const heading = document.querySelector("#joinHeading");
+const intro = document.querySelector("#joinIntro");
 const nameLabel = document.querySelector("#joinNameLabel");
 const field = document.querySelector("#joinName");
 const login = document.querySelector("#joinLogin");
@@ -9,9 +13,21 @@ const password = document.querySelector("#joinPassword");
 const confirm = document.querySelector("#joinConfirm");
 const message = document.querySelector("#joinMessage");
 const done = document.querySelector("#joinDone");
+const doneText = document.querySelector("#joinDoneText");
 const organization = document.querySelector("#joinOrganization");
 const button = form.querySelector("button");
-if (setup) {
+if (reset) {
+    document.title = "Reset organization sign-in · CuePorch";
+    heading.textContent = "Reset organization sign-in";
+    intro.textContent = "This single-use link resets the local organization sign-in for one active member. Saving a new password ends every organization session for this member. It does not change a workspace account, role, session, link or file.";
+    nameLabel.hidden = true;
+    button.textContent = "Save new organization sign-in";
+    doneText.textContent = "Your local organization sign-in was reset. Every previous organization session for this member was ended.";
+}
+else if (setup) {
+    document.title = "Set up organization sign-in · CuePorch";
+    heading.textContent = "Set up organization sign-in";
+    intro.textContent = "This single-use link sets up the local organization sign-in for one active member. It does not create or change a workspace account, role, session, link or file.";
     nameLabel.hidden = true;
     button.textContent = "Save organization sign-in";
 }

@@ -379,13 +379,20 @@ function memberStateLabel(member: OrganizationMember) {
   return member.state;
 }
 
-function showOrganizationInvitation(url: string, purpose: "claim" | "credential" = "claim") {
-  organizationInvitationHelp.textContent = purpose === "credential"
-    ? "Copy this single-use organization sign-in setup link. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer. It sets a separate organization sign-in and does not create or change a workspace account."
-    : "Copy this single-use invitation. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer; it is not an invitation another person can use on a different device.";
-  organizationInvitationLabel.textContent = purpose === "credential"
-    ? "Organization sign-in setup link"
-    : "Invitation link";
+function showOrganizationInvitation(
+  url: string,
+  purpose: "claim" | "credential" | "reset" = "claim",
+) {
+  if (purpose === "reset") {
+    organizationInvitationHelp.textContent = "Copy this single-use organization sign-in reset link. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer. It resets one active member's organization credential. Current organization sessions stay signed in until the link is redeemed; redeeming it ends all of that member's organization sessions. It does not create, link or change a workspace account, role, session or file.";
+    organizationInvitationLabel.textContent = "Organization sign-in reset link";
+  } else if (purpose === "credential") {
+    organizationInvitationHelp.textContent = "Copy this single-use organization sign-in setup link. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer. It sets a separate organization sign-in and does not create or change a workspace account.";
+    organizationInvitationLabel.textContent = "Organization sign-in setup link";
+  } else {
+    organizationInvitationHelp.textContent = "Copy this single-use invitation. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer; it is not an invitation another person can use on a different device.";
+    organizationInvitationLabel.textContent = "Invitation link";
+  }
   organizationInvitationLink.value = url;
   organizationInvitation.hidden = false;
   organizationInvitationLink.focus();
@@ -441,6 +448,25 @@ async function issueOrganizationSignIn(member: OrganizationMember) {
     showOrganizationInvitation(data.url, "credential");
   } catch {
     message.textContent = "Could not create this organization sign-in link. Try again.";
+  }
+}
+
+async function resetOrganizationSignIn(member: OrganizationMember) {
+  try {
+    const response = await fetch(
+      "/desktop/api/organization/members/" + member.id + "/sign-in/reset",
+      {method: "POST", headers: ownerHeaders()},
+    );
+    if (!response.ok) {
+      message.textContent = await organizationError(response, "Could not create this organization sign-in reset link.");
+      return;
+    }
+    const data: {url: string} = await response.json();
+    message.textContent = "Single-use organization sign-in reset link created for this device. Current organization sessions stay signed in until the member redeems it; redeeming it ends all of that member's organization sessions.";
+    await refreshOrganization();
+    showOrganizationInvitation(data.url, "reset");
+  } catch {
+    message.textContent = "Could not create this organization sign-in reset link. Try again.";
   }
 }
 
@@ -575,6 +601,13 @@ async function refreshOrganization() {
         cancel.onclick = () => cancelOrganizationInvitation(member);
         item.append(" ", resend, " ", cancel);
       } else if (member.state === "active") {
+        if (member.sign_in_ready) {
+          const reset = document.createElement("button");
+          reset.type = "button";
+          reset.textContent = "Reset organization sign-in";
+          reset.onclick = () => resetOrganizationSignIn(member);
+          item.append(" ", reset);
+        }
         const suspend = document.createElement("button");
         suspend.type = "button";
         suspend.textContent = "Suspend";
@@ -723,7 +756,15 @@ async function refreshOrganization() {
                                     ? "Workspace accepted policy"
                                     : event.action === "policy_declined"
                                       ? "Workspace declined policy"
-                                      : "Created organization";
+                                      : event.action === "sign_in_setup_issued"
+                                        ? "Created sign-in setup link"
+                                        : event.action === "sign_in_setup"
+                                          ? "Set up organization sign-in"
+                                          : event.action === "sign_in_reset_issued"
+                                            ? "Created sign-in reset link"
+                                            : event.action === "sign_in_reset"
+                                              ? "Reset organization sign-in"
+                                              : "Created organization";
     item.textContent = action + " · " + new Date(event.at * 1000).toLocaleString();
     organizationEvents.append(item);
   }

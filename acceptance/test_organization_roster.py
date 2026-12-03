@@ -361,3 +361,83 @@ def test_owner_creates_and_opens_copied_invitation_in_browser(tmp_path):
             page.reload()
             page.get_by_text("Local organization", exact=True).click()
             expect(page.get_by_text("Sam (member, organization sign-in ready)", exact=True)).to_be_visible()
+
+
+def test_owner_resets_member_sign_in_in_browser(tmp_path):
+    home = tmp_path / "desktop"
+    owner = "primary-owner-reset-0000000000000000"
+    _workspace(home, "Primary station", owner)
+    client = _app(home, owner).test_client()
+    created = client.post(
+        "/desktop/api/organization",
+        headers=_headers(owner),
+        json={"name": "North Shore"},
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    invited = client.post(
+        "/desktop/api/organization/members",
+        headers=_headers(owner),
+        json={"name": "Sam"},
+    )
+    assert invited.status_code == 201, invited.get_data(as_text=True)
+    assert _claim(home, _token(invited), "Sam").status_code == 200
+
+    with launch_desktop(home) as (_base, url, _desktop_headers):
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            page = browser.new_page()
+            page.set_default_timeout(15000)
+            page.goto(url)
+            page.get_by_text("Local organization", exact=True).click()
+            expect(page.get_by_text(
+                "Sam (member, organization sign-in ready)", exact=True
+            )).to_be_visible()
+            owner_row = page.locator("#organizationMembers li").filter(
+                has_text="Primary station (owner"
+            )
+            assert owner_row.get_by_role(
+                "button", name="Reset organization sign-in"
+            ).count() == 0
+            page.get_by_role("button", name="Reset organization sign-in").click()
+            expect(page.locator("#message")).to_contain_text(
+                "Current organization sessions stay signed in until the member redeems it"
+            )
+            expect(page.locator("#organizationInvitationLabel")).to_have_text(
+                "Organization sign-in reset link"
+            )
+            expect(page.locator("#organizationInvitationHelp")).to_contain_text(
+                "ends all of that member's organization sessions"
+            )
+            reset_url = page.locator("#organizationInvitationLink").input_value()
+            assert "?setup=1&reset=1#" in reset_url
+
+            member = browser.new_page()
+            member.set_default_timeout(15000)
+            member.goto(reset_url)
+            expect(member.locator("#joinHeading")).to_have_text("Reset organization sign-in")
+            expect(member.locator("#joinIntro")).to_contain_text(
+                "ends every organization session for this member"
+            )
+            expect(member.get_by_label("Your name")).to_be_hidden()
+            member.get_by_label("Sign-in name").fill("sam.new")
+            member.get_by_label("Password", exact=True).fill("new browser reset password")
+            member.get_by_label("Confirm password").fill("new browser reset password")
+            member.get_by_role("button", name="Save new organization sign-in").click()
+            expect(member.locator("#joinDoneText")).to_contain_text(
+                "Every previous organization session for this member was ended."
+            )
+            expect(member.locator("#joinOrganization")).to_have_text("North Shore")
+            member.get_by_role("link", name="Open organization sign-in").click()
+            member.get_by_label("Sign-in name").fill("sam.new")
+            member.get_by_label("Password").fill("new browser reset password")
+            member.get_by_role("button", name="Sign in to the organization").click()
+            expect(member.locator("#organizationMemberName")).to_have_text("Sam")
+            expect(member.locator("#organizationMemberLogin")).to_have_text("sam.new")
+
+            page.reload()
+            page.get_by_text("Local organization", exact=True).click()
+            expect(page.get_by_text(
+                "Sam (member, organization sign-in ready)", exact=True
+            )).to_be_visible()
+            expect(page.get_by_role(
+                "button", name="Reset organization sign-in"
+            )).to_have_count(1)
