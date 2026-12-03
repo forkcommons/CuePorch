@@ -862,7 +862,7 @@ Open **What's New** to browse released and upcoming announcements. Search or fil
 
 All approval switches start **off**. In the operator console, select **Load settings and review queue**. Enable **Require approval** for intake, caption, translation, AI video details, AI chapters, AI scripts, AI highlights, AI dubbed audio, event registration delivery, event engagement delivery, publication, replay, migration, grant, catalog, moderation, public comments or restoration. Each choice applies to this institution and this step. The queue updates when you change a switch. Approve or reject individual actions, and reload to see work that arrived since you opened the page. Turning a switch off releases eligible waiting work. A recorded rejection stands. Privacy, grant windows and source permissions still apply in automatic mode.
 
-For a work-specific problem, open **Support and appeals** with the work ID, describe the issue and save the returned case ID and private case key. Use them to add context, read the decision or submit an appeal. The operator monitors the inbox, records reasons and can suspend or restore the affected screenings. Set real support hours and contacts before inviting public reports.
+For a work-specific problem, select **Report video** under the player, describe the issue and save the returned case ID and private case key. The same case also opens from **Support and appeals** with the work ID. Use the case ID and key to add context, read the decision or submit an appeal. The operator monitors the inbox, records reasons and can suspend or restore the affected screenings. Set real support hours and contacts before inviting public reports.
 
 ## Technical user guide
 
