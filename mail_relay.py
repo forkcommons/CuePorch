@@ -23,11 +23,12 @@ def configured(origin):
     return (host, port, sender, username, secret) if 0 < port < 65536 and "@" in sender else None
 
 
-def deliver(config, address, subject, text, *, sender_name=None):
-    return delivery_outcome(config, address, subject, text, sender_name=sender_name) == "accepted"
+def deliver(config, address, subject, text, *, sender_name=None, html=None, inline_logo=None):
+    return delivery_outcome(config, address, subject, text, sender_name=sender_name,
+                            html=html, inline_logo=inline_logo) == "accepted"
 
 
-def delivery_outcome(config, address, subject, text, *, sender_name=None):
+def delivery_outcome(config, address, subject, text, *, sender_name=None, html=None, inline_logo=None):
     """Distinguish an explicit temporary rejection from an unacknowledged message."""
     host, port, sender, username, secret = config
     message = EmailMessage()
@@ -37,6 +38,12 @@ def delivery_outcome(config, address, subject, text, *, sender_name=None):
         message["From"] = Address(display_name=sender_name, addr_spec=sender) if sender_name else sender
         message["To"] = address
         message.set_content(text)
+        if html:
+            message.add_alternative(html, subtype="html")
+            if inline_logo:
+                subtype, data = inline_logo
+                message.get_body(preferencelist=("html",)).add_related(
+                    data, maintype="image", subtype=subtype, cid="<cueporch-logo>", disposition="inline")
         with smtplib.SMTP_SSL(host, port, timeout=6, context=ssl.create_default_context()) as relay:
             try:
                 if username:
