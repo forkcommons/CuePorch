@@ -24,8 +24,21 @@ on:
         description: Build commit when retesting exact signed bytes with a newer test harness
         type: string
         default: ''
+      macos_retest_run:
+        description: Prior Native packages run holding the exact macOS package to retest
+        type: string
+        default: ''
+      macos_retest_candidate:
+        description: Build commit of the existing macOS package
+        type: string
+        default: ''
+      macos_retest_sha256:
+        description: SHA-256 of the existing macOS package
+        type: string
+        default: ''
 permissions:
   contents: read
+  actions: read
 jobs:
   build-and-test:
     if: inputs.signed_windows_draft == ''
@@ -47,6 +60,19 @@ jobs:
           node-version: '22'
       - name: Check release identity
         run: python packaging/release_identity.py
+      - name: Validate exact macOS retest inputs
+        if: inputs.macos_retest_run != '' || inputs.macos_retest_candidate != '' || inputs.macos_retest_sha256 != ''
+        env:
+          RETEST_RUN: ${{ inputs.macos_retest_run }}
+          RETEST_CANDIDATE: ${{ inputs.macos_retest_candidate }}
+          RETEST_HASH: ${{ inputs.macos_retest_sha256 }}
+          RETEST_PLATFORM: ${{ inputs.platform }}
+          RETEST_SUITE: ${{ inputs.suite }}
+        shell: bash
+        run: |
+          [[ "$RETEST_PLATFORM" == "macos-15" && "$RETEST_SUITE" == "full" ]]
+          [[ "$RETEST_RUN" =~ ^[0-9]+$ && "$RETEST_CANDIDATE" =~ ^[0-9a-f]{40}$ && "$RETEST_HASH" =~ ^[0-9a-f]{64}$ ]]
+          git cat-file -e "$RETEST_CANDIDATE^{commit}"
       - name: Install build dependencies
         run: |
           python -m pip install -r requirements.txt pyinstaller==6.17.0 imageio-ffmpeg==0.6.0
@@ -82,10 +108,48 @@ jobs:
           if (!(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup 6 is unavailable on this runner.' }
           "ISCC=$iscc" >> $env:GITHUB_ENV
       - name: Build native layout and installer
+        if: inputs.macos_retest_run == ''
         run: |
           python packaging/build.py build
           python packaging/build.py package
           python packaging/package_receipt.py dist
+      - uses: actions/download-artifact@v4
+        if: inputs.macos_retest_run != ''
+        with:
+          name: CuePorch-development-macOS-${{ inputs.macos_retest_candidate }}
+          path: build/macos-retest
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.macos_retest_run }}
+      - name: Verify and stage only the exact existing package
+        if: inputs.macos_retest_run != ''
+        env:
+          RETEST_CANDIDATE: ${{ inputs.macos_retest_candidate }}
+          RETEST_HASH: ${{ inputs.macos_retest_sha256 }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, shutil, subprocess
+          from pathlib import Path
+
+          root = Path("build/macos-retest")
+          receipt_path, = root.rglob("package-receipt.json")
+          package, = root.rglob("*.pkg")
+          receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+          candidate = os.environ["RETEST_CANDIDATE"]
+          tree = subprocess.check_output(["git", "rev-parse", candidate + "^{tree}"], text=True).strip()
+          expected = (candidate, tree, package.name, package.stat().st_size, "Darwin", "arm64", False)
+          if tuple(receipt[key] for key in ("commit", "git_tree", "artifact", "bytes", "platform", "machine",
+                                            "source_dirty")) != expected:
+              raise SystemExit("The receipt does not identify the requested clean build.")
+          with package.open("rb") as stream:
+              digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          if digest != receipt["sha256"] or digest != os.environ["RETEST_HASH"]:
+              raise SystemExit("The archived PKG does not match the expected SHA-256.")
+          destination = Path("dist")
+          destination.mkdir(exist_ok=True)
+          for file in (receipt_path, package):
+              shutil.copyfile(file, destination / file.name)
+          PY
       - name: Install actual macOS or Linux package
         if: runner.os != 'Windows'
         shell: bash
@@ -113,7 +177,14 @@ jobs:
       - name: Set executable paths on macOS and Linux
         if: runner.os != 'Windows'
         shell: bash
-        run: echo "$GITHUB_WORKSPACE/build/media-tools" >> "$GITHUB_PATH"
+        run: |
+          tools="$GITHUB_WORKSPACE/build/media-tools"
+          if [[ ! -x "$tools/ffmpeg" ]]; then
+            mkdir -p "$tools"
+            ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$tools/ffmpeg"
+          fi
+          test -x "$tools/ffmpeg"
+          echo "$tools" >> "$GITHUB_PATH"
       - name: Select a DASH-capable independent decoder on macOS
         if: runner.os == 'macOS'
         shell: bash
