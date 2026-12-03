@@ -147,6 +147,12 @@ const organizationReady = document.getElementById("organizationReady");
 const organizationName = document.getElementById("organizationName");
 const organizationCurrent = document.getElementById("organizationCurrent");
 const organizationWorkspaces = document.getElementById("organizationWorkspaces");
+const organizationRoster = document.getElementById("organizationRoster");
+const organizationMembers = document.getElementById("organizationMembers");
+const organizationInvitation = document.getElementById("organizationInvitation");
+const organizationInvitationLink = document.getElementById("organizationInvitationLink");
+const copyOrganizationInvitation = document.getElementById("copyOrganizationInvitation");
+const inviteOrganizationMember = document.querySelector("#inviteOrganizationMember");
 const organizationHistory = document.getElementById("organizationHistory");
 const organizationEvents = document.getElementById("organizationEvents");
 const createOrganization = document.querySelector("#createOrganization");
@@ -184,6 +190,87 @@ async function removeOrganizationWorkspace(workspace) {
         message.textContent = "Could not remove this workspace from the directory. Try again.";
     }
 }
+function memberStateLabel(member) {
+    if (member.role === "owner")
+        return "owner";
+    if (member.state === "invited")
+        return "invitation pending";
+    if (member.state === "active")
+        return "member";
+    if (member.state === "suspended")
+        return "suspended";
+    return member.state;
+}
+function showOrganizationInvitation(url) {
+    organizationInvitationLink.value = url;
+    organizationInvitation.hidden = false;
+    organizationInvitationLink.focus();
+    organizationInvitationLink.select();
+}
+async function cancelOrganizationInvitation(member) {
+    try {
+        const response = await fetch("/desktop/api/organization/members/" + member.id, {
+            method: "DELETE", headers: ownerHeaders(),
+        });
+        if (!response.ok) {
+            message.textContent = await organizationError(response, "Could not cancel this invitation.");
+            return;
+        }
+        message.textContent = "Invitation canceled.";
+        await refreshOrganization();
+    }
+    catch {
+        message.textContent = "Could not cancel this invitation. Try again.";
+    }
+}
+async function resendOrganizationInvitation(member) {
+    try {
+        const response = await fetch("/desktop/api/organization/members/" + member.id + "/invite", {
+            method: "POST", headers: ownerHeaders(),
+        });
+        if (!response.ok) {
+            message.textContent = await organizationError(response, "Could not replace this invitation.");
+            return;
+        }
+        const data = await response.json();
+        message.textContent = "New single-use invitation for this device created. The older link no longer works.";
+        await refreshOrganization();
+        showOrganizationInvitation(data.url);
+    }
+    catch {
+        message.textContent = "Could not replace this invitation. Try again.";
+    }
+}
+async function removeOrganizationMember(member) {
+    try {
+        const response = await fetch("/desktop/api/organization/members/" + member.id, {
+            method: "DELETE", headers: ownerHeaders(),
+        });
+        if (!response.ok) {
+            message.textContent = await organizationError(response, "Could not remove this member.");
+            return;
+        }
+        message.textContent = "Member removed from the roster. Their workspace accounts and work are unchanged.";
+        await refreshOrganization();
+    }
+    catch {
+        message.textContent = "Could not remove this member. Try again.";
+    }
+}
+async function setOrganizationMemberState(member, action) {
+    try {
+        const response = await fetch("/desktop/api/organization/members/" + member.id + "/" + action, { method: "POST", headers: ownerHeaders() });
+        if (!response.ok) {
+            message.textContent = await organizationError(response, action === "suspend" ? "Could not suspend this member." : "Could not reactivate this member.");
+            return;
+        }
+        message.textContent = action === "suspend" ? "Member suspended." : "Member reactivated.";
+        await refreshOrganization();
+    }
+    catch {
+        message.textContent = "Could not update this member. Try again.";
+    }
+}
 async function refreshOrganization() {
     const response = await fetch("/desktop/api/organization", { headers: ownerHeaders() });
     if (!response.ok) {
@@ -195,12 +282,14 @@ async function refreshOrganization() {
     }
     const data = await response.json();
     organizationState = data;
+    organizationInvitation.hidden = true;
     if (!data.organization) {
         organizationNoOrganization.hidden = false;
         organizationNoOrganization.textContent = data.can_create
             ? "No local organization has been created."
             : "No local organization is available. Create one from the primary workspace.";
         organizationReady.hidden = true;
+        organizationRoster.hidden = true;
         createOrganization.hidden = !data.can_create;
         return;
     }
@@ -232,6 +321,49 @@ async function refreshOrganization() {
             organizationWorkspaces.append(item);
         }
     }
+    organizationRoster.hidden = !data.owner_view;
+    organizationMembers.replaceChildren();
+    for (const member of data.members) {
+        const item = document.createElement("li");
+        const label = document.createElement("span");
+        label.textContent = member.name + " (" + memberStateLabel(member) + ")";
+        item.append(label);
+        if (member.role !== "owner") {
+            if (member.state === "invited") {
+                const resend = document.createElement("button");
+                resend.type = "button";
+                resend.textContent = "Replace link";
+                resend.onclick = () => resendOrganizationInvitation(member);
+                const cancel = document.createElement("button");
+                cancel.type = "button";
+                cancel.textContent = "Cancel invitation";
+                cancel.onclick = () => cancelOrganizationInvitation(member);
+                item.append(" ", resend, " ", cancel);
+            }
+            else if (member.state === "active") {
+                const suspend = document.createElement("button");
+                suspend.type = "button";
+                suspend.textContent = "Suspend";
+                suspend.onclick = () => setOrganizationMemberState(member, "suspend");
+                item.append(" ", suspend);
+            }
+            else if (member.state === "suspended") {
+                const reactivate = document.createElement("button");
+                reactivate.type = "button";
+                reactivate.textContent = "Reactivate";
+                reactivate.onclick = () => setOrganizationMemberState(member, "reactivate");
+                item.append(" ", reactivate);
+            }
+            if (member.state !== "invited") {
+                const remove = document.createElement("button");
+                remove.type = "button";
+                remove.textContent = "Remove";
+                remove.onclick = () => removeOrganizationMember(member);
+                item.append(" ", remove);
+            }
+        }
+        organizationMembers.append(item);
+    }
     organizationEvents.replaceChildren();
     for (const event of data.events) {
         const item = document.createElement("li");
@@ -239,7 +371,21 @@ async function refreshOrganization() {
             ? "Enrolled"
             : event.action === "workspace_unenrolled"
                 ? "Removed from directory"
-                : "Created organization";
+                : event.action === "member_invited"
+                    ? "Invited member"
+                    : event.action === "invitation_resent"
+                        ? "Replaced invitation"
+                        : event.action === "invitation_claimed"
+                            ? "Member joined"
+                            : event.action === "member_suspended"
+                                ? "Suspended member"
+                                : event.action === "member_reactivated"
+                                    ? "Reactivated member"
+                                    : event.action === "member_removed"
+                                        ? "Removed member"
+                                        : event.action === "owner_registered"
+                                            ? "Registered owner"
+                                            : "Created organization";
         item.textContent = action + " · " + new Date(event.at * 1000).toLocaleString();
         organizationEvents.append(item);
     }
@@ -269,6 +415,47 @@ createOrganization.onsubmit = async (event) => {
     }
     finally {
         button.disabled = false;
+    }
+};
+inviteOrganizationMember.onsubmit = async (event) => {
+    event.preventDefault();
+    const name = String(new FormData(inviteOrganizationMember).get("member") || "").trim();
+    const button = inviteOrganizationMember.querySelector("button");
+    button.disabled = true;
+    try {
+        const response = await fetch("/desktop/api/organization/members", {
+            method: "POST",
+            headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ name }),
+        });
+        if (!response.ok) {
+            message.textContent = await organizationError(response, "Could not invite this member.");
+            return;
+        }
+        const data = await response.json();
+        inviteOrganizationMember.reset();
+        message.textContent = "Invitation created for this device. It can be used once and expires in seven days.";
+        await refreshOrganization();
+        showOrganizationInvitation(data.url);
+    }
+    catch {
+        message.textContent = "Could not invite this member. Try again.";
+    }
+    finally {
+        button.disabled = false;
+    }
+};
+copyOrganizationInvitation.onclick = async () => {
+    const value = organizationInvitationLink.value;
+    if (!value)
+        return;
+    try {
+        await navigator.clipboard.writeText(value);
+        message.textContent = "Invitation link copied.";
+    }
+    catch {
+        organizationInvitationLink.select();
+        message.textContent = "Copy the selected invitation link.";
     }
 };
 enrollOrganization.onclick = async () => {

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/cueporch.css">
+<title>Join organization · CuePorch</title>
+<main>
+  <h1>Claim organization membership</h1>
+  <p>This invitation opens only in a browser on the computer that holds the organization. It adds your name to the organization's member roster. It does not create an account, sign you in, or give you access to any workspace.</p>
+  <form id="join">
+    <label>Your name <input id="joinName" name="name" maxlength="80" autocomplete="name" required></label>
+    <button>Claim on this device</button>
+  </form>
+  <p role="status" id="joinMessage"></p>
+  <section id="joinDone" hidden>
+    <h2 id="joinOrganization"></h2>
+    <p>You are on the member roster. Nothing else on this computer has changed.</p>
+  </section>
+</main>
+<script type="module" src="/static/ui/organization_join.js"></script>
+</html>
