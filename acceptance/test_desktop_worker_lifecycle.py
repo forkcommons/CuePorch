@@ -384,7 +384,7 @@ def test_workspace_creation_commits_atomically(tmp_path):
     app.testing = True
 
     def save(path, values):
-        if values["institution"] == "Fail":
+        if values.get("institution") == "Fail":
             raise OSError("disk full")
         path.write_text(json.dumps(values), encoding="utf8")
 
@@ -407,10 +407,11 @@ def test_workspace_creation_commits_atomically(tmp_path):
     response = client.put(f"/desktop/api/workspaces/{created}", json={"name": "Archive"})
     assert response.status_code == 201
     created_directory = home / "workspaces" / created.hex
-    assert [item.name for item in created_directory.iterdir()] == ["operator.json"]
+    assert {item.name for item in created_directory.iterdir()} == {"operator.json", "workspace.json"}
     record = json.loads((created_directory / "operator.json").read_text(encoding="utf8"))
     assert record["institution"] == "Archive"
     assert all(len(record[role]) == 43 for role in ("operator", "creator", "station", "publisher"))
+    assert json.loads((created_directory / "workspace.json").read_text(encoding="utf8"))["schema"] == 1
     assert not list((home / "workspaces").glob(".create-*"))
     assert client.put(f"/desktop/api/workspaces/{uuid4()}", json={"name": "archive"}).status_code == 409
 

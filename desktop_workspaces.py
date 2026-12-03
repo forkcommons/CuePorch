@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import secrets
@@ -24,6 +25,52 @@ import team_branding
 SESSION_URL = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/desktop#[A-Za-z0-9_-]{43}")
 OWNER_HEADER = "X-CuePorch-Operator"
 WORKSPACE_ID = re.compile("[a-f0-9]{32}")
+WORKSPACE_FILE = "workspace.json"
+
+
+def workspace_identity(directory, save=None, create=False):
+    """Return this workspace's stable identity, optionally creating it once."""
+    path = directory / WORKSPACE_FILE
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return None
+    if path.is_file():
+        try:
+            record = json.loads(path.read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(record, dict) or record.get("schema") != 1:
+            return None
+        identifier = record.get("id")
+        if not isinstance(identifier, str):
+            return None
+        identifier = identifier.lower()
+        if WORKSPACE_ID.fullmatch(identifier) is None:
+            return None
+        created = record.get("created")
+        if not isinstance(created, str) or not created:
+            return None
+        return dict(id=identifier, created=created)
+    if not create or not directory.is_dir() or directory.is_symlink():
+        return None
+    record = dict(
+        schema=1,
+        id=uuid4().hex,
+        created=datetime.now(timezone.utc).isoformat(),
+    )
+    try:
+        if save is None:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=directory, delete=False
+            ) as f:
+                json.dump(record, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(f.name, path)
+        else:
+            save(path, record)
+    except OSError:
+        return None
+    return record
 
 
 def nested(home):
@@ -122,6 +169,8 @@ def register(shell, home, initialized, owner, save, same_origin):
                 keys = {key: secrets.token_urlsafe(32)
                         for key in ("operator", "creator", "station", "publisher")}
                 save(staging / "operator.json", keys | dict(institution=name))
+                if workspace_identity(staging, save, create=True) is None:
+                    raise OSError("Could not create the workspace identity.")
                 os.rename(staging, directory)
             finally:
                 if staging.exists():

@@ -18,6 +18,7 @@ from flask import Flask, abort, jsonify, render_template, request
 from waitress import create_server, wasyncore
 
 import desktop_workspaces
+import organization
 import dash_transmitter
 import team_branding
 from browser_account_security import same_origin
@@ -181,6 +182,12 @@ def main():
 
     if owner.exists():
         institution = activate()
+        # Existing installations gain a stable identity on restart. This is not
+        # enrollment; the workspace still has to be added to the directory explicitly.
+        try:
+            desktop_workspaces.workspace_identity(home, save, create=True)
+        except OSError:
+            pass
 
     @shell.before_request
     def local_access():
@@ -321,6 +328,8 @@ def main():
                 institution = None
                 _stop_app(old)
             institution = activate()
+            if desktop_workspaces.workspace_identity(home, save, create=True) is None:
+                abort(503, "Could not save this workspace's identity. Try again.")
             return jsonify(ok=True)
 
     def workspace_owner():
@@ -339,6 +348,11 @@ def main():
 
     stop_workspaces = desktop_workspaces.register(
         shell, home, lambda: institution is not None, workspace_owner, save, same_origin,
+    )
+    organization_root = home.parent.parent if desktop_workspaces.nested(home) else home
+    organization.register(
+        shell, organization_root, home, lambda: institution is not None,
+        workspace_owner, save, same_origin,
     )
 
     @shell.post("/desktop/api/quit")
