@@ -1312,9 +1312,9 @@ class VimeoFolderMigration(unittest.TestCase):
             section = page.locator("#groupInventory")
             expect(section).to_be_visible()
             expect(page.locator("#groupInventoryRows")).to_contain_text("Local Filmmakers")
-            expect(page.locator("#groupInventoryRows")).to_contain_text("Recreate manually")
+            expect(page.locator("#groupInventoryRows")).to_contain_text("Sign in to Watch")
             expect(page.locator("#groupInventoryRows")).to_contain_text("Archive Circle")
-            expect(page.locator("#groupInventoryRows")).to_contain_text("Inventory incomplete")
+            expect(page.locator("#groupInventoryRows")).to_contain_text("Video list incomplete")
             expect(page.locator("#groupInventoryRows")).to_contain_text("HTTP 403")
 
             preview = self.client.get("/api/migration", headers=self.auth).json
@@ -1327,14 +1327,16 @@ class VimeoFolderMigration(unittest.TestCase):
                                              first["membership_complete"]))
             self.assertEqual(([], 2, False), (second["members"], second["source_video_count"],
                                               second["membership_complete"]))
+            self.assertEqual(("sign in to create", "source video list incomplete"),
+                             (first["recreation"]["state"], second["recreation"]["state"]))
             self.assertNotIn("fixture", json.dumps(preview))
 
             page.locator("#transfer").click()
             expect(page.locator("#status")).to_have_text("transferred", timeout=30000)
             rows = report()
             self.assertEqual("/groups/601", rows[("group", "601")]["source_collection_id"])
-            self.assertEqual("requires manual recreation", rows[("group", "601")]["state"])
-            self.assertIn("does not create or edit Vimeo groups", rows[("group", "601")]["detail"])
+            self.assertEqual("requires private draft", rows[("group", "601")]["state"])
+            self.assertIn("does not copy source members", rows[("group", "601")]["detail"])
             self.assertEqual("inventory incomplete", rows[("group", "602")]["state"])
             self.assertIn("HTTP 403", rows[("group", "602")]["detail"])
             with closing(sqlite3.connect(self.collection.parent / "workspace.sqlite")) as con:
@@ -1361,6 +1363,87 @@ class VimeoFolderMigration(unittest.TestCase):
             self.assertIn("HTTP 403", missing["detail"])
             with closing(sqlite3.connect(self.collection.parent / "workspace.sqlite")) as con:
                 self.assertEqual(0, con.execute("SELECT COUNT(*) FROM audience_group").fetchone()[0])
+
+    def test_group_private_draft_creation_is_explicit_and_repeat_safe(self):
+        self.source.group_fixture = True
+        endpoint = self.base + "/api/migration/groups/601"
+        json_headers = self.auth | {"Content-Type": "application/json"}
+        with sync_playwright() as playwright, chromium(playwright) as browser:
+            context = browser.new_context()
+            signup = context.request.post(self.base + "/api/viewer/signup",
+                                          headers={"X-CuePorch-Viewer": "1", "Content-Type": "application/json"},
+                                          data=json.dumps({
+                                              "name": "Draft owner", "email": "draft-owner@viewers.invalid",
+                                              "password": "Fixture strong phrase 92!",
+                                          }))
+            self.assertEqual(201, signup.status, signup.text())
+            page = context.new_page()
+            page.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(self.operator)})")
+            page.goto(self.base + "/operator/migration")
+            page.locator("#inventory").click()
+            expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
+            page.locator("#transfer").click()
+            expect(page.locator("#status")).to_have_text("transferred", timeout=30000)
+
+            preview = page.request.get(self.base + "/api/migration", headers=self.auth).json()
+            first = next(group for group in preview["groups"] if group["source_id"] == "601")
+            second = next(group for group in preview["groups"] if group["source_id"] == "602")
+            self.assertEqual(("ready", "create"),
+                             (first["recreation"]["state"], first["recreation"]["action"]))
+            self.assertEqual("source video list incomplete", second["recreation"]["state"])
+
+            denied = page.request.post(endpoint, headers=json_headers, data=json.dumps({}))
+            self.assertEqual(400, denied.status, denied.text())
+            incomplete = page.request.post(self.base + "/api/migration/groups/602",
+                                           headers=json_headers,
+                                           data=json.dumps({"confirm": "create-private-draft"}))
+            self.assertEqual(409, incomplete.status, incomplete.text())
+
+            create = page.get_by_role("button", name="Create private draft", exact=True)
+            expect(create).to_be_visible()
+            create.click()
+            expect(page.locator("#groupInventoryIssue")).to_contain_text("Private draft created")
+            expect(page.get_by_role("link", name="Open saved private draft", exact=True)).to_be_visible()
+
+            preview = page.request.get(self.base + "/api/migration", headers=self.auth).json()
+            first = next(group for group in preview["groups"] if group["source_id"] == "601")
+            saved = first["recreation"]["destination"]
+            self.assertEqual(("vimeo-group-601", "members", 2),
+                             (saved["slug"], saved["access"], saved["video_count"]))
+            self.assertEqual(["999"], first["recreation"]["missing"])
+
+            with closing(sqlite3.connect(self.collection.parent / "workspace.sqlite")) as con:
+                con.row_factory = sqlite3.Row
+                group = con.execute("SELECT * FROM audience_group WHERE slug='vimeo-group-601'").fetchone()
+                self.assertEqual(("Local Filmmakers", "members"), (group["title"], group["access"]))
+                self.assertEqual(0, con.execute("SELECT COUNT(*) FROM audience_group_member").fetchone()[0])
+                self.assertEqual(0, con.execute("SELECT COUNT(*) FROM audience_group_invite").fetchone()[0])
+                self.assertEqual({("work", work_id("station", "vimeo", "71")),
+                                  ("work", work_id("station", "vimeo", "72"))},
+                                 {tuple(row) for row in con.execute(
+                                     "SELECT kind,slug FROM audience_group_video")})
+                revision = group["revision"]
+
+            repeated = page.request.post(endpoint, headers=json_headers,
+                                         data=json.dumps({"confirm": "create-private-draft"}))
+            self.assertEqual(200, repeated.status, repeated.text())
+            self.assertFalse(repeated.json()["created"])
+            self.assertEqual("vimeo-group-601", repeated.json()["destination"]["slug"])
+            with closing(sqlite3.connect(self.collection.parent / "workspace.sqlite")) as con:
+                con.row_factory = sqlite3.Row
+                unchanged = con.execute("SELECT * FROM audience_group WHERE slug='vimeo-group-601'").fetchone()
+                self.assertEqual((revision, "Local Filmmakers"), (unchanged["revision"], unchanged["title"]))
+                self.assertEqual(1, con.execute("SELECT COUNT(*) FROM audience_group").fetchone()[0])
+                self.assertEqual(2, con.execute("SELECT COUNT(*) FROM audience_group_video").fetchone()[0])
+
+            report = page.request.get(self.base + "/api/migration/resources.csv", headers=self.auth)
+            rows = {(row["resource"], row["source_id"]): row
+                    for row in csv.DictReader(io.StringIO(report.text()))}
+            self.assertEqual("mapped private draft", rows[("group", "601")]["state"])
+            self.assertIn("Source members, invitations and access rules were not copied",
+                          rows[("group", "601")]["detail"])
+            self.assertIn("999", rows[("group", "601")]["detail"])
+            self.assertEqual("inventory incomplete", rows[("group", "602")]["state"])
 
     def test_showcase_style_migration_roundtrip(self):
         self.source.channel_fixture = True
