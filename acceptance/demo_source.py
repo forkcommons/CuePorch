@@ -298,6 +298,39 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                 elif path == "/channels/902/videos" and getattr(self.server, "channel_fixture", False):
                     self.send_error(403)
                     return
+                elif path == "/users/10/groups" and getattr(self.server, "group_fixture", False):
+                    if getattr(self.server, "group_denied", False):
+                        return self.send_error(403)
+                    if parse_qs(urlsplit(self.path).query).get("filter") != ["moderated"]:
+                        return self.send_error(400)
+                    page = parse_qs(urlsplit(self.path).query).get("page", ["1"])[0]
+                    if page == "2":
+                        values = [dict(
+                            uri="/groups/602", name="Archive Circle", privacy="private",
+                            description="Private working group",
+                            metadata={"connections": {"users": {"total": 4}, "videos": {"total": 2}}},
+                        )]
+                        following = None
+                    else:
+                        values = [dict(
+                            uri="/groups/601", name="Local Filmmakers", privacy="public",
+                            description="Public community group",
+                            metadata={"connections": {"users": {"total": 12}, "videos": {"total": 3}}},
+                        )]
+                        following = path + "?page=2"
+                    total = 2
+                elif path == "/groups/601/videos" and getattr(self.server, "group_fixture", False):
+                    if path in getattr(self.server, "denied_group_members", ()):
+                        return self.send_error(403)
+                    page = parse_qs(urlsplit(self.path).query).get("page", ["1"])[0]
+                    subset = ["72", "71"] if page == "1" else ["999"]
+                    following = path + "?per_page=100&page=2" if page == "1" else None
+                    total = 3
+                    values = [{"uri": "/videos/" + uid} for uid in subset]
+                elif path == "/groups/602/videos" and getattr(self.server, "group_fixture", False):
+                    if path in getattr(self.server, "denied_group_members", ()):
+                        return self.send_error(403)
+                    values = [{"uri": "/videos/72"}]
                 elif path == "/users/10/live_events" and getattr(self.server, "live_event_fixture", False):
                     requested = parse_qs(urlsplit(self.path).query).get("fields", [""])[0]
                     if (getattr(self.server, "event_reject_registration_field", False)

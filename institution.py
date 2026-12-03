@@ -653,6 +653,7 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                                 receipt["state"] = "retained"
                 status.update(works=entries, showcases=showcases, showcase_issue=data.get("showcase_issue"),
                               channels=channels, channel_issue=data.get("channel_issue"),
+                              groups=data.get("groups", []), group_issue=data.get("group_issue"),
                               folders=data.get("folders", []), folder_issue=data.get("folder_issue"))
             except (ValueError, OSError, KeyError):
                 return dict(state="failed", detail="The saved inventory is unavailable. Preview the transfer again.")
@@ -781,7 +782,8 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
             return " ".join(value for value in (track.get("language"), track.get("kind")) if isinstance(value, str))
 
         for collection_type, issue in (("folder", "folder_issue"), ("showcase", "showcase_issue"),
-                                       ("channel", "channel_issue"), ("live event", "live_event_archives_issue")):
+                                       ("channel", "channel_issue"), ("group", "group_issue"),
+                                       ("live event", "live_event_archives_issue")):
             if data.get(issue):
                 yield row(collection_type, "", "", "", "inventory incomplete", data[issue])
 
@@ -824,6 +826,24 @@ def create_app(root, database, operator, institution, simulation=None, *, initia
                               source_collection=collection["source_id"], destination_collection=target,
                               source_position=index if exact_order else "",
                               destination_position=positions.get(uid, ""))
+
+        for group in data.get("groups", []):
+            complete = group.get("membership_complete", False)
+            detail = ("CuePorch does not create or edit Vimeo groups. Recreate this community group "
+                      "manually if the source group should continue.")
+            if group.get("source_member_count") is not None:
+                detail += f" Vimeo reports {group['source_member_count']} members."
+            if group.get("source_video_count") is not None:
+                detail += f" Vimeo reports {group['source_video_count']} videos."
+            if group.get("members"):
+                detail += f" {len(group['members'])} group videos are in the account inventory."
+            if group.get("missing"):
+                detail += " Outside the account inventory: " + ", ".join(group["missing"]) + "."
+            if group.get("issues"):
+                detail += " " + " ".join(group["issues"])
+            yield row("group", group["source_id"], group["title"], "",
+                      "requires manual recreation" if complete else "inventory incomplete", detail,
+                      source_collection=group["uri"])
 
         for series in vimeo_event_series.reconciliation(con, migration_account()):
             detail = f"{series['event_count']} listed source events."

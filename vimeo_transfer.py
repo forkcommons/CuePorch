@@ -1369,6 +1369,103 @@ def channel_inventory(institution, source, account, video_ids, *, root, dry_run)
     return result, None
 
 
+def group_inventory(institution, source, account, video_ids):
+    """List groups the source account moderates without creating local groups.
+
+    Vimeo groups are community spaces, while CuePorch groups are created by a
+    viewer account.  The transfer therefore inventories the source groups and
+    their video membership for a manual recreation decision.  It never creates
+    or edits a local group.
+    """
+    path = account + "/groups"
+    try:
+        groups = list(source.pages(path, params={"filter": "moderated"}))
+    except SourceFailure as exc:
+        if exc.status in (403, 404):
+            return [], f"Group inventory returned HTTP {exc.status}. Check the account's group access."
+        raise
+    result = []
+    seen = set()
+    for item in groups:
+        identity = re.fullmatch(r"/groups/([0-9]+)", item.get("uri", ""))
+        if not identity:
+            raise ValueError("Invalid group identity")
+        identifier = identity.group(1)
+        if identifier in seen:
+            raise ValueError("Duplicate group identity")
+        seen.add(identifier)
+        uri = "/groups/" + identifier
+        issues = []
+        membership_complete = True
+        try:
+            members = list(source.pages(uri + "/videos"))
+        except SourceFailure as exc:
+            if exc.status not in (403, 404):
+                raise
+            members = []
+            membership_complete = False
+            issues.append(f"Video list returned HTTP {exc.status}.")
+        ids = []
+        for member in members:
+            member_uri = re.fullmatch(r"/videos/([0-9]+)", member.get("uri", ""))
+            if not member_uri:
+                raise ValueError("Invalid group video identity")
+            ids.append(member_uri.group(1))
+        if len(set(ids)) != len(ids):
+            membership_complete = False
+            issues.append("Vimeo returned a duplicate group video.")
+        ids = list(dict.fromkeys(ids))
+
+        metadata = item.get("metadata")
+        connections = metadata.get("connections") if isinstance(metadata, dict) else None
+
+        def total(key):
+            value = connections.get(key) if isinstance(connections, dict) else None
+            count = value.get("total") if isinstance(value, dict) else None
+            return count if type(count) is int and count >= 0 else None
+
+        source_member_count, source_video_count = total("users"), total("videos")
+        if source_video_count is not None and source_video_count != len(ids):
+            membership_complete = False
+            issues.append(
+                f"Vimeo reported {source_video_count} group videos but the listing returned {len(ids)}."
+            )
+        missing = [vid for vid in ids if vid not in video_ids]
+        recovered = [work_id(institution, "vimeo", vid) for vid in ids if vid in video_ids]
+
+        privacy = item.get("privacy")
+        source_privacy = {}
+        visibility = "unknown"
+        if isinstance(privacy, dict):
+            for key in ("view", "join", "comment", "invite", "videos"):
+                value = privacy.get(key)
+                if isinstance(value, str) and value.strip():
+                    source_privacy[key] = value.strip()[:32]
+            visibility = source_privacy.get("view", "unknown")
+        elif isinstance(privacy, str) and privacy.strip():
+            visibility = privacy.strip()[:32]
+
+        title, description = item.get("name"), item.get("description")
+        result.append(dict(
+            id=work_id(institution, "vimeo-group", uri),
+            uri=uri,
+            source_id=identifier,
+            source_url=f"https://vimeo.com/groups/{identifier}",
+            title=(title.strip()[:128] if isinstance(title, str) else "") or "Untitled group",
+            description=description.strip()[:5000] if isinstance(description, str) else "",
+            source_visibility=visibility,
+            source_privacy=source_privacy,
+            source_member_count=source_member_count,
+            source_video_count=source_video_count,
+            members=list(dict.fromkeys(recovered)),
+            source_members=list(dict.fromkeys(ids)),
+            membership_complete=membership_complete,
+            missing=list(dict.fromkeys(missing)),
+            issues=issues,
+        ))
+    return result, None
+
+
 def event_schedule_draft(value):
     if value is None or value == {}:
         return None
@@ -1677,6 +1774,7 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
     (root / "objects").mkdir(exist_ok=True)
     showcases, showcase_issue = showcase_inventory(institution, source, account, video_ids, root=root, dry_run=dry_run)
     channels, channel_issue = channel_inventory(institution, source, account, video_ids, root=root, dry_run=dry_run)
+    groups, group_issue = group_inventory(institution, source, account, video_ids)
     folders, folder_map, folder_issue = folder_inventory(institution, source, account, profile, videos)
     (root / "checkpoints").mkdir(exist_ok=True)
     works = []
@@ -1937,6 +2035,7 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
     manifest = dict(
         schema=1, institution=institution, works=works, showcases=showcases, showcase_issue=showcase_issue,
         channels=channels, channel_issue=channel_issue,
+        groups=groups, group_issue=group_issue,
         folders=folders, folder_issue=folder_issue,
         live_event_archives=live_event_archives, live_event_archives_issue=live_event_archives_issue,
     )
