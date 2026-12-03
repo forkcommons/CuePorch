@@ -30,6 +30,7 @@ type OrganizationMember = {
   state: string;
   joined: number | null;
   invite_expires: number | null;
+  reset_pending: boolean;
 };
 type OrganizationAccess = {
   id: string;
@@ -470,6 +471,23 @@ async function resetOrganizationSignIn(member: OrganizationMember) {
   }
 }
 
+async function cancelOrganizationReset(member: OrganizationMember) {
+  try {
+    const response = await fetch(
+      "/desktop/api/organization/members/" + member.id + "/sign-in/reset",
+      {method: "DELETE", headers: ownerHeaders()},
+    );
+    if (!response.ok) {
+      message.textContent = await organizationError(response, "Could not cancel this reset link.");
+      return;
+    }
+    message.textContent = "Reset link canceled. The older link no longer works.";
+    await refreshOrganization();
+  } catch {
+    message.textContent = "Could not cancel this reset link. Try again.";
+  }
+}
+
 async function removeOrganizationMember(member: OrganizationMember) {
   try {
     const response = await fetch("/desktop/api/organization/members/" + member.id, {
@@ -607,6 +625,13 @@ async function refreshOrganization() {
           reset.textContent = "Reset organization sign-in";
           reset.onclick = () => resetOrganizationSignIn(member);
           item.append(" ", reset);
+          if (member.reset_pending) {
+            const cancel = document.createElement("button");
+            cancel.type = "button";
+            cancel.textContent = "Cancel reset link";
+            cancel.onclick = () => cancelOrganizationReset(member);
+            item.append(" ", cancel);
+          }
         }
         const suspend = document.createElement("button");
         suspend.type = "button";
@@ -764,7 +789,9 @@ async function refreshOrganization() {
                                             ? "Created sign-in reset link"
                                             : event.action === "sign_in_reset"
                                               ? "Reset organization sign-in"
-                                              : "Created organization";
+                                              : event.action === "sign_in_reset_canceled"
+                                                ? "Canceled sign-in reset link"
+                                                : "Created organization";
     item.textContent = action + " · " + new Date(event.at * 1000).toLocaleString();
     organizationEvents.append(item);
   }
