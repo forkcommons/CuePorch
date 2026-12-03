@@ -6,6 +6,9 @@ const endpoint = document.body.dataset.speakerEndpoint;
 const button = (id) => document.getElementById(id);
 const join = button("joinSpeaker"), camera = button("toggleSpeakerCamera"), mic = button("toggleSpeakerMic"), leave = button("leaveSpeaker");
 const preview = document.querySelector("#guestSpeakerPreview");
+const deviceCheck = document.querySelector("#guestDeviceCheck");
+const micLevel = document.querySelector("#guestMicLevel");
+const micStatus = document.querySelector("#guestMicStatus");
 const status = document.querySelector("#guestSpeakerStatus");
 const name = document.querySelector("#guestSpeakerName");
 const presentation = document.querySelector("#guestPresentation");
@@ -29,6 +32,14 @@ let shownSlide = null;
 let currentImage = "";
 let imageRequest;
 let movingSlide = false;
+let meterContext = null;
+let meterSource = null;
+let meter = null;
+let meterFrame = 0;
+let meterSamples = new Float32Array(0);
+let meterStarted = 0;
+let heardSignal = false;
+let micBlocked = false;
 const chat = speakerChat(endpoint, () => token);
 const prompter = new StudioPrompter(() => stream?.getAudioTracks().find(track => track.enabled && track.readyState === "live"), () => token, endpoint + "/teleprompter/voice");
 let previousFrame = performance.now();
@@ -40,6 +51,7 @@ function scrollPrompt(now) {
 requestAnimationFrame(scrollPrompt);
 function stop() {
     clearTimeout(timer);
+    stopMicCheck();
     connection?.close();
     connection = null;
     revision = null;
@@ -53,6 +65,117 @@ function stop() {
     showSlides(null);
 }
 function message(error) { status.textContent = error instanceof Error ? error.message : String(error); }
+function mediaMessage(error) {
+    if (!(error instanceof Error))
+        return String(error);
+    switch (error.name) {
+        case "NotAllowedError":
+        case "SecurityError":
+            return "Camera or microphone access was blocked. Allow access in this browser, then select Join with camera and mic again.";
+        case "NotFoundError":
+            return "No camera or microphone was found. Connect a device, then select Join with camera and mic again.";
+        case "NotReadableError":
+            return "The camera or microphone is busy in another app. Close that app, then select Join with camera and mic again.";
+        case "OverconstrainedError":
+            return "This browser cannot use the selected camera or microphone. Choose another device, then select Join again.";
+        default:
+            return error.message;
+    }
+}
+function setMicStatus(text) {
+    if (micStatus.textContent !== text)
+        micStatus.textContent = text;
+}
+function stopMicCheck() {
+    cancelAnimationFrame(meterFrame);
+    meterSource?.disconnect();
+    meter?.disconnect();
+    if (meterContext)
+        void meterContext.close().catch(() => { });
+    meterContext = meterSource = meter = null;
+    meterFrame = 0;
+    micBlocked = false;
+    micLevel.value = 0;
+    deviceCheck.hidden = true;
+}
+function checkMic() {
+    const track = stream?.getAudioTracks()[0];
+    if (!track) {
+        micLevel.value = 0;
+        setMicStatus("No microphone is available. Select Leave speaker room, check the device, then join again.");
+        return;
+    }
+    if (track.readyState === "ended") {
+        micLevel.value = 0;
+        setMicStatus("Microphone disconnected. Select Leave speaker room, reconnect the device, then join again.");
+        return;
+    }
+    if (!track.enabled) {
+        micLevel.value = 0;
+        setMicStatus("Microphone is muted. Select Unmute microphone to check it.");
+        micBlocked = true;
+        meterFrame = requestAnimationFrame(checkMic);
+        return;
+    }
+    if (track.muted) {
+        micLevel.value = 0;
+        setMicStatus("Microphone is muted by the browser or system. Unmute it, then check again.");
+        micBlocked = true;
+        meterFrame = requestAnimationFrame(checkMic);
+        return;
+    }
+    if (micBlocked && meter) {
+        micBlocked = false;
+        heardSignal = false;
+        meterStarted = performance.now();
+        setMicStatus("Checking the microphone…");
+    }
+    if (!meter)
+        return;
+    meter.getFloatTimeDomainData(meterSamples);
+    let energy = 0;
+    for (const sample of meterSamples)
+        energy += sample * sample;
+    const level = Math.min(1, 4 * Math.sqrt(energy / meterSamples.length));
+    micLevel.value = level;
+    const now = performance.now();
+    if (level > 0.02) {
+        heardSignal = true;
+        setMicStatus("Microphone is picking up sound. This is a local check only.");
+    }
+    else if (!heardSignal && now - meterStarted > 3500) {
+        setMicStatus("No microphone signal yet. Check the selected microphone or unmute it.");
+    }
+    meterFrame = requestAnimationFrame(checkMic);
+}
+function startMicCheck(media) {
+    stopMicCheck();
+    deviceCheck.hidden = false;
+    meterStarted = performance.now();
+    heardSignal = false;
+    setMicStatus("Checking the microphone…");
+    const track = media.getAudioTracks()[0];
+    if (!track) {
+        setMicStatus("No microphone was shared. Leave the speaker room, allow microphone access, then join again.");
+        return;
+    }
+    try {
+        meterContext = new AudioContext();
+        meterSource = meterContext.createMediaStreamSource(new MediaStream([track]));
+        meter = meterContext.createAnalyser();
+        meter.fftSize = 512;
+        meterSource.connect(meter);
+        const silent = meterContext.createGain();
+        silent.gain.value = 0;
+        meter.connect(silent).connect(meterContext.destination);
+        meterSamples = new Float32Array(meter.fftSize);
+        void meterContext.resume().catch(() => { });
+        meterFrame = requestAnimationFrame(checkMic);
+    }
+    catch {
+        setMicStatus("The microphone could not be checked in this browser. Use Speaker chat to coordinate with the producer.");
+    }
+}
 function releaseSlideImage() {
     imageRequest?.abort();
     if (currentImage)
@@ -229,12 +352,13 @@ join.onclick = async () => {
         }
         preview.srcObject = stream;
         preview.hidden = camera.hidden = mic.hidden = leave.hidden = false;
+        startMicCheck(stream);
         join.hidden = true;
         void update();
     }
     catch (error) {
         stop();
-        message(error);
+        message(mediaMessage(error));
     }
     finally {
         setup = join.disabled = false;
@@ -250,6 +374,7 @@ function toggle(kind, control, on, off) {
 camera.onclick = () => toggle("video", camera, "Turn camera off", "Turn camera on");
 mic.onclick = () => {
     toggle("audio", mic, "Mute microphone", "Unmute microphone");
+    void meterContext?.resume().catch(() => { });
     prompter.setContext(false, false);
 };
 leave.onclick = async () => {
