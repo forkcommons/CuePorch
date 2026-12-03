@@ -388,6 +388,7 @@ form:not([hidden]) { display: grid; gap: .8rem; max-width: 42rem; margin: 1rem 0
 #teamAnalyticsAccess[hidden], #teamAnalyticsSettings[hidden] { display: none; }
 label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 form label:not([hidden]) { display: grid; gap: .15rem; }
+form label[hidden] { display: none; }
 input, select, textarea, button { font: inherit; }
 input, select, textarea { padding: .45rem .6rem; border: 1px solid #6e8387; border-radius: .3rem; min-width: 0; }
 input[type=checkbox] { width: 1.1rem; height: 1.1rem; accent-color: #175663; }

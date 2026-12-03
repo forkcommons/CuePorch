@@ -4,8 +4,8 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Claim organization membership · CuePorch</title>
 <main>
-  <h1>Claim organization membership</h1>
-  <p>This single-use link works only in a browser on the computer that holds the organization. It sets up a local organization sign-in and adds or updates only that roster record. It does not verify an email address, create a workspace account, sign you in to a workspace or grant access to one.</p>
+  <h1 id="joinHeading">Claim organization membership</h1>
+  <p id="joinIntro">This single-use link works only in a browser on the computer that holds the organization. It sets up a local organization sign-in and adds or updates only that roster record. It does not verify an email address, create a workspace account, sign you in to a workspace or grant access to one.</p>
   <form id="join">
     <label id="joinNameLabel">Your name <input id="joinName" name="name" maxlength="80" autocomplete="name"></label>
     <label>Sign-in name <input id="joinLogin" name="login" maxlength="40" minlength="3" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
@@ -16,7 +16,7 @@
   <p role="status" id="joinMessage"></p>
   <section id="joinDone" hidden>
     <h2 id="joinOrganization"></h2>
-    <p>You are on the member roster. Your local organization sign-in is ready.</p>
+    <p id="joinDoneText">You are on the member roster. Your local organization sign-in is ready.</p>
     <p><a href="/organization">Open organization sign-in</a></p>
   </section>
 </main>

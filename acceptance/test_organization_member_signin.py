@@ -8,7 +8,7 @@ from uuid import uuid4
 from cueporch import dump
 from institution import create_app
 import organization
-from test_organization_directory import _app, _headers, _workspace
+from test_organization_directory import _app, _events, _headers, _workspace
 
 
 OWNER = "primary-owner-sign-in-000000000000000"
@@ -56,6 +56,186 @@ def _cookie(response):
     value = response.headers.get("Set-Cookie", "")
     assert value
     return value.split(";", 1)[0].split("=", 1)[1]
+
+
+def _reset(client, member_id, operator=OWNER):
+    return client.post(
+        "/desktop/api/organization/members/" + member_id + "/sign-in/reset",
+        headers=_headers(operator),
+    )
+
+
+def _signed_in(home, login="sam", password=PASSWORD):
+    response = _sign_in(home, login=login, password=password)
+    assert response.status_code == 200, response.get_data(as_text=True)
+    client = _app(home, OWNER).test_client()
+    client.set_cookie("cueporch-org", _cookie(response))
+    return client
+
+
+def test_owner_reset_replaces_one_member_credential_and_ends_only_their_sessions(tmp_path):
+    home = tmp_path / "primary"
+    _workspace(home, "Primary station", OWNER)
+    client, created = _create(home)
+    owner_id = created["members"][0]["id"]
+
+    invited = _invite(client, "Sam")
+    member_id = invited.json["member"]["id"]
+    assert _claim(home, _token(invited)).status_code == 200
+    alex = _invite(client, "Alex")
+    alex_id = alex.json["member"]["id"]
+    assert _claim(home, _token(alex), name="Alex", login="alex").status_code == 200
+    members_before = client.get(
+        "/desktop/api/organization/members", headers=_headers(OWNER),
+    ).json["members"]
+    joined_before = next(
+        row["joined"] for row in members_before if row["id"] == member_id
+    )
+
+    assert _reset(client, owner_id).status_code == 409
+    assert _reset(client, member_id, operator=CHILD_OWNER).status_code == 403
+
+    first = _reset(client, member_id)
+    assert first.status_code == 200, first.get_data(as_text=True)
+    assert "purpose" not in first.json
+    assert first.json["path"].startswith("/organization/join?setup=1&reset=1#")
+    first_token = _token(first)
+
+    sam_session = _signed_in(home)
+    alex_session = _signed_in(home, login="alex")
+    assert sam_session.get("/api/organization/me").status_code == 200
+    assert alex_session.get("/api/organization/me").status_code == 200
+
+    second = _reset(client, member_id)
+    assert second.status_code == 200, second.get_data(as_text=True)
+    second_token = _token(second)
+    assert second_token != first_token
+    assert _claim(home, first_token).status_code == 404
+    assert sam_session.get("/api/organization/me").status_code == 200
+    assert alex_session.get("/api/organization/me").status_code == 200
+
+    reset = _claim(
+        home, second_token, name="Ignored", login="sam.new", password="new synthetic password",
+    )
+    assert reset.status_code == 200, reset.get_data(as_text=True)
+    assert reset.headers.getlist("Set-Cookie") == []
+    assert _claim(home, second_token).status_code == 404
+    assert sam_session.get("/api/organization/me").status_code == 401
+    assert alex_session.get("/api/organization/me").status_code == 200
+    assert _sign_in(home, login="sam", password=PASSWORD).status_code == 401
+    assert _sign_in(
+        home, login="sam.new", password="new synthetic password",
+    ).status_code == 200
+
+    members = client.get(
+        "/desktop/api/organization/members", headers=_headers(OWNER),
+    ).json["members"]
+    member = next(row for row in members if row["id"] == member_id)
+    assert member["name"] == "Sam"
+    assert member["role"] == "member"
+    assert member["state"] == "active"
+    assert member["joined"] == joined_before
+    assert member["login"] == "sam.new"
+    assert member["sign_in_ready"] is True
+    third = _reset(client, member_id)
+    assert third.status_code == 200
+    with closing(sqlite3.connect(home / organization.DATABASE)) as con, con:
+        con.execute(
+            "UPDATE organization_invitation SET expires=? WHERE member=?",
+            (time.time() - 1, member_id),
+        )
+    assert _claim(home, _token(third)).status_code == 404
+    assert client.post(
+        "/desktop/api/organization/members/" + member_id + "/suspend",
+        headers=_headers(OWNER),
+    ).status_code == 200
+    assert _reset(client, member_id).status_code == 409
+
+    actions = [event[0] for event in _events(home)]
+    assert actions.count("sign_in_reset_issued") == 3
+    assert actions.count("sign_in_reset") == 1
+
+    assert "invitation_claimed" in actions
+    with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+        assert con.execute(
+            "SELECT COUNT(*) FROM organization_session WHERE member=?", (member_id,)
+        ).fetchone()[0] == 0
+        assert con.execute(
+            "SELECT COUNT(*) FROM organization_session WHERE member=?", (alex_id,)
+        ).fetchone()[0] == 1
+
+
+def test_reset_does_not_change_workspace_accounts_sessions_or_files(tmp_path):
+    home = tmp_path / "primary"
+    _workspace(home, "Primary station", OWNER)
+    client, _created = _create(home)
+    invited = _invite(client, "Sam")
+    member_id = invited.json["member"]["id"]
+    assert _claim(home, _token(invited)).status_code == 200
+    child = home / "workspaces" / uuid4().hex
+    _workspace(child, "Studio", CHILD_OWNER)
+    (child / "collection" / "objects").mkdir(parents=True)
+    dump(
+        child / "collection" / "manifest.json",
+        {"schema": 1, "institution": "Studio", "works": []},
+    )
+    sentinel = child / "sentinel.txt"
+    sentinel.write_text("workspace data stays unchanged", encoding="utf8")
+    child_app = create_app(
+        child / "collection", child / "institution.sqlite", CHILD_OWNER, "Studio",
+    )
+    with ExitStack() as cleanup:
+        for key, stop in list(child_app.extensions.items()):
+            if key.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        child_client = child_app.test_client()
+        admin = {
+            "Authorization": "Bearer " + CHILD_OWNER,
+            "X-CuePorch-Team": "1",
+        }
+        team_invite = child_client.post(
+            "/api/team/invitations",
+            headers=admin,
+            json={"email": "sam@example.test", "role": "viewer", "send_email": False},
+        )
+        assert team_invite.status_code == 201, team_invite.get_data(as_text=True)
+        joined = child_client.post(
+            "/api/team/join",
+            headers={"X-CuePorch-Team": "1"},
+            json={
+                "invitation": team_invite.json["path"].split("#", 1)[1],
+                "name": "Sam",
+                "password": PASSWORD,
+            },
+        )
+        assert joined.status_code == 201, joined.get_data(as_text=True)
+        team_cookie = joined.headers["Set-Cookie"].split(";", 1)[0]
+        team_name, team_value = team_cookie.split("=", 1)
+        with closing(sqlite3.connect(child / "institution.sqlite")) as con:
+            accounts = con.execute(
+                "SELECT id,email,name,role FROM team_member ORDER BY id"
+            ).fetchall()
+            sessions = con.execute(
+                "SELECT token_hash,member,expires FROM team_session ORDER BY token_hash"
+            ).fetchall()
+        child_client.set_cookie(team_name, team_value)
+        assert child_client.get("/api/team/account").status_code == 200
+
+        first = _reset(client, member_id)
+        assert first.status_code == 200, first.get_data(as_text=True)
+        assert _claim(
+            home, _token(first), name="Ignored", login="sam.new",
+            password="new synthetic password",
+        ).status_code == 200
+        assert child_client.get("/api/team/account").status_code == 200
+        assert sentinel.read_text(encoding="utf8") == "workspace data stays unchanged"
+        with closing(sqlite3.connect(child / "institution.sqlite")) as con:
+            assert con.execute(
+                "SELECT id,email,name,role FROM team_member ORDER BY id"
+            ).fetchall() == accounts
+            assert con.execute(
+                "SELECT token_hash,member,expires FROM team_session ORDER BY token_hash"
+            ).fetchall() == sessions
 
 
 def test_claim_sets_credential_but_no_session_and_setup_is_single_use(tmp_path):

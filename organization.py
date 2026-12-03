@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS organization_invitation(
  invited_by TEXT NOT NULL,
  created REAL NOT NULL,
  purpose TEXT NOT NULL DEFAULT 'claim' CHECK(purpose IN ('claim','credential')),
+ reset INTEGER NOT NULL DEFAULT 0,
  UNIQUE(organization,member)
 );
 CREATE TABLE IF NOT EXISTS organization_session(
@@ -223,6 +224,11 @@ def _migrate(con):
         con.execute(
             "ALTER TABLE organization_invitation ADD COLUMN purpose TEXT NOT NULL "
             "DEFAULT 'claim' CHECK(purpose IN ('claim','credential'))"
+        )
+    if "reset" not in invitation_columns:
+        con.execute(
+            "ALTER TABLE organization_invitation ADD COLUMN reset INTEGER NOT NULL "
+            "DEFAULT 0"
         )
     con.execute(
         """CREATE UNIQUE INDEX IF NOT EXISTS organization_member_login
@@ -862,21 +868,23 @@ def _workspace_invitation(workspace, invitation, role):
     return identifier
 
 
-def _invitation_path(token, purpose="claim"):
+def _invitation_path(token, purpose="claim", reset=False):
     query = "?setup=1" if purpose == "credential" else ""
+    if query and reset:
+        query += "&reset=1"
     return "/organization/join" + query + "#" + token
 
 
-def _invitation_url(token, purpose="claim"):
-    return request.host_url.rstrip("/") + _invitation_path(token, purpose)
+def _invitation_url(token, purpose="claim", reset=False):
+    return request.host_url.rstrip("/") + _invitation_path(token, purpose, reset)
 
 
-def _invitation_response(member, token, purpose="claim"):
+def _invitation_response(member, token, purpose="claim", reset=False):
     return dict(
         member=dict(id=member["id"], name=member["name"], role=member["role"],
                     state=member["state"]),
-        path=_invitation_path(token, purpose),
-        url=_invitation_url(token, purpose),
+        path=_invitation_path(token, purpose, reset),
+        url=_invitation_url(token, purpose, reset),
     )
 
 
@@ -1749,7 +1757,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                        ON CONFLICT(organization,member) DO UPDATE SET
                        id=excluded.id,token_hash=excluded.token_hash,
                        expires=excluded.expires,invited_by=excluded.invited_by,
-                       created=excluded.created,purpose='credential'""",
+                       created=excluded.created,purpose='credential',reset=0""",
                     (uuid4().hex, organization["id"], member["id"],
                      _token_hash(token), expires, owner["id"], now),
                 )
@@ -1766,6 +1774,57 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         except sqlite3.Error:
             abort(503, "Could not prepare organization sign-in. Try again.")
         return jsonify(_invitation_response(row, token, "credential"))
+
+    @shell.post("/desktop/api/organization/members/<string:target>/sign-in/reset")
+    def reset_organization_sign_in(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        expires = now + INVITE_SECONDS
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                member = _member(con, organization, target)
+                if member["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner cannot reset sign-in here.")
+                if member["state"] != "active":
+                    con.rollback()
+                    abort(409, "Only active members can reset organization sign-in.")
+                if not member["password_hash"]:
+                    con.rollback()
+                    abort(409, "Organization sign-in is not set up for this member.")
+                owner = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    """INSERT INTO organization_invitation
+                       (id,organization,member,token_hash,expires,invited_by,created,purpose,reset)
+                       VALUES(?,?,?,?,?,?,?,'credential',1)
+                       ON CONFLICT(organization,member) DO UPDATE SET
+                       id=excluded.id,token_hash=excluded.token_hash,
+                       expires=excluded.expires,invited_by=excluded.invited_by,
+                       created=excluded.created,purpose='credential',reset=1""",
+                    (uuid4().hex, organization["id"], member["id"],
+                     _token_hash(token), expires, owner["id"], now),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "member:" + owner["id"],
+                       "sign_in_reset_issued", None, "member")
+                con.commit()
+                row = con.execute(
+                    "SELECT * FROM organization_member WHERE id=?", (member["id"],)
+                ).fetchone()
+        except sqlite3.Error:
+            abort(503, "Could not prepare organization sign-in reset. Try again.")
+        return jsonify(_invitation_response(row, token, "credential", reset=True))
 
     @shell.post("/desktop/api/organization/members/<string:target>/suspend")
     def suspend_organization_member(target):
@@ -1984,7 +2043,8 @@ def register_claim(app, root, same_origin, workspace):
                 _anchor(con, workspace)
                 invitation = con.execute(
                     """SELECT i.id AS invitation_id,i.organization,i.member,
-                              i.expires,i.purpose,m.state AS member_state,
+                              i.expires,i.purpose,i.reset AS invitation_reset,
+                              m.state AS member_state,
                               m.name AS member_name,m.role AS member_role,
                               m.password_hash AS member_password,
                               o.name AS organization_name
@@ -1998,10 +2058,17 @@ def register_claim(app, root, same_origin, workspace):
                     con.rollback()
                     abort(404)
                 if invitation["purpose"] == "credential":
-                    if (
-                        invitation["member_state"] != "active"
-                        or invitation["member_password"]
-                    ):
+                    if invitation["member_state"] != "active":
+                        con.rollback()
+                        abort(409, "Only active members can set up organization sign-in.")
+                    if invitation["invitation_reset"]:
+                        if (
+                            invitation["member_role"] == "owner"
+                            or not invitation["member_password"]
+                        ):
+                            con.rollback()
+                            abort(404)
+                    elif invitation["member_password"]:
                         con.rollback()
                         abort(409, "Organization sign-in is already set up for this member.")
                     name = invitation["member_name"]
@@ -2046,7 +2113,9 @@ def register_claim(app, root, same_origin, workspace):
                 )
                 _audit(
                     con, invitation["organization"], "member:" + invitation["member"],
-                    "sign_in_setup" if invitation["purpose"] == "credential"
+                    ("sign_in_reset" if invitation["invitation_reset"]
+                     else "sign_in_setup")
+                    if invitation["purpose"] == "credential"
                     else "invitation_claimed",
                     None, "member",
                 )
