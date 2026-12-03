@@ -67,6 +67,14 @@ def settings(con, event):
     return (row["revision"], json.loads(row["settings"])) if row else (None, DEFAULT)
 
 
+def copy_design(con, source, target):
+    _, original = settings(con, source)
+    design = {field: original[field] for field in (*BRAND_FIELDS, "messages") if field in original}
+    if design:
+        con.execute("INSERT INTO live_event_mail_setting VALUES(?,?,?)",
+                    (target, uuid.uuid4().hex, json.dumps(DEFAULT | design)))
+
+
 def enabled(config):
     return bool(config["confirmation"] or config["reminder_minutes"] or config["follow_up_hours"] is not None)
 

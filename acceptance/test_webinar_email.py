@@ -229,11 +229,12 @@ class WebinarEmail(unittest.TestCase):
             when = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=6)
             end = when + timedelta(minutes=4)
 
-            def create(slug, title, recurring=False):
+            def create(slug, title, recurring=False, reference=None):
                 picked = client.post(api, json=dict(title=title, slug=slug, type="webinar", visibility="public",
                                      latency="standard", save_replay=False, schedule=dict(timezone="UTC",
                                      start=when.strftime("%Y-%m-%dT%H:%M"), end=end.strftime("%Y-%m-%dT%H:%M"),
-                                     repeat="days" if recurring else "none", count=2 if recurring else None)), timeout=8)
+                                     repeat="days" if recurring else "none", count=2 if recurring else None))
+                                     | ({"reuse_event": reference} if reference else {}), timeout=8)
                 picked.raise_for_status()
                 event = picked.json()
                 form_url = f"{api}/{event['id']}/registration"
@@ -286,6 +287,16 @@ class WebinarEmail(unittest.TestCase):
                 assert not relay.deliveries
                 panel.get_by_role("button", name="Save webinar emails").click()
                 expect(panel.locator("#eventMailStatus")).to_have_text("Webinar email settings saved.")
+                _, reused_url = create("reused-webinar", "Reused event", reference=event["id"])
+                copied = client.get(reused_url, timeout=8).json()
+                assert copied["deliveries"] == {}
+                assert copied["settings"] == dict(
+                    confirmation=False, reminder_minutes=[], follow_up_hours=None, from_name="Atelier local",
+                    footer="From the arts program team.", messages={"es": {
+                        "reminder": {"subject": "Nos vemos en el webinar",
+                                     "body": "El programa comienza pronto. <em>Reserva tu sitio.</em>"},
+                    }},
+                )
                 assert client.put(settings_url, json=dict(revision=None, settings=dict(
                     confirmation=False, reminder_minutes=[], follow_up_hours=None)), timeout=8).status_code == 409
                 guest = browser.new_page(ignore_https_errors=True, locale="es-ES")
