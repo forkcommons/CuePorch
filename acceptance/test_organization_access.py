@@ -57,6 +57,12 @@ def _invite_and_claim(home, client, name="Sam"):
     return claimed.json["member"]["id"]
 
 
+def _stop_app(app):
+    for key, stop in list(app.extensions.items()):
+        if key.startswith("stop_") and callable(stop):
+            stop()
+
+
 def _child(home):
     child = home / "workspaces" / uuid4().hex
     identity = _workspace(child, "Studio", CHILD_OWNER)
@@ -89,13 +95,14 @@ def _propose(client, member, workspace, role="viewer"):
     )
 
 
-def test_owner_approval_creates_a_normal_workspace_account_without_linking(tmp_path):
+def test_owner_approval_creates_a_normal_workspace_account_without_linking(tmp_path, request):
     home = tmp_path / "primary"
     _workspace(home, "Primary station", OWNER)
     _collection(home, "Primary station")
     primary, created = _create_organization(home)
     member = _invite_and_claim(home, primary)
     child_dir, child_identity, child_app, child_shell = _child(home)
+    request.addfinalizer(lambda: _stop_app(child_app))
 
     proposed = _propose(primary, member, child_identity["id"])
     assert proposed.status_code == 201, proposed.get_data(as_text=True)
@@ -184,7 +191,7 @@ def test_owner_approval_creates_a_normal_workspace_account_without_linking(tmp_p
     assert invitation["path"].split("#", 1)[1].encode() not in organization_database
 
 
-def test_scope_rejections_and_cancellation_are_metadata_only(tmp_path):
+def test_scope_rejections_and_cancellation_are_metadata_only(tmp_path, request):
     home = tmp_path / "primary"
     _workspace(home, "Primary station", OWNER)
     _collection(home, "Primary station")
@@ -207,16 +214,16 @@ def test_scope_rejections_and_cancellation_are_metadata_only(tmp_path):
 
     proposed = _propose(primary, member, child_identity["id"])
     assert proposed.status_code == 201, proposed.get_data(as_text=True)
-    request = proposed.json["access"][0]
+    access = proposed.json["access"][0]
     assert child_shell.post(
-        "/desktop/api/organization/access/" + request["id"] + "/decline",
+        "/desktop/api/organization/access/" + access["id"] + "/decline",
         headers=_headers(CHILD_OWNER),
     ).status_code == 200
     assert primary.get(
         "/desktop/api/organization", headers=_headers(OWNER),
     ).json["access"][0]["state"] == "declined"
     assert child_shell.post(
-        "/desktop/api/organization/access/" + request["id"] + "/cancel",
+        "/desktop/api/organization/access/" + access["id"] + "/cancel",
         headers=_headers(OWNER),
     ).status_code == 403
 
@@ -236,6 +243,7 @@ def test_scope_rejections_and_cancellation_are_metadata_only(tmp_path):
     ).json["access"][0]["state"] == "canceled"
 
     public = create_app(home, home / "institution.sqlite", OWNER, "Primary station")
+    request.addfinalizer(lambda: _stop_app(public))
     assert public.test_client().post(
         "/desktop/api/organization/access",
         headers=_headers(OWNER),
