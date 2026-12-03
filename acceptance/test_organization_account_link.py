@@ -1,6 +1,7 @@
 """Explicit local organization membership to workspace account links."""
 
 from contextlib import ExitStack, closing
+import hashlib
 import json
 import sqlite3
 import time
@@ -78,6 +79,21 @@ def _workspace_app(home, directory, operator):
     )
     organization.register_claim(app, home, lambda secure: None, directory)
     return app
+
+
+def _browser_private_work(directory, title):
+    media = b"organization-derived browser fixture"
+    digest = hashlib.sha256(media).hexdigest()
+    (directory / "collection" / "objects" / digest).write_bytes(media)
+    manifest_path = directory / "collection" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf8"))
+    uid = str(uuid4())
+    manifest["works"].append(dict(
+        id=uid, title=title, provider="fixture", source_id=title, source_url="",
+        files=[dict(role="playback", format="mp4", sha256=digest, bytes=len(media))],
+    ))
+    dump(manifest_path, manifest)
+    return uid
 
 
 def _team_invite(client, operator, email, role):
@@ -653,6 +669,16 @@ def test_desktop_journey_links_organization_member_to_workspace_account(tmp_path
             expect(owner_page.locator("#organizationLinkApprovals")).to_contain_text("Active since")
             expect(owner_page.get_by_role("button", name="Approve")).to_have_count(0)
 
+            # The Owner can separately grant one private video to the active link.
+            private_work = _browser_private_work(child_directory, "Owner journey private")
+            owner_page.reload()
+            expect(owner_page.locator("#organizationGrant")).to_be_visible()
+            owner_page.select_option("#organizationGrantLink", index=0)
+            owner_page.select_option("#organizationGrantWork", label="Owner journey private")
+            owner_page.get_by_role("button", name="Grant view access").click()
+            expect(owner_page.locator("#organizationLinkMessage")).to_contain_text("created")
+            expect(owner_page.locator("#organizationGrantList")).to_contain_text("Owner journey private")
+
             # The member sees the durable active link, and their workspace role and
             # session are unchanged. They still cannot use the Owner approvals view.
             page.reload()
@@ -663,3 +689,17 @@ def test_desktop_journey_links_organization_member_to_workspace_account(tmp_path
             assert account.ok, account.text()
             assert account.json()["role"] == "viewer"
             assert page.request.get(child_base + "/api/team/members").status == 403
+            library = page.request.get(child_base + "/api/team/library")
+            assert library.ok, library.text()
+            assert private_work in {item["id"] for item in library.json()["works"]}
+
+            # Withdrawal removes only the derived read; the link and role remain.
+            owner_page.get_by_role("button", name="Withdraw").click()
+            expect(owner_page.locator("#organizationLinkMessage")).to_contain_text("withdrawn")
+            expect(owner_page.get_by_role("button", name="Withdraw")).to_have_count(0)
+            library = page.request.get(child_base + "/api/team/library")
+            assert library.ok, library.text()
+            assert private_work not in {item["id"] for item in library.json()["works"]}
+            account = page.request.get(child_base + "/api/team/account")
+            assert account.ok, account.text()
+            assert account.json()["role"] == "viewer"

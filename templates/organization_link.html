@@ -36,6 +36,17 @@
       <p>Only the workspace Owner can approve or decline a link. Approving records the link; it does not invite, admit or change the account.</p>
       <div id="organizationLinkApprovals"></div>
     </section>
+    <section id="organizationGrant" hidden>
+      <h2>Organization-derived access</h2>
+      <p>A link grants nothing by itself. The workspace Owner may give one active linked account view-only access to one private video. This grant is separate from team sharing and roles. Withdrawing it removes only this grant; it does not remove the account, session, role or any independently shared video.</p>
+      <p id="organizationGrantEmpty" hidden>No active linked account is available for a new grant.</p>
+      <label for="organizationGrantLink">Linked account</label>
+      <select id="organizationGrantLink"></select>
+      <label for="organizationGrantWork">Private video</label>
+      <select id="organizationGrantWork"></select>
+      <button type="button" id="organizationGrantCreate">Grant view access</button>
+      <div id="organizationGrantList"></div>
+    </section>
   </section>
 </main>
 <script type="module" src="/static/ui/organization_link.js"></script>
