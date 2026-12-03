@@ -90,14 +90,16 @@ export function createAudioControls(panel: HTMLElement, video: HTMLVideoElement,
       if (!signal.aborted) {
         choice.value = selected.value;
         video.dispatchEvent(new Event("cueporch-audio-change"));
-        choice.disabled = false;
-        const focusWasLost = pickerHadFocus &&
-          (document.activeElement === document.body || document.activeElement === null);
-        if (focusWasLost && document.contains(choice)) choice.focus({preventScroll: true});
         if (playing && video.readyState >= HTMLMediaElement.HAVE_METADATA) {
           await video.play().catch(() => {
             notice.textContent = `${notice.textContent} Select Play to resume.`.trim();
           });
+        }
+        if (!signal.aborted) {
+          choice.disabled = false;
+          const focusWasLost = pickerHadFocus &&
+            (document.activeElement === document.body || document.activeElement === null);
+          if (focusWasLost && document.contains(choice)) choice.focus({preventScroll: true});
         }
       }
     }
