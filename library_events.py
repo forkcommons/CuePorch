@@ -474,6 +474,7 @@ def apply_setup(con, uid, event, setup, reference):
     if reference:
         player = event_player.settings(con, reference)
         con.execute("INSERT INTO live_player_settings VALUES(?,?)", (uid, json.dumps(player)))
+        event_mail.copy_design(con, reference, uid)
         if event["schedule"]["repeat"] != "none":
             playlist = event_playlist.settings(con, reference)
             con.execute("INSERT INTO live_playlist VALUES(?,?,?,?)", (uid, *playlist.values()))

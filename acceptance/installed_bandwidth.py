@@ -10,12 +10,57 @@ import time
 import requests
 from playwright.sync_api import expect
 
+from installed_file_links import prepare_links
+
 
 def bandwidth(base, auth, item, **overrides):
     response = requests.post(base + "/api/analytics/bandwidth-report", headers=auth, timeout=10,
                              json={"videos": [item]} | overrides)
     response.raise_for_status()
     return response.json()
+
+
+def check_cloudfront_import(page, base, auth, uid):
+    links = prepare_links(page, base, uid, auth)
+    path = links["files"][0]["play"]
+    page.get_by_role("button", name="Revoke file links").click()
+    expect(page.locator("#fileLinkStatus")).to_have_text("Video file links revoked.")
+    assert requests.get(base + path, timeout=10).status_code == 404
+    endpoint = base + "/api/analytics/cloudfront-import"
+    origin_bytes = bandwidth(base, auth, uid)["totals"]["total_bytes"]
+    day = datetime.now(timezone.utc).date().isoformat()
+    columns = "#Fields: date cs-method cs(Host) cs-uri-stem sc-status sc-bytes x-edge-request-id cs(Cookie)"
+    first = f"{day}\tGET\tcdn.example\t{path}\t206\t342\trequest-one\tprivate-fixture-cookie"
+    second = f"{day}\tGET\tcdn.example\t{path}\t200\t124\trequest-two\tprivate-fixture-cookie"
+    ignored = f"{day}\tHEAD\tcdn.example\t{path}\t200\t91\tignored-head\tprivate-fixture-cookie"
+    assert requests.post(endpoint, timeout=10, json={"log": columns}).status_code == 403
+    invalid = second.replace("\t124\t", "\t-1\t")
+    malformed = requests.post(endpoint, headers=auth, timeout=10, json={"log": "\n".join((columns, first, invalid))})
+    assert malformed.status_code == 422
+    assert bandwidth(base, auth, uid, bandwidth_source="cloudfront")["totals"]["total_bytes"] == 0
+
+    page.goto(f"{base}/operator/analytics?video={uid}")
+    page.get_by_label("Report type").select_option("bandwidth")
+    page.get_by_label("Bandwidth source").select_option("cloudfront")
+    page.get_by_text("Import CloudFront delivery log", exact=True).click()
+    page.locator("#cdnLogFile").set_input_files({
+        "name": "edge.log", "mimeType": "text/plain",
+        "buffer": "\n".join((columns, first, first, second, ignored)).encode(),
+    })
+    page.get_by_role("button", name="Import delivery log").click()
+    expect(page.locator("#cdnLogStatus")).to_have_text("2 new requests, 1 duplicates, 1 skipped.")
+    page.get_by_label("Bandwidth by").select_option("video")
+    page.get_by_role("button", name="Apply filters").click()
+    expect(page.locator("#bandwidthRows")).to_contain_text("Bandwidth fixture")
+    with page.expect_download() as exported:
+        page.get_by_role("button", name="Download CSV").click()
+    contents = exported.value.path().read_text(encoding="utf-8")
+    rows = list(csv.DictReader(StringIO(contents)))
+    assert [(row["content_id"], row["total_bytes"]) for row in rows] == [("", "466"), (uid, "466")]
+    assert "private-fixture-cookie" not in contents and "request-one" not in contents
+    assert bandwidth(base, auth, uid)["totals"]["total_bytes"] == origin_bytes
+    return dict(revoked_links_reconciled=True, atomic_invalid_log=True, viewer_identifiers_excluded=True,
+                origin_bytes_preserved=True, cloudfront_bytes=466)
 
 
 def check_bandwidth(page, base, auth, uid):
@@ -105,7 +150,8 @@ def check_bandwidth(page, base, auth, uid):
         page.get_by_role("button", name="Download CSV").click()
     video_rows = list(csv.DictReader(StringIO(downloaded.value.path().read_text(encoding="utf-8"))))
     assert [(row["video_id"], row["downloads"], row["impressions"]) for row in video_rows] == [(uid, "3", "0")]
+    edge = check_cloudfront_import(page, base, auth, uid)
     return dict(ranged_get_bytes=80, download_bytes=size, on_demand_bytes=expected,
                 head_and_invalid_range_excluded=True, utc_month_content_and_csv=True,
                 authorized_downloads=3, downloads_by_surface={"watch": 2, "embed": 1},
-                playback_and_opt_out_requests_excluded=True, filtered_video_download_csv=True)
+                playback_and_opt_out_requests_excluded=True, filtered_video_download_csv=True, cloudfront=edge)
