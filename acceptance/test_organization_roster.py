@@ -41,9 +41,10 @@ def _token(response):
     return response.json["path"].split("#", 1)[1]
 
 
-def _claim(home, token, name):
+def _claim(home, token, name, login="sam", password="correct horse battery staple"):
     return _app(home, OWNER).test_client().post(
-        "/api/organization/join", json={"token": token, "name": name}
+        "/api/organization/join",
+        json={"token": token, "name": name, "login": login, "password": password},
     )
 
 
@@ -55,6 +56,8 @@ def test_owner_invites_and_claim_changes_only_the_roster(tmp_path):
     assert created["members"] == [{
         "id": created["members"][0]["id"],
         "name": "Primary station",
+        "login": "",
+        "sign_in_ready": False,
         "role": "owner",
         "state": "active",
         "joined": created["members"][0]["joined"],
@@ -199,7 +202,8 @@ def test_resend_expiry_cancel_and_owner_protection(tmp_path):
 
     assert _claim(home, "x" * 43, "Nobody").status_code == 404
     assert _claim(home, "not-a-token", "Nobody").status_code == 400
-    assert _claim(home, "x" * 43, "").status_code == 400
+    unclaimed = _invite(client, "Nobody")
+    assert _claim(home, _token(unclaimed), "").status_code == 400
 
 
 def test_removing_roster_member_does_not_touch_independent_child_account(tmp_path):
@@ -323,22 +327,37 @@ def test_owner_creates_and_opens_copied_invitation_in_browser(tmp_path):
             page.get_by_label("Organization name").fill("North Shore")
             page.get_by_role("button", name="Create organization").click()
             expect(page.locator("#organizationName")).to_have_text("North Shore")
-            expect(page.get_by_text("Primary station (owner)", exact=True)).to_be_visible()
+            expect(page.get_by_text(
+                "Primary station (owner, organization sign-in not set up)", exact=True
+            )).to_be_visible()
 
             page.get_by_label("Member name").fill("Sam")
             page.get_by_role("button", name="Create invitation").click()
             expect(page.locator("#organizationInvitation")).to_be_visible()
             invitation = page.locator("#organizationInvitationLink").input_value()
             assert "/organization/join#" in invitation
-            assert "(owner)" in page.locator("#organizationMembers").inner_text()
+            assert "owner" in page.locator("#organizationMembers").inner_text()
 
             claim = browser.new_page()
             claim.goto(invitation)
             claim.get_by_label("Your name").fill("Sam")
+            claim.get_by_label("Sign-in name").fill("sam")
+            claim.get_by_label("Password", exact=True).fill("correct horse battery staple")
+            claim.get_by_label("Confirm password").fill("correct horse battery staple")
             claim.get_by_role("button", name="Claim on this device").click()
             expect(claim.get_by_text("You are on the member roster.")).to_be_visible()
             expect(claim.locator("#joinOrganization")).to_have_text("North Shore")
 
+            claim.get_by_role("link", name="Open organization sign-in").click()
+            claim.get_by_label("Sign-in name").fill("sam")
+            claim.get_by_label("Password").fill("correct horse battery staple")
+            claim.get_by_role("button", name="Sign in to the organization").click()
+            expect(claim.locator("#organizationMemberName")).to_have_text("Sam")
+            expect(claim.locator("#organizationMemberOrganization")).to_have_text("North Shore")
+            expect(claim.locator("#organizationMemberLogin")).to_have_text("sam")
+            claim.get_by_role("button", name="Sign out of the organization").click()
+            expect(claim.get_by_role("button", name="Sign in to the organization")).to_be_visible()
+
             page.reload()
             page.get_by_text("Local organization", exact=True).click()
-            expect(page.get_by_text("Sam (member)", exact=True)).to_be_visible()
+            expect(page.get_by_text("Sam (member, organization sign-in ready)", exact=True)).to_be_visible()

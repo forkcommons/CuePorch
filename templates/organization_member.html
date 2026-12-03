@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/cueporch.css">
+<title>Organization membership · CuePorch</title>
+<main>
+  <h1>Organization membership</h1>
+  <p>This local sign-in belongs to the organization roster only. It is separate from every workspace account. It does not make you a workspace owner, team member or viewer, and it does not grant access to a library or another member's data.</p>
+  <form id="organizationSignIn">
+    <label>Sign-in name <input id="organizationLogin" name="login" maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>Password <input id="organizationPassword" name="password" type="password" minlength="12" maxlength="256" autocomplete="current-password" required></label>
+    <button>Sign in to the organization</button>
+  </form>
+  <p role="status" id="organizationMessage"></p>
+  <section id="organizationMemberView" hidden>
+    <h2 id="organizationMemberName"></h2>
+    <p id="organizationMemberOrganization"></p>
+    <dl>
+      <dt>Sign-in name</dt><dd id="organizationMemberLogin"></dd>
+      <dt>Organization role</dt><dd id="organizationMemberRole"></dd>
+      <dt>Status</dt><dd id="organizationMemberState"></dd>
+      <dt>Member since</dt><dd id="organizationMemberJoined"></dd>
+    </dl>
+    <p>Organization membership does not grant workspace access. A workspace Owner must still admit you through that workspace's own invitation.</p>
+    <button type="button" id="organizationSignOut">Sign out of the organization</button>
+  </section>
+</main>
+<script type="module" src="/static/ui/organization_member.js"></script>
+</html>

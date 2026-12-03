@@ -63,15 +63,15 @@
         <ul id="organizationWorkspaces" aria-label="Enrolled workspaces"></ul>
         <div id="organizationRoster" hidden>
           <h3>Members</h3>
-          <p>The roster records who belongs to the organization. It does not create accounts, sign anyone in, or grant access to a workspace.</p>
+          <p>The roster records who belongs to the organization. A claimed member can set up a separate local organization sign-in. That sign-in does not create a workspace account, sign anyone in to a workspace, or grant workspace access. <a href="/organization">Open organization sign-in</a>.</p>
           <form id="inviteOrganizationMember">
             <label>Member name <input name="member" maxlength="80" required></label>
             <button>Create invitation</button>
           </form>
           <ul id="organizationMembers" aria-label="Organization members"></ul>
           <div id="organizationInvitation" hidden>
-            <p>Copy this single-use invitation. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer; it is not an invitation another person can use on a different device.</p>
-            <label>Invitation link <input id="organizationInvitationLink" readonly></label>
+            <p id="organizationInvitationHelp">Copy this single-use invitation. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer; it is not an invitation another person can use on a different device.</p>
+            <label><span id="organizationInvitationLabel">Invitation link</span> <input id="organizationInvitationLink" readonly></label>
             <button type="button" id="copyOrganizationInvitation">Copy this-device link</button>
           </div>
         </div>

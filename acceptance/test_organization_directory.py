@@ -46,7 +46,7 @@ def _app(home, operator):
     desktop_workspaces.register(app, home, lambda: True, owner, _save, lambda secure: None)
     root = home.parent.parent if desktop_workspaces.nested(home) else home
     organization.register(app, root, home, lambda: True, owner, _save, lambda secure: None)
-    organization.register_claim(app, root, lambda secure: None)
+    organization.register_claim(app, root, lambda secure: None, home)
     return app
 
 

@@ -51,7 +51,8 @@ def _invite_and_claim(home, client, name="Sam"):
     assert invitation.status_code == 201, invitation.get_data(as_text=True)
     token = invitation.json["path"].split("#", 1)[1]
     claimed = _app(home, OWNER).test_client().post(
-        "/api/organization/join", json={"token": token, "name": name},
+        "/api/organization/join",
+        json={"token": token, "name": name, "login": "sam", "password": PASSWORD},
     )
     assert claimed.status_code == 200, claimed.get_data(as_text=True)
     return claimed.json["member"]["id"]
@@ -282,7 +283,12 @@ def test_desktop_journey_proposes_approves_and_preserves_the_account(tmp_path):
             token = invitation.json()["path"].split("#", 1)[1]
             claimed = requests.post(
                 base + "/api/organization/join",
-                json={"token": token, "name": "Sam"},
+                json={
+                    "token": token,
+                    "name": "Sam",
+                    "login": "sam",
+                    "password": PASSWORD,
+                },
                 timeout=10,
             )
             assert claimed.status_code == 200, claimed.text
