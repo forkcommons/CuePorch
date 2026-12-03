@@ -84,7 +84,7 @@ def test_live_occurrence_comparison_lists_each_measured_occurrence(tmp_path, mon
         assert {row["state"] for row in exported} == {"measured"}
 
         with sync_playwright() as playwright, chromium(playwright) as browser:
-            page = browser.new_page()
+            page = browser.new_page(accept_downloads=True)
             page.goto(base + "/team/analytics")
             page.get_by_label("Operator credential").fill(key)
             page.get_by_role("button", name="Open team analytics").click()
@@ -101,6 +101,9 @@ def test_live_occurrence_comparison_lists_each_measured_occurrence(tmp_path, mon
             expect(panel.locator("#teamLiveAnalyticsStatus")).to_contain_text(
                 "Only occurrences with measured playback are listed."
             )
+            with page.expect_download() as downloaded:
+                panel.get_by_role("button", name="Download live CSV").click()
+            assert downloaded.value.suggested_filename == "team-live-occurrences.csv"
             panel.get_by_label("Report").select_option("events")
             panel.get_by_role("button", name="Load live report").click()
             expect(panel.get_by_role("columnheader", name="Occurrence (UTC)")).to_be_hidden()
