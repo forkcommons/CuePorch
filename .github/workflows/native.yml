@@ -177,7 +177,14 @@ jobs:
       - name: Set executable paths on macOS and Linux
         if: runner.os != 'Windows'
         shell: bash
-        run: echo "$GITHUB_WORKSPACE/build/media-tools" >> "$GITHUB_PATH"
+        run: |
+          tools="$GITHUB_WORKSPACE/build/media-tools"
+          if [[ ! -x "$tools/ffmpeg" ]]; then
+            mkdir -p "$tools"
+            ln -s "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$tools/ffmpeg"
+          fi
+          test -x "$tools/ffmpeg"
+          echo "$tools" >> "$GITHUB_PATH"
       - name: Select a DASH-capable independent decoder on macOS
         if: runner.os == 'macOS'
         shell: bash
