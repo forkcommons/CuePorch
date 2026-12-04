@@ -2,6 +2,14 @@ name: Acceptance CI
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Acceptance scope
+        type: choice
+        default: full
+        options:
+          - full
+          - exhibition
   pull_request:
   push:
     branches:
@@ -73,7 +81,14 @@ jobs:
           echo "CUEPORCH_TEST_MEDIAMTX=$mediamtx_path" >> "$GITHUB_ENV"
 
       - name: Run acceptance tests
-        run: python -m pytest acceptance -q --junitxml=acceptance-results.xml
+        env:
+          ACCEPTANCE_SCOPE: ${{ inputs.scope || 'full' }}
+        run: |
+          case "$ACCEPTANCE_SCOPE" in
+            full) python -m pytest acceptance -q --junitxml=acceptance-results.xml ;;
+            exhibition) python -m pytest acceptance/test_exhibition.py -q --junitxml=acceptance-results.xml ;;
+            *) echo "Unsupported acceptance scope" >&2; exit 2 ;;
+          esac
 
       - name: Upload acceptance results
         if: always()
