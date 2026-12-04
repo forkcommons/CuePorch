@@ -937,6 +937,26 @@ def _invitation_response(member, token, purpose="claim", reset=False, base=None)
     )
 
 
+def _store_sign_in_reset(con, organization, member, owner, token):
+    """Replace this member's single-use organization sign-in reset."""
+    now = time.time()
+    con.execute(
+        """INSERT INTO organization_invitation
+           (id,organization,member,token_hash,expires,invited_by,created,purpose,reset)
+           VALUES(?,?,?,?,?,?,?,'credential',1)
+           ON CONFLICT(organization,member) DO UPDATE SET
+           id=excluded.id,token_hash=excluded.token_hash,
+           expires=excluded.expires,invited_by=excluded.invited_by,
+           created=excluded.created,purpose='credential',reset=1""",
+        (uuid4().hex, organization["id"], member["id"],
+         _token_hash(token), now + INVITE_SECONDS, owner["id"], now),
+    )
+    con.execute(
+        "UPDATE organization SET revision=? WHERE id=?",
+        (uuid4().hex, organization["id"]),
+    )
+
+
 def _payload(con, root, workspace, owner_view):
     organization = _organization(con)
     current = desktop_workspaces.workspace_identity(workspace)
@@ -1833,8 +1853,6 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         if not _database(root).is_file():
             abort(404)
         token = secrets.token_urlsafe(32)
-        now = time.time()
-        expires = now + INVITE_SECONDS
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -1850,21 +1868,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     con.rollback()
                     abort(409, "Organization sign-in is not set up for this member.")
                 owner = _ensure_owner(con, organization, workspace)
-                con.execute(
-                    """INSERT INTO organization_invitation
-                       (id,organization,member,token_hash,expires,invited_by,created,purpose,reset)
-                       VALUES(?,?,?,?,?,?,?,'credential',1)
-                       ON CONFLICT(organization,member) DO UPDATE SET
-                       id=excluded.id,token_hash=excluded.token_hash,
-                       expires=excluded.expires,invited_by=excluded.invited_by,
-                       created=excluded.created,purpose='credential',reset=1""",
-                    (uuid4().hex, organization["id"], member["id"],
-                     _token_hash(token), expires, owner["id"], now),
-                )
-                con.execute(
-                    "UPDATE organization SET revision=? WHERE id=?",
-                    (uuid4().hex, organization["id"]),
-                )
+                _store_sign_in_reset(con, organization, member, owner, token)
                 _audit(con, organization["id"], "member:" + owner["id"],
                        "sign_in_reset_issued", None, "member")
                 con.commit()
@@ -3177,6 +3181,84 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
         except sqlite3.Error:
             abort(503, "Could not reactivate this member. Try again.")
         return private(jsonify(snapshot()))
+
+    @app.post("/api/team/organization/members/<string:target>/sign-in/reset")
+    def reset_server_organization_sign_in(target):
+        secured = secure()
+        json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        token = secrets.token_urlsafe(32)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
+                if row["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner cannot reset sign-in here.")
+                if row["state"] != "active":
+                    con.rollback()
+                    abort(409, "Only active members can reset organization sign-in.")
+                if not row["password_hash"]:
+                    con.rollback()
+                    abort(409, "Organization sign-in is not set up for this member.")
+                owner_row = _ensure_owner(con, organization, workspace)
+                _store_sign_in_reset(con, organization, row, owner_row, token)
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "sign_in_reset_issued", identity["id"], "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not prepare organization sign-in reset. Try again.")
+        with closing(_connect(root)) as con:
+            organization = _anchor(con, workspace)
+            row = _member(con, organization, target)
+        return private(jsonify(
+            _invitation_response(row, token, "credential", reset=True, base=origin)
+        ))
+
+    @app.delete("/api/team/organization/members/<string:target>/sign-in/reset")
+    def cancel_server_organization_sign_in_reset(target):
+        secured = secure()
+        if not request.is_json or request.headers.get(team_header) != "1":
+            abort(403)
+        same_origin(secured)
+        with tx() as con:
+            actor = owner(con, secured)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
+                if row["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner has no reset link to cancel.")
+                if row["state"] != "active":
+                    con.rollback()
+                    abort(409, "Only active members can have a reset link canceled.")
+                invitation = con.execute(
+                    """SELECT id FROM organization_invitation
+                       WHERE organization=? AND member=? AND reset=1""",
+                    (organization["id"], row["id"]),
+                ).fetchone()
+                if invitation is None:
+                    con.rollback()
+                    abort(409, "There is no pending reset link to cancel.")
+                con.execute(
+                    "DELETE FROM organization_invitation WHERE id=?",
+                    (invitation["id"],),
+                )
+                _ensure_owner(con, organization, workspace)
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "sign_in_reset_canceled", identity["id"], "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not cancel this organization sign-in reset. Try again.")
+        return private("", 204)
 
     @app.delete("/api/team/organization/members/<string:target>")
     def cancel_server_organization_invitation(target):

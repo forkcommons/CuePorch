@@ -25,6 +25,7 @@ from institution import create_app
 
 TEAM_PASSWORD = "synthetic workspace account password"
 MEMBER_PASSWORD = "synthetic organization member password"
+NEW_MEMBER_PASSWORD = "new synthetic organization member password"
 OPERATOR = "server-browser-owner-00000000000"
 
 
@@ -222,6 +223,79 @@ def test_split_browser_claims_remote_organization_invitation(tmp_path, monkeypat
                 expect(remote.locator("#organizationMemberName")).to_have_text("Sam")
                 expect(remote.locator("#organizationMemberOrganization")).to_have_text("North Shore")
                 expect(remote.locator("#organizationLinks")).to_have_count(0)
+
+                # The Owner issues and cancels a reset link without ending the
+                # member's current organization session.
+                page.reload()
+                sam = page.locator("#organizationRoster li", has_text="Sam")
+                page.once("dialog", lambda dialog: dialog.accept())
+                sam.get_by_role("button", name="Reset organization sign-in").click()
+                expect(page.locator("#organizationInvitation")).to_be_visible()
+                expect(page.locator("#organizationInvitationLabel")).to_have_text(
+                    "Organization sign-in reset link"
+                )
+                expect(page.locator("#organizationAdminMessage")).to_have_text(
+                    "Created a single-use organization sign-in reset link for Sam."
+                )
+                first_reset = page.locator("#organizationInvitation input").input_value()
+                assert first_reset.startswith(
+                    origin + "/organization/join?setup=1&reset=1#"
+                )
+                remote.goto(origin + "/organization")
+                expect(remote.locator("#organizationMemberView")).to_be_visible()
+
+                page.once("dialog", lambda dialog: dialog.accept())
+                sam.get_by_role("button", name="Cancel reset link").click()
+                expect(page.locator("#organizationAdminMessage")).to_have_text(
+                    "Reset link canceled. The older link no longer works."
+                )
+                expect(page.locator("#organizationInvitation")).to_be_hidden()
+                remote.goto(origin + "/organization")
+                expect(remote.locator("#organizationMemberView")).to_be_visible()
+
+                page.once("dialog", lambda dialog: dialog.accept())
+                sam.get_by_role("button", name="Reset organization sign-in").click()
+                expect(page.locator("#organizationInvitation")).to_be_visible()
+                reset_link = page.locator("#organizationInvitation input").input_value()
+                assert reset_link != first_reset
+
+                # The member redeems the replacement link. The old credential
+                # and the member's existing organization session stop working.
+                remote.goto(reset_link)
+                expect(remote.locator("#joinHeading")).to_have_text(
+                    "Reset organization sign-in"
+                )
+                expect(remote.locator("#joinNameLabel")).to_be_hidden()
+                remote.locator("#joinLogin").fill("sam.new")
+                remote.locator("#joinPassword").fill(NEW_MEMBER_PASSWORD)
+                remote.locator("#joinConfirm").fill(NEW_MEMBER_PASSWORD)
+                remote.get_by_role(
+                    "button", name="Save new organization sign-in"
+                ).click()
+                expect(remote.locator("#joinDone")).to_be_visible()
+                expect(remote.locator("#joinDoneText")).to_contain_text(
+                    "Every previous organization session for this member was ended."
+                )
+
+                remote.goto(origin + "/organization")
+                expect(remote.locator("#organizationMemberView")).to_be_hidden()
+                remote.locator("#organizationLogin").fill("sam")
+                remote.locator("#organizationPassword").fill(MEMBER_PASSWORD)
+                remote.get_by_role("button", name="Sign in to the organization").click()
+                expect(remote.locator("#organizationMessage")).to_have_text(
+                    "That sign-in name or password did not match an active organization member."
+                )
+                remote.locator("#organizationLogin").fill("sam.new")
+                remote.locator("#organizationPassword").fill(NEW_MEMBER_PASSWORD)
+                remote.get_by_role("button", name="Sign in to the organization").click()
+                expect(remote.locator("#organizationMemberView")).to_be_visible()
+                expect(remote.locator("#organizationMemberLogin")).to_have_text("sam.new")
+
+                page.reload()
+                expect(page.locator(
+                    "#organizationRoster li", has_text="Sam"
+                ).get_by_role("button", name="Cancel reset link")).to_have_count(0)
+
                 remote.get_by_role("button", name="Sign out of the organization").click()
                 expect(remote.locator("#organizationMessage")).to_have_text(
                     "Signed out of the organization."
@@ -239,8 +313,8 @@ def test_split_browser_claims_remote_organization_invitation(tmp_path, monkeypat
                     "Member suspended."
                 )
                 remote.goto(origin + "/organization")
-                remote.locator("#organizationLogin").fill("sam")
-                remote.locator("#organizationPassword").fill(MEMBER_PASSWORD)
+                remote.locator("#organizationLogin").fill("sam.new")
+                remote.locator("#organizationPassword").fill(NEW_MEMBER_PASSWORD)
                 remote.get_by_role("button", name="Sign in to the organization").click()
                 expect(remote.locator("#organizationMessage")).to_have_text(
                     "That sign-in name or password did not match an active organization member."
@@ -251,8 +325,8 @@ def test_split_browser_claims_remote_organization_invitation(tmp_path, monkeypat
                 expect(page.locator("#organizationAdminMessage")).to_have_text(
                     "Member reactivated."
                 )
-                remote.locator("#organizationLogin").fill("sam")
-                remote.locator("#organizationPassword").fill(MEMBER_PASSWORD)
+                remote.locator("#organizationLogin").fill("sam.new")
+                remote.locator("#organizationPassword").fill(NEW_MEMBER_PASSWORD)
                 remote.get_by_role("button", name="Sign in to the organization").click()
                 expect(remote.locator("#organizationMemberView")).to_be_visible()
                 remote.get_by_role("button", name="Sign out of the organization").click()
@@ -264,8 +338,8 @@ def test_split_browser_claims_remote_organization_invitation(tmp_path, monkeypat
                 )
                 expect(page.locator("#organizationRoster li", has_text="Sam")).to_have_count(0)
                 remote.goto(origin + "/organization")
-                remote.locator("#organizationLogin").fill("sam")
-                remote.locator("#organizationPassword").fill(MEMBER_PASSWORD)
+                remote.locator("#organizationLogin").fill("sam.new")
+                remote.locator("#organizationPassword").fill(NEW_MEMBER_PASSWORD)
                 remote.get_by_role("button", name="Sign in to the organization").click()
                 expect(remote.locator("#organizationMessage")).to_have_text(
                     "That sign-in name or password did not match an active organization member."

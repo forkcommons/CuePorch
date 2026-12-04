@@ -9,6 +9,7 @@ interface RosterMember {
   joined: number | null;
   invite_expires: number | null;
   sign_in_ready: boolean;
+  reset_pending: boolean;
 }
 
 interface Snapshot {
@@ -29,6 +30,8 @@ const adminWorkspace = document.querySelector<HTMLElement>("#organizationAdminWo
 const inviteForm = document.querySelector<HTMLFormElement>("#organizationInviteForm")!;
 const invitation = document.querySelector<HTMLElement>("#organizationInvitation")!;
 const invitationLink = invitation.querySelector<HTMLInputElement>("input")!;
+const invitationLabel = document.querySelector<HTMLElement>("#organizationInvitationLabel")!;
+const invitationHelp = document.querySelector<HTMLParagraphElement>("#organizationInvitationHelp")!;
 const copyLink = document.querySelector<HTMLButtonElement>("#organizationCopyLink")!;
 const message = document.querySelector<HTMLParagraphElement>("#organizationAdminMessage")!;
 const roster = document.querySelector<HTMLUListElement>("#organizationRoster")!;
@@ -59,9 +62,20 @@ function signedOut(response: Response) {
   return false;
 }
 
-function showInvitation(data: {member: {name: string}; url: string}) {
+function showInvitation(
+  data: {member: {name: string}; url: string},
+  purpose: "claim" | "reset" = "claim",
+) {
   invitationLink.value = data.url;
   invitation.hidden = false;
+  if (purpose === "reset") {
+    invitationLabel.textContent = "Organization sign-in reset link";
+    invitationHelp.textContent = "Copy this single-use reset link. It expires in seven days and stops working when it is used, replaced or canceled. It opens on this server. Current organization sessions stay signed in until the member redeems it; redeeming it ends all of that member's organization sessions. It does not change a workspace account, role, session, file or access.";
+    message.textContent = `Created a single-use organization sign-in reset link for ${data.member.name}.`;
+    return;
+  }
+  invitationLabel.textContent = "Single-use invitation link";
+  invitationHelp.textContent = "Send this link privately. The member opens it in a browser on another device within seven days to claim the invitation and set an organization sign-in. Only the claim is remote; workspace access still needs that workspace's own invitation.";
   message.textContent = `Created a single-use invitation for ${data.member.name}.`;
 }
 
@@ -109,6 +123,20 @@ function draw(snapshot: Snapshot) {
       item.append(" ", resend, " ", cancel);
     } else if (member.role !== "owner") {
       if (member.state === "active") {
+        if (member.sign_in_ready) {
+          const reset = document.createElement("button");
+          reset.type = "button";
+          reset.textContent = "Reset organization sign-in";
+          reset.onclick = () => void resetSignIn(member);
+          item.append(" ", reset);
+          if (member.reset_pending) {
+            const cancelReset = document.createElement("button");
+            cancelReset.type = "button";
+            cancelReset.textContent = "Cancel reset link";
+            cancelReset.onclick = () => void cancelResetLink(member);
+            item.append(" ", cancelReset);
+          }
+        }
         const suspend = document.createElement("button");
         suspend.type = "button";
         suspend.textContent = "Suspend";
@@ -201,6 +229,33 @@ async function removeMember(member: RosterMember) {
     message.textContent = "Member removed from the roster. Their workspace accounts and work are unchanged.";
   } catch (error) {
     message.textContent = error instanceof Error ? error.message : "Could not remove this member.";
+  }
+}
+
+async function resetSignIn(member: RosterMember) {
+  if (!confirm(`Create a single-use organization sign-in reset link for ${member.name}? Current organization sessions stay signed in until the member redeems it. Redeeming it ends every organization session for that member.`)) return;
+  message.textContent = "Creating the reset link…";
+  try {
+    const created = await call("members/" + member.id + "/sign-in/reset", "POST", {});
+    const response = await checked(created);
+    const data = await response.json() as {member: {name: string}; url: string};
+    await load();
+    showInvitation(data, "reset");
+  } catch (error) {
+    message.textContent = error instanceof Error ? error.message : "Could not create this organization sign-in reset link.";
+  }
+}
+
+async function cancelResetLink(member: RosterMember) {
+  if (!confirm(`Cancel the pending organization sign-in reset link for ${member.name}? The link will stop working.`)) return;
+  message.textContent = "Canceling the reset link…";
+  try {
+    await checked(await call("members/" + member.id + "/sign-in/reset", "DELETE", {}));
+    invitation.hidden = true;
+    await load();
+    message.textContent = "Reset link canceled. The older link no longer works.";
+  } catch (error) {
+    message.textContent = error instanceof Error ? error.message : "Could not cancel this reset link.";
   }
 }
 

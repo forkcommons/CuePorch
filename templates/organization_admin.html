@@ -25,12 +25,13 @@
       <button>Create single-use invitation</button>
     </form>
     <div id="organizationInvitation" hidden>
-      <label>Single-use invitation link <input readonly></label>
+      <label><span id="organizationInvitationLabel">Single-use invitation link</span> <input readonly></label>
       <button type="button" id="organizationCopyLink">Copy link</button>
-      <p>Send this link privately. The member opens it in a browser on another device within seven days to claim the invitation and set an organization sign-in. Only the claim is remote; workspace access still needs that workspace's own invitation.</p>
+      <p id="organizationInvitationHelp">Send this link privately. The member opens it in a browser on another device within seven days to claim the invitation and set an organization sign-in. Only the claim is remote; workspace access still needs that workspace's own invitation.</p>
     </div>
     <p role="status" id="organizationAdminMessage"></p>
     <h2>Roster</h2>
+    <p>For an active member who already has organization sign-in, the Owner can issue one single-use reset link or cancel the pending link. Issuing a reset does not end current organization sessions. Saving a new sign-in through the link ends every organization session for that member. Suspending or removing the member invalidates a pending reset. A reset does not change a workspace account, role, session, file or access.</p>
     <p>A suspended member cannot use organization sign-in or keep an organization session. Reactivating restores only the roster state; previously issued invitations, reset links, sessions, access requests and account links stay ended. Removing a member keeps the roster record for history but hides it from this list. Neither action changes an independent workspace account, role, session, file or access.</p>
     <ul id="organizationRoster"></ul>
   </section>
