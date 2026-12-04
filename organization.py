@@ -2077,13 +2077,444 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
     return local_organization
 
 
+def _register_link_surface(app, root, workspace, secure, same_origin, *,
+                           team_api, team_base, member_api):
+    """Register the explicit account-link API for one browser origin."""
+    root = root.resolve()
+    workspace = workspace.resolve()
+
+    def secured():
+        return secure() if secure is not None else request.is_secure
+
+    def team_mutation():
+        if not request.is_json or request.headers.get("X-CuePorch-Team") != "1":
+            abort(403)
+        same_origin(secured())
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            abort(400)
+        return body
+
+    @app.get(member_api)
+    def organization_links():
+        if not _database(root).is_file():
+            abort(404)
+        secure = secured()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                member = _session_member(con, secure, organization["id"])
+                if member is None:
+                    con.rollback()
+                    abort(401, "Sign in to the organization.")
+                _expire_links(con, organization["id"])
+                _revoke_unavailable_links(con, root, organization["id"])
+                links = _member_link_rows(con, organization["id"], member["id"])
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not read organization account links. Try again.")
+        response = private(jsonify(links=links))
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.post(member_api + "/<string:target>/cancel")
+    def cancel_organization_link(target):
+        if request.headers.get(MUTATION_HEADER) != "1":
+            abort(403)
+        same_origin(secured())
+        if not _database(root).is_file():
+            abort(404)
+        secure = secured()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                member = _session_member(con, secure, organization["id"])
+                if member is None:
+                    con.rollback()
+                    abort(401, "Sign in to the organization.")
+                link = _link_target(con, organization["id"], target)
+                if link["member"] != member["id"]:
+                    con.rollback()
+                    abort(404)
+                if link["state"] != "proposed":
+                    con.rollback()
+                    abort(409, "This account link is no longer waiting for approval.")
+                _decide_link(con, organization["id"], link, "canceled",
+                             "member:" + member["id"], "link_canceled")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not cancel this account link. Try again.")
+        return private("", 204)
+
+    @app.post(member_api + "/<string:target>/unlink")
+    def unlink_organization_link(target):
+        if request.headers.get(MUTATION_HEADER) != "1":
+            abort(403)
+        same_origin(secured())
+        if not _database(root).is_file():
+            abort(404)
+        secure = secured()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _anchor(con, workspace)
+                member = _session_member(con, secure, organization["id"])
+                if member is None:
+                    con.rollback()
+                    abort(401, "Sign in to the organization.")
+                link = _link_target(con, organization["id"], target)
+                if link["member"] != member["id"]:
+                    con.rollback()
+                    abort(404)
+                if link["state"] != "active":
+                    con.rollback()
+                    abort(409, "This account link is not active.")
+                _decide_link(con, organization["id"], link, "unlinked",
+                             "member:" + member["id"], "link_unlinked")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not unlink this workspace account. Try again.")
+        return private("", 204)
+
+    @app.get(team_api)
+    def team_organization_link():
+        secure = secured()
+        same_origin(secure)
+        team = _team_session(workspace, secure)
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                _expire_links(con, organization["id"])
+                identity = desktop_workspaces.workspace_identity(workspace)
+                if identity is not None:
+                    _revoke_unavailable_links(
+                        con, root, organization["id"], workspace=identity["id"],
+                    )
+                current = (
+                    _link_workspace(con, organization["id"], identity["id"])
+                    if identity else None
+                )
+                member = _session_member(con, secure, organization["id"])
+                own = None
+                if member is not None and identity is not None and current is not None:
+                    row = _link_latest(con, organization["id"], member["id"], identity["id"])
+                    if row is not None:
+                        own = _link_payload(row, current["name"])
+                approvals = []
+                if team["role"] == "owner" and identity is not None:
+                    for row in _workspace_link_rows(con, organization["id"], identity["id"]):
+                        account = _team_account_row(workspace, row["team_account"])
+                        approvals.append(dict(
+                            _link_payload(row, row["workspace_name"] or "Workspace"),
+                            member=row["member_name"],
+                            account=dict(
+                                id=row["team_account"],
+                                name=account["name"] if account is not None else "",
+                                email=account["email"] if account is not None else "",
+                                available=bool(account is not None and account["removed"] is None),
+                            ),
+                        ))
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not read organization account links. Try again.")
+        response = private(jsonify(
+            workspace=dict(
+                id=identity["id"] if identity else None,
+                name=current["name"] if current else _stored_name(workspace),
+                revision=current["revision"] if current else "",
+                enrolled=current is not None,
+            ),
+            account=dict(id=team["id"], name=team["name"], email=team["email"]),
+            organization=dict(name=organization["name"]) if member is not None else None,
+            member=dict(id=member["id"], name=member["name"]) if member is not None else None,
+            owner=team["role"] == "owner",
+            link=own,
+            approvals=approvals,
+        ))
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.post(team_api)
+    def propose_team_organization_link():
+        secure = secured()
+        body = team_mutation()
+        team = _team_session(workspace, secure)
+        revision = body.get("revision")
+        if body.get("confirm") is not True or not isinstance(revision, str):
+            abort(400, "Reload the workspace and confirm the account link.")
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "Restore this workspace's workspace.json before linking an account.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                current = _link_workspace(con, organization["id"], identity["id"])
+                if current is None:
+                    con.rollback()
+                    abort(403, "This workspace is not enrolled in the organization.")
+                if current["revision"] != revision:
+                    con.rollback()
+                    abort(409, "This workspace's enrollment changed. Reload before linking an account.")
+                member = _session_member(con, secure, organization["id"])
+                if member is None:
+                    con.rollback()
+                    abort(401, "Sign in to the organization first, then try again.")
+                _expire_links(con, organization["id"])
+                existing = _link_open(con, organization["id"], member["id"], identity["id"])
+                if existing is not None:
+                    con.rollback()
+                    abort(409, "This organization member already has a pending or active link to this workspace.")
+                used = con.execute(
+                    """SELECT 1 FROM organization_link
+                       WHERE organization=? AND workspace=? AND team_account=?
+                         AND state='active'""",
+                    (organization["id"], identity["id"], team["id"]),
+                ).fetchone()
+                if used is not None:
+                    con.rollback()
+                    abort(409, "This workspace account is already linked to another organization member.")
+                identifier = uuid4().hex
+                now = time.time()
+                con.execute(
+                    """INSERT INTO organization_link
+                       (id,organization,member,workspace,team_account,state,
+                        workspace_revision,requested,expires,decided,decided_by,revision)
+                       VALUES(?,?,?,?,?,'proposed',?,?,?,NULL,'',?)""",
+                    (identifier, organization["id"], member["id"], identity["id"],
+                     team["id"], current["revision"], now, now + LINK_SECONDS,
+                     uuid4().hex),
+                )
+                _audit(con, organization["id"], "member:" + member["id"],
+                       "link_proposed", identity["id"], team["id"])
+                con.commit()
+                row = con.execute(
+                    "SELECT * FROM organization_link WHERE id=?", (identifier,)
+                ).fetchone()
+        except sqlite3.IntegrityError:
+            abort(409, "This account link already exists or conflicts with another link.")
+        except sqlite3.Error:
+            abort(503, "Could not prepare this account link. Try again.")
+        response = private(jsonify(link=_link_payload(row, current["name"])), 201)
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.post(team_base + "/<string:target>/approve")
+    def approve_team_organization_link(target):
+        secure = secured()
+        body = team_mutation()
+        team = _team_session(workspace, secure)
+        if team["role"] != "owner":
+            abort(403, "Only the workspace Owner can approve an organization account link.")
+        revision = body.get("revision")
+        if body.get("confirm") is not True or not isinstance(revision, str):
+            abort(400, "Reload the account link and confirm the approval.")
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "Restore this workspace's workspace.json before approving an account link.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                _expire_links(con, organization["id"])
+                link = _link_target(con, organization["id"], target)
+                if link["workspace"] != identity["id"]:
+                    con.rollback()
+                    abort(403, "Only the destination workspace can approve this account link.")
+                if link["state"] != "proposed":
+                    con.rollback()
+                    abort(409, "This account link is no longer waiting for approval.")
+                if link["revision"] != revision:
+                    con.rollback()
+                    abort(409, "This account link changed. Reload before approving it.")
+                current = _link_workspace(con, organization["id"], identity["id"])
+                if current is None or current["revision"] != link["workspace_revision"]:
+                    _decide_link(con, organization["id"], link, "revoked",
+                                 "team:" + team["id"], "link_revoked")
+                    con.commit()
+                    abort(409, "This workspace's enrollment changed. The account link was revoked.")
+                member = con.execute(
+                    "SELECT state FROM organization_member WHERE organization=? AND id=?",
+                    (organization["id"], link["member"]),
+                ).fetchone()
+                if member is None or member["state"] != "active":
+                    _decide_link(con, organization["id"], link, "revoked",
+                                 "team:" + team["id"], "link_revoked")
+                    con.commit()
+                    abort(409, "The organization member is no longer active. The account link was revoked.")
+                account = _team_account_row(workspace, link["team_account"])
+                if account is None or account["removed"] is not None:
+                    _decide_link(con, organization["id"], link, "revoked",
+                                 "team:" + team["id"], "link_revoked")
+                    con.commit()
+                    abort(409, "The workspace account is no longer available. The account link was revoked.")
+                used = con.execute(
+                    """SELECT 1 FROM organization_link
+                       WHERE organization=? AND workspace=? AND team_account=?
+                         AND state='active' AND id<>?""",
+                    (organization["id"], identity["id"], link["team_account"], link["id"]),
+                ).fetchone()
+                if used is not None:
+                    con.rollback()
+                    abort(409, "This workspace account is already linked to another organization member.")
+                _decide_link(con, organization["id"], link, "active",
+                             "team:" + team["id"], "link_approved")
+                con.commit()
+                row = con.execute(
+                    "SELECT * FROM organization_link WHERE id=?", (link["id"],)
+                ).fetchone()
+        except sqlite3.Error:
+            abort(503, "Could not approve this account link. Try again.")
+        response = private(jsonify(link=_link_payload(row, current["name"])))
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.post(team_base + "/<string:target>/decline")
+    def decline_team_organization_link(target):
+        secure = secured()
+        body = team_mutation()
+        team = _team_session(workspace, secure)
+        if team["role"] != "owner":
+            abort(403, "Only the workspace Owner can decline an organization account link.")
+        revision = body.get("revision")
+        if body.get("confirm") is not True or not isinstance(revision, str):
+            abort(400, "Reload the account link and confirm the decline.")
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "This workspace identity is unavailable.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                _expire_links(con, organization["id"])
+                link = _link_target(con, organization["id"], target)
+                if link["workspace"] != identity["id"]:
+                    con.rollback()
+                    abort(403, "Only the destination workspace can decline this account link.")
+                if link["state"] != "proposed":
+                    con.rollback()
+                    abort(409, "This account link is no longer waiting for approval.")
+                if link["revision"] != revision:
+                    con.rollback()
+                    abort(409, "This account link changed. Reload before declining it.")
+                _decide_link(con, organization["id"], link, "declined",
+                             "team:" + team["id"], "link_declined")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not decline this account link. Try again.")
+        return private("", 204)
+
+    @app.post(team_base + "/<string:target>/cancel")
+    def cancel_team_organization_link(target):
+        secure = secured()
+        body = team_mutation()
+        team = _team_session(workspace, secure)
+        revision = body.get("revision")
+        if body.get("confirm") is not True or not isinstance(revision, str):
+            abort(400, "Reload the account link and confirm the cancellation.")
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "This workspace identity is unavailable.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                _expire_links(con, organization["id"])
+                link = _link_target(con, organization["id"], target)
+                if link["workspace"] != identity["id"]:
+                    con.rollback()
+                    abort(403, "Only the destination workspace can cancel this account link.")
+                if link["team_account"] != team["id"] and team["role"] != "owner":
+                    con.rollback()
+                    abort(403, "Only the linked workspace account or the workspace Owner can cancel this link.")
+                if link["state"] != "proposed":
+                    con.rollback()
+                    abort(409, "This account link is no longer waiting for approval.")
+                if link["revision"] != revision:
+                    con.rollback()
+                    abort(409, "This account link changed. Reload before canceling it.")
+                _decide_link(con, organization["id"], link, "canceled",
+                             "team:" + team["id"], "link_canceled")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not cancel this account link. Try again.")
+        return private("", 204)
+
+    @app.post(team_base + "/<string:target>/unlink")
+    def unlink_team_organization_link(target):
+        secure = secured()
+        body = team_mutation()
+        team = _team_session(workspace, secure)
+        revision = body.get("revision")
+        if body.get("confirm") is not True or not isinstance(revision, str):
+            abort(400, "Reload the account link and confirm the unlink.")
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "This workspace identity is unavailable.")
+        if not _database(root).is_file():
+            abort(404)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                organization = _organization(con)
+                if organization is None:
+                    con.rollback()
+                    abort(404)
+                link = _link_target(con, organization["id"], target)
+                if link["workspace"] != identity["id"]:
+                    con.rollback()
+                    abort(403, "Only the destination workspace can unlink this account.")
+                if link["team_account"] != team["id"] and team["role"] != "owner":
+                    con.rollback()
+                    abort(403, "Only the linked workspace account or the workspace Owner can unlink this account.")
+                if link["state"] != "active":
+                    con.rollback()
+                    abort(409, "This account link is not active.")
+                if link["revision"] != revision:
+                    con.rollback()
+                    abort(409, "This account link changed. Reload before unlinking it.")
+                _decide_link(con, organization["id"], link, "unlinked",
+                             "team:" + team["id"], "link_unlinked")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not unlink this workspace account. Try again.")
+        return private("", 204)
 def register_claim(app, root, same_origin, workspace, *, secure=None,
                    links=True, remote=False, shared_peer=True):
     """Register the copied claim and organization sign-in pages on the anchor.
 
     The desktop shell supplies no ``secure`` callback and keeps its loopback
     behavior. The operator's server passes ``secure=secure_site(origin)`` and
-    disables the workspace-account link pages, which are local-only.
+    registers the explicit account-link API separately on its configured
+    origin. Organization-derived grants remain a separate desktop-only surface.
     """
     root = root.resolve()
     workspace = workspace.resolve()
@@ -2148,6 +2579,8 @@ def register_claim(app, root, same_origin, workspace, *, secure=None,
     if links:
         @app.get("/team/organization-link")
         def organization_link_page():
+            if secure is not None:
+                secure()
             if not _database(root).is_file() or not (workspace / "institution.sqlite").is_file():
                 abort(404)
             return page("organization_link.html")
@@ -2363,427 +2796,13 @@ def register_claim(app, root, same_origin, workspace, *, secure=None,
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
-    def team_mutation():
-        if not request.is_json or request.headers.get("X-CuePorch-Team") != "1":
-            abort(403)
-        same_origin(secured())
-        body = request.get_json(silent=True)
-        if not isinstance(body, dict):
-            abort(400)
-        return body
-
-    @app.get("/api/organization/links")
-    def organization_links():
-        if not _database(root).is_file():
-            abort(404)
-        secure = secured()
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _anchor(con, workspace)
-                member = _session_member(con, secure, organization["id"])
-                if member is None:
-                    con.rollback()
-                    abort(401, "Sign in to the organization.")
-                _expire_links(con, organization["id"])
-                _revoke_unavailable_links(con, root, organization["id"])
-                links = _member_link_rows(con, organization["id"], member["id"])
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not read organization account links. Try again.")
-        response = private(jsonify(links=links))
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
-
-    @app.post("/api/organization/links/<string:target>/cancel")
-    def cancel_organization_link(target):
-        if request.headers.get(MUTATION_HEADER) != "1":
-            abort(403)
-        same_origin(secured())
-        if not _database(root).is_file():
-            abort(404)
-        secure = secured()
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _anchor(con, workspace)
-                member = _session_member(con, secure, organization["id"])
-                if member is None:
-                    con.rollback()
-                    abort(401, "Sign in to the organization.")
-                link = _link_target(con, organization["id"], target)
-                if link["member"] != member["id"]:
-                    con.rollback()
-                    abort(404)
-                if link["state"] != "proposed":
-                    con.rollback()
-                    abort(409, "This account link is no longer waiting for approval.")
-                _decide_link(con, organization["id"], link, "canceled",
-                             "member:" + member["id"], "link_canceled")
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not cancel this account link. Try again.")
-        return private("", 204)
-
-    @app.post("/api/organization/links/<string:target>/unlink")
-    def unlink_organization_link(target):
-        if request.headers.get(MUTATION_HEADER) != "1":
-            abort(403)
-        same_origin(secured())
-        if not _database(root).is_file():
-            abort(404)
-        secure = secured()
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _anchor(con, workspace)
-                member = _session_member(con, secure, organization["id"])
-                if member is None:
-                    con.rollback()
-                    abort(401, "Sign in to the organization.")
-                link = _link_target(con, organization["id"], target)
-                if link["member"] != member["id"]:
-                    con.rollback()
-                    abort(404)
-                if link["state"] != "active":
-                    con.rollback()
-                    abort(409, "This account link is not active.")
-                _decide_link(con, organization["id"], link, "unlinked",
-                             "member:" + member["id"], "link_unlinked")
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not unlink this workspace account. Try again.")
-        return private("", 204)
-
-    @app.get("/api/team/organization-link")
-    def team_organization_link():
-        secure = secured()
-        same_origin(secure)
-        team = _team_session(workspace, secure)
-        if not _database(root).is_file():
-            abort(404)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _organization(con)
-                if organization is None:
-                    con.rollback()
-                    abort(404)
-                _expire_links(con, organization["id"])
-                identity = desktop_workspaces.workspace_identity(workspace)
-                if identity is not None:
-                    _revoke_unavailable_links(
-                        con, root, organization["id"], workspace=identity["id"],
-                    )
-                current = (
-                    _link_workspace(con, organization["id"], identity["id"])
-                    if identity else None
-                )
-                member = _session_member(con, secure, organization["id"])
-                own = None
-                if member is not None and identity is not None and current is not None:
-                    row = _link_latest(con, organization["id"], member["id"], identity["id"])
-                    if row is not None:
-                        own = _link_payload(row, current["name"])
-                approvals = []
-                if team["role"] == "owner" and identity is not None:
-                    for row in _workspace_link_rows(con, organization["id"], identity["id"]):
-                        account = _team_account_row(workspace, row["team_account"])
-                        approvals.append(dict(
-                            _link_payload(row, row["workspace_name"] or "Workspace"),
-                            member=row["member_name"],
-                            account=dict(
-                                id=row["team_account"],
-                                name=account["name"] if account is not None else "",
-                                email=account["email"] if account is not None else "",
-                                available=bool(account is not None and account["removed"] is None),
-                            ),
-                        ))
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not read organization account links. Try again.")
-        response = private(jsonify(
-            workspace=dict(
-                id=identity["id"] if identity else None,
-                name=current["name"] if current else _stored_name(workspace),
-                revision=current["revision"] if current else "",
-                enrolled=current is not None,
-            ),
-            account=dict(id=team["id"], name=team["name"], email=team["email"]),
-            organization=dict(name=organization["name"]) if member is not None else None,
-            member=dict(id=member["id"], name=member["name"]) if member is not None else None,
-            owner=team["role"] == "owner",
-            link=own,
-            approvals=approvals,
-        ))
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
-
-    @app.post("/api/team/organization-link")
-    def propose_team_organization_link():
-        secure = secured()
-        body = team_mutation()
-        team = _team_session(workspace, secure)
-        revision = body.get("revision")
-        if body.get("confirm") is not True or not isinstance(revision, str):
-            abort(400, "Reload the workspace and confirm the account link.")
-        identity = desktop_workspaces.workspace_identity(workspace)
-        if identity is None:
-            abort(409, "Restore this workspace's workspace.json before linking an account.")
-        if not _database(root).is_file():
-            abort(404)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _organization(con)
-                if organization is None:
-                    con.rollback()
-                    abort(404)
-                current = _link_workspace(con, organization["id"], identity["id"])
-                if current is None:
-                    con.rollback()
-                    abort(403, "This workspace is not enrolled in the organization.")
-                if current["revision"] != revision:
-                    con.rollback()
-                    abort(409, "This workspace's enrollment changed. Reload before linking an account.")
-                member = _session_member(con, secure, organization["id"])
-                if member is None:
-                    con.rollback()
-                    abort(401, "Sign in to the organization first, then try again.")
-                _expire_links(con, organization["id"])
-                existing = _link_open(con, organization["id"], member["id"], identity["id"])
-                if existing is not None:
-                    con.rollback()
-                    abort(409, "This organization member already has a pending or active link to this workspace.")
-                used = con.execute(
-                    """SELECT 1 FROM organization_link
-                       WHERE organization=? AND workspace=? AND team_account=?
-                         AND state='active'""",
-                    (organization["id"], identity["id"], team["id"]),
-                ).fetchone()
-                if used is not None:
-                    con.rollback()
-                    abort(409, "This workspace account is already linked to another organization member.")
-                identifier = uuid4().hex
-                now = time.time()
-                con.execute(
-                    """INSERT INTO organization_link
-                       (id,organization,member,workspace,team_account,state,
-                        workspace_revision,requested,expires,decided,decided_by,revision)
-                       VALUES(?,?,?,?,?,'proposed',?,?,?,NULL,'',?)""",
-                    (identifier, organization["id"], member["id"], identity["id"],
-                     team["id"], current["revision"], now, now + LINK_SECONDS,
-                     uuid4().hex),
-                )
-                _audit(con, organization["id"], "member:" + member["id"],
-                       "link_proposed", identity["id"], team["id"])
-                con.commit()
-                row = con.execute(
-                    "SELECT * FROM organization_link WHERE id=?", (identifier,)
-                ).fetchone()
-        except sqlite3.IntegrityError:
-            abort(409, "This account link already exists or conflicts with another link.")
-        except sqlite3.Error:
-            abort(503, "Could not prepare this account link. Try again.")
-        response = private(jsonify(link=_link_payload(row, current["name"])), 201)
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
-
-    @app.post("/api/team/organization-links/<string:target>/approve")
-    def approve_team_organization_link(target):
-        secure = secured()
-        body = team_mutation()
-        team = _team_session(workspace, secure)
-        if team["role"] != "owner":
-            abort(403, "Only the workspace Owner can approve an organization account link.")
-        revision = body.get("revision")
-        if body.get("confirm") is not True or not isinstance(revision, str):
-            abort(400, "Reload the account link and confirm the approval.")
-        identity = desktop_workspaces.workspace_identity(workspace)
-        if identity is None:
-            abort(409, "Restore this workspace's workspace.json before approving an account link.")
-        if not _database(root).is_file():
-            abort(404)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _organization(con)
-                if organization is None:
-                    con.rollback()
-                    abort(404)
-                _expire_links(con, organization["id"])
-                link = _link_target(con, organization["id"], target)
-                if link["workspace"] != identity["id"]:
-                    con.rollback()
-                    abort(403, "Only the destination workspace can approve this account link.")
-                if link["state"] != "proposed":
-                    con.rollback()
-                    abort(409, "This account link is no longer waiting for approval.")
-                if link["revision"] != revision:
-                    con.rollback()
-                    abort(409, "This account link changed. Reload before approving it.")
-                current = _link_workspace(con, organization["id"], identity["id"])
-                if current is None or current["revision"] != link["workspace_revision"]:
-                    _decide_link(con, organization["id"], link, "revoked",
-                                 "team:" + team["id"], "link_revoked")
-                    con.commit()
-                    abort(409, "This workspace's enrollment changed. The account link was revoked.")
-                member = con.execute(
-                    "SELECT state FROM organization_member WHERE organization=? AND id=?",
-                    (organization["id"], link["member"]),
-                ).fetchone()
-                if member is None or member["state"] != "active":
-                    _decide_link(con, organization["id"], link, "revoked",
-                                 "team:" + team["id"], "link_revoked")
-                    con.commit()
-                    abort(409, "The organization member is no longer active. The account link was revoked.")
-                account = _team_account_row(workspace, link["team_account"])
-                if account is None or account["removed"] is not None:
-                    _decide_link(con, organization["id"], link, "revoked",
-                                 "team:" + team["id"], "link_revoked")
-                    con.commit()
-                    abort(409, "The workspace account is no longer available. The account link was revoked.")
-                used = con.execute(
-                    """SELECT 1 FROM organization_link
-                       WHERE organization=? AND workspace=? AND team_account=?
-                         AND state='active' AND id<>?""",
-                    (organization["id"], identity["id"], link["team_account"], link["id"]),
-                ).fetchone()
-                if used is not None:
-                    con.rollback()
-                    abort(409, "This workspace account is already linked to another organization member.")
-                _decide_link(con, organization["id"], link, "active",
-                             "team:" + team["id"], "link_approved")
-                con.commit()
-                row = con.execute(
-                    "SELECT * FROM organization_link WHERE id=?", (link["id"],)
-                ).fetchone()
-        except sqlite3.Error:
-            abort(503, "Could not approve this account link. Try again.")
-        response = private(jsonify(link=_link_payload(row, current["name"])))
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
-
-    @app.post("/api/team/organization-links/<string:target>/decline")
-    def decline_team_organization_link(target):
-        secure = secured()
-        body = team_mutation()
-        team = _team_session(workspace, secure)
-        if team["role"] != "owner":
-            abort(403, "Only the workspace Owner can decline an organization account link.")
-        revision = body.get("revision")
-        if body.get("confirm") is not True or not isinstance(revision, str):
-            abort(400, "Reload the account link and confirm the decline.")
-        identity = desktop_workspaces.workspace_identity(workspace)
-        if identity is None:
-            abort(409, "This workspace identity is unavailable.")
-        if not _database(root).is_file():
-            abort(404)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _organization(con)
-                if organization is None:
-                    con.rollback()
-                    abort(404)
-                _expire_links(con, organization["id"])
-                link = _link_target(con, organization["id"], target)
-                if link["workspace"] != identity["id"]:
-                    con.rollback()
-                    abort(403, "Only the destination workspace can decline this account link.")
-                if link["state"] != "proposed":
-                    con.rollback()
-                    abort(409, "This account link is no longer waiting for approval.")
-                if link["revision"] != revision:
-                    con.rollback()
-                    abort(409, "This account link changed. Reload before declining it.")
-                _decide_link(con, organization["id"], link, "declined",
-                             "team:" + team["id"], "link_declined")
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not decline this account link. Try again.")
-        return private("", 204)
-
-    @app.post("/api/team/organization-links/<string:target>/cancel")
-    def cancel_team_organization_link(target):
-        secure = secured()
-        body = team_mutation()
-        team = _team_session(workspace, secure)
-        revision = body.get("revision")
-        if body.get("confirm") is not True or not isinstance(revision, str):
-            abort(400, "Reload the account link and confirm the cancellation.")
-        identity = desktop_workspaces.workspace_identity(workspace)
-        if identity is None:
-            abort(409, "This workspace identity is unavailable.")
-        if not _database(root).is_file():
-            abort(404)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _organization(con)
-                if organization is None:
-                    con.rollback()
-                    abort(404)
-                _expire_links(con, organization["id"])
-                link = _link_target(con, organization["id"], target)
-                if link["workspace"] != identity["id"]:
-                    con.rollback()
-                    abort(403, "Only the destination workspace can cancel this account link.")
-                if link["team_account"] != team["id"] and team["role"] != "owner":
-                    con.rollback()
-                    abort(403, "Only the linked workspace account or the workspace Owner can cancel this link.")
-                if link["state"] != "proposed":
-                    con.rollback()
-                    abort(409, "This account link is no longer waiting for approval.")
-                if link["revision"] != revision:
-                    con.rollback()
-                    abort(409, "This account link changed. Reload before canceling it.")
-                _decide_link(con, organization["id"], link, "canceled",
-                             "team:" + team["id"], "link_canceled")
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not cancel this account link. Try again.")
-        return private("", 204)
-
-    @app.post("/api/team/organization-links/<string:target>/unlink")
-    def unlink_team_organization_link(target):
-        secure = secured()
-        body = team_mutation()
-        team = _team_session(workspace, secure)
-        revision = body.get("revision")
-        if body.get("confirm") is not True or not isinstance(revision, str):
-            abort(400, "Reload the account link and confirm the unlink.")
-        identity = desktop_workspaces.workspace_identity(workspace)
-        if identity is None:
-            abort(409, "This workspace identity is unavailable.")
-        if not _database(root).is_file():
-            abort(404)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                organization = _organization(con)
-                if organization is None:
-                    con.rollback()
-                    abort(404)
-                link = _link_target(con, organization["id"], target)
-                if link["workspace"] != identity["id"]:
-                    con.rollback()
-                    abort(403, "Only the destination workspace can unlink this account.")
-                if link["team_account"] != team["id"] and team["role"] != "owner":
-                    con.rollback()
-                    abort(403, "Only the linked workspace account or the workspace Owner can unlink this account.")
-                if link["state"] != "active":
-                    con.rollback()
-                    abort(409, "This account link is not active.")
-                if link["revision"] != revision:
-                    con.rollback()
-                    abort(409, "This account link changed. Reload before unlinking it.")
-                _decide_link(con, organization["id"], link, "unlinked",
-                             "team:" + team["id"], "link_unlinked")
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not unlink this workspace account. Try again.")
-        return private("", 204)
+    if links:
+        _register_link_surface(
+            app, root, workspace, secure, same_origin,
+            team_api="/api/team/organization-link",
+            team_base="/api/team/organization-links",
+            member_api="/api/organization/links",
+        )
 
 
 def register_server(app, tx, origin, collection, member, brand, same_origin):
@@ -2830,6 +2849,32 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
     register_claim(
         app, root, same_origin, workspace,
         secure=secure, links=False, remote=True, shared_peer=False,
+    )
+
+    @app.get("/team/account-link")
+    def account_link_page():
+        secure()
+        if not _database(root).is_file() or not (workspace / "institution.sqlite").is_file():
+            abort(404)
+        response = private(render_template(
+            "organization_link.html", remote=True,
+            organization_links_available=False,
+            link_api="/api/team/account-link",
+            link_base="/api/team/account-links/",
+            grant_api="",
+        ))
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    # Only the explicit account-link API is mounted here. The desktop link
+    # paths stay excluded, and the organization-derived grant surface remains
+    # a desktop-only capability.
+    _register_link_surface(
+        app, root, workspace, secure, same_origin,
+        team_api="/api/team/account-link",
+        team_base="/api/team/account-links",
+        member_api="/api/organization/account-links",
     )
 
     def owner(con, secured):

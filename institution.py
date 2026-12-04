@@ -319,6 +319,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
     def organization_identity_navigation():
         return {
             "organization_identity_available": "organization_link_page" in app.view_functions,
+            "organization_account_link_available": (
+                "account_link_page" in app.view_functions
+            ),
             "organization_members_available": (
                 "organization_members_page" in app.view_functions
             ),
@@ -2161,8 +2164,13 @@ def create_app(root, database, operator, institution, simulation=None, *,
         library_actions.title_for, root, public_listing, library_discovery.entry_payload, sharing_access,
         social_publication.remove_member, protection, viewing_preferences, action, enforce_sharing,
     )
-    organization_access.register(app, tx, team_origin, root,
-                                 library_actions.title_for, team_accounts.current, team_works)
+    if not server or not configured_origin:
+        # Organization-derived grants remain a desktop capability. A server
+        # with a configured public origin exposes explicit account links but
+        # no route that creates or withdraws a grant.
+        organization_access.register(app, tx, team_origin, root,
+                                     library_actions.title_for, team_accounts.current,
+                                     team_works)
     if server:
         organization.register_server(
             app, tx, configured_origin, root, team_accounts.current,

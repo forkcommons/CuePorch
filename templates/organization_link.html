@@ -2,13 +2,20 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
-<title>Organization identity · CuePorch</title>
-<main>
+<title>{% if remote %}Organization account link{% else %}Organization identity{% endif %} · CuePorch</title>
+<main id="organizationLink"
+      data-link-api="{{ link_api if link_api is defined else '/api/team/organization-link' }}"
+      data-link-base="{{ link_base if link_base is defined else '/api/team/organization-links/' }}"
+      data-grant-api="{{ grant_api if grant_api is defined else '/api/team/organization-grants' }}">
   <nav aria-label="Workspace navigation">
     <a href="/team">Team workspace</a>
   </nav>
-  <h1>Organization identity</h1>
+  <h1>{% if remote %}Organization account link{% else %}Organization identity{% endif %}</h1>
+  {% if remote %}
+  <p>This link records that an organization member and this workspace account belong to the same person on this CuePorch server. It does not grant workspace access, change a role, session or file permission, or prove an email address or an external identity. The destination workspace Owner must approve each link.</p>
+  {% else %}
   <p>This local link records that an organization member and this workspace account belong to the same person on this computer. It does not grant workspace access, change a role, session or file permission, or prove an email address or an external identity. The destination workspace Owner must approve each link.</p>
+  {% endif %}
   <p role="status" id="organizationLinkMessage"></p>
   <section id="organizationLinkSignIn" hidden>
     <p>Sign in to this workspace account first, then return to this page.</p>
@@ -29,7 +36,11 @@
       <button type="button" id="organizationLinkUnlink" hidden>Unlink this account</button>
     </section>
     <section id="organizationLinkNoOrganization" hidden>
+      {% if remote %}
+      <p>Sign in to the organization first. Open <a href="/organization">Organization membership</a> on this server, sign in, then return to this page.</p>
+      {% else %}
       <p>Sign in to the organization first. Open <a href="/organization">Organization membership</a> on the primary workspace, sign in, then return to this page.</p>
+      {% endif %}
     </section>
     <section id="organizationLinkOwner" hidden>
       <h2>Owner approvals</h2>

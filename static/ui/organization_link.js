@@ -1,3 +1,8 @@
+const root = document.querySelector("#organizationLink");
+const linkApi = root.dataset.linkApi || "/api/team/organization-link";
+const linkBase = root.dataset.linkBase || "/api/team/organization-links/";
+const grantApi = root.dataset.grantApi === undefined
+    ? "/api/team/organization-grants" : root.dataset.grantApi;
 const message = document.querySelector("#organizationLinkMessage");
 const signIn = document.querySelector("#organizationLinkSignIn");
 const ready = document.querySelector("#organizationLinkReady");
@@ -100,7 +105,7 @@ function render(data) {
     }
     propose.onclick = () => {
         if (data.workspace.revision) {
-            void act("/api/team/organization-link", {
+            void act(linkApi, {
                 revision: data.workspace.revision,
                 confirm: true,
             });
@@ -108,7 +113,7 @@ function render(data) {
     };
     cancel.onclick = () => {
         if (data.link) {
-            void act("/api/team/organization-links/" + data.link.id + "/cancel", {
+            void act(linkBase + data.link.id + "/cancel", {
                 revision: data.link.revision,
                 confirm: true,
             });
@@ -116,7 +121,7 @@ function render(data) {
     };
     unlink.onclick = () => {
         if (data.link) {
-            void act("/api/team/organization-links/" + data.link.id + "/unlink", {
+            void act(linkBase + data.link.id + "/unlink", {
                 revision: data.link.revision,
                 confirm: true,
             });
@@ -147,14 +152,14 @@ function renderApprovals(data) {
         approve.type = "button";
         approve.textContent = "Approve";
         approve.disabled = !link.account.available;
-        approve.onclick = () => void act("/api/team/organization-links/" + link.id + "/approve", {
+        approve.onclick = () => void act(linkBase + link.id + "/approve", {
             revision: link.revision,
             confirm: true,
         });
         const decline = document.createElement("button");
         decline.type = "button";
         decline.textContent = "Decline";
-        decline.onclick = () => void act("/api/team/organization-links/" + link.id + "/decline", {
+        decline.onclick = () => void act(linkBase + link.id + "/decline", {
             revision: link.revision,
             confirm: true,
         });
@@ -170,7 +175,7 @@ function renderApprovals(data) {
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "Unlink";
-        remove.onclick = () => void act("/api/team/organization-links/" + link.id + "/unlink", {
+        remove.onclick = () => void act(linkBase + link.id + "/unlink", {
             revision: link.revision,
             confirm: true,
         });
@@ -205,7 +210,7 @@ function renderGrants(data) {
     grantCreate.onclick = () => {
         if (!grantLink.value || !grantWork.value)
             return;
-        void act("/api/team/organization-grants", {
+        void act(grantApi, {
             link: grantLink.value,
             work: grantWork.value,
             confirm: true,
@@ -224,7 +229,7 @@ function renderGrants(data) {
         const withdraw = document.createElement("button");
         withdraw.type = "button";
         withdraw.textContent = "Withdraw";
-        withdraw.onclick = () => void act("/api/team/organization-grants/" + grant.id + "/withdraw", { revision: grant.revision, confirm: true }, "The organization-derived grant was withdrawn.", "Could not withdraw the organization-derived grant.");
+        withdraw.onclick = () => void act(grantApi + "/" + grant.id + "/withdraw", { revision: grant.revision, confirm: true }, "The organization-derived grant was withdrawn.", "Could not withdraw the organization-derived grant.");
         item.append(title, detail, withdraw);
         grantList.append(item);
     }
@@ -245,10 +250,10 @@ async function act(path, body, success = "The account link was updated.", failur
 async function load() {
     try {
         const [response, grantsResponse] = await Promise.all([
-            fetch("/api/team/organization-link", { cache: "no-store" }),
-            fetch("/api/team/organization-grants", { cache: "no-store" }),
+            fetch(linkApi, { cache: "no-store" }),
+            grantApi ? fetch(grantApi, { cache: "no-store" }) : Promise.resolve(null),
         ]);
-        if (response.status === 401 || grantsResponse.status === 401) {
+        if (response.status === 401 || grantsResponse?.status === 401) {
             showSignIn();
             return;
         }
@@ -257,7 +262,7 @@ async function load() {
             return;
         }
         render(await response.json());
-        if (grantsResponse.ok) {
+        if (grantsResponse?.ok) {
             renderGrants(await grantsResponse.json());
         }
     }

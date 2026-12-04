@@ -22,6 +22,7 @@
   ('Preset transfer', '/operator/presets?team=1', active == '/operator/presets', 'manager'),
   ('Session controls', '/team/session-policy', active == '/team/session-policy', 'manager'),
   ('Organization identity', '/team/organization-link', active == '/team/organization-link', none),
+  ('Organization account link', '/team/account-link', active == '/team/account-link', none),
   ('Organization members', '/team/organization', active == '/team/organization', 'owner'),
   ('Sharing restrictions', '/team/sharing-policy', active == '/team/sharing-policy', 'owner'),
   ('AI settings', '/team/ai', active == '/team/ai', 'owner'),
@@ -35,6 +36,7 @@
   <nav aria-label="Team workspace navigation" data-team-navigation>
     {% set available = {
       'Organization identity': organization_identity_available,
+      'Organization account link': organization_account_link_available|default(false),
       'Organization members': organization_members_available|default(false)
     } %}
     {% for title, address, selected, access in destinations %}
