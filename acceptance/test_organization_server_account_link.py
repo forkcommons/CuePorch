@@ -287,7 +287,11 @@ def test_split_browser_member_and_owner_link_on_https_server(tmp_path, monkeypat
                 expect(remote.locator("#organizationMemberView")).to_be_visible()
 
                 # The member sees the explicit server page, not the desktop
-                # link path, and proposes from this split browser.
+                # link path, and proposes from this split browser. The server
+                # page must not request the desktop grant API at all.
+                grant_requests = []
+                remote.on("request", lambda request: grant_requests.append(request.url)
+                          if request.url.endswith("/api/team/organization-grants") else None)
                 remote.goto(origin + "/team/account-link")
                 expect(remote.locator("#organizationLinkReady")).to_be_visible()
                 expect(remote.locator("#organizationLinkAccount")).to_contain_text(
@@ -296,6 +300,7 @@ def test_split_browser_member_and_owner_link_on_https_server(tmp_path, monkeypat
                 expect(remote.locator("#organizationLinkOrganization")).to_have_text(
                     "North Shore"
                 )
+                assert grant_requests == []
                 remote.get_by_role("button", name="Link this workspace account").click()
                 expect(remote.locator("#organizationLinkState")).to_contain_text(
                     "Waiting for the workspace Owner to approve it."

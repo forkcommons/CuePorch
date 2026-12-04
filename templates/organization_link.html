@@ -4,9 +4,9 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>{% if remote %}Organization account link{% else %}Organization identity{% endif %} · CuePorch</title>
 <main id="organizationLink"
-      data-link-api="{{ link_api|default('/api/team/organization-link') }}"
-      data-link-base="{{ link_base|default('/api/team/organization-links/') }}"
-      data-grant-api="{{ grant_api|default('/api/team/organization-grants', true) }}">
+      data-link-api="{{ link_api if link_api is defined else '/api/team/organization-link' }}"
+      data-link-base="{{ link_base if link_base is defined else '/api/team/organization-links/' }}"
+      data-grant-api="{{ grant_api if grant_api is defined else '/api/team/organization-grants' }}">
   <nav aria-label="Workspace navigation">
     <a href="/team">Team workspace</a>
   </nav>
