@@ -10,6 +10,18 @@ Use one private data directory and isolated PeerTube destination per institution
 
 Run the launcher as a service under the institution's process manager with an absolute installation path and working directory. Retain authenticated administrative access to the host. The institutional service runs Waitress. Put an HTTPS reverse proxy in front of the application and PeerTube. Configure the canonical video hostname, public port and HTTPS in the PeerTube host .env before initial publication, and set CUEPORCH_PUBLIC_URL for the stable site origin. Retain that canonical hostname across moves. Configure the reverse proxy's upload size and request timeouts for the institution's masters. Set CUEPORCH_MAX_UPLOAD_BYTES to the chosen limit. Keep private agreements, logs, media and backups on operator-controlled storage. Avoid access logs containing viewing session paths.
 
+### Create the first workspace Owner
+
+A fresh installation has no team member and therefore no workspace Owner. Create the first Owner from the server host over its loopback listener. Do not enter the installation operator credential at the public HTTPS origin.
+
+1. On the server host, open `http://127.0.0.1:19001/team/members`, using the configured `--port`. The loopback page works while `CUEPORCH_PUBLIC_URL` is the public HTTPS origin; the application listener stays bound to `127.0.0.1`.
+2. Enter the `operator` value from the installation's private `operator.json` under **Operator credential**, then choose **Open team members**. The request goes only to the loopback listener. Keep that credential out of the public origin, logs and receipts. A named key from `CUEPORCH_OPERATOR_KEYS` does not carry ownership transfer.
+3. Invite the intended Owner. Choose **Administrator** as the invitation role; an invitation cannot grant Owner. Send the email, or copy the private link and share it out of band. The link uses `CUEPORCH_PUBLIC_URL`, so the recipient opens it at the public HTTPS origin and sets a local password.
+4. Return to `http://127.0.0.1:19001/team/members` and choose **Make [member name] owner**. The member must have a local password. If the workspace already has an Owner, that account becomes an Administrator.
+5. Sign in as the new Owner at the public HTTPS origin and confirm **Team members** opens without the operator credential.
+
+The installation operator credential remains an independent recovery path. It does not create a team account, and it is not a substitute for the Owner's own local password. Preserve `operator.json` with the installation's private credentials and keep it outside the web root.
+
 The workspace Owner or installation operator can review the configured Library upload limit and current archive volume usage on **Operator Home → Workspace capacity**. The dashboard also shows role counts, bandwidth served through CuePorch, and the rolling AI result limit from **Team settings → AI settings**. Capacity for a separate media host is managed on that host.
 
 For viewer accounts, preserve the public `Host` header at the reverse proxy and set `CUEPORCH_PUBLIC_URL` to the exact HTTPS origin. Local desktop accounts can also use the loopback HTTP address. Take the institution database along when restoring accounts and Watch Later lists. Viewer identities and sessions are separate from operator credentials. The email address is a local sign-in identifier. Email delivery and recovery require future account integration.
