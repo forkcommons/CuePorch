@@ -740,6 +740,24 @@ def _revoke_links(con, organization, actor, *, member=None, workspace=None):
                row["workspace"], row["id"])
 
 
+def _revoke_member_authority(con, organization, member, actor):
+    """End organization-only authority for a member leaving active status.
+
+    Sessions and every pending invitation are deleted, open account links are
+    revoked and access requests are canceled. Nothing here writes to a
+    workspace database; reactivation starts from this clean state.
+    """
+    con.execute("DELETE FROM organization_session WHERE member=?", (member,))
+    con.execute("DELETE FROM organization_invitation WHERE member=?", (member,))
+    con.execute(
+        """UPDATE organization_access
+           SET state='canceled',decided_by=?,decided=?,revision=?
+           WHERE organization=? AND member=? AND state IN ('proposed','invited')""",
+        (actor, time.time(), uuid4().hex, organization, member),
+    )
+    _revoke_links(con, organization, actor, member=member)
+
+
 def _decide_link(con, organization, link, state, actor, action):
     revision = uuid4().hex
     con.execute(
@@ -3043,8 +3061,80 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
             invited = _member(con, organization, target)
         return private(jsonify(_invitation_response(invited, token, base=origin)))
 
+    @app.post("/api/team/organization/members/<string:target>/suspend")
+    def suspend_server_organization_member(target):
+        secured = secure()
+        json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
+                if row["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner cannot be suspended.")
+                if row["state"] != "active":
+                    con.rollback()
+                    abort(409, "Only active members can be suspended.")
+                con.execute(
+                    """UPDATE organization_member
+                       SET state='suspended',revision=?
+                       WHERE organization=? AND id=?""",
+                    (uuid4().hex, organization["id"], row["id"]),
+                )
+                _revoke_member_authority(
+                    con, organization["id"], row["id"], "team:" + actor["id"],
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "member_suspended", identity["id"], "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not suspend this member. Try again.")
+        return private(jsonify(snapshot()))
+
+    @app.post("/api/team/organization/members/<string:target>/reactivate")
+    def reactivate_server_organization_member(target):
+        secured = secure()
+        json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
+                if row["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner is already active.")
+                if row["state"] != "suspended":
+                    con.rollback()
+                    abort(409, "Only suspended members can be reactivated.")
+                con.execute(
+                    """UPDATE organization_member
+                       SET state='active',revision=?
+                       WHERE organization=? AND id=?""",
+                    (uuid4().hex, organization["id"], row["id"]),
+                )
+                _ensure_owner(con, organization, workspace)
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "member_reactivated", identity["id"], "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not reactivate this member. Try again.")
+        return private(jsonify(snapshot()))
+
     @app.delete("/api/team/organization/members/<string:target>")
-    def cancel_server_organization_invitation(target):
+    def remove_server_organization_member(target):
         secured = secure()
         if not request.is_json or request.headers.get(team_header) != "1":
             abort(403)
@@ -3056,26 +3146,48 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
                 con.execute("BEGIN IMMEDIATE")
                 identity, organization = anchor(con)
                 row = _member(con, organization, target)
-                if row["role"] == "owner" or row["state"] != "invited":
+                if row["role"] == "owner":
                     con.rollback()
-                    abort(409, "Only a pending member invitation can be canceled.")
+                    abort(409, "The organization owner cannot be removed.")
+                if row["state"] == "invited":
+                    con.execute(
+                        "DELETE FROM organization_invitation WHERE organization=? AND member=?",
+                        (organization["id"], row["id"]),
+                    )
+                    con.execute(
+                        "DELETE FROM organization_member WHERE organization=? AND id=?",
+                        (organization["id"], row["id"]),
+                    )
+                    con.execute(
+                        "UPDATE organization SET revision=? WHERE id=?",
+                        (uuid4().hex, organization["id"]),
+                    )
+                    _audit(con, organization["id"], "team:" + actor["id"],
+                           "invitation_canceled", identity["id"], "member")
+                    con.commit()
+                    return private("", 204)
+                if row["state"] not in ("active", "suspended"):
+                    con.rollback()
+                    abort(409, "Only an active or suspended member can be removed.")
                 con.execute(
-                    "DELETE FROM organization_invitation WHERE organization=? AND member=?",
-                    (organization["id"], row["id"]),
+                    """UPDATE organization_member
+                       SET state='removed',removed=?,revision=?
+                       WHERE organization=? AND id=?""",
+                    (time.time(), uuid4().hex, organization["id"], row["id"]),
                 )
-                con.execute(
-                    "DELETE FROM organization_member WHERE organization=? AND id=?",
-                    (organization["id"], row["id"]),
+                _revoke_member_authority(
+                    con, organization["id"], row["id"], "team:" + actor["id"],
                 )
+                _ensure_owner(con, organization, workspace)
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
                 _audit(con, organization["id"], "team:" + actor["id"],
-                       "invitation_canceled", identity["id"], "member")
+                       "member_removed", identity["id"], "member")
                 con.commit()
         except sqlite3.Error:
-            abort(503, "Could not cancel this invitation. Try again.")
-        return private("", 204)
+            abort(503, "Could not remove this member. Try again.")
+        return private(jsonify(snapshot()))
 
     return True
