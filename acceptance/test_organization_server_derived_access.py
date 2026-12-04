@@ -188,6 +188,18 @@ def test_server_grants_require_exact_owner_link_private_work_and_live_session(tm
         assert private in {item["id"] for item in status["works"]}
         assert public not in {item["id"] for item in status["works"]}
 
+        # The approved link alone grants no read and does not loosen media.
+        assert private not in _library_ids(member)
+        assert member.get(
+            "/team/video/" + private + "/media", base_url=ORIGIN,
+        ).status_code == 404
+        cross_origin = owner.post(
+            "/api/team/account-grants", base_url=ORIGIN,
+            headers={**TEAM, "Origin": "https://other.example.test"},
+            json={"link": link["id"], "work": private, "confirm": True},
+        )
+        assert cross_origin.status_code == 403, cross_origin.get_data(as_text=True)
+
         # The grant authority is the live workspace Owner session. The
         # organization cookie, a viewer session or the desktop operator bearer
         # cannot substitute for it.
