@@ -2094,6 +2094,7 @@ def register_claim(app, root, same_origin, workspace, *, secure=None,
             "/team/organization-link",
             "/api/organization/links",
             "/api/team/organization-link",
+            "/api/team/organization-links",
         )
 
         @app.before_request

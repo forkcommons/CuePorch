@@ -180,6 +180,11 @@ def test_member_claims_and_signs_in_from_another_browser(tmp_path, monkeypatch):
         assert signed_client.get(
             "/team/organization-link", base_url=ORIGIN,
         ).status_code == 404
+        for action in ("approve", "decline", "cancel", "unlink"):
+            assert signed_client.post(
+                "/api/team/organization-links/example/" + action,
+                base_url=ORIGIN, headers=_org_headers(), json={},
+            ).status_code == 404, action
 
         signed_off = signed_client.delete(
             "/api/organization/session", base_url=ORIGIN, headers=_member_headers(),
