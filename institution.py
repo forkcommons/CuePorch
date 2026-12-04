@@ -2165,16 +2165,15 @@ def create_app(root, database, operator, institution, simulation=None, *,
         social_publication.remove_member, protection, viewing_preferences, action, enforce_sharing,
     )
     if not server or not configured_origin:
-        # Organization-derived grants remain a desktop capability. A server
-        # with a configured public origin exposes explicit account links but
-        # no route that creates or withdraws a grant.
+        # The desktop grant API stays off a configured public server. The
+        # server registration mounts the separate account-grant surface.
         organization_access.register(app, tx, team_origin, root,
                                      library_actions.title_for, team_accounts.current,
                                      team_works)
     if server:
         organization.register_server(
             app, tx, configured_origin, root, team_accounts.current,
-            workspace_brand, same_origin,
+            workspace_brand, same_origin, library_actions.title_for, team_works,
         )
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)
