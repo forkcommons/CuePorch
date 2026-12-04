@@ -82,6 +82,27 @@ function draw(snapshot) {
             cancel.onclick = () => void cancelInvitation(member);
             item.append(" ", resend, " ", cancel);
         }
+        else if (member.role !== "owner") {
+            if (member.state === "active") {
+                const suspend = document.createElement("button");
+                suspend.type = "button";
+                suspend.textContent = "Suspend";
+                suspend.onclick = () => void setMemberState(member, "suspend");
+                item.append(" ", suspend);
+            }
+            else if (member.state === "suspended") {
+                const reactivate = document.createElement("button");
+                reactivate.type = "button";
+                reactivate.textContent = "Reactivate";
+                reactivate.onclick = () => void setMemberState(member, "reactivate");
+                item.append(" ", reactivate);
+            }
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.textContent = "Remove";
+            remove.onclick = () => void removeMember(member);
+            item.append(" ", remove);
+        }
         roster.append(item);
     }
 }
@@ -124,6 +145,44 @@ async function cancelInvitation(member) {
     }
     catch (error) {
         message.textContent = error instanceof Error ? error.message : "Could not cancel this invitation.";
+    }
+}
+async function setMemberState(member, action) {
+    const verb = action === "suspend" ? "Suspend" : "Reactivate";
+    if (!confirm(`${verb} ${member.name}? ${action === "suspend"
+        ? "Their organization sessions, pending invitations and reset links, access requests and account links will end. Their workspace account and work stay unchanged."
+        : "They can sign in to the organization again with their existing organization credential."}`))
+        return;
+    message.textContent = action === "suspend" ? "Suspending the member…" : "Reactivating the member…";
+    try {
+        const response = await call("members/" + member.id + "/" + action, "POST", {});
+        if (signedOut(response))
+            return;
+        await checked(response);
+        await load();
+        message.textContent = action === "suspend" ? "Member suspended." : "Member reactivated.";
+    }
+    catch (error) {
+        message.textContent = error instanceof Error
+            ? error.message
+            : action === "suspend" ? "Could not suspend this member." : "Could not reactivate this member.";
+    }
+}
+async function removeMember(member) {
+    if (!confirm(`Remove ${member.name} from the organization roster? Their organization sessions, invitations, access requests and account links will end. Their workspace account, role, sessions, files and access stay unchanged.`))
+        return;
+    message.textContent = "Removing the member…";
+    try {
+        const response = await call("members/" + member.id + "/remove", "POST", {});
+        if (signedOut(response))
+            return;
+        await checked(response);
+        invitation.hidden = true;
+        await load();
+        message.textContent = "Member removed from the roster. Their workspace accounts and work are unchanged.";
+    }
+    catch (error) {
+        message.textContent = error instanceof Error ? error.message : "Could not remove this member.";
     }
 }
 createForm.onsubmit = async (event) => {

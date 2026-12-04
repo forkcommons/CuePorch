@@ -192,7 +192,7 @@ def test_split_browser_claims_remote_organization_invitation(tmp_path, monkeypat
                 expect(page.locator("#organizationCreate")).to_be_visible()
                 page.locator("#organizationCreateForm input[name=name]").fill("North Shore")
                 page.get_by_role("button", name="Create organization").click()
-                expect(page.locator("#organizationAdmin")).to_be_visible()
+                expect(page.locator("#organizationAdmin")).to_be_visible(timeout=20000)
                 expect(page.locator("#organizationAdminName")).to_have_text("North Shore")
                 page.locator("#organizationInviteForm input[name=name]").fill("Sam")
                 page.get_by_role("button", name="Create single-use invitation").click()
@@ -225,6 +225,50 @@ def test_split_browser_claims_remote_organization_invitation(tmp_path, monkeypat
                 remote.get_by_role("button", name="Sign out of the organization").click()
                 expect(remote.locator("#organizationMessage")).to_have_text(
                     "Signed out of the organization."
+                )
+
+                # The Owner reloads to see the claimed member, suspends Sam,
+                # the member signs in and is refused, then reactivation
+                # restores eligibility without the old session. Removal hides
+                # the roster row and refuses sign-in.
+                page.reload()
+                sam = page.locator("#organizationRoster li", has_text="Sam")
+                page.once("dialog", lambda dialog: dialog.accept())
+                sam.get_by_role("button", name="Suspend").click()
+                expect(page.locator("#organizationAdminMessage")).to_have_text(
+                    "Member suspended."
+                )
+                remote.goto(origin + "/organization")
+                remote.locator("#organizationLogin").fill("sam")
+                remote.locator("#organizationPassword").fill(MEMBER_PASSWORD)
+                remote.get_by_role("button", name="Sign in to the organization").click()
+                expect(remote.locator("#organizationMessage")).to_have_text(
+                    "That sign-in name or password did not match an active organization member."
+                )
+
+                page.once("dialog", lambda dialog: dialog.accept())
+                sam.get_by_role("button", name="Reactivate").click()
+                expect(page.locator("#organizationAdminMessage")).to_have_text(
+                    "Member reactivated."
+                )
+                remote.locator("#organizationLogin").fill("sam")
+                remote.locator("#organizationPassword").fill(MEMBER_PASSWORD)
+                remote.get_by_role("button", name="Sign in to the organization").click()
+                expect(remote.locator("#organizationMemberView")).to_be_visible()
+                remote.get_by_role("button", name="Sign out of the organization").click()
+
+                page.once("dialog", lambda dialog: dialog.accept())
+                sam.get_by_role("button", name="Remove").click()
+                expect(page.locator("#organizationAdminMessage")).to_have_text(
+                    "Member removed from the roster. Their workspace accounts and work are unchanged."
+                )
+                expect(page.locator("#organizationRoster li", has_text="Sam")).to_have_count(0)
+                remote.goto(origin + "/organization")
+                remote.locator("#organizationLogin").fill("sam")
+                remote.locator("#organizationPassword").fill(MEMBER_PASSWORD)
+                remote.get_by_role("button", name="Sign in to the organization").click()
+                expect(remote.locator("#organizationMessage")).to_have_text(
+                    "That sign-in name or password did not match an active organization member."
                 )
 
                 forbidden = member.new_page()

@@ -3,10 +3,12 @@
 from contextlib import closing, contextmanager
 import json
 import sqlite3
+import time
 
 from cueporch import dump
 import desktop_workspaces
 from institution import create_app
+import organization
 
 
 ORIGIN = "https://studio.example.test"
@@ -119,6 +121,14 @@ def _claim(app, token, name="Sam", login="sam"):
     return claimed
 
 
+def _claim_status(app, token):
+    return app.test_client().post(
+        "/api/organization/join", base_url=PLAIN,
+        json={"token": token, "name": "Ignored", "login": "ignored",
+              "password": MEMBER_PASSWORD},
+    ).status_code
+
+
 def _sign_in(app, login="sam", base=PLAIN):
     client = app.test_client()
     response = client.post(
@@ -213,6 +223,18 @@ def test_server_roster_is_owner_only_and_isolated(tmp_path, monkeypatch):
         )
         assert replaced.status_code == 200, replaced.get_data(as_text=True)
         assert replaced.json["url"] != invitation["url"]
+        # A pending invitation is only canceled through the DELETE contract;
+        # explicit removal and suspension refuse it.
+        assert owner.post(
+            "/api/team/organization/members/"
+            + invitation["member"]["id"] + "/remove",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 409
+        assert owner.post(
+            "/api/team/organization/members/"
+            + invitation["member"]["id"] + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 409
         canceled = owner.delete(
             "/api/team/organization/members/" + invitation["member"]["id"],
             base_url=ORIGIN, headers=_org_headers(), json={},
@@ -242,6 +264,14 @@ def test_server_roster_is_owner_only_and_isolated(tmp_path, monkeypatch):
         assert viewer.post(
             "/api/team/organization/members", base_url=ORIGIN, headers=_org_headers(),
             json={"name": "Other"},
+        ).status_code == 403
+        assert viewer.post(
+            "/api/team/organization/members/" + invitation["member"]["id"] + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 403
+        assert viewer.delete(
+            "/api/team/organization/members/" + invitation["member"]["id"],
+            base_url=ORIGIN, headers=_org_headers(), json={},
         ).status_code == 403
         assert app.test_client().get("/api/team/organization", base_url=ORIGIN).status_code == 401
 
@@ -299,6 +329,265 @@ def test_configured_origin_drives_urls_cookies_and_csrf(tmp_path, monkeypatch):
             "/api/organization/session", base_url=PLAIN,
             json={"login": "sam", "password": MEMBER_PASSWORD},
         ).status_code == 403
+
+
+def _seed_member_capabilities(home, organization_id, member_id, workspace_id, token):
+    """Seed the server-side authority that a suspension must retire."""
+    now = time.time()
+    with closing(sqlite3.connect(home / organization.DATABASE)) as con, con:
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute(
+            """INSERT INTO organization_invitation
+               (id,organization,member,token_hash,expires,invited_by,created,purpose,reset)
+               VALUES(?,?,?,?,?,?,?,'credential',1)""",
+            ("reset-" + member_id, organization_id, member_id,
+             organization._token_hash(token), now + 3600, "member:owner", now),
+        )
+        con.execute(
+            """INSERT INTO organization_access
+               (id,organization,workspace,member,role,state,invitation,
+                proposed_by,decided_by,created,decided,revision)
+               VALUES(?,?,?,?,?,'proposed',NULL,?,NULL,?,NULL,?)""",
+            ("access-" + member_id, organization_id, workspace_id, member_id,
+             "viewer", "member:owner", now, "access-revision"),
+        )
+        con.execute(
+            """INSERT INTO organization_link
+               (id,organization,member,workspace,team_account,state,
+                workspace_revision,requested,expires,decided,decided_by,revision)
+               VALUES(?,?,?,?,?,'active',?,?,?,NULL,'','link-revision')""",
+            ("link-" + member_id, organization_id, member_id, workspace_id,
+             "team-account", "workspace-revision", now - 60, now + 1800),
+        )
+
+
+def _seeded_authority(home, member_id):
+    with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+        state = con.execute(
+            "SELECT state FROM organization_member WHERE id=?", (member_id,),
+        ).fetchone()[0]
+        sessions = con.execute(
+            "SELECT COUNT(*) FROM organization_session WHERE member=?", (member_id,),
+        ).fetchone()[0]
+        invitations = con.execute(
+            "SELECT COUNT(*) FROM organization_invitation WHERE member=?", (member_id,),
+        ).fetchone()[0]
+        access = con.execute(
+            "SELECT state FROM organization_access WHERE member=?", (member_id,),
+        ).fetchone()[0]
+        link = con.execute(
+            "SELECT state FROM organization_link WHERE member=?", (member_id,),
+        ).fetchone()[0]
+    return state, sessions, invitations, access, link
+
+
+def test_server_owner_suspends_reactivates_and_removes_member(tmp_path, monkeypatch):
+    home = tmp_path / "server"
+    _workspace(home)
+    app = _app(monkeypatch, home)
+    with _running(app):
+        owner = _owner_client(app, home)
+        created = _create_organization(owner)
+        owner_id = created["members"][0]["id"]
+        organization_id = created["organization"]["id"]
+        workspace_id = created["workspace"]["id"]
+        invitation = _invite(owner)
+        member_id = invitation["member"]["id"]
+        token = invitation["path"].split("#", 1)[1]
+        _claim(app, token)
+
+        member, signed = _sign_in(app, base=ORIGIN)
+        assert signed.status_code == 200, signed.get_data(as_text=True)
+        assert member.get("/api/organization/me", base_url=ORIGIN).status_code == 200
+
+        # A desktop-era reset row, proposed access request and active account
+        # link are organization-only authority and must not survive suspension.
+        reset_token = "r" * 43
+        _seed_member_capabilities(
+            home, organization_id, member_id, workspace_id, reset_token,
+        )
+
+        assert owner.post(
+            "/api/team/organization/members/" + owner_id + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 409
+        assert app.test_client().post(
+            "/api/team/organization/members/" + member_id + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 401
+        suspended = owner.post(
+            "/api/team/organization/members/" + member_id + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert suspended.status_code == 200, suspended.get_data(as_text=True)
+        assert next(
+            row for row in suspended.json["members"] if row["id"] == member_id
+        )["state"] == "suspended"
+        assert member.get("/api/organization/me", base_url=ORIGIN).status_code == 401
+        assert _sign_in(app, base=ORIGIN)[1].status_code == 401
+        assert _claim_status(app, reset_token) == 404
+        assert _seeded_authority(home, member_id) == (
+            "suspended", 0, 0, "canceled", "revoked",
+        )
+        assert owner.post(
+            "/api/team/organization/members/" + member_id + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 409
+
+        reactivated = owner.post(
+            "/api/team/organization/members/" + member_id + "/reactivate",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert reactivated.status_code == 200, reactivated.get_data(as_text=True)
+        assert next(
+            row for row in reactivated.json["members"] if row["id"] == member_id
+        )["state"] == "active"
+        # Reactivation restores eligibility, not the old session, reset token,
+        # access request or link.
+        assert member.get("/api/organization/me", base_url=ORIGIN).status_code == 401
+        assert _claim_status(app, reset_token) == 404
+        assert _seeded_authority(home, member_id) == (
+            "active", 0, 0, "canceled", "revoked",
+        )
+        fresh, fresh_sign_in = _sign_in(app, base=ORIGIN)
+        assert fresh_sign_in.status_code == 200, fresh_sign_in.get_data(as_text=True)
+        assert fresh.get("/api/organization/me", base_url=ORIGIN).status_code == 200
+
+        assert owner.post(
+            "/api/team/organization/members/" + owner_id + "/remove",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 409
+        assert owner.post(
+            "/api/team/organization/members/" + owner_id + "/reactivate",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 409
+        # A second suspension ends the fresh session, and a suspended member
+        # can then be removed without their old authority returning.
+        suspended_again = owner.post(
+            "/api/team/organization/members/" + member_id + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert suspended_again.status_code == 200, (
+            suspended_again.get_data(as_text=True)
+        )
+        assert fresh.get("/api/organization/me", base_url=ORIGIN).status_code == 401
+        assert _sign_in(app, base=ORIGIN)[1].status_code == 401
+        assert _seeded_authority(home, member_id) == (
+            "suspended", 0, 0, "canceled", "revoked",
+        )
+        removed = owner.post(
+            "/api/team/organization/members/" + member_id + "/remove",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert removed.status_code == 200, removed.get_data(as_text=True)
+        assert [row["id"] for row in removed.json["members"]] == [owner_id]
+        assert fresh.get("/api/organization/me", base_url=ORIGIN).status_code == 401
+        assert _sign_in(app, base=ORIGIN)[1].status_code == 401
+        assert _claim_status(app, reset_token) == 404
+        assert _seeded_authority(home, member_id) == (
+            "removed", 0, 0, "canceled", "revoked",
+        )
+        assert owner.post(
+            "/api/team/organization/members/" + member_id + "/remove",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 404
+        assert owner.delete(
+            "/api/team/organization/members/" + member_id,
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 404
+        assert owner.post(
+            "/api/team/organization/members/" + member_id + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 404
+
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            assert con.execute(
+                "SELECT removed FROM organization_member WHERE id=?", (member_id,),
+            ).fetchone()[0] is not None
+            actions = [
+                row[0] for row in con.execute(
+                    "SELECT action FROM organization_event ORDER BY sequence"
+                )
+            ]
+        assert actions.count("member_suspended") == 2
+        assert actions.count("member_reactivated") == 1
+        assert actions.count("member_removed") == 1
+
+
+def test_stale_invitation_cancel_cannot_remove_claimed_member(tmp_path, monkeypatch):
+    home = tmp_path / "server"
+    _workspace(home)
+    app = _app(monkeypatch, home)
+    with _running(app):
+        owner = _owner_client(app, home)
+        created = _create_organization(owner)
+        owner_id = created["members"][0]["id"]
+        invitation = _invite(owner)
+        member_id = invitation["member"]["id"]
+        token = invitation["path"].split("#", 1)[1]
+
+        # The Owner page loaded while this roster row was still an invitation.
+        before = owner.get("/api/team/organization", base_url=ORIGIN)
+        assert before.status_code == 200, before.get_data(as_text=True)
+        assert next(
+            row for row in before.json["members"] if row["id"] == member_id
+        )["state"] == "invited"
+
+        # The member independently claims the invitation and signs in before the
+        # Owner refreshes. The old Cancel invitation request must now fail closed
+        # instead of removing the active member.
+        _claim(app, token)
+        member, signed = _sign_in(app, base=ORIGIN)
+        assert signed.status_code == 200, signed.get_data(as_text=True)
+        stale_cancel = owner.delete(
+            "/api/team/organization/members/" + member_id,
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert stale_cancel.status_code == 409, stale_cancel.get_data(as_text=True)
+
+        # The exact active member and organization session survive intact.
+        after = owner.get("/api/team/organization", base_url=ORIGIN)
+        assert after.status_code == 200, after.get_data(as_text=True)
+        assert next(
+            row for row in after.json["members"] if row["id"] == member_id
+        )["state"] == "active"
+        me = member.get("/api/organization/me", base_url=ORIGIN)
+        assert me.status_code == 200, me.get_data(as_text=True)
+        assert me.json["member"]["id"] == member_id
+
+        # The consumed invitation stays consumed and the refusal created no new
+        # credential, access request or account link.
+        assert _claim_status(app, token) == 404
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            assert con.execute(
+                "SELECT state FROM organization_member WHERE id=?", (member_id,),
+            ).fetchone()[0] == "active"
+            assert con.execute(
+                "SELECT COUNT(*) FROM organization_invitation WHERE member=?",
+                (member_id,),
+            ).fetchone()[0] == 0
+            assert con.execute(
+                "SELECT COUNT(*) FROM organization_session WHERE member=?",
+                (member_id,),
+            ).fetchone()[0] == 1
+            assert con.execute(
+                "SELECT COUNT(*) FROM organization_access WHERE member=?",
+                (member_id,),
+            ).fetchone()[0] == 0
+            assert con.execute(
+                "SELECT COUNT(*) FROM organization_link WHERE member=?",
+                (member_id,),
+            ).fetchone()[0] == 0
+
+        # After the intended refresh, explicit removal works on the active row
+        # and ends that organization session.
+        removed = owner.post(
+            "/api/team/organization/members/" + member_id + "/remove",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert removed.status_code == 200, removed.get_data(as_text=True)
+        assert [row["id"] for row in removed.json["members"]] == [owner_id]
+        assert member.get("/api/organization/me", base_url=ORIGIN).status_code == 401
 
 
 def test_no_server_organization_routes_without_configuration(tmp_path, monkeypatch):
