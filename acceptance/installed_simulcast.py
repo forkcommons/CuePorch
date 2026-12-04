@@ -180,6 +180,9 @@ def check_simulcast(base, keys, ffmpeg, root, material):
                     ("Remote", f"rtmps://127.0.0.1:{tls_port}/live", key_b),
                     ("Unavailable", f"rtmp://127.0.0.1:{offline_port}/live", "fixture-video-key-offline"),
                 ]:
+                    form.get_by_label("Destination type").select_option("patreon" if name == "Remote" else "custom")
+                    if name == "Remote":
+                        expect(operator.locator("#patreonDestinationHelp")).to_be_visible()
                     form.get_by_label("Destination name").fill(name)
                     form.get_by_label("RTMP or RTMPS server").fill(server)
                     form.get_by_label("Destination stream key").fill(key)
@@ -187,7 +190,9 @@ def check_simulcast(base, keys, ffmpeg, root, material):
                     expect(operator.get_by_role("button", name=f"Turn off {name}")).to_be_enabled()
                     expect(form.get_by_label("Destination stream key")).to_have_value("")
                 reusable = destinations(prefix + f"/{tomorrow['id']}/destinations")
-                assert set(reusable) == {"Cable", "Remote", "Unavailable"}
+                assert set(reusable) == {"Cable", "Unavailable"}
+                remote = destinations()["Remote"]
+                assert remote["preset"] == "patreon" and remote["opens"] == int(first["id"])
                 assert all(item["enabled"] for item in reusable.values())
                 with operator.expect_response(lambda response: response.url == production + "/encoder"
                                               and response.request.method == "POST") as provision:
@@ -222,6 +227,7 @@ def check_simulcast(base, keys, ffmpeg, root, material):
                 decode(ffmpeg, right)
                 return dict(primary_width=width, rtmp_video_and_audio_decoded=True,
                             rtmps_verified_video_and_audio_decoded=True, disabled_leg_stops_independently=True,
+                            patreon_stream_key_path_scoped_to_occurrence=True,
                             failed_destination_isolated=True, withdraw_closes_remaining_destination=True,
                             future_occurrence_preserves_destinations=True, operator_only_redacted_settings=True)
             finally:
