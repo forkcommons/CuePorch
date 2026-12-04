@@ -1,4 +1,4 @@
-name: CuePorch exact Windows Drive proof
+name: CuePorch exact Windows cloud import proof
 
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
           $hash='314bf4558b5de41072baff8d6a01d37fc6167013db3b03e771571f52bec04fdc'
           $tag='cueporch-0.3.0-signed-314bf4558b5d'
           $name='CuePorch-0.3.0-Windows-x64-Setup.exe'
-          git diff --quiet $commit HEAD -- . ':(exclude).github/workflows/focused-drive-76dd1576.yml' ':(exclude)acceptance/focused_installed_drive.py'
+          git diff --quiet $commit HEAD -- . ':(exclude).github/workflows/focused-drive-76dd1576.yml' ':(exclude)acceptance/focused_installed_drive.py' ':(exclude)acceptance/focused_cloud_fixtures.py'
           if ($LASTEXITCODE) { throw 'Checkout differs from candidate outside the focused harness.' }
           $draft = gh api "repos/$env:GITHUB_REPOSITORY/releases/468858926" | ConvertFrom-Json
           if ($LASTEXITCODE -or !$draft.draft -or $draft.tag_name -cne $tag -or $draft.target_commitish -cne $commit) { throw 'Expected the original unpublished signing intake.' }
@@ -47,7 +47,7 @@ jobs:
               $signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
               !$signature.SignerCertificate.Subject.StartsWith('CN=Scott Converse,')) { throw 'Signed candidate verification failed.' }
           "CUEPORCH_SETUP=$setup" >> $env:GITHUB_ENV
-      - name: Run the Drive import check on the installed Windows package
+      - name: Run Dropbox and Box import checks on the installed Windows package
         shell: pwsh
         run: |
           python -m pip install -r requirements-acceptance.txt imageio-ffmpeg==0.6.0 pytest
@@ -69,15 +69,17 @@ jobs:
               throw 'Installed launcher or service hash differs from the signed acceptance run.'
             }
             $env:CUEPORCH_FOCUSED_EXECUTION="installed"
-            python acceptance/focused_installed_drive.py "$app/CuePorch.exe" $env:CUEPORCH_SETUP windows-installed-drive.json
-            if ($LASTEXITCODE) { throw 'Installed Drive import proof failed.' }
+            foreach ($provider in 'dropbox','box') {
+              python acceptance/focused_installed_drive.py "$app/CuePorch.exe" $env:CUEPORCH_SETUP "windows-installed-$provider.json" --provider $provider
+              if ($LASTEXITCODE) { throw "Installed $provider import proof failed." }
+            }
           } finally {
             $removed=Start-Process -FilePath "$app/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru -WindowStyle Hidden
             if ($removed.ExitCode -or (Test-Path "$app/CuePorch.exe")) { throw 'Focused installation cleanup failed.' }
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: CuePorch-76dd1576-installed-windows-drive
-          path: windows-installed-drive.json
+          name: CuePorch-76dd1576-installed-windows-cloud
+          path: windows-installed-*.json
           if-no-files-found: error
           retention-days: 30

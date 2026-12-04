@@ -33,11 +33,11 @@ GOOGLE = {"oauth2.googleapis.com:443", "www.googleapis.com:443"}
 FILE = "/drive/v3/files/video_1"
 
 
-def fixture_certificate(root):
+def fixture_certificate(root, targets):
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     identity = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "CuePorch Drive test fixture")])
     now = datetime.now(timezone.utc)
-    names = [x509.DNSName(host.rsplit(":", 1)[0]) for host in sorted(GOOGLE)]
+    names = [x509.DNSName(host.rsplit(":", 1)[0]) for host in sorted(targets)]
     certificate = (x509.CertificateBuilder().subject_name(identity).issuer_name(identity)
                    .public_key(private_key.public_key()).serial_number(x509.random_serial_number())
                    .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=1))
@@ -51,10 +51,17 @@ def fixture_certificate(root):
     return cert, key
 
 
-def driver(launcher, package, report):
+def driver(launcher, package, report, provider):
     with TemporaryDirectory(prefix="cueporch-drive-") as scratch:
         root = Path(scratch)
-        cert, key = fixture_certificate(root)
+        if provider == "google-drive":
+            targets, name, authorize, filename, item = (
+                GOOGLE, "Google Drive", "accounts.google.com", "Drive screening.mp4", "video_1",
+            )
+        else:
+            from focused_cloud_fixtures import PROVIDERS
+            targets, name, authorize, filename, item = PROVIDERS[provider]
+        cert, key = fixture_certificate(root, targets)
         clip = root / "fixture.mp4"
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                         "-i", "testsrc2=size=320x180:rate=24", "-t", "2", "-c:v", "libx264",
@@ -93,6 +100,9 @@ def driver(launcher, package, report):
                 return Response(payload, mimetype="video/mp4")
             return row
 
+        if provider != "google-drive":
+            from focused_cloud_fixtures import create_fixture
+            fixture = create_fixture(provider, calls, media, filename, item)
         server = make_server("127.0.0.1", 0, fixture, threaded=True, request_handler=QuietHandler,
                              ssl_context=(str(cert), str(key)))
 
@@ -100,7 +110,7 @@ def driver(launcher, package, report):
             """Terminate only allowlisted outgoing requests on the local fixture."""
 
             def do_CONNECT(self):
-                if self.path not in GOOGLE:
+                if self.path not in targets:
                     self.send_error(502)
                     return
                 # Stream raw TLS bytes to the loopback fixture. This proxy cannot reach the internet.
@@ -123,7 +133,7 @@ def driver(launcher, package, report):
             worker = Thread(target=proxy.serve_forever, daemon=True)
             worker.start()
             try:
-                result = exercise(root, launcher, proxy.server_port, cert, calls)
+                result = exercise(root, launcher, proxy.server_port, cert, calls, (provider, name, authorize, filename, item))
             finally:
                 proxy.shutdown()
                 worker.join()
@@ -135,7 +145,7 @@ def driver(launcher, package, report):
         ), indent=2) + "\n", encoding="utf-8")
 
 
-def exercise(root, launcher, proxy_port, cert, calls):
+def exercise(root, launcher, proxy_port, cert, calls, contract):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -145,6 +155,9 @@ def exercise(root, launcher, proxy_port, cert, calls):
                CUEPORCH_GOOGLE_DRIVE_CLIENT_SECRET="fixture-secret", CUEPORCH_PUBLIC_URL="",
                HTTPS_PROXY=f"http://127.0.0.1:{proxy_port}", HTTP_PROXY=f"http://127.0.0.1:{proxy_port}",
                NO_PROXY="127.0.0.1,localhost", REQUESTS_CA_BUNDLE=str(cert))
+    prefix = "CUEPORCH_" + contract[0].replace("-", "_").upper()
+    env[prefix + "_CLIENT_ID"] = "fixture-client"
+    env[prefix + "_CLIENT_SECRET"] = "fixture-secret"
     with subprocess.Popen([str(launcher), "--data", str(home), "--headless"], env=env) as process:
         try:
             marker = home / "desktop-session.json"
@@ -159,7 +172,7 @@ def exercise(root, launcher, proxy_port, cert, calls):
                           json={"institution": "Drive import acceptance"}).raise_for_status()
             operator = json.loads((home / "operator.json").read_text(encoding="utf-8"))["operator"]
             try:
-                result = browser_import(base, operator, calls)
+                result = browser_import(base, operator, calls, contract)
             finally:
                 requests.post(base + "/desktop/api/quit", headers=shell, timeout=10).raise_for_status()
                 process.wait(timeout=25)
@@ -172,40 +185,43 @@ def exercise(root, launcher, proxy_port, cert, calls):
     return result
 
 
-def browser_import(base, operator, calls):
+def browser_import(base, operator, calls, contract):
+    provider, name, authorize, filename, item = contract
+    pkce = provider != "box"
     def consent(route):
         query = parse_qs(urlsplit(route.request.url).query)
         callback = query["redirect_uri"][0]
-        assert callback == base + "/integration/oauth/google-drive/callback"
-        assert query["code_challenge_method"] == ["S256"]
-        calls["challenge"] = query["code_challenge"][0]
+        assert callback == base + f"/integration/oauth/{provider}/callback"
+        if pkce:
+            assert query["code_challenge_method"] == ["S256"]
+            calls["challenge"] = query["code_challenge"][0]
         location = callback + "?" + urlencode(dict(state=query["state"][0], code="fixture-code"))
         route.fulfill(status=302, headers={"Location": location})
 
     with sync_playwright() as playwright, chromium(playwright) as browser:
         context = browser.new_context()
-        context.route("https://accounts.google.com/**", consent)
-        context.route(lambda url: urlsplit(url).hostname not in {"accounts.google.com", "127.0.0.1"},
+        context.route(f"https://{authorize}/**", consent)
+        context.route(lambda url: urlsplit(url).hostname not in {authorize, "127.0.0.1"},
                       lambda route: route.abort())
         page = context.new_page()
         page.goto(base + "/operator/integrations")
         page.get_by_label("Operator credential").fill(operator)
         page.get_by_role("button", name="Open integrations").click()
-        page.get_by_role("button", name="Connect Google Drive").click()
-        expect(page.locator("#integrationStatus")).to_have_text("Google Drive is connected.")
+        page.get_by_role("button", name=f"Connect {name}").click()
+        expect(page.locator("#integrationStatus")).to_have_text(f"{name} is connected.")
         page.get_by_role("button", name="Browse videos").click()
-        choice = page.get_by_role("button", name="Import Drive screening.mp4")
+        choice = page.get_by_role("button", name=f"Import {filename}")
         choice.click()
         expect(page.locator("#integrationStatus")).to_contain_text("did not match")
         calls["tamper"] = False
         choice.click()
         receipt = page.locator("#driveReceipt")
-        expect(receipt).to_have_text("Library video: Drive screening.mp4 (private)", timeout=30000)
+        expect(receipt).to_have_text(f"Library video: {filename} (private)", timeout=30000)
         link = receipt.get_by_role("link")
         work = link.get_attribute("href").rsplit("/", 1)[-1]
         headers = {"Authorization": f"Bearer {operator}", "X-CuePorch-Integration": "1"}
-        duplicate = requests.post(base + "/api/integrations/google-drive/import", headers=headers,
-                                  json={"file": "video_1"}, timeout=30)
+        duplicate = requests.post(base + f"/api/integrations/{provider}/import", headers=headers,
+                                  json={"file": item}, timeout=30)
         assert (duplicate.status_code, duplicate.json()["id"]) == (200, work)
         assert requests.get(base + f"/watch/local/{work}", timeout=5).status_code == 404
         link.click()
@@ -213,10 +229,10 @@ def browser_import(base, operator, calls):
         width = preview.evaluate("async v => {v.muted=true; await v.play(); return v.videoWidth}")
         assert width == 320
         page.goto(base + "/operator/integrations")
-        page.get_by_role("button", name="Disconnect Google Drive").click()
-        expect(page.locator("#integrationStatus")).to_have_text("Google Drive disconnected.")
+        page.get_by_role("button", name=f"Disconnect {name}").click()
+        expect(page.locator("#integrationStatus")).to_have_text(f"{name} disconnected.")
         assert calls["revoked"]
-        return {"provider": "Google Drive", "fixture": "loopback TLS", "pkce_exchange": True,
+        return {"provider": name, "fixture": "loopback TLS", "pkce_exchange": pkce,
                 "corrupt_media_rejected": True, "import_private": True, "anonymous_denied": True,
                 "retry_same_id": True, "playback_width": width, "provider_revoked": True}
 
@@ -231,5 +247,6 @@ if __name__ == "__main__":
     parser.add_argument("launcher", type=Path)
     parser.add_argument("package", type=Path)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--provider", choices=["google-drive", "dropbox", "box"], default="google-drive")
     args = parser.parse_args()
-    driver(args.launcher.resolve(), args.package.resolve(), args.report.resolve())
+    driver(args.launcher.resolve(), args.package.resolve(), args.report.resolve(), args.provider)
