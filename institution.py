@@ -51,6 +51,7 @@ import audience_comments
 import content_rating
 import event_api
 import event_imported_replay
+import organization
 import organization_access
 import organization_live_analytics
 import event_series_pages
@@ -68,6 +69,7 @@ from browser_account_security import private, same_origin, secure_site
 import community_analytics
 import creator_profiles
 import creator_private_mode
+import desktop_workspaces
 import library_actions
 import premiere_link
 import library_appearance
@@ -193,7 +195,7 @@ def digest(value):
 
 
 def create_app(root, database, operator, institution, simulation=None, *,
-               initial_branding=None, organization_policy=None):
+               initial_branding=None, organization_policy=None, server=True):
     if len(operator) < 24:
         raise ValueError(
             "Supply a private operator credential of at least 24 characters"
@@ -317,6 +319,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
     def organization_identity_navigation():
         return {
             "organization_identity_available": "organization_link_page" in app.view_functions,
+            "organization_members_available": (
+                "organization_members_page" in app.view_functions
+            ),
         }
 
     @contextmanager
@@ -2157,6 +2162,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
     )
     organization_access.register(app, tx, team_origin, root,
                                  library_actions.title_for, team_accounts.current, team_works)
+    if server:
+        organization.register_server(
+            app, tx, team_origin, root, team_accounts.current,
+            workspace_brand, same_origin,
+        )
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)
     library_folders.register(app, tx, staff, action, read_library_works, enforce_sharing)
@@ -2685,6 +2695,11 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=19001)
     parser.add_argument("--simulate", help="Local rehearsal source origin")
     args = parser.parse_args()
+    home = args.collection.resolve().parent
+    if desktop_workspaces.workspace_identity(home, create=True) is None:
+        raise SystemExit(
+            "Could not create this workspace's identity file in " + str(home)
+        )
     serve(
         create_app(
             args.collection,

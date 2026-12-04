@@ -18,6 +18,8 @@ function linkLabel(value) {
     return value.replaceAll("_", " ");
 }
 async function loadLinks() {
+    if (!linkList || !linkMessage)
+        return;
     linkMessage.textContent = "";
     try {
         const response = await fetch("/api/organization/links", { cache: "no-store" });
@@ -60,6 +62,8 @@ async function loadLinks() {
     }
 }
 async function linkAction(link, action) {
+    if (!linkMessage)
+        return;
     linkMessage.textContent = action === "cancel" ? "Canceling the pending link..." : "Unlinking the account...";
     try {
         const response = await fetch("/api/organization/links/" + link.id + "/" + action, {
@@ -92,14 +96,16 @@ function show(data) {
         : "";
     view.hidden = false;
     password.value = "";
-    void loadLinks();
+    if (linkList)
+        void loadLinks();
 }
 function signedOut(text = "") {
     view.hidden = true;
     form.hidden = false;
     password.value = "";
-    linkList.replaceChildren();
-    linkMessage.textContent = "";
+    linkList?.replaceChildren();
+    if (linkMessage)
+        linkMessage.textContent = "";
     message.textContent = text;
 }
 async function current() {

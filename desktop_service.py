@@ -179,6 +179,7 @@ def main():
             keys["institution"],
             os.environ.get("CUEPORCH_SIMULATOR"),
             organization_policy=organization_policy,
+            server=False,
             **options,
         )
         organization.register_claim(app, organization_root, same_origin, home)
