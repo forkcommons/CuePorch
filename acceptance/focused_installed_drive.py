@@ -31,6 +31,7 @@ from test_drive_import import QuietHandler, service_worker
 
 GOOGLE = {"oauth2.googleapis.com:443", "www.googleapis.com:443"}
 FILE = "/drive/v3/files/video_1"
+MEETINGS = {"google-meet", "zoom", "webex"}
 
 
 def fixture_certificate(root, targets):
@@ -58,6 +59,9 @@ def driver(launcher, package, report, provider):
             targets, name, authorize, filename, item = (
                 GOOGLE, "Google Drive", "accounts.google.com", "Drive screening.mp4", "video_1",
             )
+        elif provider in MEETINGS:
+            from focused_meeting_fixtures import PROVIDERS
+            targets, name, authorize, filename, item = PROVIDERS[provider]
         else:
             from focused_cloud_fixtures import PROVIDERS
             targets, name, authorize, filename, item = PROVIDERS[provider]
@@ -100,7 +104,10 @@ def driver(launcher, package, report, provider):
                 return Response(payload, mimetype="video/mp4")
             return row
 
-        if provider != "google-drive":
+        if provider in MEETINGS:
+            from focused_meeting_fixtures import create_fixture
+            fixture = create_fixture(provider, calls, media, filename, item)
+        elif provider != "google-drive":
             from focused_cloud_fixtures import create_fixture
             fixture = create_fixture(provider, calls, media, filename, item)
         server = make_server("127.0.0.1", 0, fixture, threaded=True, request_handler=QuietHandler,
@@ -157,7 +164,7 @@ def exercise(root, launcher, proxy_port, cert, calls, contract):
                NO_PROXY="127.0.0.1,localhost", REQUESTS_CA_BUNDLE=str(cert))
     prefix = "CUEPORCH_" + contract[0].replace("-", "_").upper()
     env[prefix + "_CLIENT_ID"] = "fixture-client"
-    env[prefix + "_CLIENT_SECRET"] = "fixture-secret"
+    env[prefix + "_CLIENT_SECRET"] = "" if contract[0] == "zoom" else "fixture-secret"
     with subprocess.Popen([str(launcher), "--data", str(home), "--headless"], env=env) as process:
         try:
             marker = home / "desktop-session.json"
@@ -209,14 +216,20 @@ def browser_import(base, operator, calls, contract):
         page.get_by_role("button", name="Open integrations").click()
         page.get_by_role("button", name=f"Connect {name}").click()
         expect(page.locator("#integrationStatus")).to_have_text(f"{name} is connected.")
-        page.get_by_role("button", name="Browse videos").click()
+        page.get_by_role("button", name="Browse recordings" if provider in MEETINGS else "Browse videos").click()
+        if provider == "google-meet":
+            page.get_by_role("button", name="Open Meeting · 2026-12-03 12:00 UTC").click()
+            expect(page.locator("#driveVideos").get_by_role("button")).to_have_count(1)
         choice = page.get_by_role("button", name=f"Import {filename}")
         choice.click()
         expect(page.locator("#integrationStatus")).to_contain_text("did not match")
         calls["tamper"] = False
         choice.click()
         receipt = page.locator("#driveReceipt")
-        expect(receipt).to_have_text(f"Library video: {filename} (private)", timeout=30000)
+        if provider in MEETINGS:
+            expect(receipt).to_contain_text("(private)", timeout=30000)
+        else:
+            expect(receipt).to_have_text(f"Library video: {filename} (private)", timeout=30000)
         link = receipt.get_by_role("link")
         work = link.get_attribute("href").rsplit("/", 1)[-1]
         headers = {"Authorization": f"Bearer {operator}", "X-CuePorch-Integration": "1"}
@@ -230,11 +243,16 @@ def browser_import(base, operator, calls, contract):
         assert width == 320
         page.goto(base + "/operator/integrations")
         page.get_by_role("button", name=f"Disconnect {name}").click()
-        expect(page.locator("#integrationStatus")).to_have_text(f"{name} disconnected.")
-        assert calls["revoked"]
+        status = "Disconnected here. You can remove CuePorch access in your Webex account." if provider == "webex" else f"{name} disconnected."
+        expect(page.locator("#integrationStatus")).to_have_text(status)
+        unavailable = requests.get(base + f"/api/integrations/{provider}/files", headers=headers, timeout=5)
+        assert unavailable.status_code == 409, unavailable.status_code
+        if provider != "webex":
+            assert calls["revoked"]
         return {"provider": name, "fixture": "loopback TLS", "pkce_exchange": pkce,
                 "corrupt_media_rejected": True, "import_private": True, "anonymous_denied": True,
-                "retry_same_id": True, "playback_width": width, "provider_revoked": True}
+                "retry_same_id": True, "playback_width": width, "disconnected": True,
+                "provider_revoked": calls["revoked"], "cdn_bearer_withheld": calls.get("cdn_bearer_withheld")}
 
 
 def digest(path):
@@ -247,6 +265,6 @@ if __name__ == "__main__":
     parser.add_argument("launcher", type=Path)
     parser.add_argument("package", type=Path)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--provider", choices=["google-drive", "dropbox", "box"], default="google-drive")
+    parser.add_argument("--provider", choices=["google-drive", "dropbox", "box", *sorted(MEETINGS)], default="google-drive")
     args = parser.parse_args()
     driver(args.launcher.resolve(), args.package.resolve(), args.report.resolve(), args.provider)
