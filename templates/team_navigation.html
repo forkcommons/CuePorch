@@ -22,6 +22,7 @@
   ('Preset transfer', '/operator/presets?team=1', active == '/operator/presets', 'manager'),
   ('Session controls', '/team/session-policy', active == '/team/session-policy', 'manager'),
   ('Organization identity', '/team/organization-link', active == '/team/organization-link', none),
+  ('Organization members', '/team/organization', active == '/team/organization', 'owner'),
   ('Sharing restrictions', '/team/sharing-policy', active == '/team/sharing-policy', 'owner'),
   ('AI settings', '/team/ai', active == '/team/ai', 'owner'),
   ('Team analytics', '/team/analytics', active == '/team/analytics', 'manager'),
@@ -32,8 +33,12 @@
 <details class="operator-navigation" open>
   <summary>Workspace navigation</summary>
   <nav aria-label="Team workspace navigation" data-team-navigation>
+    {% set available = {
+      'Organization identity': organization_identity_available,
+      'Organization members': organization_members_available|default(false)
+    } %}
     {% for title, address, selected, access in destinations %}
-      {% if title != 'Organization identity' or organization_identity_available %}
+      {% if available.get(title, true) %}
       <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
       {% endif %}
     {% endfor %}

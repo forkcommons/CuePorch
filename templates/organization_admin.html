@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/cueporch.css">
+<title>Organization members · CuePorch</title>
+<main>
+  {% include "team_navigation.html" %}
+  <h1>Organization members</h1>
+  <p>This roster belongs to the organization hosted on this server. It is separate from every workspace account. A claimed membership does not create a workspace account, role or session, and it does not grant access to a library or another member's data.</p>
+  <p role="status" id="organizationAdminStatus" aria-live="polite"></p>
+  <section id="organizationCreate" hidden>
+    <h2>Create the organization</h2>
+    <p>One organization is anchored to this workspace's stable server identity. Creating it enrolls this workspace as the organization's first member workspace.</p>
+    <form id="organizationCreateForm">
+      <label>Organization name <input name="name" maxlength="80" required></label>
+      <button>Create organization</button>
+    </form>
+    <p id="organizationCreateMissing" hidden>This server has no stable workspace identity. Restart the server, then reload this page.</p>
+  </section>
+  <section id="organizationAdmin" hidden>
+    <h2 id="organizationAdminName"></h2>
+    <p id="organizationAdminWorkspace"></p>
+    <form id="organizationInviteForm">
+      <label>Member name <input name="name" maxlength="80" required></label>
+      <button>Create single-use invitation</button>
+    </form>
+    <div id="organizationInvitation" hidden>
+      <label>Single-use invitation link <input readonly></label>
+      <button type="button" id="organizationCopyLink">Copy link</button>
+      <p>Send this link privately. The member opens it in a browser on another device within seven days to claim the invitation and set an organization sign-in. Only the claim is remote; workspace access still needs that workspace's own invitation.</p>
+    </div>
+    <p role="status" id="organizationAdminMessage"></p>
+    <h2>Roster</h2>
+    <ul id="organizationRoster"></ul>
+  </section>
+</main>
+<script type="module" src="/static/ui/organization_admin.js"></script>
+</html>

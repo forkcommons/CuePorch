@@ -17,13 +17,22 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from flask import abort, jsonify, make_response, render_template, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import desktop_workspaces
-from browser_account_security import account_cookie, cookie_session, password, private, set_session_cookie
+from browser_account_security import (
+    account_cookie,
+    cookie_session,
+    json_mutation,
+    password,
+    private,
+    secure_site,
+    set_session_cookie,
+)
 
 
 DATABASE = "organization.sqlite"
@@ -192,6 +201,12 @@ CREATE INDEX IF NOT EXISTS organization_link_member
 
 def _database(root):
     return root / DATABASE
+
+
+def _organization_root(collection):
+    """The directory holding organization.sqlite for a workspace directory."""
+    home = collection.resolve().parent
+    return home.parent.parent if desktop_workspaces.nested(home) else home
 
 
 def _connect(root):
@@ -448,11 +463,18 @@ def _session_member(con, secure, organization, *, touch=True):
     return row
 
 
-def _limit(con, login):
+def _limit(con, login, *, shared_peer=True):
     now = time.time()
     con.execute("DELETE FROM organization_auth_attempt WHERE expires<=?", (now,))
     peer = request.remote_addr or ""
-    for value, maximum in ((peer, 120), (peer + "|" + login, 12)):
+    # Behind the documented reverse proxy every client shares the proxy address.
+    # The server path keeps the per-login bucket only, so one client cannot lock
+    # every member out by exhausting the peer-wide bucket.
+    if shared_peer:
+        limits = ((peer, 120), (peer + "|" + login, 12))
+    else:
+        limits = (("shared|" + login, 12),)
+    for value, maximum in limits:
         bucket = hashlib.sha256(("organization|" + value).encode("utf8")).hexdigest()
         row = con.execute(
             "SELECT attempts FROM organization_auth_attempt WHERE bucket=?", (bucket,)
@@ -461,10 +483,14 @@ def _limit(con, login):
             abort(429, "Too many attempts. Try again later.")
 
 
-def _failed(con, login):
+def _failed(con, login, *, shared_peer=True):
     now = time.time()
     peer = request.remote_addr or ""
-    for value in (peer, peer + "|" + login):
+    if shared_peer:
+        values = (peer, peer + "|" + login)
+    else:
+        values = ("shared|" + login,)
+    for value in values:
         bucket = hashlib.sha256(("organization|" + value).encode("utf8")).hexdigest()
         con.execute(
             """INSERT INTO organization_auth_attempt VALUES(?,?,1)
@@ -880,16 +906,16 @@ def _invitation_path(token, purpose="claim", reset=False):
     return "/organization/join" + query + "#" + token
 
 
-def _invitation_url(token, purpose="claim", reset=False):
-    return request.host_url.rstrip("/") + _invitation_path(token, purpose, reset)
+def _invitation_url(token, purpose="claim", reset=False, base=None):
+    return (base or request.host_url).rstrip("/") + _invitation_path(token, purpose, reset)
 
 
-def _invitation_response(member, token, purpose="claim", reset=False):
+def _invitation_response(member, token, purpose="claim", reset=False, base=None):
     return dict(
         member=dict(id=member["id"], name=member["name"], role=member["role"],
                     state=member["state"]),
         path=_invitation_path(token, purpose, reset),
-        url=_invitation_url(token, purpose, reset),
+        url=_invitation_url(token, purpose, reset, base),
     )
 
 
@@ -2029,14 +2055,25 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
     return local_organization
 
 
-def register_claim(app, root, same_origin, workspace):
-    """Register the copied claim and organization sign-in pages on the anchor."""
+def register_claim(app, root, same_origin, workspace, *, secure=None,
+                   links=True, remote=False, shared_peer=True):
+    """Register the copied claim and organization sign-in pages on the anchor.
+
+    The desktop shell supplies no ``secure`` callback and keeps its loopback
+    behavior. The operator's server passes ``secure=secure_site(origin)`` and
+    disables the workspace-account link pages, which are local-only.
+    """
     root = root.resolve()
     workspace = workspace.resolve()
     dummy = generate_password_hash(secrets.token_urlsafe(24))
 
+    def secured():
+        return secure() if secure is not None else request.is_secure
+
     def page(name):
-        response = make_response(render_template(name))
+        response = make_response(render_template(
+            name, remote=remote, organization_links_available=links,
+        ))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -2046,14 +2083,30 @@ def register_claim(app, root, same_origin, workspace):
     def mutation():
         if not request.is_json or request.headers.get(MUTATION_HEADER) != "1":
             abort(403)
-        same_origin(request.is_secure)
+        same_origin(secured())
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             abort(400)
         return body
 
+    if not links:
+        link_paths = (
+            "/team/organization-link",
+            "/api/organization/links",
+            "/api/team/organization-link",
+            "/api/team/organization-links",
+        )
+
+        @app.before_request
+        def organization_links_absent():
+            if any(request.path == path or request.path.startswith(path + "/")
+                   for path in link_paths):
+                abort(404)
+
     @app.get("/organization/join")
     def organization_join_page():
+        if secure is not None:
+            secure()
         if not _database(root).is_file():
             abort(404)
         with closing(_connect(root)) as con:
@@ -2062,21 +2115,24 @@ def register_claim(app, root, same_origin, workspace):
 
     @app.get("/organization")
     def organization_member_page():
+        if secure is not None:
+            secure()
         if not _database(root).is_file():
             abort(404)
         with closing(_connect(root)) as con:
             _anchor(con, workspace)
         return page("organization_member.html")
 
-    @app.get("/team/organization-link")
-    def organization_link_page():
-        if not _database(root).is_file() or not (workspace / "institution.sqlite").is_file():
-            abort(404)
-        return page("organization_link.html")
+    if links:
+        @app.get("/team/organization-link")
+        def organization_link_page():
+            if not _database(root).is_file() or not (workspace / "institution.sqlite").is_file():
+                abort(404)
+            return page("organization_link.html")
 
     @app.post("/api/organization/join")
     def organization_join():
-        same_origin(request.is_secure)
+        same_origin(secured())
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             abort(400)
@@ -2195,7 +2251,7 @@ def register_claim(app, root, same_origin, workspace):
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
                 organization = _anchor(con, workspace)
-                _limit(con, login)
+                _limit(con, login, shared_peer=shared_peer)
                 row = con.execute(
                     """SELECT * FROM organization_member
                        WHERE organization=? AND login=? AND state<>'removed'""",
@@ -2208,7 +2264,7 @@ def register_claim(app, root, same_origin, workspace):
                     and check_password_hash(row["password_hash"] or dummy, entered)
                 )
                 if not valid:
-                    _failed(con, login)
+                    _failed(con, login, shared_peer=shared_peer)
                     con.commit()
                     abort(401, "That sign-in name and password do not match an active member.")
                 now = time.time()
@@ -2230,8 +2286,8 @@ def register_claim(app, root, same_origin, workspace):
             member=_member_payload(row),
         )))
         set_session_cookie(
-            response, _organization_cookie(request.is_secure),
-            request.is_secure, SESSION_SECONDS, token,
+            response, _organization_cookie(secured()),
+            secured(), SESSION_SECONDS, token,
         )
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -2240,10 +2296,10 @@ def register_claim(app, root, same_origin, workspace):
     def organization_sign_out():
         if request.headers.get(MUTATION_HEADER) != "1":
             abort(403)
-        same_origin(request.is_secure)
+        same_origin(secured())
         if not _database(root).is_file():
             abort(404)
-        secure = request.is_secure
+        secure = secured()
         digest = cookie_session(_organization_cookie(secure))
         try:
             with closing(_connect(root)) as con:
@@ -2267,7 +2323,7 @@ def register_claim(app, root, same_origin, workspace):
     def organization_me():
         if not _database(root).is_file():
             abort(404)
-        secure = request.is_secure
+        secure = secured()
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2288,7 +2344,7 @@ def register_claim(app, root, same_origin, workspace):
     def team_mutation():
         if not request.is_json or request.headers.get("X-CuePorch-Team") != "1":
             abort(403)
-        same_origin(request.is_secure)
+        same_origin(secured())
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             abort(400)
@@ -2298,7 +2354,7 @@ def register_claim(app, root, same_origin, workspace):
     def organization_links():
         if not _database(root).is_file():
             abort(404)
-        secure = request.is_secure
+        secure = secured()
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2321,10 +2377,10 @@ def register_claim(app, root, same_origin, workspace):
     def cancel_organization_link(target):
         if request.headers.get(MUTATION_HEADER) != "1":
             abort(403)
-        same_origin(request.is_secure)
+        same_origin(secured())
         if not _database(root).is_file():
             abort(404)
-        secure = request.is_secure
+        secure = secured()
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2351,10 +2407,10 @@ def register_claim(app, root, same_origin, workspace):
     def unlink_organization_link(target):
         if request.headers.get(MUTATION_HEADER) != "1":
             abort(403)
-        same_origin(request.is_secure)
+        same_origin(secured())
         if not _database(root).is_file():
             abort(404)
-        secure = request.is_secure
+        secure = secured()
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2379,7 +2435,7 @@ def register_claim(app, root, same_origin, workspace):
 
     @app.get("/api/team/organization-link")
     def team_organization_link():
-        secure = request.is_secure
+        secure = secured()
         same_origin(secure)
         team = _team_session(workspace, secure)
         if not _database(root).is_file():
@@ -2443,7 +2499,7 @@ def register_claim(app, root, same_origin, workspace):
 
     @app.post("/api/team/organization-link")
     def propose_team_organization_link():
-        secure = request.is_secure
+        secure = secured()
         body = team_mutation()
         team = _team_session(workspace, secure)
         revision = body.get("revision")
@@ -2513,7 +2569,7 @@ def register_claim(app, root, same_origin, workspace):
 
     @app.post("/api/team/organization-links/<string:target>/approve")
     def approve_team_organization_link(target):
-        secure = request.is_secure
+        secure = secured()
         body = team_mutation()
         team = _team_session(workspace, secure)
         if team["role"] != "owner":
@@ -2588,7 +2644,7 @@ def register_claim(app, root, same_origin, workspace):
 
     @app.post("/api/team/organization-links/<string:target>/decline")
     def decline_team_organization_link(target):
-        secure = request.is_secure
+        secure = secured()
         body = team_mutation()
         team = _team_session(workspace, secure)
         if team["role"] != "owner":
@@ -2628,7 +2684,7 @@ def register_claim(app, root, same_origin, workspace):
 
     @app.post("/api/team/organization-links/<string:target>/cancel")
     def cancel_team_organization_link(target):
-        secure = request.is_secure
+        secure = secured()
         body = team_mutation()
         team = _team_session(workspace, secure)
         revision = body.get("revision")
@@ -2669,7 +2725,7 @@ def register_claim(app, root, same_origin, workspace):
 
     @app.post("/api/team/organization-links/<string:target>/unlink")
     def unlink_team_organization_link(target):
-        secure = request.is_secure
+        secure = secured()
         body = team_mutation()
         team = _team_session(workspace, secure)
         revision = body.get("revision")
@@ -2706,3 +2762,320 @@ def register_claim(app, root, same_origin, workspace):
         except sqlite3.Error:
             abort(503, "Could not unlink this workspace account. Try again.")
         return private("", 204)
+
+
+def register_server(app, tx, origin, collection, member, brand, same_origin):
+    """Register the Owner roster and member claim pages on the workspace server.
+
+    Routes exist only when the operator configured a canonical HTTPS origin.
+    Without it, nothing is mounted and the navigation entry stays hidden. The
+    desktop operator credential and /desktop handlers are never accepted here.
+    """
+    try:
+        parts = urlsplit(origin) if isinstance(origin, str) else None
+        port = parts.port if parts is not None else None
+    except ValueError:
+        return False
+    if (
+        parts is None
+        or parts.scheme != "https"
+        or not parts.hostname
+        or parts.path not in ("", "/")
+        or parts.username
+        or parts.password
+        or parts.fragment
+        or parts.query
+    ):
+        return False
+    host = parts.hostname
+    if ":" in host:
+        host = "[" + host + "]"
+    expected_host = host + (":" + str(port) if port and port != 443 else "")
+    origin = "https://" + expected_host
+    workspace = collection.resolve().parent
+    root = _organization_root(collection)
+    expected_host = urlsplit(origin).netloc
+
+    def secure():
+        # The public address comes from configuration. A request that arrives
+        # under another Host is not this server's configured origin.
+        if request.host != expected_host:
+            abort(403, "Open CuePorch using its configured HTTPS address.")
+        return secure_site(origin)
+
+    team_header = "X-CuePorch-Team"
+
+    register_claim(
+        app, root, same_origin, workspace,
+        secure=secure, links=False, remote=True, shared_peer=False,
+    )
+
+    def owner(con, secured):
+        actor = member(con, secured)
+        if actor is None:
+            abort(401, "Sign in to your workspace account first.")
+        if actor["role"] != "owner":
+            abort(403, "Only this workspace Owner can manage organization members.")
+        return actor
+
+    def anchor(con):
+        identity = desktop_workspaces.workspace_identity(workspace)
+        if identity is None:
+            abort(409, "This server has no stable workspace identity. Restart the server to create it.")
+        organization = _organization(con)
+        if organization is None:
+            abort(409, "Create the organization from this page first.")
+        if organization["anchor_workspace"] != identity["id"]:
+            abort(409, "This workspace identity does not match the organization anchor.")
+        return identity, organization
+
+    def snapshot():
+        identity = desktop_workspaces.workspace_identity(workspace)
+        organization = None
+        if _database(root).is_file():
+            with closing(_connect(root)) as con:
+                organization = _organization(con)
+        current = dict(
+            id=identity["id"] if identity else None,
+            name=_stored_name(workspace) or "This workspace",
+            enrolled=False,
+        )
+        if organization is None:
+            return dict(
+                workspace=current,
+                can_create=identity is not None,
+                organization=None,
+                members=[],
+            )
+        if identity is None or organization["anchor_workspace"] != identity["id"]:
+            return dict(
+                workspace=current,
+                can_create=False,
+                organization=dict(
+                    id=organization["id"], name=organization["name"],
+                    revision=organization["revision"], created=organization["created"],
+                ),
+                members=[],
+                mismatch=True,
+            )
+        with closing(_connect(root)) as con:
+            enrolled = con.execute(
+                """SELECT 1 FROM organization_workspace
+                   WHERE organization=? AND workspace=? AND state='active'""",
+                (organization["id"], identity["id"]),
+            ).fetchone() is not None
+            members = _members(con, organization["id"])
+        return dict(
+            workspace=dict(current, enrolled=enrolled),
+            can_create=False,
+            organization=dict(
+                id=organization["id"], name=organization["name"],
+                revision=organization["revision"], created=organization["created"],
+            ),
+            members=members,
+        )
+
+    @app.get("/team/organization")
+    def organization_members_page():
+        secured = secure()
+        with tx() as con:
+            owner(con, secured)
+        return private(render_template(
+            "organization_admin.html", brand=brand(), manager_session=True,
+            active="/team/organization",
+        ))
+
+    @app.get("/api/team/organization")
+    def server_organization():
+        secured = secure()
+        same_origin(secured)
+        with tx() as con:
+            owner(con, secured)
+            return private(jsonify(snapshot()))
+
+    @app.post("/api/team/organization")
+    def create_server_organization():
+        secured = secure()
+        body = json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        name = _name(body)
+        if _database(root).is_file():
+            with closing(_connect(root)) as con:
+                if _organization(con) is not None:
+                    abort(409, "A local organization already exists for this workspace.")
+        identity = desktop_workspaces.workspace_identity(workspace, create=True)
+        if identity is None:
+            abort(409, "This server has no stable workspace identity. Restart the server to create it.")
+        now = time.time()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                if _organization(con) is not None:
+                    con.rollback()
+                    abort(409, "A local organization already exists for this workspace.")
+                label = _stored_name(workspace) or name
+                identifier = uuid4().hex
+                audit_actor = "team:" + actor["id"]
+                con.execute(
+                    """INSERT INTO organization
+                       (id,name,anchor_workspace,state,revision,created,created_by)
+                       VALUES(?,?,?,'active',?,?,?)""",
+                    (identifier, name, identity["id"], uuid4().hex, now, audit_actor),
+                )
+                con.execute(
+                    """INSERT INTO organization_workspace
+                       (organization,workspace,name,enrolled,state,revision)
+                       VALUES(?,?,?,?,'active',?)""",
+                    (identifier, identity["id"], label, now, uuid4().hex),
+                )
+                con.execute(
+                    """INSERT INTO organization_member
+                       (id,organization,name,role,state,joined,removed,revision)
+                       VALUES(?,?,?,'owner','active',?,NULL,?)""",
+                    (uuid4().hex, identifier, label, now, uuid4().hex),
+                )
+                _audit(con, identifier, audit_actor, "organization_created",
+                       identity["id"], name)
+                _audit(con, identifier, audit_actor, "workspace_enrolled", identity["id"])
+                _audit(con, identifier, audit_actor, "owner_registered", None, "owner")
+                con.commit()
+        except sqlite3.IntegrityError:
+            abort(409, "A local organization already exists for this workspace.")
+        except sqlite3.Error:
+            abort(503, "Could not save the organization directory. Try again.")
+        try:
+            os.chmod(_database(root), 0o600)
+        except OSError:
+            pass
+        with closing(_connect(root)) as con:
+            return private(jsonify(snapshot()), 201)
+
+    @app.post("/api/team/organization/members")
+    def invite_server_organization_member():
+        secured = secure()
+        body = json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        if body.get("role", "member") != "member":
+            abort(400, "Organization invitations are for members only.")
+        name = _member_name(body)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        expires = now + INVITE_SECONDS
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                owner_row = _ensure_owner(con, organization, workspace)
+                record = uuid4().hex
+                con.execute(
+                    """INSERT INTO organization_member
+                       (id,organization,name,role,state,joined,removed,revision)
+                       VALUES(?,?,?,'member','invited',NULL,NULL,?)""",
+                    (record, organization["id"], name, uuid4().hex),
+                )
+                con.execute(
+                    """INSERT INTO organization_invitation
+                       (id,organization,member,token_hash,expires,invited_by,created,purpose)
+                       VALUES(?,?,?,?,?,?,?,'claim')""",
+                    (uuid4().hex, organization["id"], record, _token_hash(token),
+                     expires, owner_row["id"], now),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "member_invited", identity["id"], "member")
+                con.commit()
+                invited = con.execute(
+                    "SELECT * FROM organization_member WHERE id=?", (record,)
+                ).fetchone()
+        except sqlite3.IntegrityError:
+            abort(409, "This member invitation already exists.")
+        except sqlite3.Error:
+            abort(503, "Could not invite this member. Try again.")
+        return private(jsonify(_invitation_response(invited, token, base=origin)), 201)
+
+    @app.post("/api/team/organization/members/<string:target>/invite")
+    def resend_server_organization_invitation(target):
+        secured = secure()
+        json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
+                if row["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The organization owner cannot be invited.")
+                if row["state"] != "invited":
+                    con.rollback()
+                    abort(409, "Only pending invitations can be resent.")
+                owner_row = _ensure_owner(con, organization, workspace)
+                con.execute(
+                    """INSERT INTO organization_invitation
+                       (id,organization,member,token_hash,expires,invited_by,created,purpose)
+                       VALUES(?,?,?,?,?,?,?,'claim')
+                       ON CONFLICT(organization,member) DO UPDATE SET
+                       id=excluded.id,token_hash=excluded.token_hash,
+                       expires=excluded.expires,invited_by=excluded.invited_by,
+                       created=excluded.created,purpose='claim',reset=0""",
+                    (uuid4().hex, organization["id"], row["id"],
+                     _token_hash(token), now + INVITE_SECONDS, owner_row["id"], now),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "invitation_resent", identity["id"], "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not resend this invitation. Try again.")
+        with closing(_connect(root)) as con:
+            organization = _anchor(con, workspace)
+            invited = _member(con, organization, target)
+        return private(jsonify(_invitation_response(invited, token, base=origin)))
+
+    @app.delete("/api/team/organization/members/<string:target>")
+    def cancel_server_organization_invitation(target):
+        secured = secure()
+        if not request.is_json or request.headers.get(team_header) != "1":
+            abort(403)
+        same_origin(secured)
+        with tx() as con:
+            actor = owner(con, secured)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
+                if row["role"] == "owner" or row["state"] != "invited":
+                    con.rollback()
+                    abort(409, "Only a pending member invitation can be canceled.")
+                con.execute(
+                    "DELETE FROM organization_invitation WHERE organization=? AND member=?",
+                    (organization["id"], row["id"]),
+                )
+                con.execute(
+                    "DELETE FROM organization_member WHERE organization=? AND id=?",
+                    (organization["id"], row["id"]),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "invitation_canceled", identity["id"], "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not cancel this invitation. Try again.")
+        return private("", 204)
+
+    return True

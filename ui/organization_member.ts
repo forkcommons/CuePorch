@@ -31,8 +31,8 @@ const role = document.querySelector<HTMLElement>("#organizationMemberRole")!;
 const state = document.querySelector<HTMLElement>("#organizationMemberState")!;
 const joined = document.querySelector<HTMLElement>("#organizationMemberJoined")!;
 const signOut = document.querySelector<HTMLButtonElement>("#organizationSignOut")!;
-const linkList = document.querySelector<HTMLUListElement>("#organizationLinkList")!;
-const linkMessage = document.querySelector<HTMLParagraphElement>("#organizationLinkMessage")!;
+const linkList = document.querySelector<HTMLUListElement>("#organizationLinkList");
+const linkMessage = document.querySelector<HTMLParagraphElement>("#organizationLinkMessage");
 const button = form.querySelector("button")!;
 
 const mutationHeaders = {"X-CuePorch-Organization": "1"};
@@ -42,6 +42,7 @@ function linkLabel(value: string) {
 }
 
 async function loadLinks() {
+  if (!linkList || !linkMessage) return;
   linkMessage.textContent = "";
   try {
     const response = await fetch("/api/organization/links", {cache: "no-store"});
@@ -83,6 +84,7 @@ async function loadLinks() {
 }
 
 async function linkAction(link: MemberLink, action: "cancel" | "unlink") {
+  if (!linkMessage) return;
   linkMessage.textContent = action === "cancel" ? "Canceling the pending link..." : "Unlinking the account...";
   try {
     const response = await fetch("/api/organization/links/" + link.id + "/" + action, {
@@ -115,15 +117,15 @@ function show(data: Member) {
     : "";
   view.hidden = false;
   password.value = "";
-  void loadLinks();
+  if (linkList) void loadLinks();
 }
 
 function signedOut(text = "") {
   view.hidden = true;
   form.hidden = false;
   password.value = "";
-  linkList.replaceChildren();
-  linkMessage.textContent = "";
+  linkList?.replaceChildren();
+  if (linkMessage) linkMessage.textContent = "";
   message.textContent = text;
 }
 

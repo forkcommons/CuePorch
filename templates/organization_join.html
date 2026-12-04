@@ -1,22 +1,26 @@
 <!doctype html>
-<html lang="en">
+<html lang="en"{% if remote %} data-remote="1"{% endif %}>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Claim organization membership · CuePorch</title>
 <main>
   <h1 id="joinHeading">Claim organization membership</h1>
+  {% if remote %}
+  <p id="joinIntro">This single-use link opens on the organization's server and sets up an organization sign-in for one rostered member. It does not verify an email address, create a workspace account, sign you in to a workspace or grant access to one.</p>
+  {% else %}
   <p id="joinIntro">This single-use link works only in a browser on the computer that holds the organization. It sets up a local organization sign-in and adds or updates only that roster record. It does not verify an email address, create a workspace account, sign you in to a workspace or grant access to one.</p>
+  {% endif %}
   <form id="join">
     <label id="joinNameLabel">Your name <input id="joinName" name="name" maxlength="80" autocomplete="name"></label>
     <label>Sign-in name <input id="joinLogin" name="login" maxlength="40" minlength="3" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
     <label>Password <input id="joinPassword" name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required></label>
     <label>Confirm password <input id="joinConfirm" name="confirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" required></label>
-    <button>Claim on this device</button>
+    <button>{% if remote %}Claim organization membership{% else %}Claim on this device{% endif %}</button>
   </form>
   <p role="status" id="joinMessage"></p>
   <section id="joinDone" hidden>
     <h2 id="joinOrganization"></h2>
-    <p id="joinDoneText">You are on the member roster. Your local organization sign-in is ready.</p>
+    <p id="joinDoneText">{% if remote %}You are on the member roster. Your organization sign-in is ready.{% else %}You are on the member roster. Your local organization sign-in is ready.{% endif %}</p>
     <p><a href="/organization">Open organization sign-in</a></p>
   </section>
 </main>
