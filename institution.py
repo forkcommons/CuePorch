@@ -313,6 +313,12 @@ def create_app(root, database, operator, institution, simulation=None, *,
         operator.encode(), b"CuePorch workspace cookie", "sha256",
     ).hex()[:32]
 
+    @app.context_processor
+    def organization_identity_navigation():
+        return {
+            "organization_identity_available": "organization_link_page" in app.view_functions,
+        }
+
     @contextmanager
     def tx(*, write=True):
         con = sqlite3.connect(database, timeout=30)

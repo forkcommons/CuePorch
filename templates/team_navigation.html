@@ -33,7 +33,9 @@
   <summary>Workspace navigation</summary>
   <nav aria-label="Team workspace navigation" data-team-navigation>
     {% for title, address, selected, access in destinations %}
+      {% if title != 'Organization identity' or organization_identity_available %}
       <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
+      {% endif %}
     {% endfor %}
     {% set policies = brand.policy_links if brand is defined and brand.policy_links is defined else workspace_policy_links() %}
     {% include "workspace_policy_links.html" %}
