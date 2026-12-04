@@ -225,6 +225,7 @@ def test_server_account_link_routes_require_configured_origin(tmp_path, monkeypa
                 "/team/account-link",
                 "/api/team/account-link",
                 "/api/organization/account-links",
+                "/api/team/account-grants",
             ):
                 assert client.get(path, base_url=ORIGIN).status_code == 404, path
 
