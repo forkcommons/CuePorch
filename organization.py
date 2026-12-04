@@ -3134,7 +3134,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
         return private(jsonify(snapshot()))
 
     @app.delete("/api/team/organization/members/<string:target>")
-    def remove_server_organization_member(target):
+    def cancel_server_organization_invitation(target):
         secured = secure()
         if not request.is_json or request.headers.get(team_header) != "1":
             abort(403)
@@ -3146,26 +3146,42 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
                 con.execute("BEGIN IMMEDIATE")
                 identity, organization = anchor(con)
                 row = _member(con, organization, target)
+                if row["role"] == "owner" or row["state"] != "invited":
+                    con.rollback()
+                    abort(409, "Only a pending member invitation can be canceled.")
+                con.execute(
+                    "DELETE FROM organization_invitation WHERE organization=? AND member=?",
+                    (organization["id"], row["id"]),
+                )
+                con.execute(
+                    "DELETE FROM organization_member WHERE organization=? AND id=?",
+                    (organization["id"], row["id"]),
+                )
+                con.execute(
+                    "UPDATE organization SET revision=? WHERE id=?",
+                    (uuid4().hex, organization["id"]),
+                )
+                _audit(con, organization["id"], "team:" + actor["id"],
+                       "invitation_canceled", identity["id"], "member")
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not cancel this invitation. Try again.")
+        return private("", 204)
+
+    @app.post("/api/team/organization/members/<string:target>/remove")
+    def remove_server_organization_member(target):
+        secured = secure()
+        json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
                 if row["role"] == "owner":
                     con.rollback()
                     abort(409, "The organization owner cannot be removed.")
-                if row["state"] == "invited":
-                    con.execute(
-                        "DELETE FROM organization_invitation WHERE organization=? AND member=?",
-                        (organization["id"], row["id"]),
-                    )
-                    con.execute(
-                        "DELETE FROM organization_member WHERE organization=? AND id=?",
-                        (organization["id"], row["id"]),
-                    )
-                    con.execute(
-                        "UPDATE organization SET revision=? WHERE id=?",
-                        (uuid4().hex, organization["id"]),
-                    )
-                    _audit(con, organization["id"], "team:" + actor["id"],
-                           "invitation_canceled", identity["id"], "member")
-                    con.commit()
-                    return private("", 204)
                 if row["state"] not in ("active", "suspended"):
                     con.rollback()
                     abort(409, "Only an active or suspended member can be removed.")

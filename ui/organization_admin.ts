@@ -193,7 +193,7 @@ async function removeMember(member: RosterMember) {
   if (!confirm(`Remove ${member.name} from the organization roster? Their organization sessions, invitations, access requests and account links will end. Their workspace account, role, sessions, files and access stay unchanged.`)) return;
   message.textContent = "Removing the member…";
   try {
-    const response = await call("members/" + member.id, "DELETE", {});
+    const response = await call("members/" + member.id + "/remove", "POST", {});
     if (signedOut(response)) return;
     await checked(response);
     invitation.hidden = true;

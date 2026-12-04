@@ -173,7 +173,7 @@ async function removeMember(member) {
         return;
     message.textContent = "Removing the member…";
     try {
-        const response = await call("members/" + member.id, "DELETE", {});
+        const response = await call("members/" + member.id + "/remove", "POST", {});
         if (signedOut(response))
             return;
         await checked(response);
