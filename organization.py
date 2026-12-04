@@ -209,6 +209,17 @@ def _organization_root(collection):
     return home.parent.parent if desktop_workspaces.nested(home) else home
 
 
+def _claim_pages_available(root, workspace):
+    """Whether the copied claim pages have the databases they serve from.
+
+    The organization identity page and the account-link pages read the
+    organization database and the anchored workspace database, and they answer
+    404 until both exist. Navigation offers the destination only while this
+    read-only check holds, so it never advertises a page that cannot serve.
+    """
+    return _database(root).is_file() and (workspace / "institution.sqlite").is_file()
+
+
 def _connect(root):
     con = sqlite3.connect(_database(root), timeout=30)
     con.row_factory = sqlite3.Row
@@ -2520,6 +2531,14 @@ def register_claim(app, root, same_origin, workspace, *, secure=None,
     workspace = workspace.resolve()
     dummy = generate_password_hash(secrets.token_urlsafe(24))
 
+    if links:
+        @app.context_processor
+        def claim_page_navigation():
+            """Offer the identity page only while its destination can serve."""
+            return {
+                "organization_identity_available": _claim_pages_available(root, workspace),
+            }
+
     def secured():
         return secure() if secure is not None else request.is_secure
 
@@ -2581,7 +2600,7 @@ def register_claim(app, root, same_origin, workspace, *, secure=None,
         def organization_link_page():
             if secure is not None:
                 secure()
-            if not _database(root).is_file() or not (workspace / "institution.sqlite").is_file():
+            if not _claim_pages_available(root, workspace):
                 abort(404)
             return page("organization_link.html")
 
@@ -2855,7 +2874,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
     @app.get("/team/account-link")
     def account_link_page():
         secure()
-        if not _database(root).is_file() or not (workspace / "institution.sqlite").is_file():
+        if not _claim_pages_available(root, workspace):
             abort(404)
         response = private(render_template(
             "organization_link.html", remote=True,

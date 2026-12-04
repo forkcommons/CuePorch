@@ -45,3 +45,29 @@ def test_organization_identity_navigation_follows_registered_link_page(tmp_path)
         assert b"Organization identity" not in server_page.data
         assert b'href="/team/organization-link"' not in server_page.data
         assert server.test_client().get("/team/organization-link").status_code == 404
+
+
+def test_fresh_desktop_hides_organization_identity_until_it_can_serve(tmp_path):
+    """A workspace without an organization database has no destination to offer."""
+    home = tmp_path / "fresh"
+    _workspace(home, "Fresh station", OWNER)
+    desktop = _workspace_app(home, home, OWNER)
+
+    with ExitStack() as cleanup:
+        for key, stop in list(desktop.extensions.items()):
+            if key.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+
+        fresh_page = desktop.test_client().get("/team")
+        assert fresh_page.status_code == 200
+        assert b'href="/team/organization-link"' not in fresh_page.data
+        assert b">Organization identity<" not in fresh_page.data
+        assert desktop.test_client().get("/team/organization-link").status_code == 404
+
+        _create_organization(home)
+
+        set_up_page = desktop.test_client().get("/team")
+        assert set_up_page.status_code == 200
+        assert b'href="/team/organization-link"' in set_up_page.data
+        assert b">Organization identity<" in set_up_page.data
+        assert desktop.test_client().get("/team/organization-link").status_code == 200
