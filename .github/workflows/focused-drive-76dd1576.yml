@@ -1,0 +1,83 @@
+name: CuePorch exact Windows Drive proof
+
+on:
+  push:
+    branches: [release-proof/0.3.0-drive-76dd1576]
+
+permissions:
+  contents: read
+
+jobs:
+  signed-windows-drive:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: write # Required to read the private release draft on this repository.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify the retained candidate and fetch its signed Setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $commit='76dd1576ccb2a4eb427b766720e5c6d120c7ef13'
+          $hash='314bf4558b5de41072baff8d6a01d37fc6167013db3b03e771571f52bec04fdc'
+          $tag='cueporch-0.3.0-signed-314bf4558b5d'
+          $name='CuePorch-0.3.0-Windows-x64-Setup.exe'
+          git diff --quiet $commit HEAD -- . ':(exclude).github/workflows/focused-drive-76dd1576.yml' ':(exclude)acceptance/focused_installed_drive.py'
+          if ($LASTEXITCODE) { throw 'Checkout differs from candidate outside the focused harness.' }
+          $draft = gh api "repos/$env:GITHUB_REPOSITORY/releases/468858926" | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$draft.draft -or $draft.tag_name -cne $tag -or $draft.target_commitish -cne $commit) { throw 'Expected the original unpublished signing intake.' }
+          gh release download $tag -R $env:GITHUB_REPOSITORY -D intake -p $name -p package-receipt.json
+          if ($LASTEXITCODE) { throw 'Download failed.' }
+          python packaging/package_receipt.py intake
+          if ($LASTEXITCODE) { throw 'Package receipt verification failed.' }
+          $setup=(Resolve-Path "intake/$name").Path
+          $receipt=Get-Content -Raw intake/package-receipt.json | ConvertFrom-Json
+          $signature=Get-AuthenticodeSignature -LiteralPath $setup
+          if ($receipt.source_dirty -ne $false -or $receipt.commit -cne $commit -or
+              $receipt.git_tree -cne '4f9a4e2da3b47762c96be1c1e7a3ada70f1f8384' -or
+              (Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant() -cne $hash -or
+              $signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+              !$signature.SignerCertificate.Subject.StartsWith('CN=Scott Converse,')) { throw 'Signed candidate verification failed.' }
+          "CUEPORCH_SETUP=$setup" >> $env:GITHUB_ENV
+      - name: Run the Drive import check on the installed Windows package
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements-acceptance.txt imageio-ffmpeg==0.6.0 pytest
+          if ($LASTEXITCODE) { throw 'Acceptance client setup failed.' }
+          $encoder=python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'
+          if ($LASTEXITCODE) { throw 'FFmpeg unavailable.' }
+          $tools=New-Item -ItemType Directory "$env:RUNNER_TEMP/cueporch-tools"
+          Copy-Item -LiteralPath $encoder -Destination "$($tools.FullName)/ffmpeg.exe"
+          $env:PATH="$($tools.FullName);$env:PATH"
+          $app=Join-Path $env:RUNNER_TEMP 'cueporch-focused-app'
+          $profile=Join-Path $env:RUNNER_TEMP 'cueporch-focused-install-profile'
+          $result=Start-Process -FilePath $env:CUEPORCH_SETUP -ArgumentList @(
+            '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',('/DIR="{0}"' -f $app),
+            ('/LIBRARY="{0}"' -f $profile)) -Wait -PassThru -WindowStyle Hidden
+          if ($result.ExitCode) { throw "Setup exit code $($result.ExitCode)" }
+          try {
+            if ((Get-FileHash "$app/CuePorch.exe").Hash.ToLowerInvariant() -cne '2f3c5c462ead1a8a89762b1f330c6129c18ab3fe767c58ae0f5eeae27591d980' -or
+                (Get-FileHash "$app/service/cueporch-service.exe").Hash.ToLowerInvariant() -cne '43aa85aa02680983c2dfabf7aa4e2b19165520674b6265053e32c1df97dccc40') {
+              throw 'Installed launcher or service hash differs from the signed acceptance run.'
+            }
+            $env:CUEPORCH_FOCUSED_EXECUTION="installed"
+            python acceptance/focused_installed_drive.py "$app/CuePorch.exe" $env:CUEPORCH_SETUP windows-installed-drive.json
+            if ($LASTEXITCODE) { throw 'Installed Drive import proof failed.' }
+          } finally {
+            $removed=Start-Process -FilePath "$app/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru -WindowStyle Hidden
+            if ($removed.ExitCode -or (Test-Path "$app/CuePorch.exe")) { throw 'Focused installation cleanup failed.' }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuePorch-76dd1576-installed-windows-drive
+          path: windows-installed-drive.json
+          if-no-files-found: error
+          retention-days: 30
