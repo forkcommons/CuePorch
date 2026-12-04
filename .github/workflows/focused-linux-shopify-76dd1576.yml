@@ -1,0 +1,64 @@
+name: CuePorch exact Ubuntu Shopify product-media proof
+on:
+  push:
+    branches: [release-proof/0.3.0-linux-shopify-76dd1576]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  shopify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: CuePorch-development-Linux-76dd1576ccb2a4eb427b766720e5c6d120c7ef13
+          path: archived
+          run-id: 47294300797
+          github-token: ${{ github.token }}
+      - name: Verify retained package and install it
+        shell: bash
+        run: |
+          commit=76dd1576ccb2a4eb427b766720e5c6d120c7ef13
+          git diff --quiet "$commit" HEAD -- . ':(exclude).github/workflows/focused-linux-shopify-76dd1576.yml' ':(exclude)acceptance/focused_installed_shopify.py' ':(exclude)acceptance/focused_installed_drive.py'
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          package, = Path("archived").rglob("cueporch_0.3.0_amd64.deb")
+          record = json.loads(package.with_name("package-receipt.json").read_text())
+          with package.open("rb") as stream:
+              checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+          assert record["commit"] == "76dd1576ccb2a4eb427b766720e5c6d120c7ef13"
+          assert record["git_tree"] == "4f9a4e2da3b47762c96be1c1e7a3ada70f1f8384"
+          assert not record["source_dirty"] and record["platform"] == "Linux"
+          assert package.stat().st_size == record["bytes"] == 105893386
+          assert checksum == record["sha256"] == "f20b48a6a626d30e41f2c11a23fd540ede269fa3512742a8b9dc0bf5c7034e52"
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"PACKAGE={package.resolve()}", file=env)
+          PY
+          sudo dpkg -i "$(find archived -name 'cueporch_0.3.0_amd64.deb' -type f)"
+      - name: Prepare the independent fixture and browser
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends ffmpeg libxml2-dev libxmlsec1-dev libxmlsec1-openssl pkg-config
+          python -m pip install -r requirements-acceptance.txt
+          python -m playwright install --with-deps chromium
+      - name: Verify installed Shopify connect, upload, restart and product attachment
+        run: |
+          mkdir reports-out
+          PYTHONPATH="$PWD" python acceptance/focused_installed_shopify.py "$PACKAGE" reports-out/shopify.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuePorch-76dd1576-installed-ubuntu-shopify
+          path: reports-out/shopify.json
+          if-no-files-found: error
+          retention-days: 30
