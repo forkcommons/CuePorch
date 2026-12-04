@@ -2770,7 +2770,11 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
     Without it, nothing is mounted and the navigation entry stays hidden. The
     desktop operator credential and /desktop handlers are never accepted here.
     """
-    parts = urlsplit(origin) if isinstance(origin, str) else None
+    try:
+        parts = urlsplit(origin) if isinstance(origin, str) else None
+        port = parts.port if parts is not None else None
+    except ValueError:
+        return False
     if (
         parts is None
         or parts.scheme != "https"
@@ -2782,7 +2786,11 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
         or parts.query
     ):
         return False
-    origin = origin.rstrip("/")
+    host = parts.hostname
+    if ":" in host:
+        host = "[" + host + "]"
+    expected_host = host + (":" + str(port) if port and port != 443 else "")
+    origin = "https://" + expected_host
     workspace = collection.resolve().parent
     root = _organization_root(collection)
     expected_host = urlsplit(origin).netloc

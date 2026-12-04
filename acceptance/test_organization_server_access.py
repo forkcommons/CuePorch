@@ -308,6 +308,16 @@ def test_no_server_organization_routes_without_configuration(tmp_path, monkeypat
         page = client.get("/team", base_url=PLAIN).get_data(as_text=True)
         assert "Organization members" not in page
 
+    for origin in ("http://studio.example.test", ORIGIN + "/cueporch"):
+        monkeypatch.setenv("CUEPORCH_PUBLIC_URL", origin)
+        refused = create_app(
+            home / "collection", home / "institution.sqlite", _operator(home), "Studio",
+        )
+        with _running(refused):
+            assert refused.test_client().get(
+                "/team/organization", base_url=ORIGIN,
+            ).status_code == 404, origin
+
 
 def test_desktop_app_does_not_mount_the_server_organization_surface(tmp_path, monkeypatch):
     home = tmp_path / "server"

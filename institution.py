@@ -351,7 +351,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
     ):
         raise ValueError("Each operator credential must contain at least 24 characters")
 
-    team_origin = library_analytics.source_origin(os.environ.get("CUEPORCH_PUBLIC_URL", ""))
+    configured_origin = os.environ.get("CUEPORCH_PUBLIC_URL", "")
+    team_origin = library_analytics.source_origin(configured_origin)
     app.extensions["registration_sign_on"] = registration_return.SignOn(
         tx, operator, team_origin, app.extensions["account_reset_delivery"],
     )
@@ -2164,7 +2165,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                                  library_actions.title_for, team_accounts.current, team_works)
     if server:
         organization.register_server(
-            app, tx, team_origin, root, team_accounts.current,
+            app, tx, configured_origin, root, team_accounts.current,
             workspace_brand, same_origin,
         )
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
