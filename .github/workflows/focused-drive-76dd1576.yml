@@ -1,4 +1,4 @@
-name: CuePorch exact Windows Slack collection notice proof
+name: CuePorch exact Windows guided tours proof
 
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
           $hash='314bf4558b5de41072baff8d6a01d37fc6167013db3b03e771571f52bec04fdc'
           $tag='cueporch-0.3.0-signed-314bf4558b5d'
           $name='CuePorch-0.3.0-Windows-x64-Setup.exe'
-          git diff --quiet $commit HEAD -- . ':(exclude).github/workflows/focused-drive-76dd1576.yml' ':(exclude)acceptance/focused_installed_drive.py' ':(exclude)acceptance/focused_cloud_fixtures.py' ':(exclude)acceptance/focused_meeting_fixtures.py' ':(exclude)acceptance/focused_installed_slack.py'
+          git diff --quiet $commit HEAD -- . ':(exclude).github/workflows/focused-drive-76dd1576.yml' ':(exclude)acceptance/focused_installed_drive.py' ':(exclude)acceptance/focused_cloud_fixtures.py' ':(exclude)acceptance/focused_meeting_fixtures.py' ':(exclude)acceptance/focused_installed_slack.py' ':(exclude)acceptance/focused_installed_tour.py'
           if ($LASTEXITCODE) { throw 'Checkout differs from candidate outside the focused harness.' }
           $draft = gh api "repos/$env:GITHUB_REPOSITORY/releases/468858926" | ConvertFrom-Json
           if ($LASTEXITCODE -or !$draft.draft -or $draft.tag_name -cne $tag -or $draft.target_commitish -cne $commit) { throw 'Expected the original unpublished signing intake.' }
@@ -47,7 +47,7 @@ jobs:
               $signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
               !$signature.SignerCertificate.Subject.StartsWith('CN=Scott Converse,')) { throw 'Signed candidate verification failed.' }
           "CUEPORCH_SETUP=$setup" >> $env:GITHUB_ENV
-      - name: Run the Slack collection-notice check on the installed Windows package
+      - name: Run the keyboard tours on the installed Windows package
         shell: pwsh
         run: |
           python -m pip install -r requirements-acceptance.txt imageio-ffmpeg==0.6.0 pytest
@@ -68,24 +68,16 @@ jobs:
                 (Get-FileHash "$app/service/cueporch-service.exe").Hash.ToLowerInvariant() -cne '43aa85aa02680983c2dfabf7aa4e2b19165520674b6265053e32c1df97dccc40') {
               throw 'Installed launcher or service hash differs from the signed acceptance run.'
             }
-            $hosts=Join-Path $env:SystemRoot 'System32/drivers/etc/hosts'
-            $original=[IO.File]::ReadAllBytes($hosts)
-            try {
-              [IO.File]::AppendAllText($hosts, "`r`n127.0.0.1 hooks.slack.com`r`n", [Text.Encoding]::ASCII)
-              Clear-DnsClientCache
-              python acceptance/focused_installed_slack.py "$app/CuePorch.exe" $env:CUEPORCH_SETUP windows-installed-slack.json
-              if ($LASTEXITCODE) { throw 'Installed Slack collection proof failed.' }
-            } finally {
-              [IO.File]::WriteAllBytes($hosts,$original)
-              Clear-DnsClientCache
-            }
+            $env:CUEPORCH_FOCUSED_EXECUTION="installed"
+            python acceptance/focused_installed_tour.py "$app/CuePorch.exe" $env:CUEPORCH_SETUP windows-installed-tour.json
+            if ($LASTEXITCODE) { throw 'Installed keyboard tour proof failed.' }
           } finally {
             $removed=Start-Process -FilePath "$app/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru -WindowStyle Hidden
             if ($removed.ExitCode -or (Test-Path "$app/CuePorch.exe")) { throw 'Focused installation cleanup failed.' }
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: CuePorch-76dd1576-installed-windows-slack
-          path: windows-installed-slack.json
+          name: CuePorch-76dd1576-installed-windows-tour
+          path: windows-installed-tour.json
           if-no-files-found: error
           retention-days: 30

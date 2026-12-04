@@ -152,7 +152,7 @@ def driver(launcher, package, report, provider):
         ), indent=2) + "\n", encoding="utf-8")
 
 
-def exercise(root, launcher, proxy_port, cert, calls, contract):
+def exercise(root, launcher, proxy_port, cert, calls, contract, check=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -162,9 +162,9 @@ def exercise(root, launcher, proxy_port, cert, calls, contract):
                CUEPORCH_GOOGLE_DRIVE_CLIENT_SECRET="fixture-secret", CUEPORCH_PUBLIC_URL="",
                HTTPS_PROXY=f"http://127.0.0.1:{proxy_port}", HTTP_PROXY=f"http://127.0.0.1:{proxy_port}",
                NO_PROXY="127.0.0.1,localhost", REQUESTS_CA_BUNDLE=str(cert))
-    prefix = "CUEPORCH_" + contract[0].replace("-", "_").upper()
+    prefix = "CUEPORCH_" + (contract[0] if contract else "GOOGLE_DRIVE").replace("-", "_").upper()
     env[prefix + "_CLIENT_ID"] = "fixture-client"
-    env[prefix + "_CLIENT_SECRET"] = "" if contract[0] == "zoom" else "fixture-secret"
+    env[prefix + "_CLIENT_SECRET"] = "" if contract and contract[0] == "zoom" else "fixture-secret"
     with subprocess.Popen([str(launcher), "--data", str(home), "--headless"], env=env) as process:
         try:
             marker = home / "desktop-session.json"
@@ -179,7 +179,7 @@ def exercise(root, launcher, proxy_port, cert, calls, contract):
                           json={"institution": "Drive import acceptance"}).raise_for_status()
             operator = json.loads((home / "operator.json").read_text(encoding="utf-8"))["operator"]
             try:
-                result = browser_import(base, operator, calls, contract)
+                result = (check or browser_import)(base, operator, calls, contract)
             finally:
                 requests.post(base + "/desktop/api/quit", headers=shell, timeout=10).raise_for_status()
                 process.wait(timeout=25)
