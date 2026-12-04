@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -qq update
-          sudo apt-get -qq install -y --no-install-recommends ffmpeg libxml2-dev libxmlsec1-dev libxmlsec1-openssl pkg-config
+          sudo apt-get -qq install -y --no-install-recommends ffmpeg libreoffice-impress libxml2-dev libxmlsec1-dev libxmlsec1-openssl pkg-config
           python -m pip install -r requirements-acceptance.txt
           python -m playwright install --with-deps chromium
           bash acceptance/ci-host.sh
