@@ -1,0 +1,89 @@
+name: CuePorch isolated guest TURN rehearsal
+
+on:
+  push:
+    branches: [release-proof/0.3.0-turn-76dd1576]
+
+permissions:
+  contents: read
+
+jobs:
+  two-guests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify source and install browser and TURN dependencies
+        shell: bash
+        run: |
+          commit=76dd1576ccb2a4eb427b766720e5c6d120c7ef13
+          test "$(git rev-parse "$commit^{tree}")" = 4f9a4e2da3b47762c96be1c1e7a3ada70f1f8384
+          git diff --quiet "$commit" HEAD -- . ':(exclude).github/workflows/focused-turn-76dd1576.yml' ':(exclude)acceptance/focused_https_turn.py'
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends coturn ffmpeg libxml2-dev libxmlsec1-dev libxmlsec1-openssl pkg-config
+          sudo systemctl stop coturn.service || true
+          python -m pip install -r requirements-acceptance.txt pytest
+          python -m playwright install --with-deps chromium
+          npm ci --prefix ui
+          npm run build --prefix ui
+      - name: Exchange real WebRTC media through TURN from two isolated browser namespaces
+        shell: bash
+        run: |
+          set -euo pipefail
+          python="$(command -v python)"
+          CUEPORCH_TURN_SECRET="$(openssl rand -hex 32)"
+          export CUEPORCH_TURN_SECRET
+          cleanup() {
+            for i in 2 3; do
+              namespace="cueporch-guest-$i"
+              pids="$(sudo ip netns pids "$namespace" 2>/dev/null || true)"
+              if [[ -n "$pids" ]]; then
+                xargs -r sudo kill -- <<< "$pids" || true
+              fi
+              sudo ip netns delete "$namespace" 2>/dev/null || true
+            done
+            sudo ip link delete cueporch-turn 2>/dev/null || true
+            if [[ -n "${turn_pid:-}" ]]; then kill "$turn_pid" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          sudo ip link add cueporch-turn type bridge
+          sudo ip addr add 10.89.42.1/24 dev cueporch-turn
+          sudo ip link set cueporch-turn up
+          for i in 2 3; do
+            namespace="cueporch-guest-$i"
+            sudo ip netns add "$namespace"
+            sudo ip link add "cp-host-$i" type veth peer name "cp-guest-$i"
+            sudo ip link set "cp-host-$i" master cueporch-turn
+            sudo ip link set "cp-host-$i" up
+            sudo ip link set "cp-guest-$i" netns "$namespace"
+            sudo ip -n "$namespace" link set lo up
+            sudo ip -n "$namespace" addr add "10.89.42.$i/24" dev "cp-guest-$i"
+            sudo ip -n "$namespace" link set "cp-guest-$i" up
+            # The runner user owns the log file.
+            # shellcheck disable=SC2024
+            sudo ip netns exec "$namespace" runuser -u "$USER" -- env "HOME=$HOME"               "$python" -m playwright run-server --host "10.89.42.$i" --port 9876 --max-clients 1               > "$RUNNER_TEMP/cueporch-guest-$i.log" 2>&1 &
+          done
+          turnserver -n --no-cli --no-tls --no-dtls --no-multicast-peers --use-auth-secret             --static-auth-secret="$CUEPORCH_TURN_SECRET" --realm=cueporch.fixture             --listening-ip=10.89.42.1 --relay-ip=10.89.42.1             --min-port=50000 --max-port=50100 > "$RUNNER_TEMP/cueporch-turn.log" 2>&1 &
+          turn_pid=$!
+          for i in 2 3; do
+            for _ in $(seq 1 30); do
+              if (echo > "/dev/tcp/10.89.42.$i/9876") 2>/dev/null; then break; fi
+              sleep 1
+            done
+          done
+          PYTHONPATH="$PWD" "$python" acceptance/focused_https_turn.py https-turn-receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CuePorch-76dd1576-configured-https-turn
+          path: https-turn-receipt.json
+          if-no-files-found: error
+          retention-days: 30
