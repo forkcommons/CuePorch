@@ -129,11 +129,27 @@ def _claim_status(app, token):
     ).status_code
 
 
-def _sign_in(app, login="sam", base=PLAIN):
+def _reset(client, member_id, **kwargs):
+    return client.post(
+        "/api/team/organization/members/" + member_id + "/sign-in/reset",
+        base_url=kwargs.pop("base_url", ORIGIN), headers=_org_headers(),
+        json=kwargs.pop("json", {}), **kwargs,
+    )
+
+
+def _cancel_reset(client, member_id, **kwargs):
+    return client.delete(
+        "/api/team/organization/members/" + member_id + "/sign-in/reset",
+        base_url=kwargs.pop("base_url", ORIGIN), headers=_org_headers(),
+        json=kwargs.pop("json", {}), **kwargs,
+    )
+
+
+def _sign_in(app, login="sam", base=PLAIN, password=MEMBER_PASSWORD):
     client = app.test_client()
     response = client.post(
         "/api/organization/session", base_url=base, headers=_member_headers(),
-        json={"login": login, "password": MEMBER_PASSWORD},
+        json={"login": login, "password": password},
     )
     return client, response
 
@@ -273,6 +289,15 @@ def test_server_roster_is_owner_only_and_isolated(tmp_path, monkeypatch):
             "/api/team/organization/members/" + invitation["member"]["id"],
             base_url=ORIGIN, headers=_org_headers(), json={},
         ).status_code == 403
+        assert _reset(viewer, invitation["member"]["id"]).status_code == 403
+        assert _cancel_reset(viewer, invitation["member"]["id"]).status_code == 403
+        operator_bearer = {
+            "Authorization": "Bearer " + operator, "X-CuePorch-Team": "1",
+        }
+        assert app.test_client().post(
+            "/api/team/organization/members/" + invitation["member"]["id"] + "/sign-in/reset",
+            base_url=ORIGIN, headers=operator_bearer, json={},
+        ).status_code == 401
         assert app.test_client().get("/api/team/organization", base_url=ORIGIN).status_code == 401
 
         snapshot = owner.get("/api/team/organization", base_url=ORIGIN)
@@ -308,6 +333,26 @@ def test_configured_origin_drives_urls_cookies_and_csrf(tmp_path, monkeypatch):
             "/api/team/organization", base_url="https://other.example.test",
         )
         assert wrong_host.status_code == 403
+        member_id = invitation["member"]["id"]
+        assert _reset(
+            owner, member_id, base_url="https://other.example.test",
+        ).status_code == 403
+        assert _reset(
+            owner, member_id,
+            environ_overrides={"HTTP_ORIGIN": "https://other.example.test"},
+        ).status_code == 403
+        assert owner.post(
+            "/api/team/organization/members/" + member_id + "/sign-in/reset",
+            base_url=ORIGIN, json={},
+        ).status_code == 403
+        assert owner.delete(
+            "/api/team/organization/members/" + member_id + "/sign-in/reset",
+            base_url=ORIGIN, json={},
+        ).status_code == 403
+        assert _cancel_reset(
+            owner, member_id,
+            environ_overrides={"HTTP_ORIGIN": "https://other.example.test"},
+        ).status_code == 403
 
         client, response = _sign_in(app)
         assert response.status_code == 200, response.get_data(as_text=True)
@@ -588,6 +633,223 @@ def test_stale_invitation_cancel_cannot_remove_claimed_member(tmp_path, monkeypa
         assert removed.status_code == 200, removed.get_data(as_text=True)
         assert [row["id"] for row in removed.json["members"]] == [owner_id]
         assert member.get("/api/organization/me", base_url=ORIGIN).status_code == 401
+
+
+def test_owner_issues_cancels_and_redeems_one_member_reset(tmp_path, monkeypatch):
+    home = tmp_path / "server"
+    _workspace(home)
+    app = _app(monkeypatch, home)
+    with _running(app):
+        owner = _owner_client(app, home)
+        created = _create_organization(owner)
+        owner_id = created["members"][0]["id"]
+        sam = _invite(owner, "Sam")
+        sam_id = sam["member"]["id"]
+        alex = _invite(owner, "Alex")
+        alex_id = alex["member"]["id"]
+        pending = _invite(owner, "Pending")
+        _claim(app, sam["path"].split("#", 1)[1])
+        _claim(app, alex["path"].split("#", 1)[1], name="Alex", login="alex")
+        members_before = owner.get(
+            "/api/team/organization", base_url=ORIGIN,
+        ).json["members"]
+        sam_before = next(row for row in members_before if row["id"] == sam_id)
+
+        sam_client, sam_signed = _sign_in(app, base=ORIGIN)
+        alex_client, alex_signed = _sign_in(app, login="alex", base=ORIGIN)
+        assert sam_signed.status_code == 200, sam_signed.get_data(as_text=True)
+        assert alex_signed.status_code == 200, alex_signed.get_data(as_text=True)
+        team_counts = _team_counts(home)
+
+        assert _reset(owner, owner_id).status_code == 409
+        assert _reset(owner, pending["member"]["id"]).status_code == 409
+        assert _cancel_reset(owner, pending["member"]["id"]).status_code == 409
+        assert app.test_client().post(
+            "/api/team/organization/members/" + sam_id + "/sign-in/reset",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        ).status_code == 401
+
+        first = _reset(owner, sam_id)
+        assert first.status_code == 200, first.get_data(as_text=True)
+        assert first.headers.getlist("Set-Cookie") == []
+        first_url = first.json["url"]
+        assert first_url.startswith(ORIGIN + "/organization/join?setup=1&reset=1#")
+        first_path = first.json["path"]
+        assert first_path.startswith("/organization/join?setup=1&reset=1#")
+        first_token = first_url.split("#", 1)[1]
+        assert len(first_token) == 43
+        # Issuing a reset does not end any current organization session.
+        assert sam_client.get("/api/organization/me", base_url=ORIGIN).status_code == 200
+        assert alex_client.get("/api/organization/me", base_url=ORIGIN).status_code == 200
+        snapshot = owner.get("/api/team/organization", base_url=ORIGIN)
+        assert next(
+            row for row in snapshot.json["members"] if row["id"] == sam_id
+        )["reset_pending"] is True
+        assert first_token not in snapshot.get_data(as_text=True)
+        assert first_token not in owner.get(
+            "/team/organization", base_url=ORIGIN,
+        ).get_data(as_text=True)
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            details = [
+                row[0] or "" for row in con.execute(
+                    "SELECT detail FROM organization_event ORDER BY sequence"
+                )
+            ]
+            stored = con.execute(
+                "SELECT token_hash,expires FROM organization_invitation WHERE member=?",
+                (sam_id,),
+            ).fetchone()
+        assert all(first_token not in value for value in details)
+        assert stored[0] == organization._token_hash(first_token)
+        assert 6.9 * 24 * 60 * 60 < stored[1] - time.time() <= 7 * 24 * 60 * 60
+
+        second = _reset(owner, sam_id)
+        assert second.status_code == 200, second.get_data(as_text=True)
+        second_token = second.json["url"].split("#", 1)[1]
+        assert second_token != first_token
+        assert _claim_status(app, first_token) == 404
+        assert sam_client.get("/api/organization/me", base_url=ORIGIN).status_code == 200
+
+        canceled = _cancel_reset(owner, sam_id)
+        assert canceled.status_code == 204
+        assert canceled.get_data() == b""
+        assert _claim_status(app, second_token) == 404
+        assert sam_client.get("/api/organization/me", base_url=ORIGIN).status_code == 200
+        assert _cancel_reset(owner, sam_id).status_code == 409
+
+        third = _reset(owner, sam_id)
+        assert third.status_code == 200, third.get_data(as_text=True)
+        third_token = third.json["url"].split("#", 1)[1]
+        reset = app.test_client().post(
+            "/api/organization/join", base_url=ORIGIN,
+            json={"token": third_token, "name": "Ignored", "login": "sam.new",
+                  "password": "new synthetic organization password"},
+        )
+        assert reset.status_code == 200, reset.get_data(as_text=True)
+        assert reset.headers.getlist("Set-Cookie") == []
+        assert _claim_status(app, third_token) == 404
+        assert sam_client.get("/api/organization/me", base_url=ORIGIN).status_code == 401
+        assert alex_client.get("/api/organization/me", base_url=ORIGIN).status_code == 200
+        assert _sign_in(app, base=ORIGIN)[1].status_code == 401
+        assert _sign_in(
+            app, login="sam.new", base=ORIGIN,
+            password="new synthetic organization password",
+        )[1].status_code == 200
+
+        members = owner.get(
+            "/api/team/organization", base_url=ORIGIN,
+        ).json["members"]
+        sam_after = next(row for row in members if row["id"] == sam_id)
+        assert sam_after["id"] == sam_id
+        assert sam_after["name"] == sam_before["name"]
+        assert sam_after["role"] == "member"
+        assert sam_after["state"] == "active"
+        assert sam_after["joined"] == sam_before["joined"]
+        assert sam_after["login"] == "sam.new"
+        assert sam_after["sign_in_ready"] is True
+        assert sam_after["reset_pending"] is False
+
+        # The organization reset changes no workspace account or workspace
+        # session, including the Owner account that manages the roster.
+        assert _team_counts(home) == team_counts
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            actions = [
+                row[0] for row in con.execute(
+                    "SELECT action FROM organization_event ORDER BY sequence"
+                )
+            ]
+        assert actions.count("sign_in_reset_issued") == 3
+        assert actions.count("sign_in_reset_canceled") == 1
+        assert actions.count("sign_in_reset") == 1
+
+        # A changed workspace identity no longer matches the organization
+        # anchor, so both recovery mutations fail closed.
+        dump(home / "workspace.json",
+             {"schema": 1, "id": "0" * 32,
+              "created": "2026-12-03T00:00:00+00:00"})
+        assert _reset(owner, sam_id).status_code == 409
+        assert _cancel_reset(owner, sam_id).status_code == 409
+
+
+def test_pending_sign_in_reset_does_not_survive_suspension_or_removal(
+    tmp_path, monkeypatch,
+):
+    home = tmp_path / "server"
+    _workspace(home)
+    app = _app(monkeypatch, home)
+    with _running(app):
+        owner = _owner_client(app, home)
+        created = _create_organization(owner)
+        owner_id = created["members"][0]["id"]
+        sam = _invite(owner, "Sam")
+        sam_id = sam["member"]["id"]
+        _claim(app, sam["path"].split("#", 1)[1])
+        member, signed = _sign_in(app, base=ORIGIN)
+        assert signed.status_code == 200, signed.get_data(as_text=True)
+        team_counts = _team_counts(home)
+
+        first = _reset(owner, sam_id)
+        assert first.status_code == 200, first.get_data(as_text=True)
+        first_token = first.json["url"].split("#", 1)[1]
+
+        # Suspension ends sessions and deletes the pending reset, not just
+        # blocks redemption while the member is suspended.
+        suspended = owner.post(
+            "/api/team/organization/members/" + sam_id + "/suspend",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert suspended.status_code == 200, suspended.get_data(as_text=True)
+        assert member.get("/api/organization/me", base_url=ORIGIN).status_code == 401
+        assert _claim_status(app, first_token) == 404
+        row = next(
+            row for row in suspended.json["members"] if row["id"] == sam_id
+        )
+        assert row["state"] == "suspended"
+        assert row["reset_pending"] is False
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            assert con.execute(
+                "SELECT COUNT(*) FROM organization_invitation "
+                "WHERE member=? AND reset=1", (sam_id,),
+            ).fetchone()[0] == 0
+
+        # Reactivation restores eligibility, not the reset link. The existing
+        # credential still works and creates a fresh session.
+        reactivated = owner.post(
+            "/api/team/organization/members/" + sam_id + "/reactivate",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert reactivated.status_code == 200, reactivated.get_data(as_text=True)
+        assert _claim_status(app, first_token) == 404
+        assert _sign_in(app, base=ORIGIN)[1].status_code == 200
+
+        second = _reset(owner, sam_id)
+        assert second.status_code == 200, second.get_data(as_text=True)
+        second_token = second.json["url"].split("#", 1)[1]
+
+        # Removal also deletes the pending reset and ends the member's fresh
+        # organization session.
+        removed = owner.post(
+            "/api/team/organization/members/" + sam_id + "/remove",
+            base_url=ORIGIN, headers=_org_headers(), json={},
+        )
+        assert removed.status_code == 200, removed.get_data(as_text=True)
+        assert [row["id"] for row in removed.json["members"]] == [owner_id]
+        assert _claim_status(app, second_token) == 404
+        assert _sign_in(app, base=ORIGIN)[1].status_code == 401
+        assert _reset(owner, sam_id).status_code == 404
+        assert _cancel_reset(owner, sam_id).status_code == 404
+        assert _team_counts(home) == team_counts
+
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            actions = [
+                row[0] for row in con.execute(
+                    "SELECT action FROM organization_event ORDER BY sequence"
+                )
+            ]
+        assert actions.count("sign_in_reset_issued") == 2
+        assert actions.count("member_suspended") == 1
+        assert actions.count("member_reactivated") == 1
+        assert actions.count("member_removed") == 1
 
 
 def test_no_server_organization_routes_without_configuration(tmp_path, monkeypatch):
