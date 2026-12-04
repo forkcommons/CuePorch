@@ -53,7 +53,21 @@ def check_attendee_watch(base, keys, ffmpeg):
 
     def show_play_for(page, phase, seconds=2.3):
         expect(page.locator("#eventStatus")).to_have_text(phase, timeout=20000)
-        _, width, duration = play_event(page, watch, phase, navigate=False)
+        try:
+            _, width, duration = play_event(page, watch, phase, navigate=False)
+        except Exception as exc:
+            status = page.locator("#eventPlayer").evaluate("""container => {
+                const video = container.querySelector('video');
+                return {
+                    playerPhase: container.dataset.phase,
+                    transport: container.dataset.transport,
+                    video: video && {
+                        ready: video.readyState, network: video.networkState,
+                        errorCode: video.error?.code, paused: video.paused
+                    }
+                };
+            }""")
+            raise AssertionError(f"{phase} browser media did not decode: {status}") from exc
         page.wait_for_function("""async seconds => {
             const video = document.querySelector('#eventPlayer video');
             const position = video.currentTime;
@@ -116,6 +130,7 @@ def check_attendee_watch(base, keys, ffmpeg):
             assert measured["declined@example.invalid"] is None and measured["gpc@example.invalid"] is None
             total = requests.get(target + "/analytics", headers=staff, timeout=10).json()["live"]
             assert total["plays"] == 2 and total["watched_seconds"] > measured[opted_in]["live_seconds"]
+            assert pushing.wait(timeout=76) == 0, "Fixture encoder failed before finishing normally"
         print(f"Registered 320px-class live video and viewer consent passed at {live_width}px. Waiting for replay.", flush=True)
 
         expect(participant.locator("#eventStatus")).to_have_text("Replay", timeout=420000)
