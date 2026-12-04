@@ -1,6 +1,7 @@
 """Drive acceptance against an unmodified CuePorch process and loopback fixtures."""
 
 import argparse
+from contextlib import contextmanager
 import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -153,19 +154,26 @@ def driver(launcher, package, report, provider):
 
 
 def exercise(root, launcher, proxy_port, cert, calls, contract, check=None):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    home = root / "profile"
-    base = f"http://127.0.0.1:{port}"
-    env = dict(os.environ, CUEPORCH_DESKTOP_PORT=str(port), CUEPORCH_GOOGLE_DRIVE_CLIENT_ID="fixture-client",
-               CUEPORCH_GOOGLE_DRIVE_CLIENT_SECRET="fixture-secret", CUEPORCH_PUBLIC_URL="",
+    env = dict(CUEPORCH_PUBLIC_URL="",
                HTTPS_PROXY=f"http://127.0.0.1:{proxy_port}", HTTP_PROXY=f"http://127.0.0.1:{proxy_port}",
                NO_PROXY="127.0.0.1,localhost", REQUESTS_CA_BUNDLE=str(cert))
     prefix = "CUEPORCH_" + (contract[0] if contract else "GOOGLE_DRIVE").replace("-", "_").upper()
     env[prefix + "_CLIENT_ID"] = "fixture-client"
     env[prefix + "_CLIENT_SECRET"] = "" if contract and contract[0] == "zoom" else "fixture-secret"
+    with installed_workspace(root, launcher, env) as (base, operator, _):
+        return (check or browser_import)(base, operator, calls, contract)
+
+
+@contextmanager
+def installed_workspace(root, launcher, settings):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    home = root / "profile"
+    base = f"http://127.0.0.1:{port}"
+    env = dict(os.environ, CUEPORCH_DESKTOP_PORT=str(port)) | settings
     with subprocess.Popen([str(launcher), "--data", str(home), "--headless"], env=env) as process:
+        shell = None
         try:
             marker = home / "desktop-session.json"
             deadline = time.monotonic() + 45
@@ -176,21 +184,20 @@ def exercise(root, launcher, proxy_port, cert, calls, contract, check=None):
             desktop = json.loads(marker.read_text(encoding="utf-8"))["url"].partition("#")[2]
             shell = {"Authorization": f"Bearer {desktop}"}
             requests.post(base + "/desktop/api/setup", headers=shell, timeout=20,
-                          json={"institution": "Drive import acceptance"}).raise_for_status()
+                          json={"institution": "Focused acceptance"}).raise_for_status()
             operator = json.loads((home / "operator.json").read_text(encoding="utf-8"))["operator"]
-            try:
-                result = (check or browser_import)(base, operator, calls, contract)
-            finally:
-                requests.post(base + "/desktop/api/quit", headers=shell, timeout=10).raise_for_status()
-                process.wait(timeout=25)
+            yield base, operator, home
         finally:
-            if process.poll() is None:
-                for child in psutil.Process(process.pid).children(recursive=True):
-                    child.terminate()
-                process.terminate()
+            try:
+                if shell and process.poll() is None:
+                    requests.post(base + "/desktop/api/quit", headers=shell, timeout=10).raise_for_status()
+                    process.wait(timeout=25)
+            finally:
+                if process.poll() is None:
+                    for child in psutil.Process(process.pid).children(recursive=True):
+                        child.terminate()
+                    process.terminate()
     assert process.returncode == 0
-    return result
-
 
 def browser_import(base, operator, calls, contract):
     provider, name, authorize, filename, item = contract

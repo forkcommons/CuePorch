@@ -1,6 +1,6 @@
 """Exercise the Express add-on inside a simulated cross-origin SDK host."""
 
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -21,6 +21,29 @@ from test_drive_import import QuietHandler, service_worker
 
 def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property):
     addon = Path(__file__).resolve().parents[1] / "integrations" / "adobe-express"
+
+    @contextmanager
+    def source_workspace(panel_origin):
+        (tmp_path / "objects").mkdir()
+        (tmp_path / "manifest.json").write_text('{"institution":"station","schema":1,"works":[]}')
+        operator = secrets.token_urlsafe(32)
+        monkeypatch.setenv("CUEPORCH_ADOBE_EXPRESS_ADDON_ORIGINS", panel_origin)
+        monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+        monkeypatch.setattr("institution.library_worker.start", lambda *args: None)
+        db = tmp_path / "workspace.sqlite"
+        app = create_app(tmp_path, db, operator, "station")
+        workspace = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
+        with ExitStack() as cleanup:
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+            cleanup.enter_context(service_worker(workspace))
+            yield f"http://127.0.0.1:{workspace.server_port}", operator, db, tmp_path
+
+    check_adobe_express(tmp_path, addon, source_workspace, record_property)
+
+
+def check_adobe_express(tmp_path, addon, workspace, record_property):
     host = Flask("express-simulated-host")
     panel_host = Flask("express-simulated-addon", static_folder=addon, static_url_path="/addon")
     panel_server = make_server("127.0.0.1", 0, panel_host, threaded=True, request_handler=QuietHandler)
@@ -36,20 +59,6 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
     original = clip("Source assembly", "red", "160x96")
     finished = clip("Finished page", "blue", "192x112")
     expected_sha = hashlib.sha256(finished.read_bytes()).hexdigest()
-    (tmp_path / "objects").mkdir()
-    (tmp_path / "manifest.json").write_text('{"institution":"station","schema":1,"works":[]}')
-    operator = secrets.token_urlsafe(32)
-    monkeypatch.setenv("CUEPORCH_ADOBE_EXPRESS_ADDON_ORIGINS", panel_origin)
-    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
-    monkeypatch.setattr("institution.library_worker.start", lambda *args: None)
-    db = tmp_path / "workspace.sqlite"
-    app = create_app(tmp_path, db, operator, "station")
-    workspace = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
-    base = f"http://127.0.0.1:{workspace.server_port}"
-    api = base + "/api/integrations/adobe-express"
-    staff = {"Authorization": "Bearer " + operator}
-    bridge = staff | {"X-CuePorch-Adobe-Express": panel_origin}
-
     @host.get("/")
     def wrapper():
         return ('<iframe title="Adobe Express add-on" sandbox="allow-scripts allow-same-origin '
@@ -88,10 +97,11 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
     """
 
     with ExitStack() as cleanup:
-        for name, stop in app.extensions.items():
-            if name.startswith("stop_") and callable(stop):
-                cleanup.callback(stop)
-        for server in (workspace, panel_server, host_server):
+        base, operator, db, collection = cleanup.enter_context(workspace(panel_origin))
+        api = base + "/api/integrations/adobe-express"
+        staff = {"Authorization": "Bearer " + operator}
+        bridge = staff | {"X-CuePorch-Adobe-Express": panel_origin}
+        for server in (panel_server, host_server):
             cleanup.enter_context(service_worker(server))
         folder = requests.post(base + "/api/library/folders", headers=staff, timeout=10,
                                json={"name": "Adobe exports", "color": "#38628f"}).json()["id"]
@@ -170,9 +180,9 @@ def test_adobe_express_library_round_trip(tmp_path, monkeypatch, record_property
             assert saved["visibility"] == "private"
             with closing(sqlite3.connect(db)) as con:
                 assert con.execute("SELECT folder FROM library_placement WHERE work=?", (outcome,)).fetchone() == (folder,)
-            stored = tmp_path / "objects" / expected_sha
+            stored = collection / "objects" / expected_sha
             assert stored.read_bytes() == finished.read_bytes()
-            manifest = json.loads((tmp_path / "manifest.json").read_text())["works"]
+            manifest = json.loads((collection / "manifest.json").read_text())["works"]
             assert any(item["id"] == outcome and any(f["sha256"] == expected_sha for f in item["files"]) for item in manifest)
 
             console = context.new_page()
