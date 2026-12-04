@@ -1,0 +1,97 @@
+name: CuePorch frozen Ubuntu R05 core and slide recovery
+on:
+  push:
+    branches: [release-proof/0.3.0-r05-core-76dd1576]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: CuePorch-development-Linux-76dd1576ccb2a4eb427b766720e5c6d120c7ef13
+          path: archived
+          run-id: 47294300797
+          github-token: ${{ github.token }}
+      - name: Verify frozen source boundary and retained package
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --quiet 76dd1576ccb2a4eb427b766720e5c6d120c7ef13 HEAD -- . \
+            ':(exclude).github/workflows/focused-linux-attendance-76dd1576.yml' \
+            ':(exclude)acceptance/installed_attendee_watch.py' \
+            ':(exclude).github/workflows/focused-r05-core-76dd1576.yml' \
+            ':(exclude)acceptance/focused_slide_snapshot.py'
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          package, = Path("archived").rglob("cueporch_0.3.0_amd64.deb")
+          receipt = json.loads(package.with_name("package-receipt.json").read_text())
+          with package.open("rb") as stream:
+              digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          assert receipt["commit"] == "76dd1576ccb2a4eb427b766720e5c6d120c7ef13"
+          assert receipt["git_tree"] == "4f9a4e2da3b47762c96be1c1e7a3ada70f1f8384"
+          assert receipt["source_dirty"] is False and receipt["platform"] == "Linux"
+          assert package.stat().st_size == receipt["bytes"] == 105893386
+          assert digest == receipt["sha256"] == "f20b48a6a626d30e41f2c11a23fd540ede269fa3512742a8b9dc0bf5c7034e52"
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"PACKAGE={package.resolve()}", file=env)
+          PY
+          sudo dpkg -i "$(find archived -name 'cueporch_0.3.0_amd64.deb' -type f)"
+      - name: Prepare independent browser and real local deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends ffmpeg libxml2-dev libxmlsec1-dev libxmlsec1-openssl pkg-config
+          python -m pip install -r requirements-acceptance.txt
+          python -m playwright install --with-deps chromium
+          bash acceptance/ci-host.sh
+      - name: Run focused installed four-role and slide recovery checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir reports-out
+          echo '0f2798bee3f2c66588d30abf67cfe21d6b42b5b60379cb0debbcfdabc30f71b9  /opt/cueporch/CuePorch' | sha256sum -c -
+          failed=0
+          PYTHONPATH="$PWD" python acceptance/installed_package.py /opt/cueporch/CuePorch "$RUNNER_TEMP/unused-baseline" reports-out/four-role.json \
+            --only fresh --parity-journeys-only --tested-package "$PACKAGE" > reports-out/four-role.log 2>&1 || failed=1
+          PYTHONPATH="$PWD" python acceptance/installed_slide_recovery.py /opt/cueporch/CuePorch reports-out/slide-recovery.json \
+            --snapshot-runner acceptance/focused_slide_snapshot.py > reports-out/slide-recovery.log 2>&1 || failed=1
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          path = Path("reports-out/slide-recovery.json")
+          if path.is_file():
+              package = Path(os.environ["PACKAGE"])
+              receipt = json.loads(package.with_name("package-receipt.json").read_text())
+              with Path("/opt/cueporch/CuePorch").open("rb") as stream:
+                  launcher_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+              assert launcher_hash == "0f2798bee3f2c66588d30abf67cfe21d6b42b5b60379cb0debbcfdabc30f71b9"
+              result = json.loads(path.read_text())
+              result.update(execution="installed", platform="Linux", source_commit=receipt["commit"],
+                            source_tree=receipt["git_tree"], source_dirty=receipt["source_dirty"],
+                            installer_sha256=receipt["sha256"], installer_name=package.name,
+                            launcher_sha256=launcher_hash, harness_commit=os.environ["GITHUB_SHA"],
+                            snapshot_boundary="real runner-local Docker Compose backup and restore")
+              path.write_text(json.dumps(result, indent=2))
+          PY
+          echo "Focused check exit: $failed"
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CuePorch-76dd1576-installed-ubuntu-r05-core
+          path: reports-out/*
+          if-no-files-found: error
+          retention-days: 30
