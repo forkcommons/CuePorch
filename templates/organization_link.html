@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
-<title>Organization identity · CuePorch</title>
+<title>{% if remote %}Organization account link{% else %}Organization identity{% endif %} · CuePorch</title>
 <main id="organizationLink"
       data-link-api="{{ link_api|default('/api/team/organization-link') }}"
       data-link-base="{{ link_base|default('/api/team/organization-links/') }}"
@@ -10,7 +10,7 @@
   <nav aria-label="Workspace navigation">
     <a href="/team">Team workspace</a>
   </nav>
-  <h1>Organization identity</h1>
+  <h1>{% if remote %}Organization account link{% else %}Organization identity{% endif %}</h1>
   {% if remote %}
   <p>This link records that an organization member and this workspace account belong to the same person on this CuePorch server. It does not grant workspace access, change a role, session or file permission, or prove an email address or an external identity. The destination workspace Owner must approve each link.</p>
   {% else %}
