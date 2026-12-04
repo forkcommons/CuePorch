@@ -94,11 +94,12 @@ def test_server_link_requires_both_sessions_and_exact_owner_approval(tmp_path, m
         assert team_only.get("/api/organization/account-links", base_url=ORIGIN).status_code == 401
         assert owner.get("/api/organization/account-links", base_url=ORIGIN).status_code == 401
 
-        # The old desktop link routes and the separate grant surface stay
-        # excluded from the server.
+        # The old desktop link routes stay excluded. The separate grant
+        # surface uses its own server path.
         assert org_only.get("/api/team/organization-link", base_url=ORIGIN).status_code == 404
         assert org_only.get("/api/organization/links", base_url=ORIGIN).status_code == 404
         assert owner.get("/api/team/organization-grants", base_url=ORIGIN).status_code == 404
+        assert owner.get("/api/team/account-grants", base_url=ORIGIN).status_code == 200
 
         # The configured origin and Host are part of the authority check.
         assert member.get(
@@ -172,6 +173,7 @@ def test_server_link_requires_both_sessions_and_exact_owner_approval(tmp_path, m
         assert _link_states(home) == ["active"]
         assert member.get("/api/organization/account-links", base_url=ORIGIN).status_code == 200
         assert owner.get("/api/team/organization-grants", base_url=ORIGIN).status_code == 404
+        assert owner.get("/api/team/account-grants", base_url=ORIGIN).status_code == 200
 
         # Suspending the real roster member revokes the active link. The
         # independent workspace session and role stay unchanged.
@@ -339,8 +341,10 @@ def test_split_browser_member_and_owner_link_on_https_server(tmp_path, monkeypat
                 )
                 assert wrong_host is not None and wrong_host.status == 403
 
-                # The separate grant interface is not mounted on the server.
+                # The desktop grant interface is not mounted on the server;
+                # the server page and API use the separate account-grant path.
                 assert remote.goto(origin + "/api/team/organization-grants").status == 404
+                assert remote.goto(origin + "/api/team/account-grants").status == 200
 
                 # Suspending the real roster member revokes the active link.
                 page.goto(origin + "/team/organization")

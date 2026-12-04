@@ -192,8 +192,17 @@ def _grant_payload(row, title):
     )
 
 
-def register(app, tx, origin, root, title_for, member, team_works):
-    """Install the destination-Owner grant and withdrawal surface."""
+def register(app, tx, origin, root, title_for, member, team_works, *,
+             secure=None, team_api="/api/team/organization-grants"):
+    """Install the destination-Owner grant and withdrawal surface.
+
+    The desktop shell keeps the organization-grant paths and its loopback
+    HTTPS decision. The server passes its canonical-origin ``secure`` callback
+    and a separate account-grant path so the desktop route stays absent.
+    """
+
+    def secured():
+        return secure() if secure is not None else secure_site(origin)
 
     def request_member(con, secure):
         row = member(con, secure)
@@ -258,9 +267,9 @@ def register(app, tx, origin, root, title_for, member, team_works):
         return dict(available=bool(available_links), owner=True,
                     links=available_links, works=works, grants=grants)
 
-    @app.get("/api/team/organization-grants")
+    @app.get(team_api)
     def team_organization_grants():
-        secure = secure_site(origin)
+        secure = secured()
         same_origin(secure)
         with tx() as con:
             actor = member(con, secure)
@@ -268,9 +277,9 @@ def register(app, tx, origin, root, title_for, member, team_works):
                 abort(401, "Sign in to your workspace account first.")
             return private(status(con, actor))
 
-    @app.post("/api/team/organization-grants")
+    @app.post(team_api)
     def team_organization_grant():
-        secure = secure_site(origin)
+        secure = secured()
         body = json_mutation(secure, TEAM_HEADER)
         work = body.get("work")
         link_id = body.get("link")
@@ -352,9 +361,9 @@ def register(app, tx, origin, root, title_for, member, team_works):
             )
         return private(dict(grant=created), 201)
 
-    @app.post("/api/team/organization-grants/<identifier>/withdraw")
+    @app.post(team_api + "/<identifier>/withdraw")
     def team_organization_grant_withdraw(identifier):
-        secure = secure_site(origin)
+        secure = secured()
         body = json_mutation(secure, TEAM_HEADER)
         if not isinstance(body.get("revision"), str) or body.get("confirm") is not True:
             abort(400, "Confirm the organization-derived access withdrawal.")

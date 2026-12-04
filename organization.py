@@ -2805,8 +2805,9 @@ def register_claim(app, root, same_origin, workspace, *, secure=None,
         )
 
 
-def register_server(app, tx, origin, collection, member, brand, same_origin):
-    """Register the Owner roster and member claim pages on the workspace server.
+def register_server(app, tx, origin, collection, member, brand, same_origin,
+                    title_for, team_works):
+    """Register the Owner roster, member claim and account-grant pages.
 
     Routes exist only when the operator configured a canonical HTTPS origin.
     Without it, nothing is mounted and the navigation entry stays hidden. The
@@ -2861,20 +2862,28 @@ def register_server(app, tx, origin, collection, member, brand, same_origin):
             organization_links_available=False,
             link_api="/api/team/account-link",
             link_base="/api/team/account-links/",
-            grant_api="",
+            grant_api="/api/team/account-grants",
         ))
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
-    # Only the explicit account-link API is mounted here. The desktop link
-    # paths stay excluded, and the organization-derived grant surface remains
-    # a desktop-only capability.
+    # Only the explicit account-link and account-grant APIs are mounted here.
+    # The desktop link and organization-grant paths stay excluded.
     _register_link_surface(
         app, root, workspace, secure, same_origin,
         team_api="/api/team/account-link",
         team_base="/api/team/account-links",
         member_api="/api/organization/account-links",
+    )
+
+    # Avoid the organization_access -> organization import cycle. The desktop
+    # grant API stays absent on this surface; the server uses its own path and
+    # the same live-link, private-work and exact-revision checks.
+    from organization_access import register as register_grants
+    register_grants(
+        app, tx, origin, collection, title_for, member, team_works,
+        secure=secure, team_api="/api/team/account-grants",
     )
 
     def owner(con, secured):
