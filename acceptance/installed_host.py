@@ -31,6 +31,7 @@ from installed_live_parity import check_live_parity, live_parity_fixture
 from installed_attendee_watch import check_attendee_watch
 from installed_encoder_preview import check_encoder_preview
 from installed_waiting_replay import check_waiting_replay
+from installed_concurrent_simulcast import check_concurrent_simulcast
 from installed_peer_event_report import check_peer_event_report
 from installed_program_graphics import check_program_graphics
 from installed_replay_captions import check_replay_captions
@@ -85,6 +86,7 @@ live_modes.add_argument("--waiting-replay", action="store_true", help="Verify re
 live_modes.add_argument("--peer-event-report", action="store_true", help="Verify reports from existing events using direct PeerTube embeds")
 p.add_argument("--event-bandwidth", action="store_true", help="Measure the replay and live gateway response bodies")
 p.add_argument("--event-streaming-report", action="store_true", help="Verify dated event viewing in the shared reports")
+live_modes.add_argument("--concurrent-simulcast", action="store_true", help="Verify 22 receivers across three installed programs")
 live_modes.add_argument("--simulcast-event", action="store_true", help="Verify real RTMP and RTMPS event receivers")
 p.add_argument("--caption-speech", type=Path, help="Use a spoken audio fixture for live caption acceptance")
 live_modes.add_argument("--srt-event", action="store_true", help="Test encrypted SRT through the installed production controls")
@@ -114,7 +116,7 @@ if (a.registered_event or a.browser_event or a.scenes_event or a.event_diagnosti
         a.event_attendance or a.event_webhooks or a.production_parity or a.event_attendee_watch or
         a.speakers_event or a.program_graphics or a.studio_slides or
         a.captions_event or a.replay_captions or a.library_replay or a.replay_playlist or a.event_waiting or a.event_controls or
-        a.waiting_replay or a.peer_event_report or a.simulcast_event or a.encoder_preview or
+        a.waiting_replay or a.peer_event_report or a.simulcast_event or a.concurrent_simulcast or a.encoder_preview or
         a.srt_event or a.program_event) and not a.live_rtmp_port:
     p.error("Live acceptance modes require --live-rtmp-port")
 if (a.captions_event or a.replay_captions) and (not a.caption_speech or not a.caption_speech.is_file()):
@@ -314,6 +316,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as fixtures:
                                                                      verify_streaming=a.event_streaming_report)
                 elif a.peer_event_report:
                     evidence["event_delivery"] = check_peer_event_report(base, keys, home, ffmpeg)
+                elif a.concurrent_simulcast:
+                    evidence["event_delivery"] = check_concurrent_simulcast(base, keys, ffmpeg, root)
                 elif a.simulcast_event:
                     evidence["event_delivery"] = check_simulcast(base, keys, ffmpeg, root, material)
                 elif a.captions_event:
