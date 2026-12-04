@@ -1,5 +1,8 @@
 """Decode registered live and replay media while exercising watch-time consent."""
 
+import csv
+from io import StringIO
+
 from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep
 from urllib.parse import urljoin
@@ -60,14 +63,14 @@ def check_attendee_watch(base, keys, ffmpeg):
         page.locator("#eventPlayer video").evaluate("video => video.pause()")
         return width, duration
 
-    field = "Share this viewing session's watch time with the event organizer"
+    field = "Share watch time with the event organizer"
     sharing_address = base + "/api/event-playback/withdraw-sharing"
     assert requests.get(target + "/registrants", timeout=10).status_code == 403
     assert requests.post(sharing_address, timeout=10).status_code == 404
     with sync_playwright() as pw, chromium(pw) as browser:
         participant = browser.new_page()
         participant.goto(watch)
-        expect(participant.get_by_role("checkbox", name=field, exact=False)).to_have_count(0)
+        expect(participant.get_by_role("button", name=field, exact=True)).to_have_count(0)
         operator = browser.new_page()
         operator.goto(base + "/operator/live-events")
         operator.get_by_label("Operator credential").fill(keys["operator"])
@@ -85,17 +88,19 @@ def check_attendee_watch(base, keys, ffmpeg):
         declined = browser.new_page()
         gpc = browser.new_page(extra_http_headers={"Sec-GPC": "1"})
         for page, email in ((participant, opted_in), (declined, "declined@example.invalid"), (gpc, "gpc@example.invalid")):
-            page.goto(watch)
-            consent = page.get_by_role("checkbox", name=field, exact=False)
+            enrolled = requests.post(target + "/registrants", headers=staff, json={"email": email}, timeout=10)
+            enrolled.raise_for_status()
+            page.goto(urljoin(base, enrolled.json()["join"]))
+            expect(page.locator("#eventStatus")).to_have_text("Waiting for the encoder")
+            consent = page.get_by_role("button", name=field, exact=True)
+            expect(page.locator("#stopAttendeeSharing")).to_have_count(0)
             if page == gpc:
                 expect(consent).to_have_count(0)
+            elif page == participant:
+                consent.click()
+                expect(page.locator("#stopAttendeeSharing")).to_be_visible()
             else:
-                expect(consent).not_to_be_checked()
-                if page == participant:
-                    consent.check()
-            page.get_by_label("Email").fill(email)
-            page.get_by_role("button", name="Register and watch").click()
-            expect(page.locator("#eventStatus")).to_have_text("Waiting for the encoder")
+                expect(consent).to_be_visible()
 
         grant = participant.locator("#eventLobby").get_attribute("data-viewer-grant")
         other = requests.get(watch, params={"occurrence": second}, timeout=10,
@@ -117,7 +122,13 @@ def check_attendee_watch(base, keys, ffmpeg):
         replay_width, duration = show_play_for(participant, "Replay")
         measured = await_metrics("replay", opted_in)
         assert measured[opted_in]["live_seconds"] > 1 and duration > 0
-        participant.get_by_role("button", name="Stop sharing my watch time").click()
+        export = requests.get(target + "/registration/export", headers=staff, timeout=10)
+        export.raise_for_status()
+        assert "no-store" in export.headers["Cache-Control"]
+        report = {row["email"]: row for row in csv.DictReader(StringIO(export.text))}
+        assert float(report[opted_in]["live_seconds"]) == measured[opted_in]["live_seconds"]
+        assert float(report[opted_in]["replay_seconds"]) == measured[opted_in]["replay_seconds"]
+        participant.locator("#stopAttendeeSharing").click()
         expect(participant.locator("#attendeeSharingStatus")).to_have_text("Watch-time sharing stopped for this viewing session.")
         assert roster()[opted_in] is None
         show_play_for(participant, "Replay")
@@ -126,5 +137,5 @@ def check_attendee_watch(base, keys, ffmpeg):
         assert retained["live"]["plays"] == 2 and retained["replay"]["plays"] >= 1
     return dict(actual_live_width=live_width, actual_replay_width=replay_width, replay_duration=duration,
                 shared_live_seconds=measured[opted_in]["live_seconds"], shared_replay_seconds=measured[opted_in]["replay_seconds"],
-                explicit_choice_default_off=True, declined_still_aggregated=True, gpc_excluded=True,
+                explicit_choice_default_off=True, personal_join_link=True, scoped_csv_matches_live_and_replay=True, declined_still_aggregated=True, gpc_excluded=True,
                 sharing_denied_in_other_occurrence=True, withdrawal_keeps_playback_and_removes_named_metrics=True)

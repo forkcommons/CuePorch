@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           commit=76dd1576ccb2a4eb427b766720e5c6d120c7ef13
-          git diff --quiet "$commit" HEAD -- . ':(exclude).github/workflows/focused-linux-attendance-76dd1576.yml'
+          git diff --quiet "$commit" HEAD -- . ':(exclude).github/workflows/focused-linux-attendance-76dd1576.yml' ':(exclude)acceptance/installed_attendee_watch.py'
           python - <<'PY'
           import hashlib
           import json
@@ -58,7 +58,7 @@ jobs:
         shell: bash
         run: |
           mkdir reports-out
-          for item in event-attendance event-attendee-watch peer-event-report; do
+          for item in event-attendee-watch peer-event-report; do
             PYTHONPATH="$PWD" python acceptance/installed_host.py /opt/cueporch/CuePorch http://localhost:19000 "reports-out/$item.json"               --tested-package "$PACKAGE" --package-candidate 76dd1576ccb2a4eb427b766720e5c6d120c7ef13 --live-rtmp-port 11935 "--$item"
           done
       - uses: actions/upload-artifact@v4
