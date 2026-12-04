@@ -11,7 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 import requests
 
 from browser import chromium
-from installed_events import play_event, send_signal, wait_for_delivery
+from installed_events import send_signal, wait_for_delivery
 
 
 def check_attendee_watch(base, keys, ffmpeg):
@@ -54,7 +54,18 @@ def check_attendee_watch(base, keys, ffmpeg):
     def show_play_for(page, phase, seconds=2.3):
         expect(page.locator("#eventStatus")).to_have_text(phase, timeout=20000)
         try:
-            _, width, duration = play_event(page, watch, phase, navigate=False)
+            video = page.locator("#eventPlayer video")
+            expect(video).to_have_count(1)
+            width, duration = video.evaluate("""video => Promise.race([
+                (async () => {
+                    video.muted = true;
+                    await video.play();
+                    return [video.videoWidth, Number.isFinite(video.duration) ? video.duration : 0];
+                })(),
+                new Promise((_, reject) => setTimeout(
+                    () => reject(new Error("No decoded attendee playback")), 30000))
+            ])""", timeout=32000)
+            assert width >= 240, f"No decoded {phase} video: {width}px"
         except Exception as exc:
             status = page.locator("#eventPlayer").evaluate("""container => {
                 const video = container.querySelector('video');
@@ -63,7 +74,13 @@ def check_attendee_watch(base, keys, ffmpeg):
                     transport: container.dataset.transport,
                     video: video && {
                         ready: video.readyState, network: video.networkState,
-                        errorCode: video.error?.code, paused: video.paused
+                        errorCode: video.error?.code, paused: video.paused,
+                        position: video.currentTime,
+                        duration: Number.isFinite(video.duration) ? video.duration : null,
+                        buffered: Array.from({length: video.buffered.length},
+                            (_, index) => [video.buffered.start(index), video.buffered.end(index)]),
+                        seekable: Array.from({length: video.seekable.length},
+                            (_, index) => [video.seekable.start(index), video.seekable.end(index)])
                     }
                 };
             }""")
