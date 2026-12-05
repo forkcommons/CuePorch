@@ -1,8 +1,25 @@
 # Operating CuePorch
 
-**CuePorch by ForkCommons · Development version 0.3.0**
+**CuePorch by ForkCommons · Released version 0.3.0 · December 5, 2026**
 
 For public institutional hosting, the commands below use the source deployment. The desktop installer runs a loopback operator service.
+
+[Install 0.3.0](README.md#install-and-get-your-first-video-playing) · [Manual](USER-MANUAL.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
+
+## Operator checklist
+
+1. Choose a desktop loopback workspace or a separately managed public HTTPS server. Do not expose the desktop service through a reverse proxy.
+2. Keep the data directory and credentials private. For a public server, configure the canonical origin and proxy Host header, then bootstrap the first Owner on loopback.
+3. Rehearse a private upload, the actual viewer permissions, publication and withdrawal. Default human approvals are off; enable only the gates your institution needs.
+4. Configure each external provider and mail relay separately. Check retained errors and delivery state; a fixture or relay acceptance is not proof of a live account or mailbox delivery.
+5. Stop or quiesce the service for backups. Preserve every workspace, database, credential, receipt, protected-media generation and separate host volume.
+6. Restore into isolated storage and verify public and restricted playback before moving domains or deleting a backup.
+
+The 0.3.0 release has bounded Windows/Ubuntu installed evidence and limited macOS installation evidence. Saved slide recovery is verified in the retained core proof; unsaved same-tab scene/brand recovery and installed desktop organization flows are carry-forwards. This runbook describes configuration, not universal installed or production acceptance.
+
+## Guide navigation
+
+[Host and first Owner](#set-up-a-host) · [Live and replay](#live-and-replay) · [Recovery](#recover-and-exit) · [Monitoring](#monitor) · [HTTP/API integration](USER-MANUAL.md#http-integrations)
 
 ## Set up a host
 
@@ -24,7 +41,7 @@ The installation operator credential remains an independent recovery path. It do
 
 The workspace Owner or installation operator can review the configured Library upload limit and current archive volume usage on **Operator Home → Workspace capacity**. The dashboard also shows role counts, bandwidth served through CuePorch, and the rolling AI result limit from **Team settings → AI settings**. Capacity for a separate media host is managed on that host.
 
-For viewer accounts, preserve the public `Host` header at the reverse proxy and set `CUEPORCH_PUBLIC_URL` to the exact HTTPS origin. Local desktop accounts can also use the loopback HTTP address. Take the institution database along when restoring accounts and Watch Later lists. Viewer identities and sessions are separate from operator credentials. The email address is a local sign-in identifier. Email delivery and recovery require future account integration.
+For viewer accounts, preserve the public `Host` header at the reverse proxy and set `CUEPORCH_PUBLIC_URL` to the exact HTTPS origin. Local desktop accounts can also use the loopback HTTP address. Take the institution database along when restoring accounts and Watch Later lists. Viewer identities and sessions are separate from operator credentials. The email address starts as a local sign-in identifier, not a verified identity. Configured account mail supports address verification and password recovery through the verified mailbox (`account_email.py`, `account_recovery.py`); second factors are separate account settings. Configure the TLS mail relay and canonical origin, verify an address you control, and test recovery before relying on it. Keep team, public Watch and organization identities separate.
 
 For team invitations, set `CUEPORCH_PUBLIC_URL` to the workspace’s public HTTPS origin and configure `CUEPORCH_SMTP_HOST`, `CUEPORCH_SMTP_FROM` and optionally `CUEPORCH_SMTP_PORT` in the service environment. The relay must accept SMTP over TLS on connect. The default port is 465. If the relay requires authentication, supply both `CUEPORCH_SMTP_USER` and `CUEPORCH_SMTP_PASSWORD` through the service’s private environment. CuePorch checks the relay certificate against the service’s CA trust. After restarting, open **Team members** and test against an address you control. If the relay rejects the invitation, the created link remains available to copy. A relay acceptance means it accepted the message for delivery.
 

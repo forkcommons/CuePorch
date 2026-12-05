@@ -1,16 +1,60 @@
 # CuePorch user manual
 
-**Development version 0.3.0 · ForkCommons**
+**Released version 0.3.0 · ForkCommons · Documentation refreshed December 5, 2026**
 
 [Project home](README.md) · [README](README.md) · [Operations](OPERATIONS.md) · [Acceptance record](evidence/ACCEPTANCE.md)
 
+## Find the right part of this manual
+
+| I need to… | Start here |
+| --- | --- |
+| Install and play my first private video | [Open CuePorch](#open-cueporch) and [first successful workflow](#first-successful-workflow) |
+| Invite a team or understand access | [Team](#invite-people-to-your-team); organization flows under [Team](#invite-people-to-your-team) |
+| Move an owned Vimeo library | [First migration](#first-migration) |
+| Upload or choose sharing rules | [Uploads](#upload-and-original-retention), [Privacy](#privacy-and-folder-rules) |
+| Review, edit or add subtitles | [Work actions](#work-actions), [Timeline](#trim-and-timeline-editing), [Languages](#captions-alternate-audio-and-local-ai) |
+| Customize players or connect a website | [Embeds](#share-links-and-website-integrations), [Appearance](#player-appearance-and-brand-kits) |
+| Import registrants or inspect reports | [Registration](#registration-and-consent), [Analytics](#analytics-and-historical-reports) |
+| Record a take or run a live event | [Record Studio](#record-studio), [Live events](#live-events) |
+| Publish a gallery or recurring program | [Showcases](#showcases), [Event series](#event-series) |
+| Submit a master or authorize a venue | [Artists and exhibitors](#artists-and-exhibitors) |
+| Deploy, connect providers or recover | [Technical guide](#technical-user-guide), [Operations](OPERATIONS.md) |
+| Understand the implementation or proof | [Architecture](#architecture), [release evidence](docs/release-status.md) |
+
+### First successful workflow
+
+Use a short video you own and a private test workspace before moving a production library.
+
+1. **Creator or operator:** upload the file privately in the Library. Check original-file retention before upload, then play the prepared copy and inspect captions. Direct uploads may omit the original if that option is off.
+2. **Reviewer:** issue a review link for that cut with the intended commenting permissions. Open it as the recipient, leave a time-specific comment and confirm it remains on that cut.
+3. **Venue:** create a separate timed screening grant for the venue's origin. Test authorized playback and withdrawal. A normal public link is not a venue grant.
+4. **Publisher or station:** connect the intended PeerTube destination, inspect delivery status, then publish only eligible work. Verify the final Watch page and external embed with a viewer, not an operator session.
+5. **Owner:** quit the service, take a complete private backup and rehearse restore before relying on it. Portable export alone is not disaster recovery.
+
+All 19 human approval switches start off. Turn on the specific switches your workflow needs; editorial status is not an approval gate. Do not mistake navigation visibility for permission. Team roles, file grants, public Watch accounts and organization sign-ins are separate.
+
+For a live first run, create a private occurrence, rehearse camera/mic and captions, check the actual audience feed, stop the occurrence and inspect the retained recording and attendance CSV. Keep Studio open during a browser broadcast. Save decks and scenes explicitly; unsaved same-tab scene/brand recovery is not established by the release proof.
+
+### Terms used in this manual
+
+| Term | Meaning |
+| --- | --- |
+| Work and cut | A library identity and a particular media version. Replacing a cut does not make a new work. |
+| Original and viewing copy | Retained source bytes versus prepared playback media. Direct uploads can omit the original; do not treat that option as preservation. |
+| Workspace role | A team permission such as Owner or Administrator. Public Watch and organization accounts are separate. |
+| Organization link | An association established after organization sign-in. It is not permission to view a work. |
+| View grant | A publisher's explicit permission for an organization to view selected work. |
+| Screening grant | A separate venue agreement, origin and time window, with expiring playback sessions. |
+| Approval | An optional human workflow gate. All 19 switches default off; editorial status is only a label. |
+| Delivery and publication | Copying to a host and making eligible work available are separate steps. |
+| Portable export and private backup | Exit media/records versus the complete state needed to resume the service. Neither includes a separate host's volumes automatically. |
 ## New user guide
 
 If your institution already runs CuePorch, ask its operator for the site address and the credential for your role. An artist starts at `/submit`. An operator starts at `/operator`. A visitor can open the public catalog at `/`. A museum visitor starts on the museum’s authorized screening page. Only the person setting up the institution needs the installation instructions.
 
 ### Open CuePorch
 
-CuePorch 0.3.0 is in development. There is currently no downloadable installer. If your organization operates CuePorch, open its site address. Operators evaluating the source can use the [operations guide](OPERATIONS.md). The [project README](README.md) records the historical Windows, macOS and Linux installation steps for the withdrawn 0.2.0 release.
+CuePorch 0.3.0 has [released installers for Windows x64, macOS arm64 and Linux amd64](https://github.com/forkcommons/CuePorch/releases/tag/cueporch-0.3.0-signed-314bf4558b5d). Follow the [download, checksum and signature checks](README.md#install-and-get-your-first-video-playing), then open CuePorch from your applications menu. The native launcher starts a loopback service and opens your system browser. If your organization already operates CuePorch, use its site address instead. A public institutional server needs the separate [HTTPS and first Owner procedure](OPERATIONS.md#create-the-first-workspace-owner), not exposure of the desktop service. The withdrawn 0.2.0 instructions are historical only.
 
 Enter an institution name of up to 32 characters and choose a workspace accent. You can add a JPEG or PNG logo up to 5 MB. Select **Save setup**, then open the operator console. You can change the branding later in **Team settings**. To publish video, connect a PeerTube host using its address and publishing account, or use **Set up a local video host** with a running Docker-compatible engine. The local desktop console opens on this computer. The operations guide describes the separate deployment for a public institutional site.
 
@@ -339,13 +383,15 @@ Workspace Owners can enable **Publish to third-party destinations** for Contribu
 
 ### Work actions
 
-To add local files, open a library folder and choose **Upload**, or drop files anywhere on the library page. Confirm the folder and choose **Upload selected files**. CuePorch preserves the original for recovery. The dialog reports transfer progress followed by video optimization progress when the duration can be measured. You can edit **Customize privacy for these videos** while optimization runs. A video stays private during preparation, then CuePorch applies the latest chosen privacy or the folder override through the normal publication workflow. Audio, images and documents stay private. You can retry a failed upload or sharing change from the same dialog.
+#### Upload and original retention
+
+To add local files, open a library folder and choose **Upload**, or drop files anywhere on the library page. Confirm the folder and choose **Upload selected files**. CuePorch keeps the original for recovery unless you choose viewing copies only. The dialog reports transfer progress followed by video optimization progress when the duration can be measured. You can edit **Customize privacy for these videos** while optimization runs. A video stays private during preparation, then CuePorch applies the latest chosen privacy or the folder override through the normal publication workflow. Audio, images and documents stay private. You can retry a failed upload or sharing change from the same dialog.
 
 For new direct Library video uploads, **Original source file** defaults to keeping the original and viewing copies. Choose **Keep viewing copies only** per upload, in your upload defaults, or for a folder to store just the prepared renditions. You can still play and export the viewing copies. Keep originals when you need source downloads, unmodified HDR metadata, or later re-encoding from the master. This setting applies to future direct uploads. Vimeo transfers retain their available originals.
 
 On Watch and Embed, **Playback quality** offers **Higher resolution (SDR)** when a retained source can produce a larger viewing copy, up to UHD (3840 × 2160 for landscape video). The publisher can hide the control independently for Watch and Embed. CuePorch prepares an H.264/AAC copy from the main picture and audio without source metadata and keeps it in a small disposable cache outside portable exports. Standard playback continues while the copy is prepared. If the host is busy or preparation exceeds its time or size limit, keep watching in standard quality or retry later. This option requires a browser that supports H.264/AAC and is unavailable for protected playback and alternate audio. It does not grant a source download.
 
-For a successfully imported 4K or HDR video, the original file is retained byte for byte and is included in a portable export. CuePorch tone-maps newly prepared screening copies of tagged PQ and HLG sources to BT.709 SDR. Library Details and the review player identify these copies separately from the original. Choose **Original** in **Playback quality** when available to use a compatible browser and display with the source MP4. The retained original keeps its Dolby Vision metadata.
+For a successfully imported 4K or HDR video with original retention enabled, the original file is retained byte for byte and is included in a portable export. CuePorch tone-maps newly prepared screening copies of tagged PQ and HLG sources to BT.709 SDR. Library Details and the review player identify these copies separately from the original. Choose **Original** in **Playback quality** when available to use a compatible browser and display with the source MP4. The retained original keeps its Dolby Vision metadata.
 
 On Watch and Embed, **Playback quality** offers **HDR** for eligible BT.2020 PQ and HLG videos with a prepared viewing rendition. CuePorch prepares viewing copies when you upload, replace, or first transfer a supported original from Vimeo. If the collection already contains the original, open the video's **Versions** dialog and select **Prepare HDR from retained original**. This keeps the original file and current cut. The Vimeo reconciliation CSV shows whether HDR is ready, the original was unavailable or unsupported, or preparation needs a retry.
 
@@ -354,6 +400,8 @@ The player starts in **Standard (SDR)** and returns to it if HDR cannot load. HD
 For eligible self-contained HEVC Profile 8.1 originals, **Dolby Vision (compatible devices)** offers a separate viewing copy with the original Dolby dynamic metadata, the program picture and the main audio. Other profiles and unsupported containers use the available HDR and SDR choices. Select **HDR** for a separate 10-bit HDR copy or **Standard (SDR)** for standard playback. The Dolby Vision choice follows the same regional and access rules, respects withdrawal and is unavailable for DRM-protected works. Dolby Vision rendering requires support from the browser, operating system and display.
 
 Accepted video is MP4, MOV, WebM or MKV. Image uploads accept JPEG, PNG and WebP, and audio accepts MP3, WAV, FLAC, Ogg and M4A. Open **File info** to preview a stored image or play audio. PDF, DOCX and TXT are available for download. Use **Type** to show videos or other files in the current folder.
+
+#### Privacy and folder rules
 
 For videos uploaded directly to the library, select the privacy badge and choose **Private**, **Password**, **Unlisted**, **Public** or **Embed only**. Unlisted links include an access key. Public videos appear in the institution’s video catalog. For embeds, choose **Anywhere** or enter the allowed domains, one per line, and copy the player code from **Share**. Use **Allow viewers to download** if they should see a download link. If the institution turns on publication approval, CuePorch shows changes waiting for that approval. Setting a video to Private closes its viewer and embed links. Review links and licensed venue screenings have their own controls.
 
@@ -367,6 +415,8 @@ Choose **Folder privacy** to apply an override to directly uploaded videos in th
 
 Open **Actions** beside a work. **Share**, **Copy link** and **Copy embed code** use the published CuePorch address. For a restricted work, use **Manage private screening grants** to assign access. **Watch later** saves a work to your personal queue. The queue is available from the folder navigation.
 
+#### Details and media presentation
+
 **Rename** updates the displayed title and synchronizes the name on a connected video host when CuePorch manages the hosted copy. Existing CuePorch watch and embed URLs stay the same. **Create a copy** starts a separate private work in the library root, with its own ID and the same retained media. **Video info** shows source and file details and can preview a stored video. **Download** saves a retained original or viewing copy. A download link expires after ten minutes or when the work is deleted.
 
 **Change thumbnail** accepts JPEG, PNG or WebP, or a frame from the archived video. Use the **Frame time** slider to inspect the frame before saving. CuePorch keeps the selected image with the institution's collection and updates a managed PeerTube video in place.
@@ -378,6 +428,8 @@ Use **Playback projection** for equirectangular 180° or 360° videos. Pick mono
 MP4 and QuickTime uploads with Apple Projected Media Profile signaling default to **Use imported projection**. CuePorch uses the browser panorama for 180° and 360° monoscopic media and shows the first eye of standard side-by-side or over-under stereo. Publishers can choose **Flat** in the video details. For multiview or parametric lens media, CuePorch shows a labeled flat preview when it can decode the source. The original follows the workspace's original-file retention and download settings. Native headset delivery uses a separate Apple playback pipeline. See [Apple's projected-media format specification](https://developer.apple.com/av-foundation/Stereo-Video-ISOBMFF-Extensions.pdf).
 
 The video workspace previews the retained copy and opens the version, review, download and other library actions for that work. Set **Editorial status** for the current version. A reviewer with permission to change status can update the same version’s status. The editorial label does not change viewer access or turn on an approval requirement.
+
+#### Share links and website integrations
 
 For a CuePorch viewer link, use **Start at** to enter a playback time or take it from the preview. A **Custom link name** creates a separate watch address that uses the same privacy rules as the video. Choose whether it expires after one day, one week or 30 days. Changing, removing or expiring a custom address also closes its media links. The video’s original watch address still follows its own privacy settings.
 
@@ -406,6 +458,8 @@ await player.setCurrentTime(12);
 
 Set the iframe’s HTML ID to `film-player` in this example. For an embed still delivered by PeerTube, use its documented API. [PeerTube Embed API](https://docs.joinpeertube.org/api/embed-player)
 
+#### Player appearance and brand kits
+
 Open **Player and page appearance** from the workspace to change the CuePorch watch player or embed separately. Pick colors, upload a logo, set the page theme, choose visible controls and save settings as a named preset. The preview updates as you edit the theme. **Apply this theme to all existing videos** changes the watch page theme while keeping those videos’ player controls. For a video delivered by an external host, customize its player on that host.
 
 Use **Public viewer actions** to show or hide the share link, embed code and on-page engagement. Appearance changes control what the player offers. To revoke downloads, comments, collections or embedding, change the video's sharing permissions. The **Transcript** control lets eligible viewers search an available caption track and jump to a cue when seeking is allowed. **Playback quality** appears when an eligible HDR rendition is available. **AirPlay** and **Cast** can be enabled independently for eligible public videos. Availability depends on the browser and playback device.
@@ -423,6 +477,8 @@ To move a saved Video page or Embed preset to another installation, open **Appea
 Open **Preset transfer** from Workspace navigation to download and import named Watch appearance and page theme, Embed and Registration presets, plus saved Review and Upload defaults. The file carries the referenced images and fonts. Enter a new destination password when the saved defaults require one, and approve any replacement. The Owner manages shared presets. Administrators can move their own Upload defaults, subject to destination sharing rules.
 
 In **Record Studio**, choose a **Recording brand kit** before starting a take to use its background and draw its logo into the picture. The open studio keeps the applied background and logo if the kit is edited or removed. In **Live Studio**, open **Scenes and graphics** and choose **Use brand kit** to set the event's graphic colors, title font and logo. Take a scene to show those settings in the program. Event scenes keep the applied logo when the kit is edited or removed. Use the timeline to place retained intro and outro clips around a recording.
+
+#### Captions, alternate audio and local AI
 
 Open **Languages and subtitles** to set the recording’s original language or upload a WebVTT or SRT subtitle file. Use a language code such as `en` or `fr-CA`. Search the transcript, edit cue text and timestamps, or jump to a cue in the preview. CuePorch exports the edited track as WebVTT and retains it with that cut. Existing review comments and status stay on the same cut after subtitle changes.
 
@@ -452,6 +508,8 @@ Use **Video rating** to collect thumbs or star ratings from viewers. Choose when
 
 In **Analytics → Bandwidth**, **Import CloudFront delivery log** accepts an uncompressed tab-separated standard log up to 1 MB. It matches successful file-link media requests to videos, including links revoked after the request. Select the CloudFront bandwidth source to report or export edge delivery. Re-importing overlapping logs counts each request once. CloudFront counts response headers in its viewer byte total. CuePorch reports local body bytes separately. Viewer IP addresses, cookies, query strings and user agents are discarded. [CloudFront log fields](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/standard-logs-reference.html)
 
+#### Registration and consent
+
 In a video's **Registration** settings, choose when to show the form. **Before playback** requires registration to watch and is the default. **During playback** pauses at the selected number of seconds. **After playback** shows the form when the video ends. Viewers can dismiss either timed prompt. You can ask for names, add text fields, dropdowns and checkboxes, and link to your privacy policy. Choose one or two steps and save the settings as a preset to reuse on another video. Campaign fields are recorded only when **Save UTM campaign fields** is enabled. View **Recent registrants** or download the complete list as a CSV. Registration works together with the video’s password and embed permissions. Designated public records remain open.
 
 To enroll an existing attendee list for a video or showcase, open **Registration** and expand **Import attendee CSV**. Choose a UTF-8 CSV, match its columns to the form, and select **Import attendees**. CuePorch preserves existing registrations, reports duplicate addresses, and rolls the import back if a required value is invalid. The importer stores the roster locally without sending invitations.
@@ -475,6 +533,8 @@ Under **Form translations**, enable each audience language and enter translation
 Add a checkbox with a **Terms link** to present screening terms. Use **Required field** when viewers need to agree before playback, and **Privacy policy URL** for the form’s separate privacy link.
 
 Preview **Already registered** to see the returning visitor screen. A workspace with a public HTTPS address and a configured mail relay can send a one-time code to the address used for registration. That code opens the original video, showcase or event occurrence. Existing password, embed and visibility rules still apply. If the organizer added required questions after you registered, use the current form.
+
+#### Analytics and historical reports
 
 Open **Analytics** from the workspace to see impressions, views, view rate, finishes and time watched on CuePorch watch pages and embeds. One loaded player counts as an impression. Its first play counts as a view, and time watched includes repeat playback. Filter by dates in UTC and by playback surface. The retention graph and its accessible table show which portions of the current cut were played. Select a position to seek in the operator preview. The daily CSV follows your date and surface filters.
 
@@ -519,6 +579,8 @@ Open **Social analytics** from a video's Analytics page or from the workspace An
 The report reads video views, likes, comments, shares and post impressions where the provider supplies them. YouTube shares come from channel Analytics through its latest available day. Facebook counts come from Page video Insights and comments. LinkedIn video views are available for supported video post IDs and have a shorter reporting window than company post statistics. X reports post engagement and, when the post has an identifiable video attachment, that video's view count. Cite the platform and its definitions when you compare reports. CuePorch playback analytics remain in the Video report.
 
 Choose **Bandwidth** to see media payload served by CuePorch, grouped by UTC month or content and split into live and on-demand delivery. The selector includes live events. The page shows decimal gigabytes and exports exact byte totals in CSV. The service measures video playback and downloads, direct MP4 and adaptive file links, clear review and showcase video, screening media, and live or replay media served by its HLS gateway. Protected DASH and FairPlay manifests, initialization files, and media segments count as on-demand bytes. Successful resumed ranges and analytics opt-outs still contribute their payload bytes. HEAD, denied and failed ranges, certificates, and license exchanges contribute zero. These totals cover bytes passed to the web server and can differ from bytes saved by a visitor. Requests directly to PeerTube or a CDN do not pass through this counter.
+
+#### Trim and timeline editing
 
 Open **Edit video** from the workspace. Set the start and end in seconds, move the timeline and take the preview time, or choose boundaries from a subtitle cue. Play the selection before saving if you want to check its boundaries. **Save as new version** replaces the current viewing cut and adjusts its captions and chapters. Earlier cuts and their original media can be restored from **Versions**. **Download GIF** exports up to six seconds from the selection without replacing the video.
 
@@ -882,7 +944,9 @@ For a work-specific problem, select **Report video** under the player, describe 
 
 ### Deployment choices
 
-| Arrangement | Setup | Evidence for 0.1.0 |
+The source-deployment arrangements below are current configuration choices. The third column is **historical 0.1.0 evidence**, not current package validation. For 0.3.0 platform evidence and carry-forwards, read the [release status](docs/release-status.md).
+
+| Arrangement | Setup | Historical 0.1.0 evidence |
 |---|---|---|
 | Existing PeerTube | Set `PEERTUBE_USERNAME` and `PEERTUBE_PASSWORD` privately for its publishing account. Run `python launch.py ../station --institution station --existing-peer https://video.example.org`, substituting the actual origin. | Windows application, remote API and browser playback exercised against a local running PeerTube host. |
 | Provisioned PeerTube | Run `python launch.py ../station --institution station`. The launcher uses Compose and provisions a limited publisher. | Fresh Ubuntu under WSL with cached images and installed system prerequisites. |
@@ -950,7 +1014,7 @@ For Shopify, configure a standalone Shopify app with `read_products`, `write_pro
 
 For HubSpot, configure an OAuth app with `crm.lists.read` and `crm.objects.contacts.read`. Register the CuePorch HTTPS callback on your DNS name at `/integration/oauth/hubspot/callback`, then set `CUEPORCH_HUBSPOT_CLIENT_ID` and `CUEPORCH_HUBSPOT_CLIENT_SECRET` before restarting. The Integrations page stores the workspace grant encrypted. Disconnect clears the local grant and requests revocation from HubSpot. The contact-import path uses HubSpot's read APIs. [HubSpot OAuth setup](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/oauth/working-with-oauth) · [HubSpot Segments API](https://developers.hubspot.com/docs/api-reference/latest/crm/lists/guide)
 
-For Constant Contact, register a server-side OAuth app with the CuePorch HTTPS callback at `/integration/oauth/constant-contact/callback`. Set `CUEPORCH_CONSTANT_CONTACT_CLIENT_ID` and `CUEPORCH_CONSTANT_CONTACT_CLIENT_SECRET` in the service environment and restart. Open **Integrations**, choose **Connect Constant Contact**, and authorize access to email lists. The workspace grant is encrypted. **Disconnect Constant Contact** removes the local grant. Use your Constant Contact account to revoke the provider grant. Registration delivery remains in development. [Constant Contact authorization setup](https://developer.constantcontact.com/api_guide/oauth2-authorization/server-flow)
+For Constant Contact, register a server-side OAuth app with the CuePorch HTTPS callback at `/integration/oauth/constant-contact/callback`. Set `CUEPORCH_CONSTANT_CONTACT_CLIENT_ID` and `CUEPORCH_CONSTANT_CONTACT_CLIENT_SECRET` in the service environment and restart. Open **Integrations**, choose **Connect Constant Contact**, and authorize access to email lists. The workspace grant is encrypted. **Disconnect Constant Contact** removes the local grant. Use your Constant Contact account to revoke the provider grant. Saved registration forms can queue consented delivery to a selected Constant Contact list. Verify the connection, list and consent choices before enabling delivery. The provider contract has fixture evidence, not live-account interoperability evidence. [Constant Contact authorization setup](https://developer.constantcontact.com/api_guide/oauth2-authorization/server-flow)
 
 For Mailchimp, register an OAuth app with your CuePorch HTTPS callback at `/integration/oauth/mailchimp/callback`. Set `CUEPORCH_MAILCHIMP_CLIENT_ID` and `CUEPORCH_MAILCHIMP_CLIENT_SECRET` in the service environment and restart. Open **Integrations**, choose **Connect Mailchimp**, and authorize the workspace. For each webinar occurrence, open **Attendees for this occurrence** in the production console and choose **Load Mailchimp audiences**. Use **More Mailchimp audiences** to find additional lists. Select an audience, map the form answers you want to share, then choose **Save Mailchimp delivery**. CuePorch checks that the selected form can supply all required fields in that audience. Use **Refresh Mailchimp delivery status** to read delivery counts or **Stop Mailchimp delivery** to stop the occurrence. Staff can also use the API. Send a PUT to `/api/live-events/<event>/<occurrence>/registration/mailchimp/outbound` with the selected `audience` ID and a `mapping` from registration field IDs to Mailchimp merge tags. Include the staff credential and `X-CuePorch-Integration: 1`. The same URL returns delivery counts on GET and stops delivery on DELETE. Viewers can opt in on the webinar registration form. When the audience requires double opt-in, Mailchimp sends its own confirmation. CuePorch preserves existing opt-outs. Delivery runs automatically unless **Event registration delivery** is set to require approval. **Disconnect Mailchimp** deletes the saved workspace credential. Remove the app from your Mailchimp account to revoke the provider grant. [Mailchimp OAuth app setup](https://mailchimp.com/developer/marketing/build/start-developing/set-up-an-oauth-app)
 
@@ -966,7 +1030,7 @@ For outbound registration delivery, declare `crm.lists.write`, `crm.objects.cont
 
 Optional HubSpot engagement delivery sends a custom event and uses the `analytics.behavioral_events.send` OAuth scope. Declare that scope in the HubSpot app and enable `CUEPORCH_HUBSPOT_ENGAGEMENT=1` alongside `CUEPORCH_HUBSPOT_OUTBOUND=1`. Restart CuePorch and reconnect HubSpot before placing the fully qualified custom event name, for example `pe123_cueporch_webinar`, in the occurrence UI. Contact-linked event internal properties are `cueporch_event_title` and `cueporch_registered_at` as textual values, with the latter in ISO UTC, plus `cueporch_live_ms` and `cueporch_replay_ms` as numeric values. If HubSpot rate-limits the request, CuePorch honors Retry-After and sends the same event ID and measurements on retry. [HubSpot event send endpoint](https://developers.hubspot.com/docs/api-reference/latest/events/send-event-data/send-event-occurrence)
 
-For Marketo registration delivery in the development build, set `CUEPORCH_MARKETO_ORIGIN` to the tenant’s HTTPS REST origin, omitting the `/rest` path. Set `CUEPORCH_MARKETO_CLIENT_ID` and `CUEPORCH_MARKETO_CLIENT_SECRET` from the tenant’s API-only custom service. Use an API-only role with permissions to read program assets and lead fields and to write leads and program membership. Choose an Event or Event with Webinar program whose channel has a visible Registered status. CuePorch rehearsed delivery against a simulated Marketo tenant. [Adobe Marketo authentication](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/authentication)
+For Marketo registration delivery, set `CUEPORCH_MARKETO_ORIGIN` to the tenant’s HTTPS REST origin, omitting the `/rest` path. Set `CUEPORCH_MARKETO_CLIENT_ID` and `CUEPORCH_MARKETO_CLIENT_SECRET` from the tenant’s API-only custom service. Use an API-only role with permissions to read program assets and lead fields and to write leads and program membership. Choose an Event or Event with Webinar program whose channel has a visible Registered status. CuePorch rehearsed delivery against a simulated Marketo tenant. [Adobe Marketo authentication](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/authentication)
 
 To send video or showcase registrations to HubSpot or Marketo, save an enabled form first. Open **HubSpot delivery** or **Marketo delivery** in the video’s Interactivity editor or the showcase’s Registration editor. For HubSpot, choose a writable contact segment and the email subscription whose opt-outs CuePorch should check. CuePorch leaves the subscription preference unchanged. For Marketo, choose an eligible Event program. CuePorch checks the lead’s opt-out and uses the program’s **Registered** status.
 
@@ -980,7 +1044,7 @@ To import Salesforce campaign members, enable registration for the webinar and o
 
 For YouTube publishing, enable YouTube Data API v3 for your Google project and register the callback ending in `/integration/oauth/youtube/callback`. Set `CUEPORCH_YOUTUBE_CLIENT_ID` and `CUEPORCH_YOUTUBE_CLIENT_SECRET` for its OAuth client. CuePorch requests the `youtube.upload` scope, keeps the resumable session encrypted, and checks the server’s accepted byte range after an interrupted upload. If YouTube loses the session after the final request, check the channel before starting another copy. [YouTube upload API](https://developers.google.com/youtube/v3/docs/videos/insert) · [Resumable upload contract](https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol)
 
-To connect an account for the YouTube Live preview, enable YouTube Data API v3 and register an OAuth client with the CuePorch HTTPS callback ending in `/integration/oauth/youtube-live/callback`. Set `CUEPORCH_YOUTUBE_LIVE_CLIENT_ID` and `CUEPORCH_YOUTUBE_LIVE_CLIENT_SECRET`. CuePorch requests the `youtube.force-ssl` scope. In **Integrations**, choose **Connect YouTube Live**, then **Show YouTube channels** to verify the connected channel. **Disconnect YouTube Live** clears the grant and requests revocation. In YouTube Studio, schedule a broadcast and bind it to a stream with automatic start and stop enabled. Open the CuePorch occurrence and choose **Simulcast destinations**, **Load YouTube broadcasts**, then **Add YouTube destination**. CuePorch sends the released program to the chosen destination and keeps the stream key encrypted. Removing the destination frees the broadcast and its stream for another occurrence. Disconnecting YouTube Live stops sending and leaves the old destination marked **Disconnected**. [YouTube Live authorization](https://developers.google.com/youtube/data/live/authentication) · [YouTube channel lookup](https://developers.google.com/youtube/data/reference/rest/v3/channels/list)
+To connect an account for YouTube Live, enable YouTube Data API v3 and register an OAuth client with the CuePorch HTTPS callback ending in `/integration/oauth/youtube-live/callback`. Set `CUEPORCH_YOUTUBE_LIVE_CLIENT_ID` and `CUEPORCH_YOUTUBE_LIVE_CLIENT_SECRET`. CuePorch requests the `youtube.force-ssl` scope. In **Integrations**, choose **Connect YouTube Live**, then **Show YouTube channels** to verify the connected channel. **Disconnect YouTube Live** clears the grant and requests revocation. In YouTube Studio, schedule a broadcast and bind it to a stream with automatic start and stop enabled. Open the CuePorch occurrence and choose **Simulcast destinations**, **Load YouTube broadcasts**, then **Add YouTube destination**. CuePorch sends the released program to the chosen destination and keeps the stream key encrypted. Removing the destination frees the broadcast and its stream for another occurrence. Disconnecting YouTube Live stops sending and leaves the old destination marked **Disconnected**. [YouTube Live authorization](https://developers.google.com/youtube/data/live/authentication) · [YouTube channel lookup](https://developers.google.com/youtube/data/reference/rest/v3/channels/list)
 
 For LinkedIn, register the HTTPS callback ending in `/integration/oauth/linkedin/callback` with an application eligible for the `w_organization_social` scope. Set `CUEPORCH_LINKEDIN_CLIENT_ID`, `CUEPORCH_LINKEDIN_CLIENT_SECRET` and the numeric `CUEPORCH_LINKEDIN_COMPANY_ID` for the Company Page. Sign in as a member who can upload video and publish on that Page. The Videos API accepts retained MP4s from 75 KB to 500 MB and documents a duration of three seconds to 30 minutes. If the grant expires, reconnect in CuePorch. To withdraw the grant at LinkedIn, remove the application from your LinkedIn account settings. [LinkedIn Videos](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api?view=li-lms-2026-11) · [LinkedIn Posts](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api?view=li-lms-2026-11)
 
@@ -1027,7 +1091,7 @@ The exhibitor session response contains `embed` (a relative path) and `expires` 
 
 ### Storage, recovery and troubleshooting
 
-The installation directory holds the collection manifest and hashed objects, institution SQLite database, receipts, private credentials and runtime. A provisioned host adds a Compose project with persistent database and media volumes. Vimeo checkpoints bind a migration to its source account and institution. Keep private storage separate from the unpacked software.
+The private data directory holds the collection manifest and hashed objects, institution SQLite database, receipts, private credentials and runtime. A provisioned host adds a Compose project with persistent database and media volumes. Vimeo checkpoints bind a migration to its source account and institution. Keep private storage separate from the unpacked software.
 
 | Symptom | What to check |
 |---|---|
@@ -1036,6 +1100,9 @@ The installation directory holds the collection manifest and hashed objects, ins
 | Transfer shows complete but the player is unavailable | Reload **Manage library and embeds**. Check the delivery job, due time, review queue, processing and destination warning. A private delivery has no public watch route. |
 | A caption is preserved locally but absent from PeerTube | Inspect its language and any duplicate tracks for that language. Use a supported, distinct track and submit the correction. Generated captions depend on the optional TextFlowKit runtime. On **Languages and subtitles**, the setup status distinguishes a missing runtime from a missing Whistle speech model and links to the local caption setup guide. Uploaded subtitle files work without TextFlowKit. |
 | A venue receives access denied | Check grant status, selected cut, agreement window, venue origin, session expiration, referrer and work-specific holds. Issue a fresh session through the venue server. |
+| An organization is linked but sees no works | Linking does not grant playback. A publisher must assign the intended view grants. Do not reuse a team or Watch account as an organization sign-in. |
+| A live scene is missing after recovery | Check whether the deck and scene were explicitly saved. Unsaved same-tab scene/brand recovery remains unverified. Rehearse recovery before a broadcast. |
+| Mail is queued but the recipient has no message | Inspect relay configuration and delivery errors. Confirm the correct canonical origin and recipient address. Relay acceptance does not prove mailbox delivery. |
 | A transfer or upload was interrupted | Restart with the same private directory, source account and institution. Retry the intended delivery in the library so CuePorch can reconcile the saved receipt. |
 
 Run `python cueporch.py verify COLLECTION` to verify stored files. A portable exit records subtitle translation batches in rights-and-routes.json, including the languages, folder, work and job IDs, and item status. To continue active jobs with their existing approval decisions, restore the private backup. For a portable exit, quiesce writes and run `python export_institution.py COLLECTION DATABASE NEW_DIRECTORY`. The private export includes unpublished project titles and saved timeline settings with their owner and revision. Keep it with the other private archive records. To resume the complete service elsewhere, take an offline host snapshot including the institution database, credentials, receipts and video-host data. Restore into fresh volumes and check public **and** restricted viewing before redirecting an institution-owned domain. [Backup and restore commands](OPERATIONS.md#recover-and-exit)
@@ -1043,6 +1110,8 @@ Run `python cueporch.py verify COLLECTION` to verify stored files. A portable ex
 ## Architecture
 
 ### Components and ownership
+
+For the full runtime, identity, live, AI, integration and recovery boundaries, see the [architecture reference and source map](docs/architecture.md). The diagrams below cover the core paths; they are not installed acceptance claims.
 
 ```mermaid
 flowchart LR
@@ -1057,12 +1126,14 @@ flowchart LR
     M --> W
     W --> P[PeerTube API and video host]
     P --> B[Public viewer]
-    A --> S[Restricted screening]
+    A --> S[Access-checked playback]
     M --> S
-    S --> E[Authorized venue viewer]
+    A --> F[Local FFmpeg preparation]
+    F --> M
+    S --> E[Library, review and authorized venue viewers]
 ```
 
-Flask and Waitress serve the institutional UI and API. The delivery worker reads retained objects, applies operator policy and records PeerTube receipts. PeerTube owns transcoding and hosted playback. CuePorch serves grant-protected viewing copies directly so it can check access during delivery. Keeping a separate master lets the institution preserve the work when a publisher or exhibition changes.
+Flask and Waitress serve the institutional UI and API. The delivery worker reads retained objects, applies operator policy and records PeerTube receipts. PeerTube owns transcoding and playback of its hosted copies. CuePorch also prepares local viewing copies and recordings with FFmpeg, and serves access-checked library and review media. CuePorch serves grant-protected viewing copies directly so it can check access during delivery. Keeping a separate master lets the institution preserve the work when a publisher or exhibition changes.
 
 ### Migration and publication
 
@@ -1113,9 +1184,13 @@ A second museum has its own grant and session. Revocation is scoped to the selec
 
 ## Evidence and release boundaries
 
-The 0.2.0 packages passed fresh and upgraded migration, restricted exhibition playback and real hosted publishing on Windows x64, macOS arm64 and Ubuntu amd64. The following field and recovery observations belong to the 0.1.0 baseline.
+0.3.0 is public and its three platform packages, sanitized manifest, notes and checksums have anonymous download verification. The frozen product is `76dd1576`. The release bar was **core subset plus disclosure**, not full Vimeo parity. [Exact package identity, test links and limits](docs/release-status.md)
 
-The acceptance record distinguishes live software behavior, simulated source responses and field observations. The tested Vimeo source was synthetic. Tests played actual LPM viewing copies on PeerTube, exercised an artist and two venues, followed an appeal, and restored access and publishing records on separate volumes. Production Vimeo authentication, physical cable reception, public DNS cutover and staffed support were unobserved. Historical analytics now supports owner-supplied Video report CSV snapshots. The Enterprise Video Analytics import was exercised against a simulated API. Commerce and subscriptions, full showcase reconstruction and Vimeo-specific player scripts remain gaps. [Acceptance record](evidence/ACCEPTANCE.md) · [Historical feature comparison](evidence/vimeo-comparison.md)
+Windows and Ubuntu have retained installed behavioral evidence. macOS has signed/notarized/stapled package, Gatekeeper, clean-install and headless evidence, not a full behavioral run. The final source proof used a corrected test cleanup harness and passed 460 tests with six opt-in skips. Bounded Ubuntu proof covers the cross-role journey, attendee consent/withdrawal and saved slide recovery. It does not prove unsaved same-tab Live Studio scene/brand recovery or the installed desktop organization flows.
+
+Provider fixtures are not live customer accounts or marketplace certification. Manual recording intake is not automatic provider archive import. Sparse variable-frame-rate stepping and prior folder versions remain source-only for the exact installed paths. No separate-WAN, sustained production-scale, commercial DRM, enterprise or standalone mobile/TV application guarantee is made. Mail, weekly analytics and AI usage evidence must not be promoted from source-only to installed proof.
+
+The [acceptance record](evidence/ACCEPTANCE.md) retains earlier source and historical package observations. The [0.1.0 feature comparison](evidence/vimeo-comparison.md) is historical accounting, not a current parity assessment. Historical 0.2.0 packages are withdrawn. Original seller CSVs do not transfer subscriptions, purchases or playback rights.
 
 ### Retain Vimeo On Demand seller exports
 
