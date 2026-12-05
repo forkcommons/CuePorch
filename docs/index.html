@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CuePorch | Video publishing for public media and the arts</title>
-<meta name="description" content="CuePorch by ForkCommons keeps a verified master of every video, publishes through your own PeerTube host, and grants time-limited screenings to venues. Imports from Vimeo. AGPL-3.0-or-later.">
+<meta name="description" content="CuePorch by ForkCommons helps you retain original video, prepare viewing copies, publish through your own PeerTube host, and grant time-limited venue screenings. Imports from Vimeo. AGPL-3.0-or-later.">
 <meta property="og:title" content="CuePorch | Video publishing for public media and the arts">
 <meta property="og:description" content="Keep the master. Publish the viewing copy. Grant one film to one venue for one window.">
 <meta property="og:type" content="website">
@@ -28,7 +28,7 @@
       <a class="hide-sm" href="#exhibit">Exhibition</a>
       <a class="hide-sm" href="#live">Live</a>
       <a class="hide-sm" href="#architecture">Architecture</a>
-      <a href="#start">Install history</a>
+      <a href="#start">Download</a>
       <a href="#status">Status</a>
       <a class="nav-cta" href="https://github.com/forkcommons/CuePorch">GitHub</a>
     </nav>
@@ -41,15 +41,15 @@
 <div class="hero" id="top">
   <div class="wrap hero-grid">
     <div>
-      <p class="eyebrow">By ForkCommons &middot; Development version 0.3.0</p>
+      <p class="eyebrow">By ForkCommons &middot; Released version 0.3.0</p>
       <h1>Keep the master. Publish the viewing copy.</h1>
-      <p class="lede">CuePorch helps organizations and independent creators preserve, publish and control access to their video. It keeps a hashed master of every work, delivers viewing copies through a PeerTube host you control, and lets a museum screen one film for one window without handing out the file.</p>
+      <p class="lede">CuePorch helps organizations and independent creators preserve, publish and control access to their video. Retain hashed originals, prepare local viewing copies, publish through a PeerTube host you control, and grant a museum access to one film for one window. Record, edit and review in the same library.</p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">Read the user manual</a>
-        <a class="btn btn-ghost" href="#start">Package history</a>
+        <a class="btn btn-primary" href="#start">Download 0.3.0</a>
+        <a class="btn btn-ghost" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">Read the manual</a>
       </div>
       <ul class="facts" aria-label="Key facts">
-        <li>Windows, macOS and Linux development; no 0.3.0 installers released</li>
+        <li>Windows x64 · macOS arm64 · Ubuntu amd64</li>
         <li>Self-hosted</li>
         <li>AGPL-3.0-or-later</li>
       </ul>
@@ -58,7 +58,7 @@
     <figure class="figure" style="margin:0">
       <svg class="flow" viewBox="0 0 560 360" role="img" aria-labelledby="flow-title flow-desc">
         <title id="flow-title">How a work moves through CuePorch</title>
-        <desc id="flow-desc">Vimeo, CivicCast packages and browser uploads feed the CuePorch institution service. The service delivers viewing copies to PeerTube for public viewers and issues expiring screening sessions to authorized venues.</desc>
+        <desc id="flow-desc">Vimeo, CivicCast packages and browser uploads feed the CuePorch institution service. The service delivers viewing copies to PeerTube for public viewers and prepares local viewing copies and issues expiring screening sessions to authorized venues.</desc>
         <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="arrowhead"/></marker></defs>
 
         <rect class="box-line" x="6" y="24" width="140" height="62" rx="10"/>
@@ -76,27 +76,27 @@
         <text class="t-lg t-on-ink" x="232" y="94">CuePorch</text>
         <text class="t-sm t-on-ink" x="232" y="114">institution service</text>
         <line x1="232" y1="130" x2="336" y2="130" stroke="#5c7a7e"/>
-        <text class="t-sm t-on-ink" x="232" y="154">Masters and hashes</text>
+        <text class="t-sm t-on-ink" x="232" y="154">Media and hashes</text>
         <text class="t-sm t-on-ink" x="232" y="178">Jobs and routes</text>
         <text class="t-sm t-on-ink" x="232" y="202">Screening grants</text>
         <text class="t-sm t-on-ink" x="232" y="226">Approval policy</text>
-        <text class="t-sm t-on-ink" x="232" y="250">Delivery worker</text>
+        <text class="t-sm t-on-ink" x="232" y="250">FFmpeg + delivery</text>
         <text class="t-sm t-on-ink" x="232" y="282" style="font-size:11px">Flask + SQLite</text>
 
         <path class="arrow" d="M352 110 H400 V80 H416" marker-end="url(#ah)"/>
         <path class="arrow" d="M352 250 H400 V280 H416" marker-end="url(#ah)"/>
 
         <rect class="box" x="418" y="38" width="138" height="62" rx="10"/>
-        <text class="t-lg" x="432" y="64">PeerTube</text><text class="t-sm" x="432" y="84">hosting and player</text>
+        <text class="t-lg" x="432" y="64">PeerTube</text><text class="t-sm" x="432" y="84">hosted copies</text>
         <path class="arrow" d="M487 100 V148" marker-end="url(#ah)"/>
         <rect class="box-line" x="418" y="150" width="138" height="48" rx="10"/>
-        <text class="t-lg" x="432" y="180">Public viewer</text>
+        <text class="t-lg" x="432" y="180">Hosted viewer</text>
 
         <rect class="box" x="418" y="250" width="138" height="62" rx="10"/>
-        <text class="t-lg" x="432" y="276">Venue</text><text class="t-sm" x="432" y="296">expiring session</text>
+        <text class="t-lg" x="432" y="276">Local / venue</text><text class="t-sm" x="432" y="296">checked playback</text>
         <text class="t-sm" x="360" y="336" style="font-size:11px;fill:#37585a">grant-checked copy</text>
       </svg>
-      <figcaption>Redrawn from the component diagram in the user manual. The CuePorch service keeps the master; PeerTube hosts public playback; venues get a viewing copy that CuePorch checks on every request.</figcaption>
+      <figcaption>CuePorch retains the selected media and prepares local playback. PeerTube hosts delivered copies; local viewers and venue screenings use CuePorch&rsquo;s access checks. Original retention is configurable for direct uploads.</figcaption>
     </figure>
   </div>
 </div>
@@ -112,7 +112,7 @@
     <div class="pair">
       <div>
         <h3>The master stays yours</h3>
-        <p>Every import and upload is stored as a hashed object next to an SQLite database in your own library folder. <code>python cueporch.py verify COLLECTION</code> checks the stored files, and <code>export_institution.py</code> writes a portable export with media, hashes, agreements, case history and routes. Uninstalling removes program files separately from the library.</p>
+        <p>Retained media is stored as hashed objects next to an SQLite database in your own library folder. Vimeo transfers retain available originals; direct uploads keep originals by default, with a viewing-copies-only option. <code>python cueporch.py verify COLLECTION</code> checks the stored files, and <code>export_institution.py</code> writes a portable export with media, hashes, agreements, case history and routes. Uninstalling removes program files separately from the library.</p>
       </div>
       <div>
         <h3>Publishing is a step, not a side effect</h3>
@@ -127,7 +127,7 @@
   <div class="wrap">
     <div class="section-head">
       <p class="eyebrow">Capabilities</p>
-      <h2>One library, six jobs.</h2>
+      <h2>From intake to a finished program.</h2>
       <p>Each item below is documented in the <a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">user manual</a> and has a matching screen or endpoint in the source.</p>
     </div>
     <ul class="caps">
@@ -147,7 +147,7 @@
         <h3>Publish on your own PeerTube</h3>
         <p>Connect an existing PeerTube host, or have the launcher provision one with Docker Compose. CuePorch serves institution-controlled watch and embed routes that play the hosted copy.</p>
         <ul>
-          <li>Private first, public when approved</li>
+          <li>Private intake, explicit publication; approvals optional</li>
           <li>Playback, upload and replay tested with real PeerTube</li>
           <li>Optional JavaScript Player API</li>
         </ul>
@@ -189,7 +189,27 @@
           <li>Impressions, views and time watched</li>
         </ul>
       </li>
-    </ul>
+      <li class="cap">
+        <span class="num">07</span>
+        <h3>Edit and reuse your footage</h3>
+        <p>Trim a cut or build a timeline from library clips, title scenes, graphics and licensed stock. Render as a new version while keeping earlier cuts available.</p>
+        <ul><li>Draft projects, templates and brand kits</li><li>Caption cues, alternate audio and optional local dubbing</li></ul>
+        <p class="qual">TextFlowKit, Ollama and stock system voices require separate configuration. Browser and display support determine HDR and Dolby Vision playback.</p>
+      </li>
+      <li class="cap">
+        <span class="num">08</span>
+        <h3>Separate people from permissions</h3>
+        <p>Invite team members, manage workspace roles and link an organization only after its own sign-in. Linking an organization grants no works; a publisher assigns access separately.</p>
+        <ul><li>Separate public Watch and team accounts</li><li>19 human approval switches, all off by default</li></ul>
+        <p class="qual">Installed desktop organization flows remain a disclosed acceptance gap.</p>
+      </li>
+      <li class="cap">
+        <span class="num">09</span>
+        <h3>Connect your publishing workflow</h3>
+        <p>Use configured cloud intake, CRM forms, website embeds, social destinations and live event webhooks. Keep provider credentials and consent choices in the institution you control.</p>
+        <ul><li>Manual historical CSV imports stay distinct from native analytics</li><li>Playback reporting honors browser privacy signals</li></ul>
+        <p class="qual">Integration coverage is bounded by fixtures and source checks, not a promise of every live provider or marketplace.</p>
+      </li>    </ul>
   </div>
 </section>
 
@@ -279,11 +299,11 @@ Authorization: Bearer &lt;grant secret&gt;
     <div class="section-head">
       <p class="eyebrow">Architecture</p>
       <h2>Three languages, each with one job.</h2>
-      <p>The README states the split plainly. Flask and Waitress serve the institutional UI and API; PeerTube owns transcoding and hosted playback.</p>
+      <p>Flask and Waitress serve the UI and API. Local FFmpeg prepares viewing and screening copies; PeerTube separately transcodes and hosts delivered media. See the <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">source-backed architecture and Mermaid diagrams</a>.</p>
     </div>
     <dl class="stack">
       <div><dt>Python</dt><dd>The institutional service, Vimeo importer, grants, approval policy, delivery worker and publication queue.</dd></div>
-      <div><dt>TypeScript</dt><dd>The operator, creator, viewer and screening interfaces, built with <code>tsc</code> and with hls.js 1.6.18 as its one dependency.</dd></div>
+      <div><dt>TypeScript</dt><dd>The operator, creator, viewer and screening interfaces, built with <code>tsc</code>, bundled hls.js 1.6.18 and MediaPipe browser assets.</dd></div>
       <div><dt>Rust</dt><dd>A thin desktop launcher that starts the bundled service and opens your browser. It accepts <code>--data PATH</code> and <code>--headless</code>.</dd></div>
       <div><dt>PeerTube</dt><dd>Public hosting and transcoding. Bring an existing host or let the launcher provision one with Compose.</dd></div>
       <div><dt>CivicCast (optional)</dt><dd>A station can hand its cable file package and caption sidecar to CuePorch. CivicCast keeps schedule, playout and local recording.</dd></div>
@@ -296,84 +316,79 @@ Authorization: Bearer &lt;grant secret&gt;
 <section class="band-sea" id="start">
   <div class="wrap">
     <div class="section-head">
-      <p class="eyebrow">Install</p>
-      <h2>Historical 0.2.0 installation (withdrawn). No current installer.</h2>
-      <p>These steps describe the historical 0.2.0 package layout and are retained for reference only. The 0.2.0 package has been withdrawn, and no 0.3.0 installers are released. Local library and exhibition work can begin before a video host is connected.</p>
+      <p class="eyebrow">Install 0.3.0</p>
+      <h2>A local library, in your own browser.</h2>
+      <p>Download the package for your machine, verify its checksum and signature, then open CuePorch. The desktop launcher starts a private loopback service in your system browser. Local library work does not require a video host.</p>
     </div>
     <div class="starts">
       <div class="start">
-        <h3>Windows</h3>
-        <ol>
-          <li>Run the signed Setup EXE and keep the suggested library folder.</li>
-          <li>Open CuePorch from the Start menu.</li>
-          <li>Enter your institution name, choose <strong>Save setup</strong>, then <strong>Open operator console</strong>.</li>
-          <li>To publish online, add your PeerTube host&rsquo;s HTTPS address and credentials.</li>
-        </ol>
-        <p>The installer bundles Python and FFmpeg. To provision a local host, start a Docker-compatible Linux container engine and select <strong>Set up a local video host</strong>.</p>
+        <h3>Windows x64</h3>
+        <p>Signed Setup EXE. Install, then open CuePorch from the Start menu.</p>
+        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/CuePorch-0.3.0-Windows-x64-Setup.exe">Download Windows</a>
+        <p class="download-note">65.5 MiB · Authenticode signed and timestamped</p>
       </div>
       <div class="start">
-        <h3>macOS and Linux</h3>
-        <ol>
-          <li>Install the macOS package and open CuePorch from Applications, or install the Debian package and launch it from the applications menu.</li>
-          <li>Use <code>--data PATH</code> to open an existing library.</li>
-        </ol>
-        <p>The historical 0.2.0 Mac package carries an ad-hoc signature and is not notarized by Apple. Linux packages were tested on Ubuntu 24.04 amd64.</p>
+        <h3>macOS Apple Silicon</h3>
+        <p>Install the PKG, then open CuePorch from Applications.</p>
+        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/CuePorch-0.3.0-macOS-arm64.pkg">Download macOS</a>
+        <p class="download-note">62.0 MiB · Signed, notarized and stapled</p>
       </div>
       <div class="start">
-        <h3>From source</h3>
-<pre class="code">python launch.py ../station \
-  --institution station \
-  --existing-peer https://video.example.org</pre>
-        <p style="margin-top:.8rem">Set <code>PEERTUBE_USERNAME</code> and <code>PEERTUBE_PASSWORD</code> first. Omit <code>--existing-peer</code> to provision a host. Building packages needs Python 3.13, Rust, Node.js and PyInstaller; see the README.</p>
+        <h3>Ubuntu amd64</h3>
+        <p>Install the DEB with <code>sudo apt install ./cueporch_0.3.0_amd64.deb</code>, then open CuePorch from the applications menu.</p>
+        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/cueporch_0.3.0_amd64.deb">Download Linux</a>
+        <p class="download-note">101.0 MiB · Retained Ubuntu 24.04 evidence</p>
       </div>
     </div>
-    <p style="margin-top:1.6rem;color:var(--muted)">Historical 0.2.0 upgrade note, retained for reference: stop the previous version, back up its complete private data directory and video host, then point Setup at the folder containing <code>operator.json</code> and <code>institution.sqlite</code>. The <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">operations guide</a> covers public deployments and recovery. Checksums for the withdrawn 0.2.0 installers remain in <a href="https://github.com/forkcommons/CuePorch/blob/main/SHA256SUMS">SHA256SUMS</a> for provenance. No upgrade testing is required for 0.3.0 development.</p>
+    <p class="install-links"><a href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/SHA256SUMS.txt">Package checksums</a> · <a href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/candidate-manifest.json">Artifact manifest</a> · <a href="https://github.com/forkcommons/CuePorch/releases/tag/cueporch-0.3.0-signed-314bf4558b5d">Release notes and all assets</a> · <a href="https://github.com/forkcommons/CuePorch/blob/main/README.md">Verification and source setup</a></p>
+    <div class="pair">
+      <div><h3>First successful workflow</h3><p>Name your institution, save setup and open the operator console. Upload a small video privately. Check playback and a review link before granting a venue or publishing. Keep originals when you need source recovery; direct uploads can opt to keep viewing copies only.</p></div>
+      <div><h3>Before going public</h3><p>Connect your own PeerTube host for hosted publication. A public HTTPS server is a separate deployment with its own first-Owner bootstrap, credentials and backups. Stop and back up an existing private data directory and video host before changing an installation. Follow the <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">operations guide</a>.</p></div>
+    </div>
   </div>
 </section>
-
 <!-- STATUS -->
 <section class="band-ink" id="status">
   <div class="wrap">
     <div class="section-head">
-      <p class="eyebrow">Project status</p>
-      <h2>What has been tested, and what has not.</h2>
-      <p>Development version 0.3.0 has no released installers. The 0.2.0 package has been withdrawn but its tag and history are preserved. The tested results below are historical 0.2.0 results; 0.1.0 is the earlier historical baseline. No upgrade testing is required going forward.</p>
+      <p class="eyebrow">Released December 5, 2026</p>
+      <h2>A shipped core, with the limits written down.</h2>
+      <p>0.3.0 is public. Its release bar is core subset plus disclosure, not full Vimeo parity. The packages are tied to frozen source commit <code>76dd1576</code>; all six public assets were downloaded anonymously and verified.</p>
     </div>
     <div class="status">
       <div>
-        <h3><span class="tag">Historical 0.2.0 tested</span> On three platforms</h3>
+        <h3><span class="tag">Observed</span> Retained proof</h3>
         <ul>
-          <li>Fresh and upgraded libraries on Windows x64, macOS 15 Apple Silicon and Ubuntu 24.04 amd64.</li>
-          <li>Restricted exhibition playback and real PeerTube publishing from the installed packages.</li>
-          <li>A 0.1.0 station library kept its watch URL, video identity and operator keys on upgrade.</li>
+          <li>Windows and Ubuntu installed behavior; bounded private upload, review, venue grant, station publication and withdrawal.</li>
+          <li>Saved PDF/PPTX slide backup and restore, independent attendee consent and watch-time CSV.</li>
+          <li>Final source proof: 460 tests, six opt-in skips, zero failures, with a cleanup-corrected test harness separate from the frozen product.</li>
         </ul>
       </div>
       <div>
-        <h3><span class="tag tag-warn">Limits</span> Of that testing</h3>
+        <h3><span class="tag tag-warn">Limits</span> Scope matters</h3>
         <ul>
-          <li>The tests used short fixtures and a simulated Vimeo account. Simulated Vimeo and real browser+FFmpeg source rehearsals do not establish contracted commercial DRM, enterprise delivery at scale, live account export, or release installation.</li>
-          <li>Full-scale migration time, production Vimeo OAuth and station cutover are unmeasured.</li>
-          <li>Physical cable reception, public DNS cutover and staffed support were not observed.</li>
+          <li>macOS signing, Gatekeeper, clean installation and headless evidence, not full behavior or Finder/WebView/quarantine acceptance.</li>
+          <li>Provider fixtures are not live-account or marketplace verification. Local concurrency is not sustained or separate-WAN production scale.</li>
+          <li>Mail, weekly analytics and AI usage have source-only evidence. Optional local models and commercial DRM need separate setup and proof.</li>
         </ul>
       </div>
       <div>
-        <h3><span class="tag tag-warn">Gaps</span> Known</h3>
+        <h3><span class="tag tag-warn">Open</span> Carry-forwards</h3>
         <ul>
-          <li>Per the acceptance record: historical analytics, commerce, showcase reconstruction and Vimeo-specific player scripting.</li>
-          <li>The Vimeo comparison gives no row full-equivalence credit.</li>
-          <li>The historical 0.2.0 native macOS builds are not notarized.</li>
+          <li>Installed desktop organization claim, sign-in, linking, grant and withdrawal flows.</li>
+          <li>Unsaved same-tab Live Studio scene and brand recovery.</li>
+          <li>Production Vimeo OAuth, large migration timing and station cutover remain unobserved. Manual archives do not prove automatic recording archival.</li>
         </ul>
       </div>
     </div>
-    <p style="margin-top:2rem;color:#c9d9d5">Read the evidence yourself: the <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/ACCEPTANCE.md">acceptance record</a> and the <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/vimeo-comparison.md">Vimeo feature comparison</a>. The comparison and the 0.2.0 package results are historical references, not proof of parity and not an available current installer. The acceptance record includes the current 0.3.0 development evidence. The manual describes the current behavior.</p>
+    <p style="margin-top:2rem;color:#c9d9d5">Read the <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md">exact release identity, test runs and disclosures</a>. The <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/ACCEPTANCE.md">acceptance record</a> and <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/vimeo-comparison.md">historical Vimeo comparison</a> retain earlier evidence without turning it into parity credit. The withdrawn 0.2.0 tag and history remain preserved.</p>
   </div>
 </section>
-
 <!-- FINAL -->
 <section class="final" id="contribute">
   <div class="wrap">
     <h2>Read the manual, then try it on a copy of your library.</h2>
-    <p>CuePorch is open source under AGPL-3.0-or-later. Questions, defects and requests go to the issue tracker. The bundled FFmpeg binary comes from the imageio-ffmpeg 0.6.0 distribution; other components keep their own licenses, listed in <a href="https://github.com/forkcommons/CuePorch/blob/main/NOTICES.md">NOTICES.md</a>.</p>
+    <p>CuePorch is open source under AGPL-3.0-or-later. Questions, defects and requests go to the issue tracker. Windows and macOS use imageio-ffmpeg 0.6.0; Linux uses a separately pinned FFmpeg archive. Components keep their own licenses, listed in <a href="https://github.com/forkcommons/CuePorch/blob/main/NOTICES.md">NOTICES.md</a>.</p>
     <div class="cta-row">
       <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">User manual</a>
       <a class="btn btn-ghost" href="https://github.com/forkcommons/CuePorch/issues">Open an issue</a>
