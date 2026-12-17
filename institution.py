@@ -314,6 +314,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
         intake_watch.migrate(db)
         folder_slack.migrate(db)
         vimeo_analytics_history.initialize(db)
+        SCHEMA_VERSION = 1
+        current_schema = db.execute("PRAGMA user_version").fetchone()[0]
+        if current_schema < SCHEMA_VERSION:
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     app = Flask(__name__)
     app.extensions["account_reset_delivery"] = account_recovery.ResetDelivery()
     app.config["MAX_CONTENT_LENGTH"] = 65536
@@ -1708,9 +1712,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/api/screening-copies")
     def screening_copies():
         staff()
-        catalog = json.loads((root / "manifest.json").read_text(encoding="utf8"))
-        works.update({w["id"]: w for w in catalog["works"]})
-        with tx() as con:
+        catalog = read_manifest()
+        with tx(write=False) as con:
             deleted = {
                 row[0]
                 for row in con.execute(
@@ -2176,8 +2179,25 @@ def create_app(root, database, operator, institution, simulation=None, *,
             )
         return "", 204
 
+    manifest_lock = Lock()
+    manifest_cache = {"sig": None, "data": manifest}
+
+    def read_manifest():
+        manifest_path = root / "manifest.json"
+        stat = manifest_path.stat()
+        sig = (stat.st_mtime_ns, stat.st_size)
+        with manifest_lock:
+            if manifest_cache["sig"] == sig and manifest_cache["data"] is not None:
+                return manifest_cache["data"]
+            loaded = json.loads(manifest_path.read_text(encoding="utf8"))
+            manifest_cache["sig"] = sig
+            manifest_cache["data"] = loaded
+            works.clear()
+            works.update({work["id"]: work for work in loaded["works"]})
+            return loaded
+
     def read_library_works():
-        return json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
+        return list(read_manifest()["works"])
 
     workspace_capacity.register(app, tx, root, team_origin, operator_name, team_member, read_library_works)
 
@@ -2218,6 +2238,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
     library_trash.register(app, tx, staff, read_library_works)
     def remember_work(work):
         works[work["id"]] = work
+        with manifest_lock:
+            manifest_cache["sig"] = None
 
     start_editor, start_file_links, start_ai_drafts, replace_video = library_actions.register(
         app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
@@ -2518,7 +2540,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/api/embed-map.csv")
     def embed_map():
         staff()
-        data = json.loads((root / "manifest.json").read_text(encoding="utf8"))
+        data = read_manifest()
         with tx(write=False) as con:
             creator_private = creator_private_mode.restricted_works(con)
             routes = {
@@ -2656,8 +2678,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.post("/api/delivery/<work_id>")
     def deliver_work(work_id):
         staff()
-        manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))
-        works.update({w["id"]: w for w in manifest["works"]})
+        read_manifest()
         work = works.get(work_id)
         if not work:
             abort(404)
@@ -2692,7 +2713,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.post("/api/migration/publish-eligible")
     def publish_eligible_imports():
         staff()
-        manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))
+        manifest = read_manifest()
         queued = 0
         with tx() as con:
             enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
