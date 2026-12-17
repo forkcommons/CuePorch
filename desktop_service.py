@@ -5,8 +5,10 @@ import base64
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
+import sqlite3
 import sys
 import tempfile
 import subprocess
@@ -206,10 +208,15 @@ def main():
     def local_access():
         if request.host != "127.0.0.1:" + str(port):
             abort(403)
-        if request.path.startswith("/desktop/api/") and not hmac.compare_digest(
-            request.headers.get("Authorization", ""), "Bearer " + token
-        ):
-            abort(403)
+        if request.path.startswith("/desktop/api/"):
+            header_ok = hmac.compare_digest(
+                request.headers.get("Authorization", ""), "Bearer " + token
+            )
+            cookie_ok = hmac.compare_digest(
+                request.cookies.get("cueporch_desktop", ""), token
+            )
+            if not (header_ok or cookie_ok):
+                abort(403)
 
     @shell.get("/healthz")
     def desktop_healthz():
@@ -239,13 +246,65 @@ def main():
         institution_name = keys.get("institution")
         name = (desktop_workspaces.workspace_name(home, institution_name)
                 if isinstance(institution_name, str) and institution_name else None)
-        return jsonify(
+        response = jsonify(
             institution=institution_name,
             workspace_name=name,
             operator=keys.get("operator"),
             can_create=desktop_workspaces.can_create(home),
             origin=settings.get("origin") or os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"),
             data=str(home),
+            version=network_runtime.app_version(),
+        )
+        response.set_cookie(
+            "cueporch_desktop",
+            token,
+            httponly=True,
+            samesite="Strict",
+            path="/desktop",
+        )
+        return response
+
+    @shell.get("/desktop/api/diagnostics")
+    def diagnostics():
+        db_path = home / "institution.sqlite"
+        wal_mode = None
+        foreign_keys = None
+        schema_version = None
+        if db_path.is_file():
+            try:
+                con = sqlite3.connect(db_path, timeout=5)
+                try:
+                    wal_mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+                    foreign_keys = con.execute("PRAGMA foreign_keys").fetchone()[0]
+                    schema_version = con.execute("PRAGMA user_version").fetchone()[0]
+                finally:
+                    con.close()
+            except sqlite3.Error:
+                pass
+        log_lines = []
+        log_path = home / "service.log"
+        if log_path.is_file():
+            try:
+                raw_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-100:]
+                for line in raw_lines:
+                    scrubbed = re.sub(r"Bearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", line)
+                    scrubbed = re.sub(r"/desktop#[A-Za-z0-9._~+/-]+", "/desktop#[REDACTED]", scrubbed)
+                    log_lines.append(scrubbed)
+            except OSError:
+                pass
+        return (
+            jsonify(
+                version=network_runtime.app_version(),
+                python=sys.version.split()[0],
+                data=str(home),
+                configured=institution is not None,
+                wal_mode=wal_mode,
+                foreign_keys=foreign_keys,
+                schema_version=schema_version,
+                recent_log_lines=log_lines,
+            ),
+            200,
+            {"Cache-Control": "no-store"},
         )
 
     @shell.post("/desktop/api/setup")

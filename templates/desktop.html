@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>CuePorch desktop</title>
 <main>
-  <h1>CuePorch</h1>
+  <h1>CuePorch <small id="version"></small></h1>
   <p>Set up your station or collection on this computer.</p>
   <form id="setup">
     <label>Institution name <input id="name" name="institution" maxlength="32" required></label>
@@ -102,6 +102,7 @@
   </section>
   <p role="status" id="message"></p>
   <p id="data"></p>
+  <button type="button" id="downloadDiagnostics">Download diagnostics</button>
   <button id="quit">Quit CuePorch</button>
 </main>
 <script type="module" src="/static/ui/desktop.js"></script>
