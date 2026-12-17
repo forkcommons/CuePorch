@@ -107,10 +107,12 @@ fn run() -> io::Result<()> {
         };
     }
     fs::create_dir_all(&home)?;
+    let log_path = home.join("service.log");
+    rotate_log_if_needed(&log_path, 10 * 1024 * 1024)?;
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(home.join("service.log"))?;
+        .open(&log_path)?;
     let mut child = backend(root)
         .arg("--data")
         .arg(&home)
@@ -146,6 +148,24 @@ fn run() -> io::Result<()> {
     }
     Ok(())
 }
+fn rotate_log_if_needed(path: &Path, max_bytes: u64) -> io::Result<()> {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if meta.len() > max_bytes {
+        let mut rotated = path.as_os_str().to_os_string();
+        rotated.push(".1");
+        let rotated_path = PathBuf::from(rotated);
+        if rotated_path.exists() {
+            fs::remove_file(&rotated_path)?;
+        }
+        fs::rename(path, &rotated_path)?;
+    }
+    Ok(())
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
@@ -171,5 +191,43 @@ fn main() {
             }
         }
         std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rotate_log_if_needed;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn rotates_log_only_when_above_limit() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("cueporch-log-rot-{nonce}"));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("service.log");
+        let rotated = dir.join("service.log.1");
+
+        // Missing file is a no-op
+        rotate_log_if_needed(&log, 10).unwrap();
+        assert!(!rotated.exists());
+
+        // Below threshold stays in place
+        fs::write(&log, b"12345").unwrap();
+        rotate_log_if_needed(&log, 10).unwrap();
+        assert!(log.exists());
+        assert!(!rotated.exists());
+
+        // Above threshold rotates to service.log.1, overwriting previous .1
+        fs::write(&rotated, b"stale").unwrap();
+        fs::write(&log, b"0123456789abcdef").unwrap();
+        rotate_log_if_needed(&log, 10).unwrap();
+        assert!(!log.exists());
+        assert_eq!(fs::read(&rotated).unwrap(), b"0123456789abcdef");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

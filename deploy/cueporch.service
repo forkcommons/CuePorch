@@ -1,0 +1,23 @@
+[Unit]
+Description=CuePorch Institutional Video Service
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cueporch
+Group=cueporch
+WorkingDirectory=/opt/cueporch
+EnvironmentFile=/etc/cueporch/cueporch.env
+ExecStart=/opt/cueporch/.venv/bin/python /opt/cueporch/institution.py --host 127.0.0.1 --port 19001 /var/lib/cueporch/collection /var/lib/cueporch/institution.sqlite "${CUEPORCH_INSTITUTION}"
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cueporch
+
+[Install]
+WantedBy=multi-user.target

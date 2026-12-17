@@ -12,6 +12,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from library_interactivity import text_field
 from library_registration import csv_cell
+import network_runtime
 
 
 SCHEMA = """
@@ -165,7 +166,7 @@ def register(app, tx, staff, signing_key, operator_access, audience_access):
                 if not isinstance(body, dict):
                     abort(422, "Choose a chat action.")
                 if body.get("type") == "message":
-                    network = hmac.digest(signing_key.encode(), str(request.remote_addr).encode(), "sha256").hex()
+                    network = hmac.digest(signing_key.encode(), str(network_runtime.client_ip()).encode(), "sha256").hex()
                     posted(con, uid, opens, viewer, body, network)
                 elif body.get("type") == "remove":
                     moderate(con, uid, opens, body, viewer)
