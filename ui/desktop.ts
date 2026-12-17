@@ -84,7 +84,12 @@ async function refresh() {
     can_create?: boolean;
     origin?: string;
     data: string;
+    version?: string;
   } = await response.json();
+  const versionBadge = document.getElementById("version");
+  if (versionBadge && data.version) {
+    versionBadge.textContent = "v" + data.version;
+  }
   document.getElementById("data")!.textContent = "Library folder: " + data.data;
   if (data.institution && data.operator) {
     sessionStorage.setItem("cueporchOperator", data.operator);
@@ -991,6 +996,25 @@ createWorkspace.onsubmit = async event => {
   } catch {message.textContent = "Check the workspace list before trying again.";}
   finally {button.disabled = false; await showWorkspaces();}
 };
+const downloadDiagnostics = document.getElementById("downloadDiagnostics");
+if (downloadDiagnostics) {
+  downloadDiagnostics.onclick = async () => {
+    const response = await fetch("/desktop/api/diagnostics", { headers });
+    if (!response.ok) {
+      message.textContent = "Could not load diagnostics.";
+      return;
+    }
+    const blob = new Blob([await response.text()], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "cueporch-diagnostics.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+}
 void refresh().then(async () => {
   await showWorkspaces();
   await refreshOrganization();

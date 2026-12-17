@@ -146,7 +146,20 @@ class ProtectedMedia:
         self.origin = origin
         self.root = root / "protected-dash"
         self.receipts = database.parent / (database.stem + "-receipts")
-        self.key = AESGCM(hmac.digest(operator.encode(), b"CuePorch protected media custody", "sha256"))
+        self.legacy_key = AESGCM(hmac.digest(operator.encode(), b"CuePorch protected media custody", "sha256"))
+        self.media_key_path = database.parent / (database.stem + ".media-key")
+        env_secret = os.environ.get("CUEPORCH_MEDIA_KEY", "").strip()
+        if env_secret:
+            if len(env_secret) < 24:
+                raise ValueError("CUEPORCH_MEDIA_KEY must contain at least 24 characters")
+            media_secret = env_secret
+        elif self.media_key_path.is_file():
+            media_secret = self.media_key_path.read_text(encoding="utf8").strip()
+            if len(media_secret) < 24:
+                raise ValueError("Stored media key file is invalid")
+        else:
+            media_secret = operator
+        self.key = AESGCM(hmac.digest(media_secret.encode(), b"CuePorch protected media custody", "sha256"))
         # Retain this fingerprint domain so prior Widevine keys cannot be reused under PlayReady.
         self.provider_fingerprint = hmac.digest(operator.encode(), b"CuePorch used Widevine keys", "sha256")
         self.provider_urls = {name: os.environ.get(f"CUEPORCH_{name.upper()}_PROXY_URL", "") for name in PROVIDERS}
@@ -177,9 +190,15 @@ class ProtectedMedia:
         binding = self.provider_binding(name, purpose, work, generation, source, kid)
         return nonce + self.key.encrypt(nonce, value, binding)
 
+    def _decrypt(self, value, binding):
+        try:
+            return self.key.decrypt(value[:12], value[12:], binding)
+        except InvalidTag:
+            return self.legacy_key.decrypt(value[:12], value[12:], binding)
+
     def open_provider(self, value, name, purpose, work, generation, source, kid):
         binding = self.provider_binding(name, purpose, work, generation, source, kid)
-        return self.key.decrypt(value[:12], value[12:], binding)
+        return self._decrypt(value, binding)
 
     def provision_provider(self, con, name, data, work, pending, source):
         if not self.provider_urls[name]:
@@ -390,8 +409,10 @@ class ProtectedMedia:
                     if not isinstance(message, dict) or message.get("kids") != [b64(kid)] or message.get("type") != "temporary":
                         abort(404)
                     try:
-                        clear = self.key.decrypt(wrapped[:12], wrapped[12:],
-                                                 scope(uid, generation, row["active_source"], kid, cut))
+                        clear = self._decrypt(
+                            wrapped,
+                            scope(uid, generation, row["active_source"], kid, cut),
+                        )
                     except (InvalidTag, TypeError, ValueError):
                         abort(404)
                     return private(jsonify(keys=[{"kty": "oct", "kid": b64(kid), "k": b64(clear)}], type="temporary"))
