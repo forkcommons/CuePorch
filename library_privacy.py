@@ -23,6 +23,7 @@ import library_share
 import library_embed
 import library_appearance
 import library_audio
+import network_runtime
 import library_sdr_quality
 import projected_media
 from library_languages import original_language, track_key, track_kind, tracks_for, viewer_tracks
@@ -199,7 +200,7 @@ def current_settings(con, uid):
 def try_password(con, operator, uid, value, password_hash):
     if not value or len(value) > 256:
         return False
-    visitor = hmac.new(operator.encode(), (request.remote_addr or "").encode(), hashlib.sha256).hexdigest()
+    visitor = hmac.new(operator.encode(), network_runtime.client_ip().encode(), hashlib.sha256).hexdigest()
     now = time.time()
     con.execute("DELETE FROM library_privacy_attempt WHERE since<=?", (now - 60,))
     attempt = con.execute(

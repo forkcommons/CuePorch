@@ -15,6 +15,7 @@ from catalog import video_version_key
 import library_appearance
 from library_languages import language_tag, original_language, track_language, viewer_tracks
 import local_model
+import network_runtime
 import subtitles
 
 
@@ -54,7 +55,7 @@ def available(con, work, surface, enabled):
 
 def consume(con, secret):
     now = int(time.time())
-    visitor = hmac.digest(secret, b"video-questions:" + (request.remote_addr or "").encode(), "sha256").hex()
+    visitor = hmac.digest(secret, b"video-questions:" + network_runtime.client_ip().encode(), "sha256").hex()
     con.execute("DELETE FROM video_question_budget WHERE until<=?", (now,))
     row = con.execute("SELECT questions FROM video_question_budget WHERE visitor=?", (visitor,)).fetchone()
     if row and row["questions"] >= QUESTIONS_PER_MINUTE:

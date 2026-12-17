@@ -28,6 +28,7 @@ import creator_private_mode
 import event_series_team_access
 import analytics_reports
 import library_analytics
+import network_runtime
 import library_folders
 import library_trash
 import mail_relay
@@ -268,7 +269,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
 
     def limit(con, operation, subject=""):
         now = time.time()
-        peer = request.remote_addr or ""
+        peer = network_runtime.client_ip()
         con.execute("DELETE FROM team_auth_attempt WHERE expires<=?", (now,))
         checks = ((peer, 120), (peer + "|" + subject, 12)) if subject else ((peer, 60),)
         for value, maximum in checks:

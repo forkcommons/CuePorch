@@ -23,6 +23,7 @@ from browser_account_security import (email_key, json_mutation, password, privat
                                       workspace_session, workspace_session_cookie)
 import community_analytics
 import content_rating
+import network_runtime
 import creator_profiles
 import team_branding
 import viewer_locale
@@ -103,7 +104,7 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
 
     def limit(con, action, subject=None):
         now = time.time()
-        source = request.remote_addr or ""
+        source = network_runtime.client_ip()
         con.execute("DELETE FROM audience_auth_attempt WHERE expires<=?", (now,))
         checks = [(source, 150, 600)] if action != "signup" else [(source, 30, 3600)]
         if subject:

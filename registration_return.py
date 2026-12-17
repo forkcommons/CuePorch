@@ -11,6 +11,7 @@ from flask import abort, request
 
 import mail_relay
 from library_registration import EMAIL, meets_current_requirements
+import network_runtime
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS registration_sign_on(
@@ -86,7 +87,7 @@ class SignOn:
             if len(address) > 254 or not EMAIL.fullmatch(address):
                 return False, {"step": "email"}, "Enter the email you used to register."
             address_key = address.casefold()
-            source = self.digest("registration sender", request.remote_addr or "")
+            source = self.digest("registration sender", network_runtime.client_ip())
             target = self.digest("registration recipient", address_key)
             if not self.limit(con, source, now, CODE_LIFETIME, 120):
                 return False, {"step": "email"}, "Too many requests. Try again in a few minutes."

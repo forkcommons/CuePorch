@@ -24,6 +24,7 @@ from flask import abort, jsonify, make_response, render_template, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import desktop_workspaces
+import network_runtime
 from browser_account_security import (
     account_cookie,
     cookie_session,
@@ -477,7 +478,7 @@ def _session_member(con, secure, organization, *, touch=True):
 def _limit(con, login, *, shared_peer=True):
     now = time.time()
     con.execute("DELETE FROM organization_auth_attempt WHERE expires<=?", (now,))
-    peer = request.remote_addr or ""
+    peer = network_runtime.client_ip()
     # Behind the documented reverse proxy every client shares the proxy address.
     # The server path keeps the per-login bucket only, so one client cannot lock
     # every member out by exhausting the peer-wide bucket.
@@ -496,7 +497,7 @@ def _limit(con, login, *, shared_peer=True):
 
 def _failed(con, login, *, shared_peer=True):
     now = time.time()
-    peer = request.remote_addr or ""
+    peer = network_runtime.client_ip()
     if shared_peer:
         values = (peer, peer + "|" + login)
     else:
