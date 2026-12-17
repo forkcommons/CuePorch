@@ -18,6 +18,7 @@ from flask import Flask, abort, jsonify, render_template, request
 from waitress import create_server, wasyncore
 
 import desktop_workspaces
+import network_runtime
 import organization
 import dash_transmitter
 import team_branding
@@ -210,6 +211,22 @@ def main():
         ):
             abort(403)
 
+    @shell.get("/healthz")
+    def desktop_healthz():
+        return (
+            jsonify(ok=True, service="cueporch-desktop", version=network_runtime.app_version()),
+            200,
+            {"Cache-Control": "no-store"},
+        )
+
+    @shell.get("/ready")
+    def desktop_ready():
+        return (
+            jsonify(ok=True, ready=True, configured=institution is not None, version=network_runtime.app_version()),
+            200,
+            {"Cache-Control": "no-store"},
+        )
+
     @shell.get("/desktop")
     def desktop():
         return render_template("desktop.html", logo_bytes=team_branding.LOGO_BYTES,
@@ -385,6 +402,7 @@ def main():
         dispatch,
         host="127.0.0.1",
         port=port,
+        threads=network_runtime.http_threads(default=8),
         max_request_body_size=int(
             os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", 8 * 1024**3)
         ),

@@ -30,6 +30,7 @@ from flask import (
     abort,
     g,
     has_request_context,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -37,6 +38,8 @@ from flask import (
     url_for,
 )
 from waitress import serve
+
+import network_runtime
 
 from cueporch import dump, verify
 from catalog import video_version_key
@@ -208,6 +211,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
         raise ValueError("Collection does not belong to this institution")
     works = {work["id"]: work for work in manifest["works"]}
     with closing(sqlite3.connect(database, timeout=30)) as db, db:
+        db.execute("PRAGMA busy_timeout=30000")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
         db.executescript(
             "BEGIN IMMEDIATE;\n"
             + SCHEMA
@@ -332,6 +338,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
         con = sqlite3.connect(database, timeout=30)
         con.row_factory = sqlite3.Row
         try:
+            con.execute("PRAGMA busy_timeout=30000")
+            con.execute("PRAGMA foreign_keys=ON")
             con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield con
             con.commit()
@@ -488,9 +496,37 @@ def create_app(root, database, operator, institution, simulation=None, *,
         response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
 
+    @app.get("/healthz")
+    def healthz():
+        return (
+            jsonify(ok=True, service="cueporch", version=network_runtime.app_version()),
+            200,
+            {"Cache-Control": "no-store"},
+        )
+
+    @app.get("/ready")
+    def ready():
+        try:
+            with tx(write=False) as con:
+                con.execute("SELECT 1").fetchone()
+            manifest_ok = (root / "manifest.json").is_file()
+        except (OSError, sqlite3.Error):
+            manifest_ok = False
+        if not manifest_ok:
+            return (
+                jsonify(ok=False, ready=False),
+                503,
+                {"Cache-Control": "no-store"},
+            )
+        return (
+            jsonify(ok=True, ready=True, version=network_runtime.app_version()),
+            200,
+            {"Cache-Control": "no-store"},
+        )
+
     @app.get("/operator")
     def console():
-        with tx() as con:
+        with tx(write=False) as con:
             brand = team_branding.read(con, institution)
             _, picks = library_discovery.picks(con)
             entries = public_listing(con) if picks else {}
@@ -502,7 +538,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     def operator_search():
         query = request.args.get("q", "").strip()[:120]
         if request.args.get("scope") == "watch":
-            with tx() as con:
+            with tx(write=False) as con:
                 if not team_sharing_policy.public_search_allowed(con, team_origin):
                     abort(403, "This workspace prohibits public search for signed-in team members.")
             return redirect(url_for("catalog", q=query))
@@ -1527,7 +1563,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/api/policy")
     def policies():
         staff()
-        with tx() as con:
+        with tx(write=False) as con:
             values = dict(con.execute("SELECT step,required FROM policy"))
         return {step: bool(values.get(step)) for step in STEPS}
 
@@ -1611,7 +1647,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/api/actions")
     def waiting():
         staff()
-        with tx() as con:
+        with tx(write=False) as con:
             return [
                 {key: row[key] for key in row.keys() if row[key] is not None}
                 for row in con.execute(
@@ -1636,7 +1672,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/api/actions/<uid>")
     def get_action(uid):
         staff()
-        with tx() as con:
+        with tx(write=False) as con:
             row = con.execute("SELECT * FROM action WHERE id=?", (uid,)).fetchone()
             if not row:
                 abort(404)
@@ -2361,7 +2397,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/api/library/header")
     def library_header():
         staff()
-        with tx() as con:
+        with tx(write=False) as con:
             rows = con.execute(
                 "SELECT CASE "
                 "WHEN m.name IS NULL OR trim(m.name) = '' "
@@ -2383,7 +2419,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     def library():
         actor = staff()
         data = read_library_works()
-        with tx() as con:
+        with tx(write=False) as con:
             jobs = con.execute(
                 "SELECT j.work,j.status,j.remote,j.error,r.kind AS route_kind FROM publication_job j LEFT JOIN route r ON r.slug=j.work AND r.kind=j.kind ORDER BY j.rowid"
             ).fetchall()
@@ -2483,7 +2519,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     def embed_map():
         staff()
         data = json.loads((root / "manifest.json").read_text(encoding="utf8"))
-        with tx() as con:
+        with tx(write=False) as con:
             creator_private = creator_private_mode.restricted_works(con)
             routes = {
                 r["slug"]: r["kind"]
@@ -2609,7 +2645,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/api/delivery")
     def delivery_jobs():
         staff()
-        with tx() as con:
+        with tx(write=False) as con:
             return [
                 dict(row)
                 for row in con.execute(
@@ -2718,6 +2754,7 @@ if __name__ == "__main__":
         ),
         host="127.0.0.1",
         port=args.port,
+        threads=network_runtime.http_threads(default=16),
         max_request_body_size=int(
             os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3))
         ),

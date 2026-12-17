@@ -14,6 +14,7 @@ from urllib3.exceptions import HTTPError
 
 from event_media import (FORMATS, LIVE_CACHE_SEGMENT_BYTES, LIVE_CACHE_TTL, LIVE_FILE,
                          RELAY_TOKEN, Gateway, LiveRepresentation, cached_media)
+import network_runtime
 
 
 PREFIX = "/lan-event-media"
@@ -164,7 +165,8 @@ def main(argv=None):
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     serve(create_app(os.environ["CUEPORCH_LAN_EDGE_ORIGIN"], os.environ["CUEPORCH_LAN_EDGE_TOKEN"]),
-          host="127.0.0.1", port=args.port)
+          host="127.0.0.1", port=args.port,
+          threads=network_runtime.http_threads(default=8))
 
 
 if __name__ == "__main__":
