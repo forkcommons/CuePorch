@@ -1,24 +1,25 @@
 # CuePorch by ForkCommons
 
-**0.3.0 released · Windows x64, macOS Apple Silicon and Linux amd64**
+**0.4.0 release candidate · Windows x64, macOS Apple Silicon, Linux amd64, and Docker/systemd server**
 
 CuePorch helps organizations and independent creators preserve, publish and control access to video. Keep a private library, move accessible work from Vimeo, review cuts, record and edit in the browser, run live events, and grant a venue a timed screening. Publish eligible viewing copies through a PeerTube host you control.
 
-[Download 0.3.0](https://github.com/forkcommons/CuePorch/releases/tag/cueporch-0.3.0-signed-314bf4558b5d) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
+[Releases](https://github.com/forkcommons/CuePorch/releases) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
 
 ## Install and get your first video playing
 
-Download the package for your platform from the release above. Use its accompanying `SHA256SUMS.txt` and `candidate-manifest.json`, not the root `SHA256SUMS`, which records the withdrawn 0.2.0 packages.
+Download the package for your platform from the [Releases](https://github.com/forkcommons/CuePorch/releases) page and verify it against the release `SHA256SUMS.txt`.
 
 | Platform | Package | Release verification |
 | --- | --- | --- |
-| Windows x64 | `CuePorch-0.3.0-Windows-x64-Setup.exe` | Authenticode signed by Scott Converse and timestamped |
-| macOS arm64 | `CuePorch-0.3.0-macOS-arm64.pkg` | Signed, notarized and stapled |
-| Linux amd64 | `cueporch_0.3.0_amd64.deb` | SHA-256 verified; Ubuntu installation evidence |
+| Windows x64 | `CuePorch-0.4.0-Windows-x64-Setup.exe` | Authenticode signed by Scott Converse and timestamped |
+| macOS arm64 | `CuePorch-0.4.0-macOS-arm64.pkg` | Signed, notarized and stapled |
+| Linux amd64 | `cueporch_0.4.0_amd64.deb` | SHA-256 verified; Ubuntu installation evidence |
+| Server stack | `deploy/compose.server.yml` / `deploy/cueporch.service` | Docker + Caddy + PeerTube + systemd (`--host`, `/healthz`, `/ready`) |
 
-On Windows, check the downloaded hash with `Get-FileHash .\CuePorch-0.3.0-Windows-x64-Setup.exe -Algorithm SHA256` and the publisher with `Get-AuthenticodeSignature .\CuePorch-0.3.0-Windows-x64-Setup.exe`. Require `Valid` and Scott Converse. On macOS use `shasum -a 256` and `pkgutil --check-signature`; on Linux use `sha256sum`. Compare the entire digest with the release checksum file before installing. Do not bypass an unexpected signature or hash failure.
+On Windows, check the downloaded hash with `Get-FileHash .\CuePorch-0.4.0-Windows-x64-Setup.exe -Algorithm SHA256` and the publisher with `Get-AuthenticodeSignature .\CuePorch-0.4.0-Windows-x64-Setup.exe`. Require `Valid` and Scott Converse. On macOS use `shasum -a 256` and `pkgutil --check-signature`; on Linux use `sha256sum`. Compare the entire digest with the release checksum file before installing. Do not bypass an unexpected signature or hash failure.
 
-1. Run Windows Setup, install the macOS package, or install the Debian package with `sudo apt install ./cueporch_0.3.0_amd64.deb`.
+1. Run Windows Setup, install the macOS package, or install the Debian package with `sudo apt install ./cueporch_0.4.0_amd64.deb`.
 2. Open CuePorch from the Start menu, Applications or your Linux applications menu. The native launcher starts a local service and opens your **system browser**.
 3. Enter your institution name, choose **Save setup**, then **Open operator console**.
 4. Start with a short private upload. Check the viewing copy and captions in the Library before sharing or publishing. Check the original-file retention setting first: direct uploads can opt out of retaining the original.

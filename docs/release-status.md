@@ -1,4 +1,17 @@
-# CuePorch 0.3.0 release evidence and limits
+# CuePorch 0.4.0 & 0.3.0 release evidence and limits
+
+## CuePorch 0.4.0 (Production Server Hardening & Synthetic Pilot)
+
+CuePorch `0.4.0` adds production server hardening, catalog scale caching, opt-in DRM key custody decoupling, Day-1 onboarding (`init_owner.py`, desktop session persistence & diagnostics, quickstart guides), and container/systemd server packaging (`deploy/Dockerfile`, `deploy/compose.server.yml`, `deploy/cueporch.service`):
+
+- **Trusted reverse-proxy rate limiting (`network_runtime.py`):** Honors `X-Forwarded-For` only from configured/loopback trusted proxies across all 7 rate-limit sites while keeping `secure_site()` and `observed_region()` bound to the real TCP peer.
+- **SQLite & HTTP concurrency:** Enables `WAL` mode, `foreign_keys=ON`, `busy_timeout=30000`, read-only `tx(write=False)` on pure-SELECT routes, `PRAGMA user_version` schema tracking, mtime/size-guarded `manifest.json` caching, and configurable Waitress threads (`CUEPORCH_HTTP_THREADS`).
+- **Operational readiness:** Adds SMTP `STARTTLS` (port 587) with sanitized error logging, `/healthz` and `/ready` probes, native `service.log` rotation (> 10 MiB), and `SECURITY.md`.
+- **Verification boundary:** Verified on the full `Acceptance CI` suite and a synthetic full-stack station pilot (`acceptance/test_synthetic_station_pilot.py`) using synthetic media and local protocol fixtures. Live third-party vendor tenants and multi-WAN deployments remain outside automated fixture claims.
+
+---
+
+## CuePorch 0.3.0 (Historical Release Evidence)
 
 **Current release, published December 5, 2026.** This page separates package availability, retained runtime evidence and work that remains unverified. It does not assign full-equivalence credit to a feature ledger.
 
