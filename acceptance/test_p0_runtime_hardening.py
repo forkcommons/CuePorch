@@ -216,3 +216,19 @@ def test_mail_relay_starttls_and_sanitized_logging(monkeypatch, caplog):
         assert mail_relay.delivery_outcome(cfg, "member@example.org", "Hi", "Body") == "failed"
     assert "super-secret-password" not in caplog.text
     assert "OSError" in caplog.text
+
+
+def test_server_packaging_artifacts_present():
+    deploy = ROOT / "deploy"
+    dockerfile = (deploy / "Dockerfile").read_text(encoding="utf-8")
+    entrypoint = (deploy / "docker-entrypoint.sh").read_text(encoding="utf-8")
+    compose = (deploy / "compose.server.yml").read_text(encoding="utf-8")
+    unit = (deploy / "cueporch.service").read_text(encoding="utf-8")
+
+    assert "HEALTHCHECK" in dockerfile
+    assert "/healthz" in dockerfile
+    assert "--host" in entrypoint
+    assert "cueporch:" in compose and "caddy:" in compose and "coturn:" in compose
+    assert "ExecStart=" in unit and "NoNewPrivileges=true" in unit
+    assert "--host" in (ROOT / "institution.py").read_text(encoding="utf-8")
+

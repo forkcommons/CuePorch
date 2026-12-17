@@ -2736,6 +2736,11 @@ if __name__ == "__main__":
     parser.add_argument("collection", type=Path)
     parser.add_argument("database", type=Path)
     parser.add_argument("institution")
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("CUEPORCH_BIND_HOST", "127.0.0.1"),
+        help="Bind host (default: CUEPORCH_BIND_HOST or 127.0.0.1)",
+    )
     parser.add_argument("--port", type=int, default=19001)
     parser.add_argument("--simulate", help="Local rehearsal source origin")
     args = parser.parse_args()
@@ -2752,7 +2757,7 @@ if __name__ == "__main__":
             args.institution,
             args.simulate,
         ),
-        host="127.0.0.1",
+        host=args.host,
         port=args.port,
         threads=network_runtime.http_threads(default=16),
         max_request_body_size=int(

@@ -1,0 +1,124 @@
+services:
+  cueporch:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      CUEPORCH_INSTITUTION: ${CUEPORCH_INSTITUTION:-CuePorch}
+      CUEPORCH_PUBLIC_URL: ${CUEPORCH_PUBLIC_URL:?set https://watch.example.org}
+      CUEPORCH_OPERATOR_KEY: ${CUEPORCH_OPERATOR_KEY:?set 24+ char operator key}
+      CUEPORCH_PEERTUBE_ORIGIN: ${CUEPORCH_PEERTUBE_ORIGIN:-http://peertube:9000}
+      CUEPORCH_HTTP_THREADS: ${CUEPORCH_HTTP_THREADS:-16}
+      CUEPORCH_TRUSTED_PROXIES: ${CUEPORCH_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
+      CUEPORCH_SMTP_HOST: ${CUEPORCH_SMTP_HOST:-}
+      CUEPORCH_SMTP_PORT: ${CUEPORCH_SMTP_PORT:-587}
+      CUEPORCH_SMTP_TLS_MODE: ${CUEPORCH_SMTP_TLS_MODE:-auto}
+      CUEPORCH_SMTP_FROM: ${CUEPORCH_SMTP_FROM:-}
+      CUEPORCH_SMTP_USER: ${CUEPORCH_SMTP_USER:-}
+      CUEPORCH_SMTP_PASSWORD: ${CUEPORCH_SMTP_PASSWORD:-}
+      CUEPORCH_STUN_URL: ${CUEPORCH_STUN_URL:-}
+      CUEPORCH_TURN_URL: ${CUEPORCH_TURN_URL:-}
+      CUEPORCH_TURN_SECRET: ${CUEPORCH_TURN_SECRET:-}
+    ports:
+      - "127.0.0.1:${CUEPORCH_PORT:-19001}:19001"
+    volumes:
+      - cueporch_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:19001/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    depends_on:
+      cueporch:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  postgres:
+    image: postgres:17-alpine@sha256:cdef2be34fbbd163d0d633177c02d228c6c47937b95fdffe1eefb91914dfd47f
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: peertube
+      POSTGRES_USER: peertube
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?set database password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U peertube"]
+      start_period: 8m
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    restart: unless-stopped
+    volumes:
+      - redis:/data
+
+  peertube:
+    image: chocobozzz/peertube:v8.3.2@sha256:350d5d55d45dc6a81e34f2dc996c7a22ec6b43793b43597972c521c477c63da8
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-19000}:9000"
+      - "127.0.0.1:${RTMP_PORT:-11935}:${RTMP_PORT:-11935}"
+    environment:
+      PEERTUBE_WEBSERVER_HOSTNAME: ${PUBLIC_HOST:-localhost}
+      PEERTUBE_WEBSERVER_PORT: ${PUBLIC_PORT:-19000}
+      PEERTUBE_WEBSERVER_HTTPS: ${PUBLIC_HTTPS:-false}
+      PEERTUBE_SECRET: ${INSTANCE_SECRET:?set peertube secret}
+      PT_INITIAL_ROOT_PASSWORD: ${OPERATOR_PASSWORD:?set peertube root password}
+      PEERTUBE_DB_HOSTNAME: postgres
+      PEERTUBE_DB_NAME: peertube
+      PEERTUBE_DB_USERNAME: peertube
+      PEERTUBE_DB_PASSWORD: ${DATABASE_PASSWORD}
+      PEERTUBE_DB_SSL: "false"
+      PEERTUBE_REDIS_HOSTNAME: redis
+      PEERTUBE_ADMIN_EMAIL: operator@example.invalid
+      PEERTUBE_TRANSCODING_ENABLED: "true"
+      PEERTUBE_TRANSCODING_THREADS: "2"
+      PEERTUBE_TRANSCODING_HLS_ENABLED: "true"
+      PEERTUBE_LIVE_ENABLED: "true"
+      PEERTUBE_LIVE_ALLOW_REPLAY: "true"
+      PEERTUBE_LIVE_RTMP_PORT: "${RTMP_PORT:-11935}"
+      NODE_CONFIG: '{"video_file":{"update":{"enabled":true}}}'
+    volumes:
+      - media:/data
+      - config:/config
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    profiles: ["turn"]
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --use-auth-secret
+      - --static-auth-secret=${CUEPORCH_TURN_SECRET:-change-me-turn-secret}
+      - --realm=${PUBLIC_HOST:-localhost}
+
+volumes:
+  cueporch_data:
+  caddy_data:
+  caddy_config:
+  database:
+  redis:
+  media:
+  config:
