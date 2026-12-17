@@ -77,20 +77,26 @@ def test_protected_media_key_custody_survives_operator_rotation(tmp_path, monkey
     op1 = token_urlsafe(32)
     op2 = token_urlsafe(32)
 
-    pm1 = library_protected_media.ProtectedMedia(None, root, db_path, op1, "https://watch.example.org")
-    assert pm1.media_key_path.is_file()
-    sealed = pm1.seal_provider(b"provider-secret-token", "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234")
+    # Default mode does not auto-create an unbacked-up .media-key sidecar
+    pm_default = library_protected_media.ProtectedMedia(None, root, db_path, op1, "https://watch.example.org")
+    assert not pm_default.media_key_path.exists()
+    legacy_sealed = pm_default.seal_provider(b"legacy-token", "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234")
 
-    # Rotate operator credential: dedicated .media-key still decrypts
-    pm2 = library_protected_media.ProtectedMedia(None, root, db_path, op2, "https://watch.example.org")
-    assert pm2.open_provider(sealed, "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234") == b"provider-secret-token"
+    # Dedicated CUEPORCH_MEDIA_KEY env var survives operator rotation and still decrypts legacy_sealed
+    monkeypatch.setenv("CUEPORCH_MEDIA_KEY", token_urlsafe(32))
+    pm_env1 = library_protected_media.ProtectedMedia(None, root, db_path, op1, "https://watch.example.org")
+    assert pm_env1.open_provider(legacy_sealed, "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234") == b"legacy-token"
+    env_sealed = pm_env1.seal_provider(b"env-secret-token", "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234")
+    pm_env2 = library_protected_media.ProtectedMedia(None, root, db_path, op2, "https://watch.example.org")
+    assert pm_env2.open_provider(env_sealed, "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234") == b"env-secret-token"
 
-    # Legacy 0.3.0 payload encrypted with operator key still decrypts via legacy_key fallback
-    legacy_aes = AESGCM(hmac.digest(op1.encode(), b"CuePorch protected media custody", "sha256"))
-    nonce = token_bytes(12)
-    binding = pm1.provider_binding("widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234")
-    legacy_blob = nonce + legacy_aes.encrypt(nonce, b"legacy-token", binding)
-    assert pm1.open_provider(legacy_blob, "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234") == b"legacy-token"
+    # Dedicated .media-key file beside db_path survives operator rotation
+    monkeypatch.delenv("CUEPORCH_MEDIA_KEY", raising=False)
+    pm_default.media_key_path.write_text(token_urlsafe(32), encoding="utf-8")
+    pm_file1 = library_protected_media.ProtectedMedia(None, root, db_path, op1, "https://watch.example.org")
+    file_sealed = pm_file1.seal_provider(b"file-secret-token", "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234")
+    pm_file2 = library_protected_media.ProtectedMedia(None, root, db_path, op2, "https://watch.example.org")
+    assert pm_file2.open_provider(file_sealed, "widevine", "license", "work-1", "gen-1", "src-1", b"kid-1234") == b"file-secret-token"
 
 
 def test_init_owner_cli_bootstraps_and_prevents_duplicates(tmp_path, monkeypatch, capsys):

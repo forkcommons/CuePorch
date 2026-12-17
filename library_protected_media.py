@@ -158,14 +158,7 @@ class ProtectedMedia:
             if len(media_secret) < 24:
                 raise ValueError("Stored media key file is invalid")
         else:
-            media_secret = token_urlsafe(32)
-            tmp_key = self.media_key_path.with_suffix(".media-key.tmp")
-            tmp_key.write_text(media_secret, encoding="utf8")
-            os.replace(tmp_key, self.media_key_path)
-            try:
-                os.chmod(self.media_key_path, 0o600)
-            except OSError:
-                pass
+            media_secret = operator
         self.key = AESGCM(hmac.digest(media_secret.encode(), b"CuePorch protected media custody", "sha256"))
         # Retain this fingerprint domain so prior Widevine keys cannot be reused under PlayReady.
         self.provider_fingerprint = hmac.digest(operator.encode(), b"CuePorch used Widevine keys", "sha256")
