@@ -26,18 +26,146 @@ CREATE TABLE IF NOT EXISTS vimeo_cutover_disposition(
     PRIMARY KEY(account, resource, source_id)
 );
 """
-RESOURCES = ("group",)
+RESOURCES = (
+    "folder",
+    "video",
+    "video metadata",
+    "video version",
+    "version text track",
+    "version audio track",
+    "chapter",
+    "review link",
+    "showcase",
+    "channel",
+    "showcase video",
+    "channel video",
+    "group",
+    "workspace branding",
+    "form",
+    "analytics",
+    "public catalog link",
+    "collaborator",
+    "live event",
+    "event registration",
+    "event registrants",
+    "event recording",
+    "event replay",
+    "event series",
+)
 DISPOSITIONS = ("manual recreation", "owner input needed", "not migrating")
-SOURCE_ID = re.compile(r"[0-9]{1,24}")
+CATEGORIES = ("migrated", "owner-export", "reconstructed", "unavailable")
+SOURCE_ID = re.compile(r"/?[A-Za-z0-9][A-Za-z0-9/_.:@=-]{0,239}")
 MAX_NOTE = 1000
 MAX_URI = 500
+OWNER_EXPORT_STATES = (
+    "owner export needed",
+    "owner_file_needed",
+    "owner file needed",
+    "owner file or source access needed",
+    "requires manual setup",
+    "requires manual attachment",
+    "requires manual mapping",
+    "requires source review",
+    "owner input needed",
+)
+RECONSTRUCTED_STATES = (
+    "requires private draft",
+    "mapped private draft",
+    "ready to reconstruct",
+    "destination differs",
+    "requires manual recreation",
+    "event mappings needed",
+    "requires event mapping",
+)
+UNAVAILABLE_STATES = (
+    "inventory incomplete",
+    "unavailable",
+    "not playable",
+    "held or withdrawn",
+    "unmapped",
+    "missing from destination collection",
+    "destination media unavailable",
+    "removed locally",
+    "private draft removed locally",
+    "source membership incomplete",
+    "not migrating",
+    "not public",
+    "not transferred",
+)
+MIGRATED_STATES = (
+    "local playback ready",
+    "configured locally",
+    "captions retained",
+    "no captions retained",
+    "archived",
+    "recovered at transfer",
+    "retained",
+    "mapped",
+    "existing",
+    "local",
+)
+
+
+def category(resource, state, target="", manual=None):
+    """Classify one source resource into a cutover disposition category.
+
+    A saved manual follow-up always wins over the observed source state:
+    manual recreation is a reconstruction, owner input needed is an owner
+    export dependency, and not migrating is unavailable in CuePorch.
+    """
+    if manual:
+        label = manual.get("disposition") if isinstance(manual, dict) else manual
+        if label == "manual recreation":
+            return "reconstructed"
+        if label == "owner input needed":
+            return "owner-export"
+        if label == "not migrating":
+            return "unavailable"
+    text = (state or "").casefold().replace("_", " ").strip()
+    if not text:
+        return "unavailable"
+    if resource == "event series" and text == "mapped":
+        return "reconstructed"
+    if resource == "public catalog link":
+        if text in ("ready", "pending"):
+            return "reconstructed"
+        if text in ("existing", "local"):
+            return "migrated"
+        return "unavailable"
+    if any(term in text for term in OWNER_EXPORT_STATES):
+        return "owner-export"
+    if any(term in text for term in RECONSTRUCTED_STATES):
+        return "reconstructed"
+    if any(term in text for term in UNAVAILABLE_STATES):
+        return "unavailable"
+    if any(term in text for term in MIGRATED_STATES):
+        return "migrated"
+    return "migrated" if target else "unavailable"
+
+
+def summarize(rows):
+    """Return category totals, per-resource breakdown and manual count."""
+    totals = {name: 0 for name in CATEGORIES}
+    resources = {}
+    manual = 0
+    total = 0
+    for row in rows:
+        total += 1
+        name = row.get("category", "unavailable")
+        totals[name] = totals.get(name, 0) + 1
+        bucket = resources.setdefault(row.get("resource", ""), {key: 0 for key in CATEGORIES})
+        bucket[name] = bucket.get(name, 0) + 1
+        if row.get("manual_disposition"):
+            manual += 1
+    return dict(total=total, categories=totals, resources=resources, manual=manual)
 
 
 def _source(resource, source_id):
     if resource not in RESOURCES:
         abort(404, "That cutover resource type has no manual disposition.")
-    if not isinstance(source_id, str) or SOURCE_ID.fullmatch(source_id) is None:
-        abort(422, "Choose a Vimeo resource with a numeric source identifier.")
+    if (not isinstance(source_id, str) or SOURCE_ID.fullmatch(source_id) is None
+            or ".." in source_id or "//" in source_id):
+        abort(422, "Choose a Vimeo resource with a valid source identifier.")
     return source_id
 
 
