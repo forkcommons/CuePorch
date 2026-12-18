@@ -27,6 +27,8 @@ const messages = {
 };
 let cursor = null;
 let generation = 0;
+let reportGeneration = 0;
+let filterGeneration = 0;
 let publications = [];
 if (providerNames.has(providerChoice))
     provider.value = providerChoice;
@@ -62,7 +64,15 @@ async function reportRequest(format) {
     const response = await fetch("/api/analytics/social/report?" + query, { headers });
     if (!response.ok)
         throw new Error("Social analytics report is unavailable for this account or video.");
-    return format === "csv" ? response.blob() : response.json();
+    if (format === "csv") {
+        const rawLimit = Number(response.headers.get("X-CuePorch-Report-Limit"));
+        return {
+            blob: await response.blob(),
+            truncated: response.headers.get("X-CuePorch-Report-Truncated") === "true",
+            limit: Number.isInteger(rawLimit) && rawLimit > 0 ? rawLimit : null,
+        };
+    }
+    return response.json();
 }
 function renderTotals() {
     totals.replaceChildren();
@@ -177,6 +187,9 @@ function renderPublication(publication) {
 async function load(append = false) {
     const requestGeneration = ++generation;
     if (!append) {
+        filterGeneration++;
+        reportGeneration++;
+        reportButton.disabled = false;
         cursor = null;
         rows.replaceChildren();
         results.clear();
@@ -225,24 +238,32 @@ if (identity)
 provider.onchange = () => void load();
 more.onclick = () => void load(true);
 reportButton.onclick = async () => {
+    const requestGeneration = ++reportGeneration;
     reportButton.disabled = true;
     status.textContent = "Loading social report...";
     try {
-        renderReport(await reportRequest("json"));
+        const report = await reportRequest("json");
+        if (requestGeneration !== reportGeneration)
+            return;
+        renderReport(report);
         status.textContent = "";
     }
     catch (error) {
+        if (requestGeneration !== reportGeneration)
+            return;
         reportPanel.hidden = true;
         status.textContent = error.message;
     }
     finally {
-        reportButton.disabled = false;
+        if (requestGeneration === reportGeneration)
+            reportButton.disabled = false;
     }
 };
 csvButton.onclick = async () => {
+    const requestGeneration = filterGeneration;
     csvButton.disabled = true;
     try {
-        const blob = await reportRequest("csv");
+        const { blob, truncated, limit } = await reportRequest("csv");
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
@@ -251,8 +272,20 @@ csvButton.onclick = async () => {
         link.click();
         link.remove();
         URL.revokeObjectURL(url);
+        if (requestGeneration !== filterGeneration)
+            return;
+        if (truncated) {
+            status.textContent = limit
+                ? `CSV report downloaded, truncated to the newest ${limit} publications.`
+                : "CSV report downloaded, truncated to the newest publications.";
+        }
+        else if (status.textContent.startsWith("CSV report downloaded")) {
+            status.textContent = "";
+        }
     }
     catch (error) {
+        if (requestGeneration !== filterGeneration)
+            return;
         status.textContent = error.message;
     }
     finally {

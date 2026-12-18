@@ -792,7 +792,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                              MIME[file["format"]], encoded, int(time()), connection.owner))
             return private(receipt(con, uid, item, connection, own_jobs), 200 if prior else 202)
 
-    def archive_payload(con, uid, opens, provider, connection, source, work_uid, item):
+    def archive_payload(con, uid, opens, provider, connection, source, work_uid, item,
+                        job_id=None, company=None):
         if item is not None:
             data = receipt(con, work_uid, item, connection, None)
         else:
@@ -808,11 +809,24 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                         pages=[dict(id=page, name=name) for page, name in pages.items()])
         archive = None
         if work_uid is not None:
-            row = con.execute("""SELECT p.id,p.work,p.state,p.remote,p.error,p.metadata,a.status AS approval
-                FROM linkedin_live_archive l JOIN social_publication p ON p.id=l.job
-                JOIN action a ON a.id=p.id
-                WHERE l.event=? AND l.opens=? AND l.provider=? AND l.work=?
-                ORDER BY p.rowid DESC LIMIT 1""", (uid, opens, provider, work_uid)).fetchone()
+            if job_id is not None:
+                row = con.execute("""SELECT p.id,p.work,p.state,p.remote,p.error,p.metadata,a.status AS approval
+                    FROM linkedin_live_archive l JOIN social_publication p ON p.id=l.job
+                    JOIN action a ON a.id=p.id
+                    WHERE l.job=? AND l.event=? AND l.opens=? AND l.provider=? AND l.work=?""",
+                    (job_id, uid, opens, provider, work_uid)).fetchone()
+            elif company is not None:
+                row = con.execute("""SELECT p.id,p.work,p.state,p.remote,p.error,p.metadata,a.status AS approval
+                    FROM linkedin_live_archive l JOIN social_publication p ON p.id=l.job
+                    JOIN action a ON a.id=p.id
+                    WHERE l.event=? AND l.opens=? AND l.provider=? AND l.company=? AND l.work=?
+                    ORDER BY p.rowid DESC LIMIT 1""", (uid, opens, provider, company, work_uid)).fetchone()
+            else:
+                row = con.execute("""SELECT p.id,p.work,p.state,p.remote,p.error,p.metadata,a.status AS approval
+                    FROM linkedin_live_archive l JOIN social_publication p ON p.id=l.job
+                    JOIN action a ON a.id=p.id
+                    WHERE l.event=? AND l.opens=? AND l.provider=? AND l.work=?
+                    ORDER BY p.rowid DESC LIMIT 1""", (uid, opens, provider, work_uid)).fetchone()
             if row:
                 state = row["state"]
                 if state == "queued" and row["approval"] in ("waiting", "rejected"):
@@ -859,7 +873,9 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                         abort(404, "The selected video is unavailable.")
                 else:
                     work_uid, item = source["work"], find_work(source["work"]) if source["work"] else None
-                return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item))
+                requested_company = request.args.get("company") or None
+                return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item,
+                                               company=requested_company))
             if not source["completed"]:
                 abort(409, "The LinkedIn Live occurrence has not finished yet.")
             if body.get("work") is not None:
@@ -930,7 +946,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                     (uid, opens, provider, metadata["company"], work_uid)).fetchone()
                 if existing and existing["state"] in ("queued", "delivered", "unconfirmed") and not (
                         existing["state"] == "queued" and existing["approval"] == "rejected"):
-                    return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item))
+                    return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item,
+                                                   job_id=existing["job"]))
                 if existing:
                     con.execute("DELETE FROM linkedin_live_archive WHERE job=?", (existing["job"],))
                 action(con, request_id, "publication", dict(
@@ -942,7 +959,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                              MIME[file["format"]], encoded, int(time()), connection.owner))
                 con.execute("INSERT INTO linkedin_live_archive VALUES(?,?,?,?,?,?,?,?)",
                             (request_id, uid, opens, provider, metadata["company"], work_uid, actor, int(time())))
-            return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item),
+            return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item,
+                                           job_id=request_id),
                            200 if prior else 202)
 
     @app.post("/api/library/work/<uuid:work>/social/<provider>/<job>/cancel")

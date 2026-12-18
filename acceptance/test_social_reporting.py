@@ -704,3 +704,54 @@ def test_social_report_empty_disconnected_and_boundaries(report_station, tmp_pat
     assert individual.status_code == 200, individual.text
     assert individual.json() == {"status": "disconnected", "metrics": EMPTY, "reason": DISCONNECTED_REASON}
     assert len(calls) == before
+
+
+def test_social_report_csv_truncation_headers(report_station, tmp_path, monkeypatch):
+    base, auth, database = report_station
+    clip = generate_replacement(tmp_path / "truncate.mp4", width=320)
+    crowded = upload(base, auth, clip, "Crowded film")
+    single = upload(base, auth, clip, "Single film")
+    empty = upload(base, auth, clip, "Empty film")
+    operator = auth["Authorization"].split()[-1]
+
+    def unexpected_provider(*args, **kwargs):
+        raise AssertionError("TikTok reporting must not make outbound provider requests.")
+
+    monkeypatch.setattr(workspace_oauth, "provider_request", unexpected_provider)
+    monkeypatch.setattr(facebook_upload, "provider_request", unexpected_provider)
+    seed = provider_connections(operator)
+    seed_connections(database, seed, ("tiktok",))
+    for index in range(1, 102):
+        seed_job(database, f"tiktok-{index:032x}", "tiktok", f"tiktok_video_{index}", crowded, {"company": "9001"})
+    seed_job(database, f"tiktok-{200:032x}", "tiktok", "tiktok_video_200", single, {"company": "9001"})
+
+    truncated_csv = requests.get(base + "/api/analytics/social/report.csv", headers=auth,
+                                 params={"video": crowded}, timeout=20)
+    assert truncated_csv.status_code == 200, truncated_csv.text
+    assert truncated_csv.headers["X-CuePorch-Report-Truncated"] == "true"
+    assert truncated_csv.headers["X-CuePorch-Report-Limit"] == "100"
+    lines = truncated_csv.text.splitlines()
+    assert len(lines) == 101
+    rows = list(csv.DictReader(StringIO(truncated_csv.text)))
+    assert len(rows) == 100
+
+    format_csv = requests.get(base + "/api/analytics/social/report", headers=auth,
+                              params={"video": crowded, "format": "csv"}, timeout=20)
+    assert format_csv.status_code == 200, format_csv.text
+    assert format_csv.headers["X-CuePorch-Report-Truncated"] == "true"
+    assert format_csv.headers["X-CuePorch-Report-Limit"] == "100"
+    assert format_csv.text == truncated_csv.text
+
+    single_csv = requests.get(base + "/api/analytics/social/report.csv", headers=auth,
+                              params={"video": single}, timeout=20)
+    assert single_csv.status_code == 200, single_csv.text
+    assert single_csv.headers["X-CuePorch-Report-Truncated"] == "false"
+    assert single_csv.headers["X-CuePorch-Report-Limit"] == "100"
+    assert len(list(csv.DictReader(StringIO(single_csv.text)))) == 1
+
+    empty_csv = requests.get(base + "/api/analytics/social/report.csv", headers=auth,
+                             params={"video": empty}, timeout=20)
+    assert empty_csv.status_code == 200, empty_csv.text
+    assert empty_csv.headers["X-CuePorch-Report-Truncated"] == "false"
+    assert empty_csv.headers["X-CuePorch-Report-Limit"] == "100"
+    assert len(list(csv.DictReader(StringIO(empty_csv.text)))) == 0

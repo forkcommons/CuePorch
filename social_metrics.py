@@ -620,6 +620,8 @@ def register(app, tx, origin, connections, read_works, title_for, operator_name,
             response = Response(output.getvalue(), mimetype="text/csv", headers={
                 "Content-Disposition": 'attachment; filename="cueporch-social-report.csv"',
                 "Cache-Control": "no-store",
+                "X-CuePorch-Report-Truncated": "true" if truncated else "false",
+                "X-CuePorch-Report-Limit": str(REPORT_LIMIT),
             })
             return private(response)
 
