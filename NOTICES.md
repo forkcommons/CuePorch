@@ -14,6 +14,8 @@ Review device notifications use the unmodified [http-ece 1.2.1 source release](h
 
 Registered live events use the unmodified browser build of [HLS.js 1.6.18](https://github.com/video-dev/hls.js/tree/v1.6.18), distributed under the Apache License 2.0. Its license is copied into the packaged static files.
 
+Accessibility acceptance tests use the unmodified [@axe-core/playwright 4.14.1](https://www.npmjs.com/package/@axe-core/playwright/v/4.14.1) and [axe-core 4.14.1](https://www.npmjs.com/package/axe-core/v/4.14.1) test-only packages, distributed under the Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/. They are installed with `npm ci --prefix ui`; the browser audit bundle stays in test tooling and is not shipped in CuePorch runtime assets.
+
 Browser camera backgrounds use [MediaPipe selfie segmentation 0.1.1675465747](https://www.npmjs.com/package/@mediapipe/selfie_segmentation/v/0.1.1675465747). The build copies its local browser assets and Apache 2.0 license using `ui/build_vendor.mjs`; the license is retained with the packaged assets.
 
 Live Studio slide rendering uses [pypdfium2 5.15.2](https://pypi.org/project/pypdfium2/5.15.2/), its upstream PDFium binary, and [Pillow 13.0.0](https://pypi.org/project/Pillow/13.0.0/). The packages distribute their original license files. PowerPoint import uses the operator's local LibreOffice Impress executable.

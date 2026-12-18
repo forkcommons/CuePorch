@@ -17,8 +17,9 @@
   {% endif %}
 {% endmacro %}
 <body class="watch-catalog">
+  {% include "skip_link.html" %}
   {% include "viewer_watch_nav.html" %}
-  <main>
+  <main id="main-content" tabindex="-1">
     <header>
       {% if avatar %}<img class="creator-avatar" src="{{ avatar }}" width="72" height="72" alt="">{% endif %}
       <h1>{{ name }}</h1>
