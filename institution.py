@@ -781,6 +781,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 if account:
                     with tx() as con:
                         status.update(source_account=account, event_series=vimeo_event_series.reconciliation(con, account),
+                                      event_series_boundary=vimeo_event_series.BOUNDARY,
                                       account_form=migration_account_form_snapshot(con, account))
                         viewer_account = current_viewer(con, required=False)
                         vimeo_group_recreation.annotate(
@@ -874,10 +875,50 @@ def create_app(root, database, operator, institution, simulation=None, *,
         with tx() as con:
             vimeo_event_series.capture(con, account, document)
             vimeo_event_series.create_ready(con, account)
-            response = app.make_response(dict(series=vimeo_event_series.reconciliation(con, account)))
+            response = app.make_response(dict(
+                series=vimeo_event_series.reconciliation(con, account),
+                boundary=vimeo_event_series.BOUNDARY,
+            ))
         response.cache_control.private = True
         response.cache_control.no_store = True
         return response
+
+    @app.post("/api/migration/event-series/discover")
+    def migration_event_series_discover():
+        from vimeo_transfer import Source
+
+        staff()
+        request.max_content_length = 16 * 1024
+        account = migration_account()
+        if not account:
+            abort(409, "Run the Vimeo inventory before discovering Event Series.")
+        body = request.get_json(silent=True)
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            abort(400, "Provide an Event Series discovery request.")
+        token = body.get("token") or os.environ.get("VIMEO_ACCESS_TOKEN")
+        if token is not None and not isinstance(token, str):
+            abort(400, "Enter a Vimeo token as text.")
+        if not simulation and not token:
+            abort(400, "Supply the account owner's Vimeo token")
+        try:
+            source = Source(simulation, token)
+        except ValueError as error:
+            abort(400, str(error))
+        discovered = vimeo_event_series.discover(source, account)
+        if discovered["state"] == "available":
+            with tx() as con:
+                vimeo_event_series.capture(con, account, discovered["document"])
+                vimeo_event_series.create_ready(con, account)
+                current = vimeo_event_series.reconciliation(con, account)
+        else:
+            with tx() as con:
+                current = vimeo_event_series.reconciliation(con, account)
+        summary = {key: discovered[key] for key in (
+            "state", "detail", "http_status", "series_count", "truncated", "issues")}
+        return private(dict(discovery=summary, discovered=discovered["series"],
+                            series=current, boundary=vimeo_event_series.BOUNDARY))
 
     @app.post("/api/migration/groups/<source_id>")
     def migration_group_draft(source_id):

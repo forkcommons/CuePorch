@@ -34,8 +34,9 @@
         </section>
         <details id="migrationEventSeries" hidden>
           <summary>Vimeo Event Series</summary>
-          <p>In CuePorch 0.5.0, Event Series cutover uses an operator-supplied version 1 inventory: list each source series and its Vimeo event IDs in order in the template, then import it. CuePorch does not call a Vimeo Series API or discover series automatically. A private CuePorch series is created only when membership is marked complete and every listed event is mapped to a CuePorch event. Incomplete lists, missing event mappings, local edits and removed drafts are reported below and never overwritten. Automatic Vimeo Series reconstruction is planned for 0.6.0.</p>
+          <p>In CuePorch 0.6.0, CuePorch can discover Vimeo Event Series automatically from the account's Event Series API, including paginated member events and member video IDs. Choose <strong>Discover series from Vimeo</strong> after previewing the account inventory. Operators can still download and import a version 1 Event Series inventory JSON file as a fallback when the API is unavailable, denied, or omits series. A private CuePorch series is created only when membership is complete and every listed event is mapped to a CuePorch event. Incomplete lists, partial pages, missing event mappings, local edits and removed drafts are reported below and never overwritten.</p>
           <a id="migrationEventSeriesTemplate" download="vimeo-event-series.json">Download series inventory template</a>
+          <button type="button" id="migrationEventSeriesDiscover">Discover series from Vimeo</button>
           <form id="migrationEventSeriesForm">
             <label>Event Series inventory <input name="definition" type="file" required accept=".json,application/json"></label>
             <button type="submit">Import Event Series inventory</button>

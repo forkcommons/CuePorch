@@ -28,6 +28,7 @@ const seriesFile = seriesForm.querySelector<HTMLInputElement>('input[name="defin
 const seriesSubmit = seriesForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 const seriesList = document.querySelector<HTMLUListElement>("#migrationEventSeriesList")!;
 const seriesStatus = document.querySelector<HTMLElement>("#migrationEventSeriesStatus")!;
+const seriesDiscover = document.querySelector<HTMLButtonElement>("#migrationEventSeriesDiscover")!;
 const creatorProfile = document.querySelector<HTMLElement>("#migrationCreatorProfile")!;
 const cutover = document.querySelector<HTMLElement>("#migrationCutover")!;
 const exportMap = document.querySelector<HTMLButtonElement>("#migrationExportMap")!;
@@ -136,10 +137,19 @@ interface SeriesMapping {
   detail?: string;
 }
 
+interface SeriesDiscovery {
+  state: string;
+  detail: string;
+  http_status: number | null;
+  series_count: number;
+  truncated: boolean;
+  issues: string[];
+}
+
 function renderSeries(items: SeriesMapping[]) {
   if (!items.length) {
     const row = document.createElement("li");
-    row.textContent = "No Event Series inventory imported yet. CuePorch 0.5.0 uses an operator-supplied inventory and does not call a Vimeo Series API.";
+    row.textContent = "No Event Series discovered or imported yet. Choose Discover series from Vimeo or import an operator-supplied Event Series inventory JSON file.";
     seriesList.replaceChildren(row);
     return;
   }
@@ -178,6 +188,29 @@ seriesForm.onsubmit = async event => {
     seriesStatus.textContent = error instanceof Error ? error.message : String(error);
   } finally {
     seriesSubmit.disabled = false;
+  }
+};
+
+seriesDiscover.onclick = async () => {
+  if (seriesDiscover.disabled) return;
+  seriesDiscover.disabled = true;
+  seriesStatus.textContent = "Discovering Vimeo Event Series…";
+  try {
+    const response = await checked(await fetch("/api/migration/event-series/discover", {
+      method: "POST", headers: headers(), body: JSON.stringify({token: source.value}),
+    }));
+    const result: {discovery: SeriesDiscovery; series: SeriesMapping[]} = await response.json();
+    renderSeries(result.series);
+    const discovery = result.discovery;
+    const issues = (discovery.issues || []).filter(issue => issue !== discovery.detail);
+    const extra = issues.length ? " " + issues.join(" ") : "";
+    seriesStatus.textContent = discovery.state === "unavailable"
+      ? `Automatic Vimeo Event Series discovery unavailable. ${discovery.detail}${extra}`
+      : `${discovery.detail}${extra}`;
+  } catch (error) {
+    seriesStatus.textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    seriesDiscover.disabled = false;
   }
 };
 
