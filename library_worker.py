@@ -219,12 +219,16 @@ def start(app, root, db, tx, action, apply_routes):
                 if status != "processing":
                     continue
                 peer = connect(origin)
+                auxiliary_audio = os.environ.get(
+                    "CUEPORCH_PEERTUBE_AUXILIARY_AUDIO", ""
+                ).strip().lower() in ("1", "true", "yes", "on")
                 video = peer.publish(
                     root,
                     dict(work, title=label),
                     receipts / (work["id"] + ".json"),
                     bool(job["want_public"]),
                     thumbnail=thumbnail,
+                    auxiliary_audio=auxiliary_audio,
                 )
                 with tx() as con:
                     if job["want_public"]:

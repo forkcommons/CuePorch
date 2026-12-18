@@ -131,12 +131,28 @@
       {% include "archive_transcript.html" %}
     {% endif %}
     {% if viewer_share and engagement %}
+      {% set share_url = request.host_url.rstrip('/') ~ '/watch/work/' ~ work %}
+      {% set share_text = title ~ ' ' ~ share_url %}
       {% if not appearance or appearance.share %}
-        <details data-archive-copy><summary>{{ watch_player.share_video }}</summary>
-          <label>{{ watch_player.video_link }} <input type="url" readonly value="{{ request.host_url.rstrip('/') }}/watch/work/{{ work }}"></label>
-          <button type="button">{{ watch_player.copy_link }}</button>
-          <span role="status"></span>
-        </details>
+        <button type="button" data-share-open="shareDialog">{{ watch_player.share_video }}</button>
+        <dialog id="shareDialog" data-share-dialog aria-labelledby="shareDialogTitle">
+          <h2 id="shareDialogTitle">{{ watch_player.share_video }}</h2>
+          <div data-archive-copy>
+            <label>{{ watch_player.video_link }} <input type="url" readonly value="{{ share_url }}"></label>
+            <button type="button">{{ watch_player.copy_link }}</button>
+            <span role="status"></span>
+          </div>
+          <nav aria-label="{{ watch_player.share_video }}">
+            <a href="mailto:?subject={{ title|urlencode }}&amp;body={{ share_text|urlencode }}" data-share-destination="email">{{ watch_player.share_email }}</a>
+            <a href="https://bsky.app/intent/compose?text={{ share_text|urlencode }}" data-share-destination="bluesky" target="_blank" rel="noopener noreferrer">{{ watch_player.share_bluesky }}</a>
+            <a href="https://www.threads.net/intent/post?text={{ share_text|urlencode }}" data-share-destination="threads" target="_blank" rel="noopener noreferrer">{{ watch_player.share_threads }}</a>
+            <a href="https://www.pinterest.com/pin/create/button/?url={{ share_url|urlencode }}&amp;description={{ title|urlencode }}" data-share-destination="pinterest" target="_blank" rel="noopener noreferrer">{{ watch_player.share_pinterest }}</a>
+            <a href="https://www.reddit.com/submit?url={{ share_url|urlencode }}&amp;title={{ title|urlencode }}" data-share-destination="reddit" target="_blank" rel="noopener noreferrer">{{ watch_player.share_reddit }}</a>
+            <a href="https://wa.me/?text={{ share_text|urlencode }}" data-share-destination="whatsapp" target="_blank" rel="noopener noreferrer">{{ watch_player.share_whatsapp }}</a>
+            <a href="sms:?body={{ share_text|urlencode }}" data-share-destination="sms">{{ watch_player.share_sms }}</a>
+          </nav>
+          <button type="button" data-share-close>{{ watch_player.close }}</button>
+        </dialog>
       {% endif %}
       {% if viewer_embed and (not appearance or appearance.embed_code) %}
         <details data-archive-copy><summary>Embed video</summary>

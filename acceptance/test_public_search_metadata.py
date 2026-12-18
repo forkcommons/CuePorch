@@ -92,9 +92,17 @@ def test_crawler_metadata_tracks_publication_and_indexing(tmp_path, monkeypatch)
         markup, video = metadata(watch + "?start=1")
         assert f'rel="canonical" href="{origin + watch}"' in markup
         assert 'property="og:title"' in markup and description not in markup
+        assert 'data-share-open="shareDialog"' in markup and 'data-share-dialog' in markup
+        for destination in ("email", "bluesky", "threads", "pinterest", "reddit", "whatsapp", "sms"):
+            assert f'data-share-destination="{destination}"' in markup
+        assert "bsky.app/intent/compose?text=" in markup
+        assert "wa.me/?text=" in markup
+        assert "mailto:?subject=" in markup
         for code, label in (("es", "Informar de un problema"), ("ja", "問題を報告"), ("fr", "Signaler un problème")):
             translated = crawler.get(watch, base_url=origin, headers={"Accept-Language": code}).get_data(as_text=True)
             assert f'<html lang="{code}">' in translated and label in translated
+        spanish = crawler.get(watch, base_url=origin, headers={"Accept-Language": "es"}).get_data(as_text=True)
+        assert "Correo electrónico" in spanish and "Compartir vídeo" in spanish
         assert video["@type"] == "VideoObject" and video["name"] == title and video["description"] == description
         assert video["embedUrl"] == origin + embed
         assert crawler.get(video["thumbnailUrl"]).mimetype.startswith("image/")
