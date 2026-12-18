@@ -651,28 +651,41 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     stop_voice, start_voice, voice_audio = studio_voice.register(app, staff)
 
     def stop():
-        app.extensions["account_reset_delivery"].stop()
-        if stop_webhooks := app.extensions.get("stop_event_webhooks"):
-            stop_webhooks()
-        stop_hubspot()
-        stop_hubspot_outbound()
-        stop_marketo()
-        stop_mailchimp()
-        stop_marketo_sync()
-        stop_salesforce_sync()
-        stop_salesforce_outbound()
-        stop_mail()
-        app.extensions["stop_linkedin_live"]()
-        outputs.close()
-        preview_outputs.close()
-        programs.close()
-        interpreters.close()
-        studio.close()
-        captions.close()
-        replay_captions.close()
-        recordings.close()
-        stop_voice()
-        stop_scripts()
+        first_error = None
+
+        def attempt(step):
+            nonlocal first_error
+            try:
+                step()
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+
+        attempt(app.extensions["account_reset_delivery"].stop)
+        stop_webhooks = app.extensions.get("stop_event_webhooks")
+        if stop_webhooks:
+            attempt(stop_webhooks)
+        attempt(stop_hubspot)
+        attempt(stop_hubspot_outbound)
+        attempt(stop_marketo)
+        attempt(stop_mailchimp)
+        attempt(stop_marketo_sync)
+        attempt(stop_salesforce_sync)
+        attempt(stop_salesforce_outbound)
+        attempt(stop_mail)
+        attempt(app.extensions["stop_linkedin_live"])
+        attempt(captions.close)
+        attempt(replay_captions.close)
+        attempt(outputs.close)
+        attempt(preview_outputs.close)
+        attempt(programs.close)
+        attempt(interpreters.close)
+        attempt(studio.close)
+        attempt(recordings.close)
+        attempt(stop_voice)
+        attempt(stop_scripts)
+        if first_error is not None:
+            raise first_error
 
     app.extensions["stop_event_capture"] = stop
     forms = URLSafeTimedSerializer(signing_key, salt="cueporch-event-enrollment")

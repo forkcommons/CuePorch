@@ -263,8 +263,9 @@ class TeamSAML(unittest.TestCase):
             import_collection(intake, collection)
             work = json.loads((collection / "manifest.json").read_text())["works"][0]["id"]
             app = create_app(collection, root / "institution.sqlite", operator, "station")
-            for name in ("stop_event_capture", "stop_editor", "stop_file_links"):
-                cleanup.callback(app.extensions[name])
+            for name, stop in app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
             self.server(cleanup, app, port, tls)
             idp = Flask("fixture-identity-provider")
             policy = dict(subject="fixture-user", email=EMAIL, expired=False, audience=None, foreign=False, groups=(),

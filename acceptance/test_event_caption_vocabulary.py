@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import threading
+import time
 
 from flask import request
 import pytest
@@ -44,12 +45,21 @@ def station(tmp_path, monkeypatch):
 
     capture("live", event_captions.LiveCaptionJobs)
     capture("replay", event_replay_captions.ReplayCaptionJobs)
+    baseline = {thread for thread in threading.enumerate() if thread.name.startswith("CuePorch")}
     app = create_app(root, tmp_path / "workspace.sqlite", token, "station")
     with ExitStack() as stack:
         for name, stop in app.extensions.items():
             if name.startswith("stop_") and callable(stop):
                 stack.callback(stop)
         yield app, token, jobs
+    deadline = time.monotonic() + 2
+    while True:
+        survivors = [thread.name for thread in threading.enumerate()
+                     if thread.name.startswith("CuePorch") and thread not in baseline and thread.is_alive()]
+        if not survivors or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    assert not survivors, f"Workers survived station teardown: {survivors}"
 
 
 def test_caption_vocabulary_reuse_in_browser(station):
