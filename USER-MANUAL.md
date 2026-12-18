@@ -1,8 +1,8 @@
 # CuePorch user manual
 
-**Released version 0.3.0 · ForkCommons · Documentation refreshed December 5, 2026**
+**Released version 0.4.0 · ForkCommons · Documentation refreshed December 17, 2026**
 
-[Project home](README.md) · [README](README.md) · [Operations](OPERATIONS.md) · [Acceptance record](evidence/ACCEPTANCE.md)
+[Project home](README.md) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [Operations](OPERATIONS.md) · [Acceptance record](evidence/ACCEPTANCE.md)
 
 ## Find the right part of this manual
 
@@ -54,7 +54,7 @@ If your institution already runs CuePorch, ask its operator for the site address
 
 ### Open CuePorch
 
-CuePorch 0.3.0 has [released installers for Windows x64, macOS arm64 and Linux amd64](https://github.com/forkcommons/CuePorch/releases/tag/cueporch-0.3.0-signed-314bf4558b5d). Follow the [download, checksum and signature checks](README.md#install-and-get-your-first-video-playing), then open CuePorch from your applications menu. The native launcher starts a loopback service and opens your system browser. If your organization already operates CuePorch, use its site address instead. A public institutional server needs the separate [HTTPS and first Owner procedure](OPERATIONS.md#create-the-first-workspace-owner), not exposure of the desktop service. The withdrawn 0.2.0 instructions are historical only.
+CuePorch 0.4.0 has [released installers for Windows x64, macOS arm64 and Linux amd64](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) alongside [container and systemd server packaging](docs/quickstart-server.md). Follow the [download, checksum and signature checks](README.md#install-and-get-your-first-video-playing), then open CuePorch from your applications menu. The native launcher starts a loopback service and opens your system browser, showing the current version badge and a **Download diagnostics** button (sanitized status and scrubbed `service.log` tail). Desktop tabs persist via the `cueporch_desktop` cookie on loopback. If your organization already operates CuePorch, use its site address instead. A public institutional server can initialize its first Owner cleanly with `init_owner.py` (see [Server quickstart](docs/quickstart-server.md) and [Operations](OPERATIONS.md#create-the-first-workspace-owner)) rather than exposing the desktop service. The withdrawn 0.2.0 instructions are historical only.
 
 Enter an institution name of up to 32 characters and choose a workspace accent. You can add a JPEG or PNG logo up to 5 MB. Select **Save setup**, then open the operator console. You can change the branding later in **Team settings**. To publish video, connect a PeerTube host using its address and publishing account, or use **Set up a local video host** with a running Docker-compatible engine. The local desktop console opens on this computer. The operations guide describes the separate deployment for a public institutional site.
 
@@ -944,7 +944,7 @@ For a work-specific problem, select **Report video** under the player, describe 
 
 ### Deployment choices
 
-The source-deployment arrangements below are current configuration choices. The third column is **historical 0.1.0 evidence**, not current package validation. For 0.3.0 platform evidence and carry-forwards, read the [release status](docs/release-status.md).
+The source-deployment arrangements below are current configuration choices. For `0.4.0` runtime environment variables (`CUEPORCH_TRUSTED_PROXIES`, `CUEPORCH_HTTP_THREADS`, `CUEPORCH_SMTP_TLS_MODE`, `CUEPORCH_MEDIA_KEY`), `/healthz` and `/ready` probes, and `init_owner.py`, see [Operations](OPERATIONS.md) and the [Server quickstart](docs/quickstart-server.md). The third column is **historical 0.1.0 evidence**, not current package validation. For `0.4.0` and historical `0.3.0` platform evidence and carry-forwards, read the [release status](docs/release-status.md).
 
 | Arrangement | Setup | Historical 0.1.0 evidence |
 |---|---|---|
@@ -1184,9 +1184,9 @@ A second museum has its own grant and session. Revocation is scoped to the selec
 
 ## Evidence and release boundaries
 
-0.3.0 is public and its three platform packages, sanitized manifest, notes and checksums have anonymous download verification. The frozen product is `76dd1576`. The release bar was **core subset plus disclosure**, not full Vimeo parity. [Exact package identity, test links and limits](docs/release-status.md)
+0.4.0 is public at tag [`v0.4.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) (commit `c2189e15`), building on the 0.3.0 core subset with P0 server hardening, catalog caching, opt-in `CUEPORCH_MEDIA_KEY` custody, `init_owner.py` onboarding, desktop diagnostics, and container/systemd server packaging. All 0.4.0 checks ran against synthetic media and local protocol fixtures; live third-party vendor accounts and separate-WAN capacity remain outside automated fixture claims. [Exact package identity, test links and limits](docs/release-status.md)
 
-Windows and Ubuntu have retained installed behavioral evidence. macOS has signed/notarized/stapled package, Gatekeeper, clean-install and headless evidence, not a full behavioral run. The final source proof used a corrected test cleanup harness and passed 460 tests with six opt-in skips. Bounded Ubuntu proof covers the cross-role journey, attendee consent/withdrawal and saved slide recovery. It does not prove unsaved same-tab Live Studio scene/brand recovery or the installed desktop organization flows.
+The historical 0.3.0 proof (`76dd1576`, core subset plus disclosure) and earlier records are retained in the [release status](docs/release-status.md) and [acceptance record](evidence/ACCEPTANCE.md). Installed desktop organization flows and unsaved same-tab Live Studio scene/brand recovery remain unverified carry-forwards unless separately exercised.
 
 Provider fixtures are not live customer accounts or marketplace certification. Manual recording intake is not automatic provider archive import. Sparse variable-frame-rate stepping and prior folder versions remain source-only for the exact installed paths. No separate-WAN, sustained production-scale, commercial DRM, enterprise or standalone mobile/TV application guarantee is made. Mail, weekly analytics and AI usage evidence must not be promoted from source-only to installed proof.
 

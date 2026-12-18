@@ -1,6 +1,10 @@
 # CuePorch acceptance evidence
 
-## Released 0.3.0: current evidence pointer
+## Released 0.4.0: current evidence pointer
+
+0.4.0 is public at tag [`v0.4.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) (commit `c2189e150ec762b4c16595d8c3acd046df5a9a32`). Windows Setup (Azure Authenticode signed, [signing run](https://github.com/scottconverse/civiccast/actions/runs/50166892791)), macOS arm64 PKG (Developer ID signed, Apple notarized `Accepted`, stapled, [signing run](https://github.com/scottconverse-apps/cueporch-macos-signing/actions/runs/50166250531)), and Ubuntu 24.04 DEB all passed [native CI](https://github.com/forkcommons/CuePorch/actions/runs/50164134093), paired with full Acceptance CI runs ([PR #327](https://github.com/forkcommons/CuePorch/actions/runs/50134015916), [PR #328](https://github.com/forkcommons/CuePorch/actions/runs/50148417501), [PR #329](https://github.com/forkcommons/CuePorch/actions/runs/50155060569)) and a full-stack synthetic station pilot (`acceptance/test_synthetic_station_pilot.py`). [Exact 0.4.0 identity, hashes, and verification boundary](../docs/release-status.md)
+
+## Historical 0.3.0 release pointer
 
 0.3.0 is public at frozen product commit `76dd1576`. The packages, sanitized manifest, notes and checksums have anonymous download verification. The release bar was **core subset plus disclosure**, not full parity. Windows and Ubuntu have retained installed behavioral evidence; macOS has signing, Gatekeeper, clean-install and headless evidence, not full behavioral acceptance. The final proof source run passed 460 tests with six opt-in skips using a cleanup-corrected harness. [Exact release, run links and carry-forward limits](../docs/release-status.md)
 

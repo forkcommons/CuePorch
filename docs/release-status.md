@@ -1,13 +1,24 @@
 # CuePorch 0.4.0 & 0.3.0 release evidence and limits
 
-## CuePorch 0.4.0 (Production Server Hardening & Synthetic Pilot)
+## CuePorch 0.4.0 (Current Release — Published December 17, 2026)
 
-CuePorch `0.4.0` adds production server hardening, catalog scale caching, opt-in DRM key custody decoupling, Day-1 onboarding (`init_owner.py`, desktop session persistence & diagnostics, quickstart guides), and container/systemd server packaging (`deploy/Dockerfile`, `deploy/compose.server.yml`, `deploy/cueporch.service`):
+Public release tag [`v0.4.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) points to commit `c2189e150ec762b4c16595d8c3acd046df5a9a32` (tree `07d265690b141b0e0aec19c6e8b1e7bef724e0e9`).
 
-- **Trusted reverse-proxy rate limiting (`network_runtime.py`):** Honors `X-Forwarded-For` only from configured/loopback trusted proxies across all 7 rate-limit sites while keeping `secure_site()` and `observed_region()` bound to the real TCP peer.
-- **SQLite & HTTP concurrency:** Enables `WAL` mode, `foreign_keys=ON`, `busy_timeout=30000`, read-only `tx(write=False)` on pure-SELECT routes, `PRAGMA user_version` schema tracking, mtime/size-guarded `manifest.json` caching, and configurable Waitress threads (`CUEPORCH_HTTP_THREADS`).
-- **Operational readiness:** Adds SMTP `STARTTLS` (port 587) with sanitized error logging, `/healthz` and `/ready` probes, native `service.log` rotation (> 10 MiB), and `SECURITY.md`.
-- **Verification boundary:** Verified on the full `Acceptance CI` suite and a synthetic full-stack station pilot (`acceptance/test_synthetic_station_pilot.py`) using synthetic media and local protocol fixtures. Live third-party vendor tenants and multi-WAN deployments remain outside automated fixture claims.
+| Asset | Bytes | SHA-256 | Signing / Verification |
+| --- | ---: | --- | --- |
+| `CuePorch-0.4.0-Windows-x64-Setup.exe` | 69,141,336 | `3d1d91ecb3f5551c2da1072e9599802714dae39cb5e16ed9e5d3456c3e3d6681` | Azure Authenticode signed (`CN=Scott Converse`, [signing run](https://github.com/scottconverse/civiccast/actions/runs/50166892791)) + [native CI](https://github.com/forkcommons/CuePorch/actions/runs/50164134093) |
+| `CuePorch-0.4.0-macOS-arm64.pkg` | 65,031,271 | `466afc6ca8fb5218104e643038a0575f639dc8120e03025bae4a7b55e095108d` | Developer ID signed, Apple notarized (`Accepted`), stapled (`source=Notarized Developer ID`, [signing run](https://github.com/scottconverse-apps/cueporch-macos-signing/actions/runs/50166250531)) + [native CI](https://github.com/forkcommons/CuePorch/actions/runs/50164134093) |
+| `cueporch_0.4.0_amd64.deb` | 105,929,012 | `3b534152856f0e58f56b6b82ed5cf1a736e897659270674130d9742c4a9910df` | Ubuntu 24.04 installed cutover acceptance ([native CI](https://github.com/forkcommons/CuePorch/actions/runs/50164134093)) |
+| `SHA256SUMS.txt` | 294 | `15c96232a6e1b30ce495d10d5586846c83e4f5d6595c48cd73c42c29a9e238d6` | Release checksum manifest |
+
+### What changed and what was verified in 0.4.0
+
+- **Trusted reverse-proxy `X-Forwarded-For` (`network_runtime.py`):** Per-visitor rate limits across all 7 client-bucketing routes honor trusted proxy headers without wrapping `wsgi_app` in `ProxyFix`, preserving real TCP peer checks for `secure_site()` and `observed_region()`.
+- **SQLite & HTTP concurrency (`institution.py`, `desktop_service.py`, `lan_edge.py`):** Enables `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, read-only `tx(write=False)` on pure-`SELECT` routes, `PRAGMA user_version` (`SCHEMA_VERSION = 1`), and configurable Waitress worker threads (`CUEPORCH_HTTP_THREADS`).
+- **Catalog scale & key custody (`institution.py`, `library_protected_media.py`):** mtime/size-guarded `manifest.json` read cache plus opt-in dedicated `CUEPORCH_MEDIA_KEY` / `.media-key` custody with `0.3.0` legacy fallback.
+- **Operational readiness & onboarding:** SMTP `STARTTLS` on port 587 (`CUEPORCH_SMTP_TLS_MODE`) with sanitized error logging, `/healthz` and `/ready` probes, `service.log` rotation (> 10 MiB), `init_owner.py` CLI bootstrap, `cueporch_desktop` cookie + `/desktop/api/diagnostics` bundle, [Desktop Quickstart](quickstart-desktop.md), [Server Quickstart](quickstart-server.md), `deploy/Dockerfile`, `deploy/compose.server.yml`, `deploy/cueporch.service`, and [SECURITY.md](../SECURITY.md).
+- **CI & synthetic pilot runs:** Acceptance CI passed on PR #327 (`50134015916`), PR #328 (`50148417501`), and PR #329 (`50155060569`), including `acceptance/test_synthetic_station_pilot.py`; `native.yml` (`50164134093`) passed across `windows-2025`, `macos-15`, and `ubuntu-24.04`.
+- **Verification boundary:** Verified end-to-end on the real packaged server/desktop stack using synthetic media and local protocol fixtures; live third-party vendor tenants and multi-WAN deployments remain outside automated fixture claims.
 
 ---
 

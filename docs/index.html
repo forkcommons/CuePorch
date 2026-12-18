@@ -41,11 +41,11 @@
 <div class="hero" id="top">
   <div class="wrap hero-grid">
     <div>
-      <p class="eyebrow">By ForkCommons &middot; Released version 0.3.0</p>
+      <p class="eyebrow">By ForkCommons &middot; Released version 0.4.0</p>
       <h1>Keep the master. Publish the viewing copy.</h1>
       <p class="lede">CuePorch helps organizations and independent creators preserve, publish and control access to their video. Retain hashed originals, prepare local viewing copies, publish through a PeerTube host you control, and grant a museum access to one film for one window. Record, edit and review in the same library.</p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="#start">Download 0.3.0</a>
+        <a class="btn btn-primary" href="#start">Download 0.4.0</a>
         <a class="btn btn-ghost" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">Read the manual</a>
       </div>
       <ul class="facts" aria-label="Key facts">
@@ -316,7 +316,7 @@ Authorization: Bearer &lt;grant secret&gt;
 <section class="band-sea" id="start">
   <div class="wrap">
     <div class="section-head">
-      <p class="eyebrow">Install 0.3.0</p>
+      <p class="eyebrow">Install 0.4.0</p>
       <h2>A local library, in your own browser.</h2>
       <p>Download the package for your machine, verify its checksum and signature, then open CuePorch. The desktop launcher starts a private loopback service in your system browser. Local library work does not require a video host.</p>
     </div>
@@ -324,26 +324,26 @@ Authorization: Bearer &lt;grant secret&gt;
       <div class="start">
         <h3>Windows x64</h3>
         <p>Signed Setup EXE. Install, then open CuePorch from the Start menu.</p>
-        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/CuePorch-0.3.0-Windows-x64-Setup.exe">Download Windows</a>
-        <p class="download-note">65.5 MiB · Authenticode signed and timestamped</p>
+        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/v0.4.0/CuePorch-0.4.0-Windows-x64-Setup.exe">Download Windows</a>
+        <p class="download-note">65.9 MiB · Authenticode signed and timestamped</p>
       </div>
       <div class="start">
         <h3>macOS Apple Silicon</h3>
         <p>Install the PKG, then open CuePorch from Applications.</p>
-        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/CuePorch-0.3.0-macOS-arm64.pkg">Download macOS</a>
+        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/v0.4.0/CuePorch-0.4.0-macOS-arm64.pkg">Download macOS</a>
         <p class="download-note">62.0 MiB · Signed, notarized and stapled</p>
       </div>
       <div class="start">
         <h3>Ubuntu amd64</h3>
-        <p>Install the DEB with <code>sudo apt install ./cueporch_0.3.0_amd64.deb</code>, then open CuePorch from the applications menu.</p>
-        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/cueporch_0.3.0_amd64.deb">Download Linux</a>
-        <p class="download-note">101.0 MiB · Retained Ubuntu 24.04 evidence</p>
+        <p>Install the DEB with <code>sudo apt install ./cueporch_0.4.0_amd64.deb</code>, then open CuePorch from the applications menu.</p>
+        <a class="btn btn-primary" href="https://github.com/forkcommons/CuePorch/releases/download/v0.4.0/cueporch_0.4.0_amd64.deb">Download Linux</a>
+        <p class="download-note">101.0 MiB · Ubuntu 24.04 installed acceptance</p>
       </div>
     </div>
-    <p class="install-links"><a href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/SHA256SUMS.txt">Package checksums</a> · <a href="https://github.com/forkcommons/CuePorch/releases/download/cueporch-0.3.0-signed-314bf4558b5d/candidate-manifest.json">Artifact manifest</a> · <a href="https://github.com/forkcommons/CuePorch/releases/tag/cueporch-0.3.0-signed-314bf4558b5d">Release notes and all assets</a> · <a href="https://github.com/forkcommons/CuePorch/blob/main/README.md">Verification and source setup</a></p>
+    <p class="install-links"><a href="https://github.com/forkcommons/CuePorch/releases/download/v0.4.0/SHA256SUMS.txt">Package checksums</a> · <a href="https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0">Release notes and all assets</a> · <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-desktop.md">Desktop quickstart</a> · <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-server.md">Server quickstart</a> · <a href="https://github.com/forkcommons/CuePorch/blob/main/README.md">Verification and source setup</a></p>
     <div class="pair">
       <div><h3>First successful workflow</h3><p>Name your institution, save setup and open the operator console. Upload a small video privately. Check playback and a review link before granting a venue or publishing. Keep originals when you need source recovery; direct uploads can opt to keep viewing copies only.</p></div>
-      <div><h3>Before going public</h3><p>Connect your own PeerTube host for hosted publication. A public HTTPS server is a separate deployment with its own first-Owner bootstrap, credentials and backups. Stop and back up an existing private data directory and video host before changing an installation. Follow the <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">operations guide</a>.</p></div>
+      <div><h3>Before going public</h3><p>Deploy with <code>deploy/compose.server.yml</code> or <code>deploy/cueporch.service</code>, bootstrap the first Owner via <code>init_owner.py</code>, and configure <code>CUEPORCH_TRUSTED_PROXIES</code> plus SMTP <code>STARTTLS</code> (587) or <code>SMTPS</code> (465). Follow the <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-server.md">server quickstart</a> and <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">operations guide</a>.</p></div>
     </div>
   </div>
 </section>
@@ -351,33 +351,33 @@ Authorization: Bearer &lt;grant secret&gt;
 <section class="band-ink" id="status">
   <div class="wrap">
     <div class="section-head">
-      <p class="eyebrow">Released December 5, 2026</p>
-      <h2>A shipped core, with the limits written down.</h2>
-      <p>0.3.0 is public. Its release bar is core subset plus disclosure, not full Vimeo parity. The packages are tied to frozen source commit <code>76dd1576</code>; all six public assets were downloaded anonymously and verified.</p>
+      <p class="eyebrow">Released December 17, 2026</p>
+      <h2>Hardened for real deployments, verified honestly.</h2>
+      <p>0.4.0 is public at tag <code>v0.4.0</code> (commit <code>c2189e15</code>). Windows, macOS, and Ubuntu packages built cleanly and passed installed cutover checks, paired with full Acceptance CI and a synthetic full-stack station pilot.</p>
     </div>
     <div class="status">
       <div>
-        <h3><span class="tag">Observed</span> Retained proof</h3>
+        <h3><span class="tag">Observed</span> 0.4.0 proof</h3>
         <ul>
-          <li>Windows and Ubuntu installed behavior; bounded private upload, review, venue grant, station publication and withdrawal.</li>
-          <li>Saved PDF/PPTX slide backup and restore, independent attendee consent and watch-time CSV.</li>
-          <li>Final source proof: 460 tests, six opt-in skips, zero failures, with a cleanup-corrected test harness separate from the frozen product.</li>
+          <li>Windows Setup Authenticode signed (Azure, timestamped), macOS PKG Developer ID signed and Apple notarized (<code>Accepted</code>), and Ubuntu DEB verified in native CI.</li>
+          <li>Server hardening: trusted <code>X-Forwarded-For</code> rate limits without global <code>ProxyFix</code>, SQLite WAL + <code>foreign_keys=ON</code>, configurable Waitress threads, SMTP <code>STARTTLS</code> (587), <code>/healthz</code>, and <code>/ready</code>.</li>
+          <li>Scale &amp; onboarding: mtime-cached <code>manifest.json</code>, opt-in <code>CUEPORCH_MEDIA_KEY</code> custody, <code>init_owner.py</code> CLI bootstrap, desktop diagnostics, and container/systemd packaging.</li>
         </ul>
       </div>
       <div>
         <h3><span class="tag tag-warn">Limits</span> Scope matters</h3>
         <ul>
-          <li>macOS signing, Gatekeeper, clean installation and headless evidence, not full behavior or Finder/WebView/quarantine acceptance.</li>
-          <li>Provider fixtures are not live-account or marketplace verification. Local concurrency is not sustained or separate-WAN production scale.</li>
-          <li>Mail, weekly analytics and AI usage have source-only evidence. Optional local models and commercial DRM need separate setup and proof.</li>
+          <li>0.4.0 validation used synthetic media and local protocol fixtures (including a full-stack synthetic station pilot), not live external vendor accounts.</li>
+          <li>Multi-WAN TURN deployments and sustained multi-node production load remain outside automated fixture coverage.</li>
+          <li>Optional local AI models and commercial DRM require separate operator setup and verification.</li>
         </ul>
       </div>
       <div>
-        <h3><span class="tag tag-warn">Open</span> Carry-forwards</h3>
+        <h3><span class="tag tag-warn">Open</span> Carry-forward boundaries</h3>
         <ul>
-          <li>Installed desktop organization claim, sign-in, linking, grant and withdrawal flows.</li>
-          <li>Unsaved same-tab Live Studio scene and brand recovery.</li>
-          <li>Production Vimeo OAuth, large migration timing and station cutover remain unobserved. Manual archives do not prove automatic recording archival.</li>
+          <li>Installed desktop organization claim/sign-in/linking flows and unsaved same-tab Live Studio scene/brand recovery carry forward their 0.3.0 disclosure boundaries.</li>
+          <li>Production Vimeo OAuth, large live migration timing, and real-world station cutover should be rehearsed on copies first.</li>
+          <li>Vulnerability disclosures are governed by <a href="https://github.com/forkcommons/CuePorch/blob/main/SECURITY.md" style="color:#c9d9d5">SECURITY.md</a>.</li>
         </ul>
       </div>
     </div>

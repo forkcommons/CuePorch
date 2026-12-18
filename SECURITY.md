@@ -6,7 +6,7 @@ Security updates are provided for the current release line and active pre-releas
 
 | Version | Supported |
 | --- | --- |
-| `0.4.x` (in development) | Yes |
+| `0.4.x` | Yes (current) |
 | `0.3.x` | Yes |
 | `< 0.3.0` | No |
 
