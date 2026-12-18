@@ -17,6 +17,7 @@ CASES = {
     'catalog-scale': ['--catalog-scale-only'],
     'webinar-mail': ['--webinar-mail-only'],
     'organization-analytics': ['--organization-analytics-only'],
+    'organization-flows': ['--organization-flows-only'],
     'visual-highlights': ['--visual-highlights-only'],
     'portable-presets': ['--portable-presets-only'],
 }

@@ -64,6 +64,10 @@
         {% if scene_endpoint %}
         <details id="studioScenes">
           <summary>Scenes and graphics</summary>
+          <div id="studioDraftNotice" hidden>
+            <p id="studioDraftNoticeText" role="status"></p>
+            <button type="button" id="discardStudioDraft">Discard unsaved edits</button>
+          </div>
           <label>Scene template <select id="studioTemplate"></select></label>
           <button type="button" id="addStudioScene" disabled>Add scene</button>
           <form id="studioSlideUpload">
