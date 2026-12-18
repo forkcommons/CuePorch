@@ -1,10 +1,15 @@
 <nav class="viewer-watch-nav" aria-label="{{ viewer_labels.watch if viewer_labels is defined else 'Watch' }}"{% if viewer_language is defined %} lang="{{ viewer_language }}"{% endif %}>
   <a href="{{ url_for('catalog') }}">{{ viewer_labels.explore if viewer_labels is defined else "Explore" }}</a>
+  <a href="{{ url_for('catalog', section='picks') }}">{{ viewer_labels.staff_picks if viewer_labels is defined else "Staff Picks" }}</a>
+  <a href="{{ url_for('catalog', section='categories') }}">{{ viewer_labels.categories if viewer_labels is defined else "Categories" }}</a>
+  <a href="{{ url_for('catalog', section='channels') }}">{{ viewer_labels.channels if viewer_labels is defined else "Channels" }}</a>
   <a href="{{ url_for('viewer_feed') }}">{{ viewer_labels.feed if viewer_labels is defined else "Feed" }}</a>
   <a href="{{ url_for('watch_later_page') }}">{{ viewer_labels.watch_later if viewer_labels is defined else "Watch Later" }}</a>
   <a href="{{ url_for('liked_videos_page') }}">{{ viewer_labels.liked_videos if viewer_labels is defined else "Liked videos" }}</a>
   <a href="{{ url_for('viewer_collections_page') }}">{{ viewer_labels.collections if viewer_labels is defined else "Collections" }}</a>
   <a href="{{ url_for('community_groups_page') }}">{{ viewer_labels.groups if viewer_labels is defined else "Groups" }}</a>
   <a href="{{ url_for('viewer_account_page') }}">{{ viewer_labels.viewer_account if viewer_labels is defined else "Viewer account" }}</a>
+  {% set policies = brand.policy_links if brand is defined and brand.policy_links is defined else workspace_policy_links() %}
+  {% include "workspace_policy_links.html" %}
   {% include "interface_theme.html" %}
 </nav>

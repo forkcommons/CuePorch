@@ -16,6 +16,7 @@ import creator_private_mode
 import library_privacy
 import library_registration
 import library_showcases
+import public_search_metadata
 import team_branding
 import viewer_locale
 import vimeo_privacy
@@ -607,6 +608,17 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
                 video.update(upload_date=dates.get(uid), work_metadata=display["work_metadata"].get(uid))
             avatar = (url_for("creator_public_avatar", handle=handle, digest=display["avatar"])
                       if display["avatar"] else None)
+            search_metadata = (
+                public_search_metadata.metadata(
+                    origin,
+                    url_for("creator_page", handle=row["handle"]),
+                    row["name"],
+                    row["bio"] or "",
+                    image=avatar,
+                )
+                if origin.startswith("https://")
+                else None
+            )
             followers = follower_count(con, row["member"])
             likes = con.execute("""SELECT count(*) FROM json_each(?) visible
                 JOIN audience_like l ON l.kind='work' AND l.slug=visible.value
@@ -616,6 +628,7 @@ def register(app, tx, origin, member, mutation, listing, entry_payload, read_wor
         response = make_response(render_template("creator_profile.html", name=row["name"], bio=row["bio"],
                                                  handle=row["handle"], links=json.loads(row["links"]),
                                                  cover=cover, cover_embed=cover_embed, featured=featured, video_count=len(videos),
-                                                 followers=followers, likes=likes, location=display["location"], avatar=avatar))
+                                                 followers=followers, likes=likes, location=display["location"], avatar=avatar,
+                                                 search_metadata=search_metadata))
         response.cache_control.no_store = True
         return response

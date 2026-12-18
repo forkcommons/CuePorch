@@ -1,6 +1,7 @@
 """Public browsing and operator-managed Staff Picks."""
 
 import json
+import sqlite3
 import uuid
 from xml.etree import ElementTree as xml
 
@@ -124,6 +125,29 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
                 values = library_showcases.state(row)
                 if library_showcases.search_indexable(con, row, values):
                     paths.append(library_showcases.search_path(row, values))
+            for row in con.execute("""
+                SELECT p.handle FROM creator_profile p
+                JOIN team_member m ON m.id=p.member
+                WHERE m.removed IS NULL
+                  AND m.role IN ('owner','admin','contributor','contributor_plus')
+                  AND p.visible=1
+                  AND NOT EXISTS (SELECT 1 FROM creator_private_mode pm
+                                  WHERE pm.member=p.member AND pm.enabled=1)
+                ORDER BY p.handle
+            """):
+                paths.append(url_for("creator_page", handle=row["handle"]))
+            try:
+                series_rows = con.execute("""
+                    SELECT s.slug, s.settings FROM live_series_page s
+                    JOIN action a ON a.id=s.publication
+                    WHERE a.status='eligible' ORDER BY s.slug
+                """).fetchall()
+            except sqlite3.OperationalError:
+                series_rows = []
+            for row in series_rows:
+                values = json.loads(row["settings"])
+                if values.get("visibility") == "public" and not values.get("custom_host"):
+                    paths.append(url_for("event_series_view", slug=row["slug"]))
         if page is None and len(paths) > SITEMAP_LIMIT:
             document = xml.Element("sitemapindex", xmlns=SITEMAP_NAMESPACE)
             count = (len(paths) + SITEMAP_LIMIT - 1) // SITEMAP_LIMIT

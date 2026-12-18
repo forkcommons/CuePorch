@@ -6,5 +6,24 @@
   <meta property="og:type" content="{{ 'video.other' if search_metadata.video else 'website' }}">
   {% if search_metadata.description %}<meta property="og:description" content="{{ search_metadata.description }}">{% endif %}
   {% if search_metadata.image %}<meta property="og:image" content="{{ search_metadata.image }}">{% endif %}
+  {% if search_metadata.video_url %}
+    <meta property="og:video" content="{{ search_metadata.video_url }}">
+    <meta property="og:video:secure_url" content="{{ search_metadata.video_url }}">
+    <meta property="og:video:type" content="{{ search_metadata.video_type }}">
+    {% if search_metadata.video_width %}<meta property="og:video:width" content="{{ search_metadata.video_width }}">{% endif %}
+    {% if search_metadata.video_height %}<meta property="og:video:height" content="{{ search_metadata.video_height }}">{% endif %}
+    <meta name="twitter:card" content="player">
+    <meta name="twitter:title" content="{{ search_metadata.title }}">
+    {% if search_metadata.description %}<meta name="twitter:description" content="{{ search_metadata.description }}">{% endif %}
+    {% if search_metadata.image %}<meta name="twitter:image" content="{{ search_metadata.image }}">{% endif %}
+    <meta name="twitter:player" content="{{ search_metadata.video_url }}">
+    {% if search_metadata.video_width %}<meta name="twitter:player:width" content="{{ search_metadata.video_width }}">{% endif %}
+    {% if search_metadata.video_height %}<meta name="twitter:player:height" content="{{ search_metadata.video_height }}">{% endif %}
+  {% else %}
+    <meta name="twitter:card" content="{{ 'summary_large_image' if search_metadata.image else 'summary' }}">
+    <meta name="twitter:title" content="{{ search_metadata.title }}">
+    {% if search_metadata.description %}<meta name="twitter:description" content="{{ search_metadata.description }}">{% endif %}
+    {% if search_metadata.image %}<meta name="twitter:image" content="{{ search_metadata.image }}">{% endif %}
+  {% endif %}
   <script type="application/ld+json">{{ search_metadata.structured | tojson }}</script>
 {% endif %}

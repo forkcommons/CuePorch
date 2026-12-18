@@ -1,8 +1,11 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>{{ name }} · CuePorch</title>
+{% include "public_search_metadata.html" %}
+</head>
 {% macro work_details(video) %}
   {% if video.upload_date %}<p>Uploaded <time datetime="{{ video.upload_date }}">{{ video.upload_date }}</time></p>{% endif %}
   {% if video.work_metadata %}

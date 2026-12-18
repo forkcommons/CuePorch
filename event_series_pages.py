@@ -20,6 +20,7 @@ import event_series_team_access
 import library_events
 from library_folders import visible_folders
 import library_privacy
+import public_search_metadata
 from browser_account_security import private, secure_site, workspace_session
 from library_analytics import source_origin
 from library_interactivity import text_field
@@ -697,6 +698,16 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
                 for choice in options
             ]
 
+        search_metadata = (
+            public_search_metadata.metadata(
+                request.host_url.rstrip("/"),
+                request.path,
+                settings["title"],
+                settings.get("description") or "",
+            )
+            if not internal and audience == "public"
+            else None
+        )
         resp = make_response(
             render_template(
                 "event_series_view.html",
@@ -705,6 +716,7 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
                 language=language,
                 labels=event_series_locale.labels(language),
                 language_links=language_links,
+                search_metadata=search_metadata,
                 **payload,
             )
         )
