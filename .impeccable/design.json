@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "surface": "docs/index.html",
+  "directionSeed": "seed:482be6616f045329",
+  "craftBar": ["Vimeo", "Wistia", "Frame.io"],
+  "palette": {
+    "bg": "#0b0f17",
+    "bgElevated": "#111622",
+    "bgPanel": "#131926",
+    "bgCard": "#161d2d",
+    "border": "#1e293b",
+    "borderStrong": "#2c3a52",
+    "text": "#f8fafc",
+    "textMuted": "#cbd5e1",
+    "textDim": "#94a3b8",
+    "cobalt": "#275fe9",
+    "cobaltHover": "#1d4ed8",
+    "emerald": "#10b981",
+    "amber": "#f59e0b"
+  },
+  "typography": {
+    "display": "TASA Orbiter",
+    "sans": "Public Sans",
+    "mono": "ui-monospace, Cascadia Code, Consolas, monospace"
+  }
+}
