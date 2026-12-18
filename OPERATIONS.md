@@ -1,31 +1,31 @@
 # Operating CuePorch
 
-**CuePorch by ForkCommons · Released version 0.5.0 · December 18, 2026**
+**CuePorch by ForkCommons · Released version 0.6.0 · December 18, 2026**
 
-For public institutional hosting, deploy via [deploy/compose.server.yml](deploy/compose.server.yml), [deploy/cueporch.service](deploy/cueporch.service), or the source deployment (`--host`, `/healthz`, `/ready`). See the [Server quickstart](docs/quickstart-server.md). The desktop installer runs a loopback operator service.
+For public institutional hosting, deploy the published container image `ghcr.io/forkcommons/cueporch:0.6.0` via [deploy/compose.server.yml](deploy/compose.server.yml), [deploy/cueporch.service](deploy/cueporch.service), or the source deployment (`--host`, `/healthz`, `/ready`). See the [Server quickstart](docs/quickstart-server.md). The desktop installer runs a loopback operator service.
 
-[Install 0.5.0](README.md#install-and-get-your-first-video-playing) · [Server quickstart](docs/quickstart-server.md) · [Manual](USER-MANUAL.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
+[Install 0.6.0](README.md#install-and-get-your-first-video-playing) · [Server quickstart](docs/quickstart-server.md) · [Manual](USER-MANUAL.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
 
 ## Operator checklist
 
 1. Choose a desktop loopback workspace or a separately managed public HTTPS server. Do not expose the desktop service through a reverse proxy.
-2. Keep the data directory and credentials private. For a public server, configure the canonical origin and proxy Host header, then bootstrap the first Owner on loopback.
+2. Keep the data directory and credentials private. For a public server, configure the canonical origin and proxy Host header, then bootstrap the first Owner on loopback or with `init_owner.py`.
 3. Rehearse a private upload, the actual viewer permissions, publication and withdrawal. Default human approvals are off; enable only the gates your institution needs.
 4. Configure each external provider and mail relay separately. Check retained errors and delivery state; a fixture or relay acceptance is not proof of a live account or mailbox delivery.
 5. Stop or quiesce the service for backups. Preserve every workspace, database, credential, receipt, protected-media generation and separate host volume.
 6. Restore into isolated storage and verify public and restricted playback before moving domains or deleting a backup.
 
-The 0.5.0 release adds the player Share dialog with click-to-share intents, PeerTube alternate-audio warning and optional auxiliary-video publishing (with a narrow live PeerTube v8.3.2 check), public SEO/Watch navigation completion, per-resource Vimeo migration dispositions and lead-capture forms, operator-inventory Event Series hardening, and a WCAG 2.2 AA accessibility pass. The 0.4.0 server hardening (trusted `X-Forwarded-For` rate limits, SQLite WAL + `foreign_keys=ON`, configurable `CUEPORCH_HTTP_THREADS`, SMTP `STARTTLS` 587, `/healthz`, `/ready`, `init_owner.py`, opt-in `CUEPORCH_MEDIA_KEY`, and Docker/systemd packaging) remains current. Validation uses synthetic media and local protocol fixtures plus the narrow PeerTube check; it is not a live third-party tenant, multi-WAN, or full station pilot proof. Saved slide recovery is verified in retained proof; unsaved same-tab scene/brand recovery and installed desktop organization flows retain their 0.3.0 carry-forward boundaries. This runbook describes configuration, not live third-party tenant or multi-WAN proof.
+The 0.6.0 release adds LinkedIn Live archive publishing for finished occurrences to a connected LinkedIn Company Page or personal Profile, LinkedIn Profile publishing, consolidated multi-destination social reporting with JSON and CSV export, automatic Vimeo Event Series API discovery with preservation of local edits and a version 1 JSON fallback, and the published server container image `ghcr.io/forkcommons/cueporch:0.6.0` with compose defaults, entrypoint, healthcheck and GHCR build workflow. The 0.5.0 player Share dialog with click-to-share intents, PeerTube alternate-audio warning and optional auxiliary-video publishing, public SEO/Watch navigation completion, per-resource Vimeo migration dispositions and lead-capture forms, and WCAG 2.2 AA accessibility pass remain current, as do the 0.4.0 server hardening features (trusted `X-Forwarded-For` rate limits, SQLite WAL + `foreign_keys=ON`, configurable `CUEPORCH_HTTP_THREADS`, SMTP `STARTTLS` 587, `/healthz`, `/ready`, `init_owner.py`, opt-in `CUEPORCH_MEDIA_KEY`, and Docker/systemd packaging). Validation uses synthetic media and local protocol fixtures; LinkedIn Live archive, LinkedIn Profile, social metrics and Vimeo Event Series discovery tests use simulated provider responses. That is not a live third-party tenant, multi-WAN, full station pilot or production container rollout proof. Saved slide recovery is verified in retained proof; unsaved same-tab scene/brand recovery and installed desktop organization flows retain their earlier carry-forward boundaries. This runbook describes configuration, not live third-party tenant or multi-WAN proof.
 
 ## Guide navigation
 
-[Host and first Owner](#set-up-a-host) · [Live and replay](#live-and-replay) · [Recovery](#recover-and-exit) · [Monitoring](#monitor) · [HTTP/API integration](USER-MANUAL.md#http-integrations)
+[Host and first Owner](#set-up-a-host) · [GHCR container](#ghcr-container-image) · [Live and replay](#live-and-replay) · [LinkedIn archives and social reporting](#linkedin-live-archives-and-consolidated-social-reporting) · [Vimeo Event Series discovery](#vimeo-event-series-discovery) · [Recovery](#recover-and-exit) · [Monitoring](#monitor) · [HTTP/API integration](USER-MANUAL.md#http-integrations)
 
 ## Set up a host
 
 Use one private data directory and isolated PeerTube destination per institution. Protect operator.json and the host .env with the operating system's service account permissions. On Linux the launcher creates private directories and credential files. On Windows select a user-private directory or apply the intended service account ACL. A named operator credential map can be supplied in CUEPORCH_OPERATOR_KEYS as a JSON object keyed by operator name.
 
-Run the launcher as a service under Docker Compose (`deploy/compose.server.yml` / `deploy/Dockerfile`) or systemd (`deploy/cueporch.service`). Set `CUEPORCH_HTTP_THREADS` (bounded `4..64`, default `16` for `institution.py`) so concurrent uploads or protected streams do not saturate Waitress's default 4-thread pool. Set `CUEPORCH_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; loopback `127.0.0.1,::1` is trusted automatically when `CUEPORCH_PUBLIC_URL` starts with `https://`) so reverse-proxied visitors receive isolated rate-limit buckets while `secure_site()` continues enforcing the real TCP peer. Monitor liveness/readiness with unauthenticated `GET /healthz` and `GET /ready`. Put an HTTPS reverse proxy (see `deploy/Caddyfile.example`) in front of the application (`--host` defaults to `127.0.0.1`; pass `--host 0.0.0.0` inside isolated containers) and PeerTube. Configure the canonical video hostname, public port and HTTPS in the PeerTube host .env before initial publication, and set CUEPORCH_PUBLIC_URL for the stable site origin. Retain that canonical hostname across moves. Configure the reverse proxy's upload size and request timeouts for the institution's masters. Set CUEPORCH_MAX_UPLOAD_BYTES to the chosen limit. Keep private agreements, logs, media and backups on operator-controlled storage. Avoid access logs containing viewing session paths.
+Run the launcher as a service under Docker Compose using the published image `ghcr.io/forkcommons/cueporch:0.6.0` (`deploy/compose.server.yml`, `deploy/Dockerfile`, or a local `--build`) or systemd (`deploy/cueporch.service`). Set `CUEPORCH_HTTP_THREADS` (bounded `4..64`, default `16` for `institution.py`) so concurrent uploads or protected streams do not saturate Waitress's default 4-thread pool. Set `CUEPORCH_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; loopback `127.0.0.1,::1` is trusted automatically when `CUEPORCH_PUBLIC_URL` starts with `https://`) so reverse-proxied visitors receive isolated rate-limit buckets while `secure_site()` continues enforcing the real TCP peer. Monitor liveness/readiness with unauthenticated `GET /healthz` and `GET /ready`. Put an HTTPS reverse proxy (see `deploy/Caddyfile.example`) in front of the application (`--host` defaults to `127.0.0.1`; pass `--host 0.0.0.0` inside isolated containers) and PeerTube. Configure the canonical video hostname, public port and HTTPS in the PeerTube host .env before initial publication, and set CUEPORCH_PUBLIC_URL for the stable site origin. Retain that canonical hostname across moves. Configure the reverse proxy's upload size and request timeouts for the institution's masters. Set CUEPORCH_MAX_UPLOAD_BYTES to the chosen limit. Keep private agreements, logs, media and backups on operator-controlled storage. Avoid access logs containing viewing session paths.
 
 ### Create the first workspace Owner
 
@@ -63,6 +63,36 @@ Run each workspace with a dedicated data directory, operator credential, listene
 For a managed installation with separate public and local addresses use a service account against the actual canonical HTTPS PeerTube origin through --existing-peer. The default local listener configuration is for a workstation or staging host. Set support contact, coverage hours and on-call routing with the institution before offering staffed support.
 
 For same-link replacement on an existing PeerTube server, verify that `video_file.update.enabled` is true and that the connected publishing account can edit the hosted video. CuePorch's provisioned host enables the setting. When an existing host declines replacement, the library retains both cuts and shows the host error in the delivery status. After the host configuration is corrected, retry the delivery for that work.
+
+## GHCR container image
+
+The server image is published to GitHub Container Registry as `ghcr.io/forkcommons/cueporch` (current release tag `ghcr.io/forkcommons/cueporch:0.6.0`, `linux/amd64`). `.github/workflows/container.yml` builds it from `deploy/Dockerfile` on `v*` tags (publishing `0.6.0`, `0.6`, `sha-<short>` and `latest` for non-prerelease tags with provenance and SBOM) and on pull requests or manual dispatch without pushing unless requested. The workflow boots the built image with a mounted `/data` volume, `CUEPORCH_OPERATOR_KEY`, `CUEPORCH_INSTITUTION` and `CUEPORCH_PUBLIC_URL`, then smoke-tests `GET /healthz` and `GET /ready` for HTTP 200. See `docs/release-status.md` for the exact published digest and run once recorded.
+
+The image is a multi-stage build: `node:22-bookworm-slim` builds the browser UI, `python:3.13-slim-bookworm` installs Python dependencies into `/opt/venv`, and the `python:3.13-slim-bookworm` runtime stage installs Debian `ffmpeg`, `libxml2`, `libxslt1.1`, `libxmlsec1`, `libxmlsec1-openssl`, `curl` and `ca-certificates`. It runs as non-root user `cueporch`, defaults `CUEPORCH_BIND_HOST=0.0.0.0`, `CUEPORCH_PORT=19001`, `CUEPORCH_HTTP_THREADS=16` and `CUEPORCH_DATA_DIR=/data`, exposes port `19001`, declares `VOLUME ["/data"]`, and defines a `HEALTHCHECK` using `curl` against `/healthz` every 30 seconds (5-second timeout, 15-second start period, 3 retries). The container uses Debian-packaged FFmpeg rather than the bundled desktop binaries; see [NOTICES.md](NOTICES.md).
+
+`deploy/docker-entrypoint.sh` requires `CUEPORCH_OPERATOR_KEY` (at least 24 characters), creates `/data/collection/manifest.json` when absent, and runs `python /app/institution.py --host ... --port ... /data/collection /data/institution.sqlite "$CUEPORCH_INSTITUTION"`. `deploy/compose.server.yml` uses `image: ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.6.0}` and retains an optional local `build` (context `..`, Dockerfile `deploy/Dockerfile`) for `--build`. The compose `cueporch` service checks `/ready` every 15 seconds, mounts the `cueporch_data` volume at `/data` and binds `127.0.0.1:${CUEPORCH_PORT:-19001}:19001` for the local reverse proxy. Caddy (`caddy:2.9-alpine`), PostgreSQL (`postgres:17-alpine` by digest), Redis (`redis:8-alpine` by digest), PeerTube (`chocobozzz/peertube:v8.3.2` by digest) and optional `coturn` (`--profile turn`) run as separate upstream services.
+
+Pull and start, or upgrade in place after backing up:
+
+```sh
+docker compose -f deploy/compose.server.yml pull cueporch
+docker compose -f deploy/compose.server.yml up -d
+```
+
+Pin another published tag with `CUEPORCH_IMAGE_TAG=0.6` or `sha-<short>` in the compose environment. The `cueporch_data` volume holds `/data`: `collection/`, `institution.sqlite`, receipts and `operator.json`. Back up that volume (inspect the exact generated name with `docker volume ls`), the compose `.env`, PostgreSQL, Redis, PeerTube `media`/`config` and Caddy volumes together while writes are stopped or quiesced; for example:
+
+```sh
+docker run --rm -v <cueporch_data_volume>:/data -v "$PWD:/backup" alpine \
+  tar czf /backup/cueporch-data.tgz -C /data .
+```
+
+Treat the archive as private because it contains instance secrets, rights agreements and unpublished presentations. Restore into a fresh stack or the same volume before routing traffic. Create the first Owner inside the container with:
+
+```sh
+docker compose -f deploy/compose.server.yml exec cueporch \
+  python /app/init_owner.py /data/collection /data/institution.sqlite "$CUEPORCH_INSTITUTION" \
+  --email owner@example.org --name "Station Owner" --password-env CUEPORCH_OWNER_PASSWORD
+```
 
 ## Live and replay
 
@@ -117,6 +147,57 @@ For a permanent station signal, create a PeerTube live destination with live_des
 Set a stable channel or meeting link with PUT /api/routes/channel/CHANNEL or /api/routes/meeting/MEETING, authorized with the operator credential. Supply revision, destination, description and public_authorized. For required civic records set public_record. The destination may be a PeerTube /videos/embed/UUID or CivicCast /api/public/embed-player/channel/CHANNEL. Choose the captioned CivicCast route until the actual hosted RTMP path carries selectable, synchronized live captions. For a station package the stable replay slug is the returned work ID. Use that same slug for the meeting's live route to preserve its URL at handoff.
 
 For CivicCast-produced WebVTT on MPEG-TS HLS, station_caption_clock.py aligns zero-based cues to the presentation clock. Supply the captions directory and the retained first segment for that program timeline. Run it as new caption segments arrive. Existing timestamp maps are preserved. Retain a separate first segment for a new program or discontinuity. The automated rehearsal used synthetic spoken cues through the real CivicCast subtitle writer and public player.
+
+## LinkedIn Live archives and consolidated social reporting
+
+### Provider connections
+
+CuePorch supports two separate LinkedIn OAuth connections in **Integrations**:
+
+- **LinkedIn Company Page** (`linkedin_upload.py`): set `CUEPORCH_LINKEDIN_CLIENT_ID`, `CUEPORCH_LINKEDIN_CLIENT_SECRET` and `CUEPORCH_LINKEDIN_COMPANY_ID`; callback `/integration/oauth/linkedin/callback`; publication scope `w_organization_social`. Set `CUEPORCH_LINKEDIN_ANALYTICS=1` to request `r_organization_social rw_organization_admin` for reporting. A Company Page administrator and the approved Community Management product are required.
+- **LinkedIn Profile** (`linkedin_profile.py`): set `CUEPORCH_LINKEDIN_PROFILE_CLIENT_ID` and `CUEPORCH_LINKEDIN_PROFILE_CLIENT_SECRET`; callback `/integration/oauth/linkedin-profile/callback`; publication scopes `w_member_social r_liteprofile`. The connection calls `GET https://api.linkedin.com/v2/me` (`X-Restli-Protocol-Version: 2.0.0`) for the member identifier and display name and needs no company ID. Set `CUEPORCH_LINKEDIN_PROFILE_ANALYTICS=1` to request `r_member_social` for reporting.
+
+Restart the service and reconnect the account after changing scopes or enabling an analytics option. Publication-only integrations keep their existing scopes while the analytics options are off. Existing LinkedIn upload limits remain: MP4 between 75 KB and 500 MB, 3 seconds to 30 minutes.
+
+### LinkedIn Live archive publishing
+
+After a LinkedIn Live occurrence finishes, an operator or script can publish the retained replay or Library recording to the connected LinkedIn Company Page or personal Profile:
+
+| Destination | Endpoint | Owner URN |
+| --- | --- | --- |
+| LinkedIn Company Page | `GET/POST /api/live-events/<uid>/<int:opens>/destinations/linkedin/archive` | `urn:li:organization:` |
+| LinkedIn Profile | `GET/POST /api/live-events/<uid>/<int:opens>/destinations/linkedin-member/archive` | `urn:li:person:` |
+
+`GET` returns the occurrence state (`completed`, `work`, `recording` and `archive` status, plus connection and allowed-mode fields). `POST` requires the operator credential and same-origin header `X-CuePorch-Social: 1`. Supply `id` (request UUID), `cut` (the current `video_version_key`), optional `work` (or `?work=` on `GET`) to choose a retained Library cut, optional `company` and `title` (defaults to the work or event title truncated to 100 characters, falling back to "LinkedIn Live replay"), plus `description`, `visibility` (default `public`), `connection_scope` (`workspace` or `personal`) and optional `connection_revision`.
+
+The archive source resolver (`linkedin_live_job.archive_source`) requires a completed occurrence and uses either the imported replay (`live_imported_replay`) or a ready Library recording (`live_library_recording`). It returns pending with a reason when the occurrence has not finished, is waiting for Replay approval, or the Library recording is still being prepared, and unavailable when the occurrence was withdrawn or the recording failed. `POST` before completion or without a retained cut returns HTTP 409. Invalid or blocked explicit `work` selections return 404. Protected videos, missing destination connections, connection revision mismatches, changed cuts and a reused request `id` with different arguments return conflicts (409); multiple destinations without `company` return 400; outbound sharing policy is enforced through `enforce_sharing(feature="outbound")`.
+
+Queued archives honor the existing **Publication** approval hold (state `waiting for publication approval` or `rejected`). The worker retries 429 and 5xx responses after 5, 20, 60 and 240 seconds, resumes encrypted chunk sessions after interruption, and records a dedupe row in `linkedin_live_archive` so a repeat request for the same event, occurrence, provider, company and work returns the existing job while it is `queued`, `delivered` or `unconfirmed` (a rejected approval can be retried). When the destination may have accepted the final upload but no confirmation arrived, the job enters the explicit `unconfirmed` state and the operator must check the LinkedIn Page or Profile before sending another copy. A confirmed archive records the LinkedIn link when the remote identifier is a valid URN.
+
+### Consolidated social reporting
+
+The social reporting page is at `GET /operator/analytics/social` (the operator credential form opens it). It lists confirmed social publications across nine destinations—YouTube, Facebook Page, LinkedIn Company Page, LinkedIn Profile, X, Instagram, TikTok Business, Tumblr and Shopify—with per-publication counts for `views` (Video views), `impressions` (Post impressions), `likes`, `comments` (Comments or replies) and `shares` (Shares or reposts). Statuses are `reported`, `permission`, `unavailable`, `rate_limit` and `disconnected`. The page supports filtering by video and platform, **Refresh metrics**, and a consolidated report panel with **Open consolidated report** and **Download CSV report**.
+
+| Route | Method | Behavior |
+| --- | --- | --- |
+| `/api/analytics/social` | `GET` | List confirmed publications; filters `video` and `provider`, cursor `before`. Returns `{publications, next}`. |
+| `/api/analytics/social/<job_id>` | `POST` | Refresh one publication's counts with header `X-CuePorch-Social-Metrics: 1` and body `{"video": "..."}`. |
+| `/api/analytics/social/report` | `GET` | Consolidated report as JSON (`format=json`, default) or CSV (`format=csv`); filters `video`, `provider`, `destination`. |
+| `/api/analytics/social/report.csv` | `GET` | CSV attachment `cueporch-social-report.csv` with `Cache-Control: no-store` and formula-safe quoting. |
+
+The JSON report contains `filters`, `publications`, `videos`, `destinations`, `truncated`, `count`, `statuses`, `totals` and `reported`. Rows group by overall, each video and each destination (`provider_name · destination`), and reports cap at 100 publications with `truncated` set when more match. CSV columns are `video_id, video_title, provider, provider_name, destination, status, reason, link, views, impressions, likes, comments, shares`; cells beginning with `=`, `+`, `-` or `@` are prefixed with `'`. Team publisher access is scoped to owned or editable works and personal connections; team reports require a `video` filter (otherwise 403), and revoked access returns 403 or 404.
+
+Readers use provider APIs where available: YouTube Data API v3 plus YouTube Analytics shares, Facebook Page video insights and comments, Instagram media insights (views falls back to plays), LinkedIn Company Page share statistics and `videoAnalytics` `VIEW_VIEW`, LinkedIn Profile posts plus `socialActions` and `videoAnalytics` `VIDEO_VIEW`, and X public metrics plus identifiable video attachment `view_count`. TikTok, Tumblr and Shopify report `unavailable` with an explanatory reason rather than invented counts. Counts are from the latest provider read, separate from CuePorch playback, and are not stored in workspace backups, so a denied or removed record can display Unavailable after an earlier success.
+
+## Vimeo Event Series discovery
+
+In **Move from Vimeo**, the **Vimeo Event Series** section supports automatic discovery from the Vimeo account's Event Series API as well as the operator-supplied version 1 JSON fallback. Routes are `POST /api/migration/event-series/discover` for discovery and `POST /api/migration/event-series` for manual import. Discovery uses the same read-only, same-origin Vimeo transport as the rest of the migration inventory to read `/users/N/event_series`, paginated member events and member video IDs. Field-restricted requests retry once without `fields` when Vimeo returns HTTP 400. Discovery is bounded to 100 series, 100 events per series and 1000 videos, and manual inventories are limited to 128 KiB. Paths must be relative, same-origin and bound to the requested account; duplicate or invalid IDs are rejected.
+
+Discovery outcomes are `available`, `empty` or `unavailable`. A top-level 401, 429 or 410 response marks discovery `unavailable`, leaves saved records untouched and shows the fallback hint that an operator-supplied Event Series JSON inventory remains available. A 403, 404 or 5xx response on a member page marks that membership incomplete and retains the issue; partial or truncated pages never create partial drafts. Captured definitions are stored in `vimeo_event_series_cutover`; capture refuses to replace a previously complete definition with an incomplete one.
+
+The version 1 JSON fallback has exact keys `version` (`1`), `account` (`/users/<digits>`) and `series[]`. Each series has `source_id` (1–80 characters from `A-Za-z0-9_-`), `title` (up to 128 characters), optional `description` (up to 5000 characters), `event_ids` (up to 100 distinct numeric strings of 1–24 digits) and `membership_complete` (boolean). Unknown fields are rejected with 422 and a mismatched account returns 409. Download a template from the Move from Vimeo screen to start.
+
+`create_ready` creates private CuePorch series drafts only when membership is complete and every listed event is mapped to a CuePorch event. Reconciliation reports `removed locally`, `source membership incomplete`, `event mappings needed`, `ready to reconstruct`, `destination differs` and `mapped` states in the details report. Local edits and removed drafts are reported and preserved, never recreated or overwritten. The Vimeo account token used by the migration inventory must permit reading the account's Event Series and events; if the API is unavailable or denied, the JSON fallback remains usable without touching saved CuePorch records.
 
 ## Recover and exit
 
@@ -288,7 +369,7 @@ An operator can read or update `/api/live-events/{event}/registration/email`. Su
 
 ## Source-only validation
 
-The Acceptance CI workflow builds the browser assets and runs the acceptance suite with pytest on Ubuntu for pull requests and pushes to main. Download the acceptance-results artifact for the tested Git revision and inspect its JUnit results, including skips. The WooCommerce Integration workflow exercises storefront playback and revocation on its own disposable WordPress installation. On a developer machine, build the UI first and use pytest with the specific affected file or test ID. Each source cutover receipt records its launcher digest, source revision, working-tree state and platform.
+The Acceptance CI workflow builds the browser assets and runs the acceptance suite with pytest on Ubuntu for pull requests and pushes to main. Download the acceptance-results artifact for the tested Git revision and inspect its JUnit results, including skips. The container packaging workflow (`.github/workflows/container.yml`) builds `ghcr.io/forkcommons/cueporch` and smoke-tests `/healthz` and `/ready` with a mounted `/data` volume; `acceptance/test_container_packaging.py` checks the Dockerfile, entrypoint, compose default image and workflow contract. The WooCommerce Integration workflow exercises storefront playback and revocation on its own disposable WordPress installation. On a developer machine, build the UI first and use pytest with the specific affected file or test ID. Each source cutover receipt records its launcher digest, source revision, working-tree state and platform.
 
 Use the versions in requirements.txt for the product. Browser cases additionally need Playwright and a headless Chromium browser. The Windows rehearsal used Edge. The station integration tests use CivicCast's Python package and, for captions, its built portal-public bundle at revision 0b8ab5accac4fc6ebbc6886d5d3d9006bdc0c65f. Run the exact commands in the acceptance record. Run separate copies for different institutions and migrations. A customer Vimeo account is optional.
 
@@ -374,6 +455,6 @@ It exercises two encrypted SRT programs, seven browser guest feeds, four concurr
 
 ### Social analytics authorization
 
-Enable provider read consent on the workspace OAuth app before connecting the publishing account. With each provider's approval, set `CUEPORCH_YOUTUBE_ANALYTICS=1` to request `youtube.readonly` and `yt-analytics.readonly`, `CUEPORCH_FACEBOOK_ANALYTICS=1` to request `read_insights` alongside Page engagement access, or `CUEPORCH_LINKEDIN_ANALYTICS=1` to request `r_organization_social` and `rw_organization_admin`. Restart the workspace and reconnect the original account to grant the additional access. Facebook requires a Page that granted content and insights access. LinkedIn needs a Company Page administrator and the approved Community Management product. X uses the existing `tweet.read` and `users.read` grant and requires the developer application's API entitlement. Publication-only integrations continue with their existing scopes when the analytics options are off.
+Enable provider read consent on the workspace OAuth app before connecting the publishing account. With each provider's approval, set `CUEPORCH_YOUTUBE_ANALYTICS=1` to request `youtube.readonly` and `yt-analytics.readonly`, `CUEPORCH_FACEBOOK_ANALYTICS=1` to request `read_insights` alongside Page engagement access, `CUEPORCH_LINKEDIN_ANALYTICS=1` to request `r_organization_social` and `rw_organization_admin`, or `CUEPORCH_LINKEDIN_PROFILE_ANALYTICS=1` to request `r_member_social` for the LinkedIn Profile connection. Restart the workspace and reconnect the original account to grant the additional access. Facebook requires a Page that granted content and insights access. LinkedIn Company Page reporting needs a Company Page administrator and the approved Community Management product; LinkedIn Profile reporting uses the member's own posts and video analytics. X uses the existing `tweet.read` and `users.read` grant and requires the developer application's API entitlement. Publication-only integrations continue with their existing scopes when the analytics options are off.
 
-A refresh reads provider counts for a retained, confirmed CuePorch publication using its authorized account and remote identity. It does not fetch unrelated account data into the report or store provider counts in workspace backups. Counts are from the latest provider read, so a denied, missing or removed record can display Unavailable after a previous successful read.
+A refresh reads provider counts for a retained, confirmed CuePorch publication using its authorized account and remote identity. It does not fetch unrelated account data into the report or store provider counts in workspace backups. Counts are from the latest provider read, so a denied, missing or removed record can display Unavailable after a previous successful read. The consolidated report UI and JSON/CSV routes are described under [LinkedIn Live archives and consolidated social reporting](#linkedin-live-archives-and-consolidated-social-reporting).
