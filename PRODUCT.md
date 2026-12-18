@@ -12,9 +12,9 @@ Anyone with video who wants what Vimeo does today without paying Vimeo's rising 
 
 ## Product Purpose
 
-CuePorch (by ForkCommons, v0.4.0, AGPL-3.0-or-later) is a self-hosted video library, publishing, review, live-event, and studio platform. It gives people and organizations full ownership of their hashed originals and viewing copies, a four-step migration path out of Vimeo, public hosting via their own PeerTube instance, password- and expiry-protected review links with time-coded comments, browser-based recording and timeline editing, live events and webinars with up to seven remote guests, customizable embeds and Player API, team roles and permissions, and optional origin-bound timed venue screenings.
+CuePorch (by ForkCommons, v0.5.0, AGPL-3.0-or-later) is a self-hosted video library, publishing, review, live-event, and studio platform. It gives people and organizations full ownership of their hashed originals and viewing copies, a four-step migration path out of Vimeo, public hosting via their own PeerTube instance, password- and expiry-protected review links with time-coded comments, browser-based recording and timeline editing, live events and webinars with up to seven remote guests, customizable embeds and Player API, team roles and permissions, and optional origin-bound timed venue screenings.
 
-Success on the landing page means a visitor immediately understands that CuePorch is a free, open-source, self-hosted escape hatch from Vimeo, trusts its real capabilities and honest scope disclosures, and takes the primary action: downloading the 0.4.0 desktop installer (Windows x64, macOS arm64, or Ubuntu amd64) or deploying the self-hosted server stack (`deploy/compose.server.yml` / `deploy/cueporch.service`).
+Success on the landing page means a visitor immediately understands that CuePorch is a free, open-source, self-hosted escape hatch from Vimeo, trusts its real capabilities and honest scope disclosures, and takes the primary action: downloading the 0.5.0 desktop installer (Windows x64, macOS arm64, or Ubuntu amd64) or deploying the self-hosted server stack (`deploy/compose.server.yml` / `deploy/cueporch.service`).
 
 ## Positioning
 
@@ -40,19 +40,19 @@ Unlike commercial SaaS video hosts that raise prices, restrict storage/bandwidth
 
 - **Name:** CuePorch by ForkCommons.
 - **License:** AGPL-3.0-or-later.
-- **Current release:** v0.4.0 (commit `c2189e15`, December 17, 2026).
+- **Current release:** v0.5.0 (commit `067efbc`, December 18, 2026).
 - **Voice:** Sharp, direct, honest, anti-rent-seeking, and technically grounded—never hype, never corporate SaaS fluff, never framed as museum-only software.
 - **Craft bar (category standard):** Execute at the product-craft level of Vimeo, Wistia, and Frame.io—conventions embraced cleanly without irony or smuggled quirk.
 
 ## Evidence on Hand
 
-- **Signed/verified 0.4.0 installers** at `https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0`:
-  - `CuePorch-0.4.0-Windows-x64-Setup.exe` (65.9 MiB, Authenticode signed by Scott Converse and timestamped)
-  - `CuePorch-0.4.0-macOS-arm64.pkg` (62.0 MiB, Developer ID signed, Apple notarized `Accepted`, stapled)
-  - `cueporch_0.4.0_amd64.deb` (101.0 MiB, SHA-256 verified, Ubuntu 24.04 installed acceptance)
+- **Signed/verified 0.5.0 installers** at `https://github.com/forkcommons/CuePorch/releases/tag/v0.5.0`:
+  - `CuePorch-0.5.0-Windows-x64-Setup.exe` (65.7 MiB, Authenticode signed by Scott Converse and timestamped)
+  - `CuePorch-0.5.0-macOS-arm64.pkg` (62.1 MiB, Developer ID signed, Apple notarized `Accepted`, stapled)
+  - `cueporch_0.5.0_amd64.deb` (101.1 MiB, SHA-256 verified, Ubuntu 24.04 installed acceptance)
   - `SHA256SUMS.txt`
 - **Documentation & source links:** `README.md`, `USER-MANUAL.md`, `OPERATIONS.md`, `docs/quickstart-desktop.md`, `docs/quickstart-server.md`, `docs/architecture.md`, `docs/release-status.md`, `evidence/ACCEPTANCE.md`, `SECURITY.md`, `NOTICES.md`.
-- **Honest disclosures (must not overclaim):** 0.4.0 validation used synthetic media and local protocol fixtures (including a full-stack synthetic station pilot), not live external Vimeo OAuth or multi-WAN TURN deployments. Installed desktop organization claim/sign-in/linking flows and unsaved same-tab Live Studio scene/brand recovery carry forward their 0.3.0 disclosure boundaries. Optional local AI (`TextFlowKit`, `Ollama`) and commercial DRM require separate operator setup. Never invent customer counts, pricing comparisons, testimonials, or live-vendor parity claims.
+- **Honest disclosures (must not overclaim):** 0.5.0 validation used synthetic media and local protocol fixtures plus the narrow live PeerTube v8.3.2 alternate-audio check, not a full live station pilot, live external Vimeo accounts, or multi-WAN TURN deployments. LinkedIn Live archive publishing/social reporting and automatic Vimeo Series reconstruction are deferred to 0.6.0. No separate server container image is published in this release. Installed desktop organization claim/sign-in/linking flows and unsaved same-tab Live Studio scene/brand recovery carry forward their 0.3.0 disclosure boundaries. Optional local AI (`TextFlowKit`, `Ollama`) and commercial DRM require separate operator setup. Never invent customer counts, pricing comparisons, testimonials, or live-vendor parity claims.
 
 ## Product Principles
 

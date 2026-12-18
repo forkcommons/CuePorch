@@ -33,6 +33,6 @@
 
 ## Layout & Components
 
-- **Desktop hero stage (`>= 1121px`):** `1344 / 756` aspect-ratio workspace frame (`max-width: 1440px`) pairing left-column pitch, `Download 0.4.0` + `Deploy Server` CTAs, and interactive `01–04` capability rail with a Frame.io-style video player (`docs/assets/plates/player-frame.png`), timeline scrubber, time-coded comments, and SHA-256 storage bar.
+- **Desktop hero stage (`>= 1121px`):** `1344 / 756` aspect-ratio workspace frame (`max-width: 1440px`) pairing left-column pitch, `Download 0.5.0` + `Deploy Server` CTAs, and interactive `01–04` capability rail with a Frame.io-style video player (`docs/assets/plates/player-frame.png`), timeline scrubber, time-coded comments, and SHA-256 storage bar.
 - **Responsive (`<= 1120px` & `<= 720px`):** Collapses cleanly to a stacked vertical flow with full-width player (`16 / 9`), 2-column then 1-column grids, and zero horizontal overflow.
 - **Motion:** Subtle `150–160ms` state transitions, disabled under `@media (prefers-reduced-motion: reduce)`.

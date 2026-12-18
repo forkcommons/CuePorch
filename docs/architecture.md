@@ -1,6 +1,6 @@
 # CuePorch architecture
 
-CuePorch 0.4.0 has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. They share product code, but not the same exposure or bootstrap path. `institution.sqlite` runs with SQLite `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, `PRAGMA user_version` (`SCHEMA_VERSION`), and mtime/size-guarded `manifest.json` caching.
+CuePorch 0.5.0 has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. They share product code, but not the same exposure or bootstrap path. `institution.sqlite` runs with SQLite `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, `PRAGMA user_version` (`SCHEMA_VERSION`), and mtime/size-guarded `manifest.json` caching.
 
 [Manual](../USER-MANUAL.md#architecture) · [Operations](../OPERATIONS.md) · [Release evidence and limits](release-status.md)
 
