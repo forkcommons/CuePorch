@@ -80,11 +80,15 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
   const sceneLayout = field<HTMLSelectElement>(form, "layout");
   const selectedTemplate = element<HTMLSelectElement>("studioTemplate");
   const report = element("studioSceneStatus");
+  const draftNotice = element("studioDraftNotice");
+  const draftNoticeText = element("studioDraftNoticeText");
+  const discardDraft = button("discardStudioDraft");
   const preview = element<HTMLCanvasElement>("studioPreview").getContext("2d", {alpha: false})!;
   const previews = new Map<string, {image: HTMLImageElement; url: string}>();
   const fonts = new Map<string, FontFace>();
   const fontSelect = field<HTMLSelectElement>(brandForm, "font");
   const fontPresets = Array.from(fontSelect.options);
+  panel.inert = true;
   let closed = false;
   let deck: Deck | undefined;
   let selected: string | undefined;
@@ -92,7 +96,10 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
   let previewSlide: ShownSlide | undefined;
   let lowerThird = false;
   let working = false;
+  let loading = false;
   let following = false;
+  let restoringDrafts = false;
+  let recoveredDraft = false;
   let lastSlideLibrarySync = 0;
   const presentationPath = `${path}/slides`;
   const programPath = `${presentationPath}/program`;
@@ -140,6 +147,47 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
   type Draft = {base: string; values: Record<string, string>};
   let drafts: Record<string, Draft> = {};
 
+  function fallbackFingerprint(value: string) {
+    let first = 0x811c9dc5;
+    let second = 0x9e3779b9;
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index);
+      first = Math.imul(first ^ code, 0x01000193);
+      second = Math.imul(second ^ code, 0x85ebca6b);
+    }
+    return (first >>> 0).toString(16).padStart(8, "0")
+      + (second >>> 0).toString(16).padStart(8, "0");
+  }
+
+  async function studioDraftKey() {
+    const secret = credential();
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return `cueporch.studio:${path}:fallback-${fallbackFingerprint(secret)}`;
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(secret));
+    return "cueporch.studio:" + path + ":" + Array.from(new Uint8Array(digest),
+      byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function readDrafts() {
+    if (!draftKey) return {};
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(draftKey) || "{}");
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+      const loaded: Record<string, Draft> = {};
+      for (const [id, candidate] of Object.entries(stored)) {
+        if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
+        const {base, values} = candidate as Partial<Draft>;
+        if (typeof base !== "string" || !values || typeof values !== "object" || Array.isArray(values)) continue;
+        const copied: Record<string, string> = {};
+        for (const [name, value] of Object.entries(values)) {
+          if (typeof value === "string") copied[name] = value;
+        }
+        loaded[id] = {base, values: copied};
+      }
+      return loaded;
+    } catch { return {}; }
+  }
+
   function persistDrafts() {
     if (!draftKey) return;
     try {
@@ -148,11 +196,56 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     } catch { report.textContent = "This browser could not retain the Studio draft."; }
   }
 
-  function captureDraft(target: HTMLFormElement, id: string, original: Scene | Brand) {
-    drafts[id] = {base: JSON.stringify(original),
-      values: Object.fromEntries(Array.from(new FormData(target), ([name, value]) => [name, String(value)]))};
-    persistDrafts();
+  function formValues(target: HTMLFormElement) {
+    const values: Record<string, string> = {};
+    for (const item of Array.from(target.elements)) {
+      if (item instanceof HTMLInputElement || item instanceof HTMLSelectElement
+          || item instanceof HTMLTextAreaElement) {
+        if (item.name && item.type !== "submit" && item.type !== "button") values[item.name] = item.value;
+      }
+    }
+    return values;
   }
+
+  function setFormValue(target: HTMLFormElement, name: string, value: string) {
+    const control = target.elements.namedItem(name);
+    if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement
+        || control instanceof HTMLTextAreaElement) {
+      control.value = value;
+    }
+  }
+
+  function updateDraftNotice() {
+    const pending = Object.keys(drafts).length > 0;
+    if (!pending) recoveredDraft = false;
+    draftNotice.hidden = !pending;
+    discardDraft.hidden = !pending;
+    draftNoticeText.textContent = !pending ? "" : recoveredDraft
+      ? "Unsaved Studio scene or brand edits were restored in this tab. Save or discard them before leaving."
+      : "Unsaved Studio scene or brand edits are kept in this tab until you save or discard them.";
+  }
+
+  function captureDraft(target: HTMLFormElement, id: string, original: Scene | Brand) {
+    if (!draftKey) return;
+    drafts[id] = {base: JSON.stringify(original), values: formValues(target)};
+    persistDrafts();
+    updateDraftNotice();
+  }
+
+  function pruneDrafts(value: Deck) {
+    let changed = false;
+    for (const id of Object.keys(drafts)) {
+      const original: Scene | Brand | undefined = id === "brand"
+        ? value.brand
+        : value.scenes.find(scene => scene.id === id);
+      if (!original || drafts[id].base !== JSON.stringify(original)) {
+        delete drafts[id];
+        changed = true;
+      }
+    }
+    if (changed) persistDrafts();
+  }
+
   form.addEventListener("input", () => {
     const scene = deck?.scenes.find(item => item.id === selected);
     if (scene) captureDraft(form, scene.id, scene);
@@ -160,18 +253,40 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
   brandForm.addEventListener("input", () => {
     if (deck) captureDraft(brandForm, "brand", deck.brand);
   });
+
   function restoreDraft(target: HTMLFormElement, id: string, original: Scene | Brand) {
     const draft = drafts[id];
-    if (!draft) return;
+    if (!draft) return false;
     if (draft.base !== JSON.stringify(original)) {
       delete drafts[id];
       persistDrafts();
-      return;
+      return false;
     }
-    for (const name of new FormData(target).keys()) {
-      if (typeof draft.values?.[name] === "string") field(target, name).value = draft.values[name];
+    const differs = Array.from(target.elements).some(item => {
+      if (!(item instanceof HTMLInputElement || item instanceof HTMLSelectElement
+          || item instanceof HTMLTextAreaElement)) return false;
+      if (!item.name || item.type === "submit" || item.type === "button") return false;
+      const value = draft.values[item.name];
+      return typeof value === "string" && item.value !== value;
+    });
+    if (!differs) {
+      delete drafts[id];
+      persistDrafts();
+      return false;
     }
+    for (const [name, value] of Object.entries(draft.values)) setFormValue(target, name, value);
+    return true;
   }
+
+  discardDraft.onclick = () => {
+    if (!deck) return;
+    drafts = {};
+    recoveredDraft = false;
+    persistDrafts();
+    updateDraftNotice();
+    showDeck(deck);
+    report.textContent = "Unsaved Studio draft discarded.";
+  };
 
   function showDeck(value: Deck) {
     deck = value;
@@ -191,7 +306,7 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
       fontSelect.add(new Option("Brand kit font", value.brand.font));
     }
     for (const [key, setting] of Object.entries(value.brand)) field(brandForm, key).value = setting || "";
-    restoreDraft(brandForm, "brand", value.brand);
+    let restored = restoreDraft(brandForm, "brand", value.brand);
     brandKit.replaceChildren(new Option("Choose a brand kit", ""),
       ...value.brand_kits.map(kit => new Option(kit.name, kit.id)));
     applyKit.disabled = true;
@@ -229,10 +344,12 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
         if (key === "clip") field(form, key).value = setting ? JSON.stringify(setting) : "";
         else if (key !== "id") field(form, key).value = typeof setting === "string" ? setting : "";
       }
-      restoreDraft(form, editing.id, editing);
+      restored = restoreDraft(form, editing.id, editing) || restored;
       void asset(editing.image).catch(() => {});
       updateSceneMedia();
     }
+    if (restoringDrafts && restored) recoveredDraft = true;
+    updateDraftNotice();
     void asset(value.brand.logo).catch(() => {});
     void loadFont(value.brand.font).catch(() => { report.textContent = "The brand kit font could not be loaded."; });
   }
@@ -314,17 +431,24 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     }
   }
 
-  async function save(scenes: Scene[], brand = deck!.brand) {
-    showDeck(await request({revision: deck!.revision, scenes, brand}));
+  async function save(scenes: Scene[], brand = deck!.brand, savedDrafts: string[] = []) {
+    const updated = await request({revision: deck!.revision, scenes, brand});
+    for (const id of savedDrafts) {
+      if (id in drafts) delete drafts[id];
+    }
+    persistDrafts();
+    pruneDrafts(updated);
+    showDeck(updated);
+    updateDraftNotice();
     report.textContent = "Scenes saved.";
   }
 
   function run(task: () => Promise<void>) {
-    if (working) return;
+    if (working || loading) return;
     working = true;
     panel.inert = true;
     void task().catch((error) => { report.textContent = error instanceof Error ? error.message : String(error); })
-      .finally(() => { panel.inert = false; working = false; });
+      .finally(() => { panel.inert = loading; working = false; });
   }
 
   function controls() {
@@ -383,7 +507,8 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     event.preventDefault();
     run(async () => {
       const updated = readForm();
-      await save(deck!.scenes.map(scene => scene.id === selected ? updated : scene));
+      await save(deck!.scenes.map(scene => scene.id === selected ? updated : scene),
+        deck!.brand, selected ? [selected] : []);
     });
   };
   brandForm.onsubmit = (event) => {
@@ -391,7 +516,7 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     run(async () => {
       const brand = {primary: field(brandForm, "primary").value, text: field(brandForm, "text").value,
         logo: field(brandForm, "logo").value || null, font: field(brandForm, "font").value};
-      await save(deck!.scenes, brand);
+      await save(deck!.scenes, brand, ["brand"]);
     });
   };
   brandKit.onchange = () => { applyKit.disabled = !brandKit.value; };
@@ -399,7 +524,8 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     const chosen = deck?.brand_kits.find(kit => kit.id === brandKit.value);
     if (!chosen || !deck) return;
     await loadFont(chosen.font);
-    await save(deck.scenes, {primary: chosen.primary, text: chosen.text, logo: chosen.logo, font: chosen.font});
+    await save(deck.scenes, {primary: chosen.primary, text: chosen.text, logo: chosen.logo, font: chosen.font},
+      ["brand"]);
   });
   uploadForm.onsubmit = (event) => {
     event.preventDefault();
@@ -432,9 +558,10 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
     await save([...deck!.scenes, {...prior, id: selected, title: prior.title.slice(0, 65) + " copy"}]);
   });
   button("deleteStudioScene").onclick = () => run(async () => {
+    const removed = selected;
     const remaining = deck!.scenes.filter(scene => scene.id !== selected);
     selected = remaining.at(-1)?.id;
-    await save(remaining);
+    await save(remaining, deck!.brand, removed ? [removed] : []);
   });
   button("takeStudioScene").onclick = () => run(async () => {
     const scene = deck?.scenes.find(scene => scene.id === selected);
@@ -502,16 +629,26 @@ export function setupSceneDeck(path: string, credential: () => string, changed: 
 
   return {
     async load() {
-      const authorized = await request();
-      if (globalThis.crypto?.subtle) {
-        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(credential()));
-        draftKey = "cueporch.studio:" + path + ":" + Array.from(new Uint8Array(digest),
-          byte => byte.toString(16).padStart(2, "0")).join("");
-        try { drafts = JSON.parse(sessionStorage.getItem(draftKey) || "{}") || {}; }
-        catch { drafts = {}; }
+      if (closed || loading) return;
+      loading = true;
+      panel.inert = true;
+      try {
+        const authorized = await request();
+        if (closed) return;
+        draftKey = await studioDraftKey();
+        if (closed) return;
+        drafts = readDrafts();
+        pruneDrafts(authorized);
         selected = authorized.scenes.find(scene => drafts[scene.id])?.id;
+        restoringDrafts = true;
+        try { showDeck(authorized); }
+        finally { restoringDrafts = false; }
+        recoveredDraft = Object.keys(drafts).length > 0;
+        updateDraftNotice();
+      } finally {
+        loading = false;
+        if (!closed) panel.inert = false;
       }
-      showDeck(authorized);
     },
     ready() { return Boolean(current?.video || current?.slide || current?.scene.layout === "title"); },
     stage() { return {id: current?.scene.id ?? "", brand: current?.brand ?? deck?.brand}; },
