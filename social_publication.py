@@ -17,6 +17,7 @@ import facebook_upload
 import instagram_publication
 import library_privacy
 from library_protected_media import managed as protected_media_managed
+import linkedin_live_job
 import linkedin_upload
 import shopify_product_media
 import tumblr_publication
@@ -54,7 +55,7 @@ def metadata_for(body, provider, pages):
                 or visibility != "private" or not isinstance(company, str) or company not in pages):
             abort(400, "Check the TikTok title, connected destination and private visibility.")
         return dict(title=title.strip(), company=company, visibility="private")
-    if provider in ("linkedin", "facebook", "instagram", "x", "tumblr"):
+    if provider in ("linkedin", "linkedin-profile", "facebook", "instagram", "x", "tumblr"):
         page = body.get("company")
         text_limit = {"x": 280, "instagram": 2200}.get(provider, 3000)
         if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 100 or any(c in title for c in "\n\r\0")
@@ -98,8 +99,9 @@ def transferable(con, work, visibility, provider):
     elif provider == "shopify":
         formats = ("mp4", "mov", "webm")
     else:
-        formats = ("mp4",) if provider in ("linkedin", "x", "tumblr") else MIME
+        formats = ("mp4",) if provider in ("linkedin", "linkedin-profile", "x", "tumblr") else MIME
     limits = {"tumblr": (1, tumblr_publication.MAX_BYTES), "linkedin": (linkedin_upload.MIN_BYTES, linkedin_upload.MAX_BYTES),
+              "linkedin-profile": (linkedin_upload.MIN_BYTES, linkedin_upload.MAX_BYTES),
               "facebook": (1, facebook_upload.MAX_BYTES), "x": (1, x_upload.MAX_BYTES),
               "tiktok": (1, tiktok_business.MAX_BYTES), "instagram": (1, instagram_publication.MAX_BYTES),
               "shopify": (1, 1000**3)}
@@ -109,7 +111,7 @@ def transferable(con, work, visibility, provider):
             if (file["role"] == role and file["format"] in formats and minimum <= file["bytes"] <= maximum
                     and re.fullmatch(r"[0-9a-f]{64}", file["sha256"])):
                 return file
-    if provider == "linkedin":
+    if provider in ("linkedin", "linkedin-profile"):
         abort(409, "LinkedIn needs a retained MP4 between 75 KB and 500 MB.")
     if provider == "facebook":
         abort(409, "Facebook needs a retained video under 4 GB.")
@@ -346,18 +348,28 @@ class YoutubePublisher(Publisher):
                                 (acknowledged, int(time()) + result["delay"], job["id"]))
 
 class LinkedinPublisher(Publisher):
+    DESTINATION = "the LinkedIn Company Page"
+    LABEL = "LinkedIn Company Page"
+    CHECK = "Company Page"
+
+    def owner_urn(self, metadata):
+        return "urn:li:organization:" + metadata["company"]
+
+    def validate_destination(self, con, metadata, connection=None):
+        if metadata["company"] != (connection or self.connection).company:
+            abort(409, f"The {self.LABEL} changed. Open a new publication request.")
+
     def post_next(self, job):
         if job["final_sent"]:
-            self.unconfirmed(job, "the LinkedIn Company Page")
+            self.unconfirmed(job, self.DESTINATION)
             return
         with self.tx() as con:
             metadata = self.authorize(con, job)
-        company = metadata["company"]
-        if company != self.connection.company:
-            abort(409, "The LinkedIn Company Page changed. Open a new publication request.")
+            self.validate_destination(con, metadata, self.grant(job))
+        owner = self.owner_urn(metadata)
         args = (self.grant(job), job["connection"])
         if not job["session"]:
-            session = linkedin_upload.start(*args, company, job["bytes"])
+            session = linkedin_upload.start_for(*args, owner, job["bytes"])
             session["started"] = int(time())
             self.save_session(job, session, 0)
             return
@@ -374,19 +386,32 @@ class LinkedinPublisher(Publisher):
             session["tags"].append(linkedin_upload.send_part(session, address, data))
             self.save_session(job, session, last + 1)
             return
-        state = linkedin_upload.status(*args, session, company)
+        state = linkedin_upload.status_for(*args, session, owner, self.LABEL)
         if state == "AVAILABLE":
-            self.finalize_public_post(job, lambda: linkedin_upload.post(*args, session["video"], metadata),
-                                      "the LinkedIn Company Page")
+            self.finalize_public_post(job, lambda: linkedin_upload.post_for(*args, session["video"], owner, metadata),
+                                      self.DESTINATION)
             return
         if time() - session["started"] > 2 * 3600:
-            abort(409, "LinkedIn is still processing the video. Check the Company Page before publishing again.")
+            abort(409, f"LinkedIn is still processing the video. Check the {self.CHECK} before publishing again.")
         if state == "WAITING_UPLOAD" and not session["finalized"]:
             with self.tx() as con:
                 self.authorize(con, job)
             linkedin_upload.finalize(*args, session)
             session["finalized"] = True
         self.save_session(job, session, job["bytes"], linkedin_upload.POLL_SECONDS)
+
+
+class LinkedinProfilePublisher(LinkedinPublisher):
+    DESTINATION = "the LinkedIn Profile"
+    LABEL = "LinkedIn Profile"
+    CHECK = "Profile"
+
+    def owner_urn(self, metadata):
+        return "urn:li:person:" + metadata["company"]
+
+    def validate_destination(self, con, metadata, connection=None):
+        if metadata["company"] not in (connection or self.connection).pages(con):
+            abort(409, f"The {self.LABEL} changed. Open a new publication request.")
 
 
 class FacebookPublisher(Publisher):
@@ -593,6 +618,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
 
     workers = [cls(app, tx, database, root, connections[provider], find_work, sharing_access, can_edit)
                for provider, cls in (("youtube", YoutubePublisher), ("linkedin", LinkedinPublisher),
+                                     ("linkedin-profile", LinkedinProfilePublisher),
                                      ("facebook", FacebookPublisher), ("instagram", InstagramPublisher),
                                      ("x", XPublisher), ("tiktok", TikTokPublisher),
                                      ("shopify", ShopifyPublisher), ("tumblr", TumblrPublisher))]
@@ -610,7 +636,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
         return connection
 
     def pages_for(con, connection):
-        if connection.config.key in ("facebook", "instagram", "tiktok", "x", "tumblr"):
+        if connection.config.key in ("facebook", "instagram", "linkedin-profile", "tiktok", "x", "tumblr"):
             return {page: row["name"] for page, row in connection.pages(con).items()}
         if connection.config.key == "linkedin" and connection.company:
             return {connection.company: connection.company}
@@ -655,7 +681,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
             remote = job["remote"]
             link = None
             if remote:
-                if provider == "linkedin":
+                if provider in ("linkedin", "linkedin-profile"):
                     link = linkedin_upload.link(remote)
                 elif provider == "facebook":
                     link = facebook_upload.link(metadata["company"], remote)
@@ -689,7 +715,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                     allowed=allowed, modes=modes, connection_scope="personal" if connection.owner else "workspace",
                     connection_revision=grant["revision"] if grant else None,
                     shop=connection.store_for(con) if provider == "shopify" and grant else "",
-                    company=next(iter(pages), None) if provider in ("linkedin", "x") else None,
+                    company=next(iter(pages), None) if provider in ("linkedin", "linkedin-profile", "x") else None,
                     pages=[dict(id=page, name=name) for page, name in pages.items()])
 
     @app.get("/api/library/work/<uuid:work>/social/shopify/products")
@@ -765,6 +791,159 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                             (request_id, provider, revision, actor, uid, cut, file["sha256"], file["bytes"],
                              MIME[file["format"]], encoded, int(time()), connection.owner))
             return private(receipt(con, uid, item, connection, own_jobs), 200 if prior else 202)
+
+    def archive_payload(con, uid, opens, provider, connection, source, work_uid, item):
+        if item is not None:
+            data = receipt(con, work_uid, item, connection, None)
+        else:
+            grant = connection.connection(con)
+            policy = sharing_access(con)
+            modes = [mode for mode in youtube_upload.PRIVACY if mode in policy["modes"]]
+            allowed = policy["outbound"] and "public" in modes
+            pages = pages_for(con, connection) if allowed else {}
+            data = dict(cut=None, title="", configured=connection.configured, connected=bool(grant), jobs=[],
+                        allowed=allowed, modes=modes, connection_scope="personal" if connection.owner else "workspace",
+                        connection_revision=grant["revision"] if grant else None, shop="",
+                        company=next(iter(pages), None),
+                        pages=[dict(id=page, name=name) for page, name in pages.items()])
+        archive = None
+        if work_uid is not None:
+            row = con.execute("""SELECT p.id,p.work,p.state,p.remote,p.error,p.metadata,a.status AS approval
+                FROM linkedin_live_archive l JOIN social_publication p ON p.id=l.job
+                JOIN action a ON a.id=p.id
+                WHERE l.event=? AND l.opens=? AND l.provider=? AND l.work=?
+                ORDER BY p.rowid DESC LIMIT 1""", (uid, opens, provider, work_uid)).fetchone()
+            if row:
+                state = row["state"]
+                if state == "queued" and row["approval"] in ("waiting", "rejected"):
+                    state = "waiting for publication approval" if row["approval"] == "waiting" else "rejected"
+                remote = row["remote"]
+                link = linkedin_upload.link(remote) if remote and linkedin_upload.POST.fullmatch(remote) else None
+                try:
+                    stored = json.loads(row["metadata"])
+                except (TypeError, ValueError):
+                    stored = {}
+                archive = dict(id=row["id"], work=row["work"], state=state,
+                               company=stored.get("company") if isinstance(stored, dict) else None,
+                               remote=remote, error=row["error"], approval=row["approval"], link=link)
+        data.update(provider=provider, provider_name=connection.config.name, event=uid, opens=opens,
+                    completed=source["completed"], work=work_uid,
+                    recording=dict(state=source["state"], work=source["work"], source=source["source"],
+                                   error=source["error"]),
+                    archive=archive)
+        return data
+
+    @app.route("/api/live-events/<uid>/<int:opens>/destinations/linkedin/archive", methods=("GET", "POST"),
+               defaults={"provider": "linkedin"})
+    @app.route("/api/live-events/<uid>/<int:opens>/destinations/linkedin-member/archive", methods=("GET", "POST"),
+               defaults={"provider": "linkedin-profile"})
+    def live_archive(uid, opens, provider):
+        secure = secure_site(origin)
+        same_origin(secure)
+        body = json_mutation(secure, MARKER) if request.method == "POST" else None
+        with tx() as con:
+            actor = operator_name(con)
+            if not actor:
+                abort(403)
+            connection = selected_connection(con, provider, actor)
+            source = linkedin_live_job.archive_source(con, uid, opens)
+            if body is None:
+                requested = request.args.get("work")
+                if requested:
+                    try:
+                        work_uid = str(UUID(requested))
+                    except (ValueError, TypeError):
+                        abort(404, "The selected video is unavailable.")
+                    item = find_work(work_uid)
+                    if item is None or item.get("asset_type", "video") != "video" or library_privacy.blocked(con, work_uid):
+                        abort(404, "The selected video is unavailable.")
+                else:
+                    work_uid, item = source["work"], find_work(source["work"]) if source["work"] else None
+                return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item))
+            if not source["completed"]:
+                abort(409, "The LinkedIn Live occurrence has not finished yet.")
+            if body.get("work") is not None:
+                try:
+                    work_uid = str(UUID(str(body["work"])))
+                except (ValueError, TypeError):
+                    abort(400, "Choose a retained Library cut for this occurrence.")
+            else:
+                work_uid = source["work"]
+            if not work_uid:
+                abort(409, source["error"] or "No retained Library cut is available for this occurrence yet.")
+            item = find_work(work_uid)
+            if item is None or item.get("asset_type", "video") != "video" or library_privacy.blocked(con, work_uid):
+                abort(404, "The selected video is unavailable.")
+            if protected_media_managed(con, work_uid):
+                abort(409, "Protected videos cannot be uploaded to external providers.")
+            scope = "personal" if connection.owner else "workspace"
+            if body.get("connection_scope", "workspace") != scope:
+                abort(409, "The publishing account changed. Reopen this video to confirm the destination.")
+            pages = pages_for(con, connection)
+            if not pages:
+                abort(409, "Connect a LinkedIn destination before archiving this occurrence.")
+            company = body.get("company")
+            if company is None and len(pages) == 1:
+                company = next(iter(pages))
+            if company is None:
+                abort(400, "Choose a LinkedIn destination for this archive publication.")
+            default_title = " ".join(str(title_for(con, item) or source.get("title") or "LinkedIn Live replay").split())
+            default_title = default_title[:100].strip() or "LinkedIn Live replay"
+            meta_body = dict(
+                company=company,
+                title=body.get("title") if body.get("title") is not None else default_title,
+                description=body.get("description", ""),
+                visibility=body.get("visibility", "public"),
+            )
+            metadata = metadata_for(meta_body, provider, pages)
+            visibility = visibility_for(metadata)
+            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": visibility})
+            connection.require_configured()
+            grant = connection.connection(con)
+            if not grant:
+                abort(409, "Connect this provider to continue.")
+            revision = grant["revision"]
+            if "connection_revision" in body and body["connection_revision"] != revision:
+                abort(409, "The publishing account changed. Reopen this video to confirm the destination.")
+            file = transferable(con, item, visibility, provider)
+            cut = video_version_key(item)
+            if cut != body.get("cut"):
+                abort(409, "The current cut changed. Reload the video before publishing.")
+            try:
+                request_id = provider + "-" + UUID(str(body.get("id"))).hex
+            except (ValueError, TypeError):
+                abort(400, "Open a new request before sending this video.")
+            encoded = json.dumps(metadata, sort_keys=True)
+            prior = con.execute("""SELECT work,actor,cut,metadata,connection_owner FROM social_publication
+                                   WHERE id=?""", (request_id,)).fetchone()
+            if prior:
+                linked = con.execute("SELECT event,opens,provider,work FROM linkedin_live_archive WHERE job=?",
+                                     (request_id,)).fetchone()
+                if (not linked or tuple(linked) != (uid, opens, provider, work_uid)
+                        or tuple(prior) != (work_uid, actor, cut, encoded, connection.owner)):
+                    abort(409, "This publication request has already been used.")
+            else:
+                existing = con.execute("""SELECT l.job,p.state,a.status AS approval FROM linkedin_live_archive l
+                    JOIN social_publication p ON p.id=l.job JOIN action a ON a.id=p.id
+                    WHERE l.event=? AND l.opens=? AND l.provider=? AND l.company=? AND l.work=?
+                    ORDER BY p.rowid DESC LIMIT 1""",
+                    (uid, opens, provider, metadata["company"], work_uid)).fetchone()
+                if existing and existing["state"] in ("queued", "delivered", "unconfirmed") and not (
+                        existing["state"] == "queued" and existing["approval"] == "rejected"):
+                    return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item))
+                if existing:
+                    con.execute("DELETE FROM linkedin_live_archive WHERE job=?", (existing["job"],))
+                action(con, request_id, "publication", dict(
+                    work=work_uid, destination=connection.config.name, company=metadata.get("company"),
+                    visibility=visibility, cut=cut))
+                con.execute("""INSERT INTO social_publication(id,provider,connection,actor,work,cut,sha256,
+                               bytes,media_type,metadata,due,connection_owner) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (request_id, provider, revision, actor, work_uid, cut, file["sha256"], file["bytes"],
+                             MIME[file["format"]], encoded, int(time()), connection.owner))
+                con.execute("INSERT INTO linkedin_live_archive VALUES(?,?,?,?,?,?,?,?)",
+                            (request_id, uid, opens, provider, metadata["company"], work_uid, actor, int(time())))
+            return private(archive_payload(con, uid, opens, provider, connection, source, work_uid, item),
+                           200 if prior else 202)
 
     @app.post("/api/library/work/<uuid:work>/social/<provider>/<job>/cancel")
     def cancel_upload(work, provider, job):

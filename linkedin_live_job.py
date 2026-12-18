@@ -1,6 +1,8 @@
 """Persist LinkedIn scheduling and announcement outcomes across retries."""
 
 from contextlib import suppress
+from datetime import datetime, timedelta, timezone
+import json
 from threading import Event, Thread
 from time import time
 
@@ -8,6 +10,7 @@ from filelock import FileLock, Timeout
 from flask import abort
 from werkzeug.exceptions import HTTPException, TooManyRequests
 
+import event_schedule
 from linkedin_live import LinkedInWriteUnconfirmed
 
 
@@ -27,6 +30,11 @@ CREATE TABLE IF NOT EXISTS linkedin_live_auto(
 CREATE TABLE IF NOT EXISTS linkedin_live_restart(
  replaces TEXT PRIMARY KEY, event TEXT NOT NULL, opens INTEGER NOT NULL, company TEXT NOT NULL,
  old_video TEXT NOT NULL, old_asset TEXT NOT NULL, UNIQUE(event,opens,company));
+CREATE TABLE IF NOT EXISTS linkedin_live_archive(
+ job TEXT PRIMARY KEY, event TEXT NOT NULL, opens INTEGER NOT NULL,
+ provider TEXT NOT NULL, company TEXT NOT NULL, work TEXT NOT NULL,
+ actor TEXT NOT NULL, created INTEGER NOT NULL,
+ UNIQUE(event,opens,provider,company,work));
 """
 READ = "SELECT * FROM linkedin_live_creation WHERE event=? AND opens=? AND company=?"
 UPDATE = """UPDATE linkedin_live_creation SET state=?,video=?,post=?
@@ -44,6 +52,72 @@ class AutomaticIngestDeferred(Exception):
 
 def provider_for(owner_key):
     return "linkedin-member-live" if owner_key.startswith("member:") else "linkedin-live"
+
+
+def archive_source(con, uid, opens, now=None):
+    """Report whether a LinkedIn Live occurrence is finished and which retained cut to archive."""
+    event = con.execute("SELECT * FROM live_event WHERE id=?", (uid,)).fetchone()
+    if not event:
+        abort(404)
+    occurrence = con.execute("SELECT * FROM live_occurrence WHERE event=? AND opens=?",
+                             (uid, opens)).fetchone()
+    if not occurrence:
+        abort(404)
+    settings = json.loads(event["settings"])
+    instant = datetime.fromtimestamp(opens, timezone.utc)
+    try:
+        slot = next((item for item in event_schedule.occurrences(
+            settings["schedule"], instant, instant + timedelta(seconds=1)) if item["id"] == opens), None)
+    except (KeyError, TypeError, ValueError):
+        slot = None
+    current = time() if now is None else now
+    slot_ended = bool(slot and datetime.fromisoformat(slot["end"]).timestamp() <= current)
+    replay = con.execute("SELECT work FROM live_imported_replay WHERE event=? AND opens=?",
+                         (uid, opens)).fetchone()
+    recording = con.execute("SELECT state,work,error FROM live_library_recording WHERE event=? AND opens=?",
+                            (uid, opens)).fetchone()
+    ingest = [row["phase"] for row in con.execute(
+        "SELECT phase FROM linkedin_live_ingest WHERE event=? AND opens=?", (uid, opens))]
+    delivery = occurrence["delivery"]
+    ended = "ended" in ingest
+    active_ingest = any(phase in ("registering", "registered", "bound", "closing") for phase in ingest)
+    recording_ready = bool(recording and recording["state"] == "ready" and recording["work"])
+    finished_slot = slot_ended and delivery in ("ready", "archive_pending") and not active_ingest
+    if delivery in ("withdrawing", "withdrawn"):
+        completed = False
+        state, work, source, error = "unavailable", None, None, "This occurrence was withdrawn."
+    elif delivery == "replay" or recording_ready or finished_slot or (ended and not active_ingest):
+        completed = True
+        if delivery == "replay" and replay and replay["work"]:
+            work, source = replay["work"], "replay"
+        elif recording_ready:
+            work, source = recording["work"], "library-recording"
+        else:
+            work, source = None, None
+        if work:
+            state, error = "ready", None
+        elif delivery == "archive_pending":
+            state, error = "pending", "Waiting for Replay approval."
+        elif recording and recording["state"] in ("waiting", "preparing"):
+            state = "pending"
+            error = recording["error"] or "The Library recording is still being prepared."
+        elif recording and recording["state"] == "failed":
+            state = "unavailable"
+            error = recording["error"] or "The Library recording could not be saved."
+        else:
+            state, error = "unavailable", "No retained Library cut is available for this occurrence."
+    else:
+        completed = False
+        work, source = None, None
+        if delivery in ("staged", "preview"):
+            state, error = "pending", "The occurrence has not finished yet."
+        elif delivery == "ready" or active_ingest:
+            state, error = "pending", "The LinkedIn Live occurrence is still in progress."
+        else:
+            state, error = "unavailable", "The occurrence has not finished yet."
+    return dict(event=uid, opens=opens, title=settings.get("title", ""), completed=completed,
+                delivery=delivery, slot_ended=slot_ended, ingest_ended=ended,
+                state=state, work=work, source=source, error=error)
 
 
 def migrate(con):

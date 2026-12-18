@@ -9,6 +9,11 @@ const provider = document.querySelector("#socialMetricsProvider");
 const rows = document.querySelector("#socialMetricsRows");
 const totals = document.querySelector("#socialMetricsTotals");
 const more = document.querySelector("#socialMetricsMore");
+const reportButton = document.querySelector("#socialMetricsReport");
+const csvButton = document.querySelector("#socialMetricsCsv");
+const reportPanel = document.querySelector("#socialMetricsReportPanel");
+const reportSummary = document.querySelector("#socialMetricsReportSummary");
+const reportRows = document.querySelector("#socialMetricsReportRows");
 const number = new Intl.NumberFormat();
 const results = new Map();
 const providerNames = new Map(Array.from(provider.options, option => [option.value, option.text]));
@@ -44,6 +49,21 @@ async function request(suffix, body) {
         throw new Error("Social analytics is unavailable for this account or video.");
     return response.json();
 }
+async function reportRequest(format) {
+    const headers = {
+        Authorization: "Bearer " + (team ? "team-session" : key?.value || ""),
+    };
+    const query = new URLSearchParams();
+    if (work)
+        query.set("video", work);
+    if (provider.value)
+        query.set("provider", provider.value);
+    query.set("format", format);
+    const response = await fetch("/api/analytics/social/report?" + query, { headers });
+    if (!response.ok)
+        throw new Error("Social analytics report is unavailable for this account or video.");
+    return format === "csv" ? response.blob() : response.json();
+}
 function renderTotals() {
     totals.replaceChildren();
     totals.hidden = !provider.value || !results.size;
@@ -62,6 +82,33 @@ function renderTotals() {
         row.insertCell().textContent = known.length ? number.format(total) + ` (${known.length} reported)` : "Unavailable";
     }
     row.insertCell();
+}
+function renderReportRow(group, name, summary) {
+    const row = reportRows.insertRow();
+    row.insertCell().textContent = group;
+    row.insertCell().textContent = name;
+    row.insertCell().textContent = String(summary.count);
+    row.insertCell().textContent = String(summary.statuses.reported ?? 0);
+    row.insertCell().textContent = String(summary.statuses.unavailable ?? 0);
+    for (const metric of metrics) {
+        const total = summary.totals[metric];
+        const count = summary.reported[metric] ?? 0;
+        row.insertCell().textContent = total === null ? "Unavailable" : number.format(total) + ` (${count} reported)`;
+    }
+}
+function renderReport(report) {
+    reportRows.replaceChildren();
+    renderReportRow("Overall", "All publications", report);
+    for (const video of report.videos)
+        renderReportRow("Video", video.title, video);
+    for (const destination of report.destinations) {
+        const name = destination.provider_name + (destination.destination ? ` · ${destination.destination}` : "");
+        renderReportRow("Destination", name, destination);
+    }
+    const counts = Object.entries(report.statuses).map(([name, count]) => `${count} ${name}`).join(", ");
+    reportSummary.textContent = `${report.count} publication${report.count === 1 ? "" : "s"}`
+        + (counts ? ` · ${counts}` : "") + (report.truncated ? " · truncated" : "");
+    reportPanel.hidden = false;
 }
 function renderPublication(publication) {
     const row = rows.insertRow();
@@ -113,6 +160,8 @@ function renderPublication(publication) {
                 cells[index].textContent = value === null ? "Unavailable" : number.format(value);
             }
             state.textContent = messages[result.status] || messages.unavailable;
+            if (result.reason)
+                state.title = result.reason;
             renderTotals();
         }
         catch {
@@ -132,6 +181,9 @@ async function load(append = false) {
         rows.replaceChildren();
         results.clear();
         publications = [];
+        reportPanel.hidden = true;
+        reportRows.replaceChildren();
+        reportSummary.textContent = "";
         renderTotals();
     }
     status.textContent = "Loading publications...";
@@ -172,6 +224,41 @@ if (identity)
     identity.onsubmit = event => { event.preventDefault(); void load(); };
 provider.onchange = () => void load();
 more.onclick = () => void load(true);
+reportButton.onclick = async () => {
+    reportButton.disabled = true;
+    status.textContent = "Loading social report...";
+    try {
+        renderReport(await reportRequest("json"));
+        status.textContent = "";
+    }
+    catch (error) {
+        reportPanel.hidden = true;
+        status.textContent = error.message;
+    }
+    finally {
+        reportButton.disabled = false;
+    }
+};
+csvButton.onclick = async () => {
+    csvButton.disabled = true;
+    try {
+        const blob = await reportRequest("csv");
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "cueporch-social-report.csv";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+    }
+    catch (error) {
+        status.textContent = error.message;
+    }
+    finally {
+        csvButton.disabled = false;
+    }
+};
 if (team || key?.value)
     void load();
 export {};

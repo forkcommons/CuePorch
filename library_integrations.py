@@ -34,6 +34,7 @@ import mailchimp_crm
 import library_mailchimp_forms
 import library_list_registration
 import marketo_crm
+import linkedin_profile
 import linkedin_upload
 import mail_relay
 import social_publication
@@ -318,13 +319,16 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
     ), tx, operator)
     youtube = Connection(youtube_upload.OAUTH, tx, operator)
     linkedin = linkedin_upload.CompanyConnection(tx, operator)
+    linkedin_profile_connection = linkedin_profile.ProfileConnection(tx, operator)
     facebook = facebook_upload.PageConnection(tx, operator)
     instagram = instagram_publication.InstagramConnection(tx, operator)
     x_account = x_upload.AccountConnection(tx, operator)
     tiktok = tiktok_business.AdvertiserConnection(tx, operator)
     tumblr = tumblr_publication.BlogConnection(tx, operator)
     shopify = shopify_product_media.StoreConnection(tx, operator)
-    publishing = {item.config.key: item for item in (youtube, linkedin, facebook, instagram, x_account, tiktok, tumblr)}
+    publishing = {item.config.key: item for item in (
+        youtube, linkedin, linkedin_profile_connection, facebook, instagram, x_account, tiktok, tumblr,
+    )}
     outbound = publishing | {"shopify": shopify}
     live_connections = {item.config.key: item for item in (
         youtube_live_connection, facebook_live_connection, facebook_profile_live_connection, linkedin_live_connection,
@@ -496,6 +500,8 @@ def register(app, tx, staff, operator, origin, import_video, database, sharing_a
                              if item.config.key == "linkedin-live" else
                              "Connect and check a LinkedIn Live profile."
                              if item.config.key == "linkedin-member-live" else
+                             "Upload a native video from the Library to your LinkedIn profile."
+                             if item.config.key == "linkedin-profile" else
                              "Upload a native video from the Library to your channel."
                              if item.config.key in outbound else "Copy meeting recordings into your private Library."
                              if item.config.key in meetings else "Browse and copy videos into your private Library."),

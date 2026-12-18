@@ -76,7 +76,7 @@ function render(data, fresh = false) {
         item.textContent = `${job.state} · ${job.privacy || job.requested_privacy} · ${job.sent.toLocaleString()} of ${job.bytes.toLocaleString()} bytes`;
         if (job.company) {
             const page = data.pages.find(candidate => candidate.id === job.company);
-            const fallback = provider === "tiktok" ? "Advertiser " : provider === "instagram" ? "Account " : "Page ";
+            const fallback = provider === "tiktok" ? "Advertiser " : provider === "instagram" ? "Account " : provider === "linkedin-profile" ? "Profile " : "Page ";
             item.append(` · ${page?.name && page.name !== job.company ? page.name : fallback + job.company}`);
         }
         if (job.remote_id)

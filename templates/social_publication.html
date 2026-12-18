@@ -12,7 +12,7 @@
   <p><a href="/operator/videos/{{ work }}">Back to video</a></p>
   {% endif %}
   <h1>Publish to {{ provider_name }}</h1>
-  {% if provider in ("youtube", "facebook", "linkedin", "x") %}
+  {% if provider in ("youtube", "facebook", "linkedin", "linkedin-profile", "x", "instagram", "tiktok", "tumblr", "shopify") %}
   <p><a href="/operator/analytics/social?video={{ work }}&amp;provider={{ provider }}{% if team %}&amp;team=1{% endif %}">Social analytics for this video</a></p>
   {% endif %}
   <form id="socialAccess" method="post" hidden>
@@ -40,7 +40,10 @@
     <button>Add to Shopify product</button>
     {% elif provider != "youtube" %}
     <label>Post text <textarea name="description" maxlength="{{ 280 if provider == 'x' else 2200 if provider == 'instagram' else 3000 }}" rows="4"></textarea></label>
-    {% if provider == "linkedin" %}
+    {% if provider == "linkedin-profile" %}
+    <p>Profile <output id="socialCompany"></output></p>
+    <label><input type="checkbox" name="publicPost" required> Publish a public video on this LinkedIn profile</label>
+    {% elif provider == "linkedin" %}
     <p>Company Page <output id="socialCompany"></output></p>
     <label><input type="checkbox" name="publicPost" required> Publish a public post on this Company Page</label>
     {% elif provider == "tumblr" %}
