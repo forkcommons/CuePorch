@@ -868,8 +868,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
         account = migration_account()
         if not account:
             abort(409, "Run the Vimeo inventory before importing Event Series.")
+        document = request.get_json(silent=True)
+        if document is None:
+            abort(422, "Choose a version 1 Vimeo Event Series inventory JSON file.")
         with tx() as con:
-            vimeo_event_series.capture(con, account, request.get_json())
+            vimeo_event_series.capture(con, account, document)
             vimeo_event_series.create_ready(con, account)
             response = app.make_response(dict(series=vimeo_event_series.reconciliation(con, account)))
         response.cache_control.private = True
@@ -1186,7 +1189,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                       manual_disposition=manual_text)
 
         for series in vimeo_event_series.reconciliation(con, migration_account()):
-            detail = f"{series['event_count']} listed source events."
+            detail = f"{series['event_count']} listed source events. {series['detail']}"
             if series["missing"]:
                 detail += " Unmapped Vimeo event IDs: " + ", ".join(series["missing"]) + "."
             yield row("event series", series["source_id"], series["title"], series["target"], series["state"], detail)

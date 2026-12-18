@@ -133,13 +133,21 @@ interface SeriesMapping {
   state: string;
   event_count: number;
   missing: string[];
+  detail?: string;
 }
 
 function renderSeries(items: SeriesMapping[]) {
+  if (!items.length) {
+    const row = document.createElement("li");
+    row.textContent = "No Event Series inventory imported yet. CuePorch 0.5.0 uses an operator-supplied inventory and does not call a Vimeo Series API.";
+    seriesList.replaceChildren(row);
+    return;
+  }
   seriesList.replaceChildren(...items.map(item => {
     const row = document.createElement("li");
     row.textContent = `${item.title} · ${item.source_id} · ${item.state} · ${item.event_count} listed events`;
     if (item.missing.length) row.append(` · Unmapped Vimeo event IDs ${item.missing.join(", ")}`);
+    if (item.detail) row.append(` · ${item.detail}`);
     if (item.target) {
       const link = document.createElement("a");
       link.href = "/operator/event-series?series=" + encodeURIComponent(item.target);
@@ -165,7 +173,7 @@ seriesForm.onsubmit = async event => {
     const result: {series: SeriesMapping[]} = await response.json();
     renderSeries(result.series);
     seriesFile.value = "";
-    seriesStatus.textContent = "Event Series inventory saved.";
+    seriesStatus.textContent = "Event Series inventory saved. CuePorch creates a private series only when membership is complete and every listed event is mapped.";
   } catch (error) {
     seriesStatus.textContent = error instanceof Error ? error.message : String(error);
   } finally {
