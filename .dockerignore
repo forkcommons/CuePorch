@@ -1,0 +1,53 @@
+# Keep docs/assets/fonts: timeline_text_raster.py reads docs/assets/fonts as a runtime fallback.
+
+# Version control and local tooling
+.git
+.github
+.gitattributes
+.gitignore
+.venv
+.impeccable
+.vscode
+.idea
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Python bytecode and packaging artifacts
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+*.pyd
+**/*.pyc
+**/*.pyo
+*.egg-info
+build
+dist
+target
+
+# Node dependencies and local build byproducts
+node_modules
+**/node_modules
+ui/dist
+ui/build
+
+# Local runtime data and secrets
+*.sqlite*
+*.db
+*.db-*
+*.log
+.env
+.env.*
+
+# CI-only / non-runtime trees
+acceptance
+evidence
+reports
+native
+packaging
+requirements-acceptance.txt
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
