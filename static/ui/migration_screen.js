@@ -187,7 +187,7 @@ seriesDiscover.onclick = async () => {
         const result = await response.json();
         renderSeries(result.series);
         const discovery = result.discovery;
-        const issues = (discovery.issues || []).filter((issue) => issue !== discovery.detail);
+        const issues = (discovery.issues || []).filter(issue => issue !== discovery.detail);
         const extra = issues.length ? " " + issues.join(" ") : "";
         seriesStatus.textContent = discovery.state === "unavailable"
             ? `Automatic Vimeo Event Series discovery unavailable. ${discovery.detail}${extra}`
