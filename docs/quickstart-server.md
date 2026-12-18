@@ -1,8 +1,8 @@
 # CuePorch Server Quickstart
 
-Deploy CuePorch 0.6.0 as an internet-facing HTTPS service behind Caddy, using the published container image `ghcr.io/forkcommons/cueporch:0.6.0` (linux/amd64) or a local build.
+Deploy CuePorch 0.6.1 as an internet-facing HTTPS service behind Caddy, using the published container image `ghcr.io/forkcommons/cueporch:0.6.1` (or `:latest`, linux/amd64) or a local build.
 
-1. **Prepare environment variables:** Set `CUEPORCH_INSTITUTION`, `CUEPORCH_PUBLIC_URL=https://watch.example.org`, `CUEPORCH_OPERATOR_KEY` (24+ random characters), and PeerTube/database secrets in `.env`. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.6.0}`; set `CUEPORCH_IMAGE_TAG` to pin another published tag such as `0.6` or `sha-<short>`.
+1. **Prepare environment variables:** Set `CUEPORCH_INSTITUTION`, `CUEPORCH_PUBLIC_URL=https://watch.example.org`, `CUEPORCH_OPERATOR_KEY` (24+ random characters), and PeerTube/database secrets in `.env`. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.6.1}`; set `CUEPORCH_IMAGE_TAG` to pin another published tag such as `0.6`, `latest`, or `sha-<short>`.
 2. **Pull and start the production stack:**
    ```bash
    docker compose -f deploy/compose.server.yml pull cueporch
