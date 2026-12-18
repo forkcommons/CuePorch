@@ -21,31 +21,82 @@ CREATE TABLE IF NOT EXISTS vimeo_event_series_cutover(
 MAX_BYTES = 128 * 1024
 SERIES_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 EVENT_ID = re.compile(r"[0-9]{1,24}")
+ENTRY_FIELDS = {"source_id", "title", "description", "event_ids", "membership_complete"}
+BOUNDARY = (
+    "CuePorch 0.5.0 uses an operator-supplied Event Series inventory and does not call a Vimeo "
+    "Series API or discover series automatically."
+)
+DETAILS = {
+    "removed locally": (
+        "The saved CuePorch series was deleted locally. The source inventory is unchanged; review "
+        "the deletion before creating a replacement."
+    ),
+    "source membership incomplete": (
+        "The owner-supplied inventory marks membership incomplete. CuePorch will not create a "
+        "partial series; supply the full Vimeo event list."
+    ),
+    "event mappings needed": (
+        "Map the remaining listed Vimeo events to CuePorch events in Live Events before CuePorch "
+        "creates a private series."
+    ),
+    "ready to reconstruct": (
+        "All listed events are mapped and membership is complete. CuePorch will create a private "
+        "series draft on the next inventory import."
+    ),
+    "destination differs": (
+        "The CuePorch series was edited locally and no longer matches the saved owner inventory. "
+        "Local edits are preserved."
+    ),
+    "mapped": "The private CuePorch series matches the saved owner inventory.",
+}
 
 
 def definitions(document, account):
-    if (not isinstance(document, dict) or set(document) != {"version", "account", "series"}
-            or type(document["version"]) is not int or document["version"] != 1):
+    if not isinstance(document, dict):
+        abort(422, "Choose a version 1 Vimeo Event Series inventory as a JSON object.")
+    missing_fields = {"version", "account", "series"} - set(document)
+    if missing_fields:
+        abort(422, "Event Series inventory needs " + ", ".join(sorted(missing_fields)) + " fields.")
+    unknown_fields = set(document) - {"version", "account", "series"}
+    if unknown_fields:
+        abort(422, "Unsupported Event Series inventory fields: " + ", ".join(sorted(unknown_fields)) + ".")
+    if type(document["version"]) is not int or document["version"] != 1:
         abort(422, "Choose a version 1 Vimeo Event Series inventory.")
     if document["account"] != account:
         abort(409, "This Event Series inventory belongs to another Vimeo account.")
     entries = document["series"]
-    if not isinstance(entries, list) or not 1 <= len(entries) <= 100:
+    if not isinstance(entries, list):
+        abort(422, "The series field must be a list of one to 100 source series.")
+    if not 1 <= len(entries) <= 100:
         abort(422, "List one to 100 source series.")
     seen = set()
     for entry in entries:
-        if (not isinstance(entry, dict)
-                or set(entry) - {"source_id", "title", "description", "event_ids", "membership_complete"}):
-            abort(422, "Use only supported Event Series inventory fields.")
-        source_id = entry.get("source_id")
-        events = entry.get("event_ids")
-        complete = entry.get("membership_complete")
-        if not isinstance(source_id, str) or not SERIES_ID.fullmatch(source_id) or source_id in seen:
-            abort(422, "Each Vimeo Event Series needs a distinct source identifier.")
-        if (type(complete) is not bool or not isinstance(events, list) or len(events) > 100
-                or any(not isinstance(event, str) or not EVENT_ID.fullmatch(event) for event in events)
-                or len(set(events)) != len(events)):
-            abort(422, "List up to 100 distinct Vimeo event IDs in order and specify whether membership is complete.")
+        if not isinstance(entry, dict):
+            abort(422, "Each Event Series entry must be a JSON object.")
+        unknown = set(entry) - ENTRY_FIELDS
+        if unknown:
+            abort(422, "Unsupported Event Series fields: " + ", ".join(sorted(unknown)) + ".")
+        missing = {"source_id", "title", "event_ids", "membership_complete"} - set(entry)
+        if missing:
+            abort(422, "Each Event Series entry needs " + ", ".join(sorted(missing)) + ".")
+        source_id = entry["source_id"]
+        events = entry["event_ids"]
+        complete = entry["membership_complete"]
+        if not isinstance(source_id, str) or not SERIES_ID.fullmatch(source_id):
+            abort(422, "Each Vimeo Event Series needs a source_id using 1 to 80 letters, digits, "
+                       "hyphens or underscores.")
+        if source_id in seen:
+            abort(422, f"Vimeo Event Series source_id '{source_id}' is listed more than once.")
+        if type(complete) is not bool:
+            abort(422, "Specify membership_complete as true or false for each Vimeo Event Series.")
+        if not isinstance(events, list):
+            abort(422, "List event_ids as a JSON array in display order.")
+        if len(events) > 100:
+            abort(422, "List up to 100 Vimeo event IDs in each Event Series.")
+        if any(not isinstance(event, str) or not EVENT_ID.fullmatch(event) for event in events):
+            abort(422, "Vimeo event IDs must be numeric strings of 1 to 24 digits.")
+        if len(set(events)) != len(events):
+            abort(422, "List distinct Vimeo event IDs in each Event Series; remove duplicates.")
         seen.add(source_id)
         title = text_field(entry.get("title"), "a series title", 128, True)
         description = entry.get("description")
@@ -124,5 +175,6 @@ def reconciliation(con, account):
             state = "mapped"
         result.append(dict(source_id=row["source_id"], title=definition["title"], state=state,
                            target=row["destination"] if local is not None else None,
-                           event_count=len(definition["event_ids"]), missing=missing))
+                           event_count=len(definition["event_ids"]), missing=missing,
+                           detail=DETAILS[state]))
     return result
