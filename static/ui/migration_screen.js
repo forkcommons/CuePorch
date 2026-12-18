@@ -34,6 +34,10 @@ const exportResources = document.querySelector("#migrationExportResources");
 const exportDispositions = document.querySelector("#migrationExportDispositions");
 const cutoverStatus = document.querySelector("#migrationCutoverStatus");
 const dispositionSummary = document.querySelector("#migrationDispositionSummary");
+const accountFormStatus = document.querySelector("#migrationAccountFormStatus");
+const accountFormTemplate = document.querySelector("#migrationAccountFormTemplate");
+const accountFormFile = document.querySelector("#migrationAccountFormFile");
+const accountFormLoad = document.querySelector("#migrationAccountFormLoad");
 const catalogColumn = document.querySelector("#migrationCatalogColumn");
 const restoreCatalog = document.querySelector("#migrationRestoreCatalog");
 const undoCatalog = document.querySelector("#migrationUndoCatalog");
@@ -316,6 +320,20 @@ async function poll(page = currentPage) {
     }
     else {
         dispositionSummary.textContent = "";
+    }
+    if (data.source_account) {
+        const accountTemplate = { version: 1, source: data.source_account + "/lead_capture_form", form: {
+                email: "required", heading: "Register", description: "", privacy_url: "", fields: [],
+            } };
+        accountFormTemplate.href = "data:application/json;charset=utf-8," +
+            encodeURIComponent(JSON.stringify(accountTemplate, null, 2));
+        const imported = data.account_form;
+        accountFormStatus.textContent = imported?.imported
+            ? `Imported owner-supplied definition with ${imported.field_count} custom fields. Available as registration preset "${imported.preset_name}". Review its consent text before enabling registration.`
+            : "No account lead-capture form imported yet.";
+    }
+    else {
+        accountFormStatus.textContent = "";
     }
     creatorProfile.hidden = !data.profile_available;
     seriesPanel.hidden = active || !data.source_account;
@@ -802,6 +820,39 @@ exportDispositions.onclick = async () => {
     }
     finally {
         exportDispositions.disabled = false;
+    }
+};
+accountFormLoad.onclick = async () => {
+    accountFormLoad.disabled = true;
+    try {
+        const file = accountFormFile.files?.[0];
+        if (!file)
+            throw new Error("Choose a Vimeo account form definition JSON file.");
+        let definition;
+        try {
+            definition = JSON.parse(await file.text());
+        }
+        catch {
+            throw new Error("The account form definition is not valid JSON.");
+        }
+        const response = await fetch("/api/migration/account-form", {
+            method: "POST", headers: headers(), body: JSON.stringify(definition),
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok) {
+            throw new Error(result?.message || result?.detail ||
+                `Could not load account form definition (${response.status}).`);
+        }
+        accountFormFile.value = "";
+        await poll();
+        accountFormStatus.textContent = `Account form definition imported with ${result?.field_count ?? 0} custom fields. ` +
+            `Available as registration preset "${result?.preset_name ?? ""}". Review its consent text before enabling registration.`;
+    }
+    catch (error) {
+        accountFormStatus.textContent = error instanceof Error ? error.message : "Could not load account form definition.";
+    }
+    finally {
+        accountFormLoad.disabled = false;
     }
 };
 exportMap.onclick = async () => {

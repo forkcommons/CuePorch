@@ -602,6 +602,13 @@ def create_app(root, database, operator, institution, simulation=None, *,
             pass
         return None
 
+    def migration_account_form_snapshot(con, account):
+        saved = library_registration.vimeo_account_form(con, account)
+        return saved or dict(
+            account=account, source=account + "/lead_capture_form", imported=False, settings=None,
+            field_count=0, preset_name=None, revision=None, source_enabled=None, updated=None,
+        )
+
     def vimeo_event_source(source_id):
         if not isinstance(source_id, str) or not re.fullmatch(r"[0-9]+", source_id):
             abort(422, "Choose an event from Move from Vimeo.")
@@ -773,7 +780,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 source_groups = data.get("groups", [])
                 if account:
                     with tx() as con:
-                        status.update(source_account=account, event_series=vimeo_event_series.reconciliation(con, account))
+                        status.update(source_account=account, event_series=vimeo_event_series.reconciliation(con, account),
+                                      account_form=migration_account_form_snapshot(con, account))
                         viewer_account = current_viewer(con, required=False)
                         vimeo_group_recreation.annotate(
                             con, account, source_groups,
@@ -835,6 +843,23 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 app.logger.warning("Saved Vimeo migration status failed: %r", error)
                 return dict(state="failed", detail="The saved inventory is unavailable. Preview the transfer again.")
         return private(status)
+
+    @app.route("/api/migration/account-form", methods=["GET", "POST"])
+    def migration_account_form():
+        staff()
+        account = migration_account()
+        if not account:
+            abort(409, "Preview the Vimeo account before importing its lead-capture form.")
+        source = account + "/lead_capture_form"
+        if request.method == "POST":
+            document = library_registration.vimeo_form_document("account", source, None)
+            with tx() as con:
+                saved = library_registration.save_vimeo_account_form(
+                    con, account, source, document["settings"], document["source_enabled"])
+            return private(saved, 201)
+        with tx() as con:
+            saved = migration_account_form_snapshot(con, account)
+        return private(saved)
 
     @app.post("/api/migration/event-series")
     def migration_event_series():
@@ -1062,8 +1087,13 @@ def create_app(root, database, operator, institution, simulation=None, *,
                       else "Import an owner CSV or Vimeo API analytics report in Analytics.")
             yield row("collaborator", numeric, "Vimeo collaborators", "", "owner export needed",
                       "Import the owner-supplied Vimeo team roster CSV in Workspace team to invite collaborators.")
-            yield row("form", numeric, "Vimeo account lead-capture form", "", "owner export needed",
-                      "Import the owner-supplied Vimeo form definition in Registration and review consent fields.")
+            account_form = library_registration.vimeo_account_form(con, account)
+            yield row("form", numeric, "Vimeo account lead-capture form", "",
+                      "configured locally" if account_form else "owner export needed",
+                      (f"Imported owner-supplied definition with {account_form['field_count']} custom fields. "
+                       f"Review consent text before applying registration preset '{account_form['preset_name']}'.")
+                      if account_form else
+                      "Import the owner-supplied Vimeo form definition in Move from Vimeo and review consent fields.")
 
         folders = {folder["id"] for folder in library_folders.visible_folders(con)}
         for folder in data.get("folders", []):

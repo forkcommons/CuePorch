@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS viewer_registrant(
  registered REAL NOT NULL, answers TEXT NOT NULL, PRIMARY KEY(kind,subject,email_key));
 CREATE TABLE IF NOT EXISTS viewer_form_preset(
  name TEXT PRIMARY KEY COLLATE NOCASE, settings TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS vimeo_account_form(
+ account TEXT PRIMARY KEY, revision TEXT NOT NULL, source_uri TEXT NOT NULL,
+ settings TEXT NOT NULL, source_enabled INTEGER, updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS vimeo_registration_history(
  work TEXT NOT NULL, row_key TEXT NOT NULL, row_json TEXT NOT NULL,
  PRIMARY KEY(work,row_key));
@@ -426,7 +429,7 @@ def save_preset(con, name, settings, *, replace=True):
                    settings=excluded.settings""", (name, json.dumps(settings)))
 
 
-def vimeo_definition(kind, source, duration):
+def vimeo_form_document(kind, source, duration):
     if not source:
         abort(404)
     request.max_content_length = 128 * 1024
@@ -474,10 +477,50 @@ def vimeo_definition(kind, source, duration):
     })
     settings = validation(settings, kind)
     check_timing(settings, duration)
-    response = make_response(dict(settings=settings, source_enabled=source_enabled))
+    return dict(settings=settings, source_enabled=source_enabled)
+
+
+def vimeo_definition(kind, source, duration):
+    payload = vimeo_form_document(kind, source, duration)
+    response = make_response(payload)
     response.cache_control.private = True
     response.cache_control.no_store = True
     return response
+
+
+def vimeo_account_form_preset_name(account):
+    return f"Vimeo lead-capture form ({account.rsplit('/', 1)[-1]})"
+
+
+def vimeo_account_form(con, account):
+    row = con.execute(
+        """SELECT account,revision,source_uri,settings,source_enabled,updated
+           FROM vimeo_account_form WHERE account=?""",
+        (account,),
+    ).fetchone()
+    if not row:
+        return None
+    settings = configured(json.loads(row["settings"]))
+    source_enabled = row["source_enabled"]
+    return dict(account=row["account"], revision=row["revision"], source=row["source_uri"],
+                settings=settings, source_enabled=None if source_enabled is None else bool(source_enabled),
+                updated=row["updated"], imported=True, field_count=len(settings["fields"]),
+                preset_name=vimeo_account_form_preset_name(account))
+
+
+def save_vimeo_account_form(con, account, source_uri, settings, source_enabled):
+    revision = uuid.uuid4().hex
+    updated = time.time()
+    con.execute(
+        """INSERT INTO vimeo_account_form(account,revision,source_uri,settings,source_enabled,updated)
+           VALUES(?,?,?,?,?,?)
+           ON CONFLICT(account) DO UPDATE SET revision=excluded.revision, source_uri=excluded.source_uri,
+               settings=excluded.settings, source_enabled=excluded.source_enabled, updated=excluded.updated""",
+        (account, revision, source_uri, json.dumps(settings),
+         None if source_enabled is None else int(source_enabled), updated),
+    )
+    save_preset(con, vimeo_account_form_preset_name(account), settings)
+    return vimeo_account_form(con, account)
 
 
 def check_timing(settings, duration):

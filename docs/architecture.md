@@ -68,6 +68,12 @@ Local captions use configured TextFlowKit/Whistle. Transcript and optional sampl
 
 Integrations include cloud intake, editor file exchange, social publication, CRM registration delivery, webhooks and mail. Workers retain delivery state in the workspace database. Missing authorization, provider denial or an uncertain send outcome remains a workflow error to resolve, not proof of delivery. Fixture evidence is bounded to the tested contract.
 
+## Vimeo cutover reporting and manual boundaries
+
+`vimeo_cutover_disposition.py` classifies every inventoried Vimeo resource into `migrated`, `owner-export`, `reconstructed` or `unavailable` and summarizes the rows. `institution.py` builds the per-resource rows from saved inventory, local library state, registration records and saved manual follow-ups, serving them through `GET /api/migration/dispositions.csv` and `.json` as well as the Move from Vimeo summary. Manual dispositions are stored separately from source transfer state and never mark a source transferred or complete.
+
+Account-wide lead-capture form definitions are owner-supplied version 1 JSON documents validated by `library_registration.vimeo_form_document`, stored in `vimeo_account_form`, and saved as a registration preset without enabling registration. Video, showcase and event forms continue to use the existing private draft and registration editors. Vimeo-only form logic—conditional branching, payment or ticketing fields, capacity or waitlist limits and third-party integrations—is reported as a manual boundary rather than translated. Live event drafts carry supported production settings and record source visibility and registration flow as review notes; Series reconstruction remains operator-inventory driven until automatic reconstruction ships in 0.6.0.
+
 ## Durable state and recovery
 
 The private data directory includes the collection, `institution.sqlite`, receipts and `operator.json`. Keep each workspace's `workspace.json`, subordinate workspace directories, organization database and separately managed PeerTube volumes/environment. Protected media generations need the original secret or a deliberate key rotation.

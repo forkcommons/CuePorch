@@ -61,6 +61,14 @@
           <button type="button" id="migrationExportMap">Download embed map</button>
           <p role="status" id="migrationCutoverStatus"></p>
           <p id="migrationDispositionSummary"></p>
+          <details id="migrationAccountForm">
+            <summary>Vimeo account lead-capture form</summary>
+            <p>Import the owner-supplied account-wide form definition. CuePorch validates field types, required flags, consent text and privacy link, then saves it as a private registration preset without enabling registration automatically. Vimeo-only form logic such as conditional branching, payment or ticketing fields, capacity or waitlist limits, and third-party form integrations must be recreated by hand.</p>
+            <p id="migrationAccountFormStatus" role="status"></p>
+            <a id="migrationAccountFormTemplate" download="vimeo-account-form-definition.json">Download account form template</a>
+            <label>Account form definition <input id="migrationAccountFormFile" type="file" accept=".json,application/json"></label>
+            <button type="button" id="migrationAccountFormLoad">Load account form definition</button>
+          </details>
         </section>
         <details id="sellerExports"><summary>Vimeo On Demand seller records</summary>
           <p>Keep previously exported reports with this installation. Only the workspace Owner or installation operator can retrieve them. These records do not grant playback or enroll contacts.</p>
