@@ -36,6 +36,10 @@ const exportResources = document.querySelector<HTMLButtonElement>("#migrationExp
 const exportDispositions = document.querySelector<HTMLButtonElement>("#migrationExportDispositions")!;
 const cutoverStatus = document.querySelector<HTMLElement>("#migrationCutoverStatus")!;
 const dispositionSummary = document.querySelector<HTMLElement>("#migrationDispositionSummary")!;
+const accountFormStatus = document.querySelector<HTMLElement>("#migrationAccountFormStatus")!;
+const accountFormTemplate = document.querySelector<HTMLAnchorElement>("#migrationAccountFormTemplate")!;
+const accountFormFile = document.querySelector<HTMLInputElement>("#migrationAccountFormFile")!;
+const accountFormLoad = document.querySelector<HTMLButtonElement>("#migrationAccountFormLoad")!;
 const catalogColumn = document.querySelector<HTMLTableCellElement>("#migrationCatalogColumn")!;
 const restoreCatalog = document.querySelector<HTMLButtonElement>("#migrationRestoreCatalog")!;
 const undoCatalog = document.querySelector<HTMLButtonElement>("#migrationUndoCatalog")!;
@@ -129,13 +133,21 @@ interface SeriesMapping {
   state: string;
   event_count: number;
   missing: string[];
+  detail?: string;
 }
 
 function renderSeries(items: SeriesMapping[]) {
+  if (!items.length) {
+    const row = document.createElement("li");
+    row.textContent = "No Event Series inventory imported yet. CuePorch 0.5.0 uses an operator-supplied inventory and does not call a Vimeo Series API.";
+    seriesList.replaceChildren(row);
+    return;
+  }
   seriesList.replaceChildren(...items.map(item => {
     const row = document.createElement("li");
     row.textContent = `${item.title} · ${item.source_id} · ${item.state} · ${item.event_count} listed events`;
     if (item.missing.length) row.append(` · Unmapped Vimeo event IDs ${item.missing.join(", ")}`);
+    if (item.detail) row.append(` · ${item.detail}`);
     if (item.target) {
       const link = document.createElement("a");
       link.href = "/operator/event-series?series=" + encodeURIComponent(item.target);
@@ -161,7 +173,7 @@ seriesForm.onsubmit = async event => {
     const result: {series: SeriesMapping[]} = await response.json();
     renderSeries(result.series);
     seriesFile.value = "";
-    seriesStatus.textContent = "Event Series inventory saved.";
+    seriesStatus.textContent = "Event Series inventory saved. CuePorch creates a private series only when membership is complete and every listed event is mapped.";
   } catch (error) {
     seriesStatus.textContent = error instanceof Error ? error.message : String(error);
   } finally {
@@ -335,6 +347,19 @@ async function poll(page = currentPage) {
       `${totals["unavailable"] || 0} unavailable · ${data.disposition_summary.manual || 0} manual follow-ups`;
   } else {
     dispositionSummary.textContent = "";
+  }
+  if (data.source_account) {
+    const accountTemplate = {version: 1, source: data.source_account + "/lead_capture_form", form: {
+      email: "required", heading: "Register", description: "", privacy_url: "", fields: [],
+    }};
+    accountFormTemplate.href = "data:application/json;charset=utf-8," +
+      encodeURIComponent(JSON.stringify(accountTemplate, null, 2));
+    const imported = data.account_form;
+    accountFormStatus.textContent = imported?.imported
+      ? `Imported owner-supplied definition with ${imported.field_count} custom fields. Available as registration preset "${imported.preset_name}". Review its consent text before enabling registration.`
+      : "No account lead-capture form imported yet.";
+  } else {
+    accountFormStatus.textContent = "";
   }
   creatorProfile.hidden = !data.profile_available;
   seriesPanel.hidden = active || !data.source_account;
@@ -797,6 +822,36 @@ exportDispositions.onclick = async () => {
     cutoverStatus.textContent = error instanceof Error ? error.message : "Could not download disposition report CSV.";
   } finally {
     exportDispositions.disabled = false;
+  }
+};
+accountFormLoad.onclick = async () => {
+  accountFormLoad.disabled = true;
+  try {
+    const file = accountFormFile.files?.[0];
+    if (!file) throw new Error("Choose a Vimeo account form definition JSON file.");
+    let definition: unknown;
+    try {
+      definition = JSON.parse(await file.text());
+    } catch {
+      throw new Error("The account form definition is not valid JSON.");
+    }
+    const response = await fetch("/api/migration/account-form", {
+      method: "POST", headers: headers(), body: JSON.stringify(definition),
+    });
+    const result = await response.json().catch(() => null) as
+      {message?: string; detail?: string; field_count?: number; preset_name?: string} | null;
+    if (!response.ok) {
+      throw new Error(result?.message || result?.detail ||
+        `Could not load account form definition (${response.status}).`);
+    }
+    accountFormFile.value = "";
+    await poll();
+    accountFormStatus.textContent = `Account form definition imported with ${result?.field_count ?? 0} custom fields. ` +
+      `Available as registration preset "${result?.preset_name ?? ""}". Review its consent text before enabling registration.`;
+  } catch (error) {
+    accountFormStatus.textContent = error instanceof Error ? error.message : "Could not load account form definition.";
+  } finally {
+    accountFormLoad.disabled = false;
   }
 };
 exportMap.onclick = async () => {

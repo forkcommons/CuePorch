@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
 </head>
 <body class="watch-catalog">
+  {% include "skip_link.html" %}
   {% set sections = [('explore', viewer_labels.explore), ('picks', viewer_labels.staff_picks),
                      ('categories', viewer_labels.categories), ('channels', viewer_labels.channels)] %}
   <header class="watch-banner">
@@ -25,7 +26,7 @@
       {% include "interface_theme.html" %}
     </nav>
   </header>
-  <main>
+  <main id="main-content" tabindex="-1">
     {% include "watch_featured.html" %}
     <section class="watch-results" aria-labelledby="resultsHeading">
       <h2 id="resultsHeading">{% if section == 'picks' %}{{ viewer_labels.staff_picks }}{% elif section == 'channels' %}{{ viewer_labels.channels }}{% elif category %}{{ category }}{% elif section == 'categories' %}{{ viewer_labels.categories }}{% else %}{{ viewer_labels.public_videos }}{% endif %}</h2>

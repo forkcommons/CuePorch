@@ -10,7 +10,8 @@
     "hls.js": "1.6.18"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "prettier": "3.6.2"
+    "@axe-core/playwright": "4.14.1",
+    "prettier": "3.6.2",
+    "typescript": "5.9.3"
   }
 }

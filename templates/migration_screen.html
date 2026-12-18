@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Move from Vimeo · CuePorch</title>
-        <body>{% include "operator_navigation.html" %}
-        <main><h1>Move from Vimeo</h1><form><label>Operator credential <input type="password" id="key"></label>
+        <body>{% include "skip_link.html" %}{% include "operator_navigation.html" %}
+        <main id="main-content" tabindex="-1"><h1>Move from Vimeo</h1><form><label>Operator credential <input type="password" id="key"></label>
         <label>Vimeo account owner token <input type="password" id="source"></label>
         <button type="button" id="inventory">Preview transfer</button><button type="button" id="transfer">Transfer privately</button>
         </form><p role="status" id="status"></p><p id="migrationSummary" aria-live="polite"></p>
@@ -34,7 +34,7 @@
         </section>
         <details id="migrationEventSeries" hidden>
           <summary>Vimeo Event Series</summary>
-          <p>List the source series and its event IDs in the template. CuePorch creates a private series once all listed events have been matched.</p>
+          <p>In CuePorch 0.5.0, Event Series cutover uses an operator-supplied version 1 inventory: list each source series and its Vimeo event IDs in order in the template, then import it. CuePorch does not call a Vimeo Series API or discover series automatically. A private CuePorch series is created only when membership is marked complete and every listed event is mapped to a CuePorch event. Incomplete lists, missing event mappings, local edits and removed drafts are reported below and never overwritten. Automatic Vimeo Series reconstruction is planned for 0.6.0.</p>
           <a id="migrationEventSeriesTemplate" download="vimeo-event-series.json">Download series inventory template</a>
           <form id="migrationEventSeriesForm">
             <label>Event Series inventory <input name="definition" type="file" required accept=".json,application/json"></label>
@@ -61,6 +61,14 @@
           <button type="button" id="migrationExportMap">Download embed map</button>
           <p role="status" id="migrationCutoverStatus"></p>
           <p id="migrationDispositionSummary"></p>
+          <details id="migrationAccountForm">
+            <summary>Vimeo account lead-capture form</summary>
+            <p>Import the owner-supplied account-wide form definition. CuePorch validates field types, required flags, consent text and privacy link, then saves it as a private registration preset without enabling registration automatically. Vimeo-only form logic such as conditional branching, payment or ticketing fields, capacity or waitlist limits, and third-party form integrations must be recreated by hand.</p>
+            <p id="migrationAccountFormStatus" role="status"></p>
+            <a id="migrationAccountFormTemplate" download="vimeo-account-form-definition.json">Download account form template</a>
+            <label>Account form definition <input id="migrationAccountFormFile" type="file" accept=".json,application/json"></label>
+            <button type="button" id="migrationAccountFormLoad">Load account form definition</button>
+          </details>
         </section>
         <details id="sellerExports"><summary>Vimeo On Demand seller records</summary>
           <p>Keep previously exported reports with this installation. Only the workspace Owner or installation operator can retrieve them. These records do not grant playback or enroll contacts.</p>

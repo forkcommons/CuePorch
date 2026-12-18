@@ -753,7 +753,8 @@ async function load() {
       if (!/^[0-9]+$/.test(vimeoId)) throw new Error("Choose an event from Move from Vimeo.");
       const source = await request<{live_event_archives?: Array<{
         source_id: string; title: string; description?: string; method?: string; latency?: string; schedule?: Schedule; target?: string;
-        chat_enabled?: boolean; dvr_enabled?: boolean; captions?: {enabled: boolean; language?: string};
+        source_visibility?: string; chat_enabled?: boolean; dvr_enabled?: boolean; captions?: {enabled: boolean; language?: string};
+        registration_required?: boolean; registration_form?: boolean;
       }>}>("/api/migration");
       const draft = source.live_event_archives?.find(event => event.source_id === vimeoId);
       if (draft?.target) {
@@ -785,6 +786,18 @@ async function load() {
       } else {
         element("vimeoScheduleNotice").hidden = false;
       }
+      const sourceNotice = element("vimeoSourceNotice");
+      const privacy = draft.source_visibility && draft.source_visibility !== "unknown"
+        ? `Vimeo source visibility was "${draft.source_visibility}".` : "";
+      const registration = draft.registration_required
+        ? "Vimeo required registration." : draft.registration_form
+          ? "Vimeo had an optional registration form." : "";
+      if (privacy || registration) {
+        sourceNotice.textContent = [privacy, registration,
+          "CuePorch saves Vimeo events privately with embeds disabled; review registration, privacy, password/link settings, " +
+          "capacity or waitlists, and Vimeo-only form logic in Live Events after saving."].filter(Boolean).join(" ");
+        sourceNotice.hidden = false;
+      }
       field("visibility").value = "private";
       showEmbedPolicy({mode: "disabled", domains: []});
       recurrence();
@@ -803,6 +816,9 @@ button("calendarRefresh").onclick = () => void action(load);
 function openEditor(current?: LiveEvent) {
   vimeoEvent = undefined;
   element("vimeoScheduleNotice").hidden = true;
+  const vimeoSourceNotice = element("vimeoSourceNotice");
+  vimeoSourceNotice.hidden = true;
+  vimeoSourceNotice.textContent = "";
   editing = current;
   form.reset();
   element("eventEditorHeading").textContent = current ? "Edit event" : "New event";

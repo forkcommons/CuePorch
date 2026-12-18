@@ -10,6 +10,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
+from axe_accessibility import scan as axe_scan, summary as axe_summary
+
 
 def _scan_scope(page, selector):
     return page.locator(selector).evaluate(
@@ -103,6 +105,7 @@ def check_first_use_accessibility(page, desktop_url, operator_keys_path):
     page.goto(desktop_url)
     expect(page.get_by_role("heading", name="CuePorch", exact=True)).to_be_visible()
     desktop = _assert_semantic_scope(page, "main", "first-use desktop setup")
+    axe_scans = [axe_scan(page, "installed desktop first-use setup")]
 
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.id") == "name", "Institution name is not the first keyboard stop"
@@ -124,14 +127,18 @@ def check_first_use_accessibility(page, desktop_url, operator_keys_path):
     _assert_visible_focus(page, "Open operator console link")
     page.keyboard.press("Enter")
     page.wait_for_url("**/operator")
+    page.wait_for_load_state("load")
 
     navigation = _assert_semantic_scope(page, ".operator-navigation", "operator navigation")
+    axe_scans.append(axe_scan(page, "installed operator console"))
     _tab_until(page, "() => document.activeElement.matches('a[href=\"/operator/migration\"]')",
                description="Move from Vimeo navigation link")
     _assert_visible_focus(page, "Move from Vimeo navigation link")
     page.keyboard.press("Enter")
     page.wait_for_url("**/operator/migration")
+    page.wait_for_load_state("load")
 
+    axe_scans.append(axe_scan(page, "installed Vimeo migration screen"))
     migration = _assert_semantic_scope(page, "main", "Vimeo migration screen")
     assert page.get_by_label("Operator credential").count() == 1
     assert page.get_by_label("Vimeo account owner token").count() == 1
@@ -185,5 +192,6 @@ def check_first_use_accessibility(page, desktop_url, operator_keys_path):
             "operator_navigation": navigation,
             "migration_screen": migration,
         },
+        "axe_wcag_22_aa": axe_summary(axe_scans),
         "valid_fixture_credential_restored": True,
     }
