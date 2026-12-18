@@ -17,6 +17,8 @@ REVIEW_FRAME_MAX_TIME = 7 * 86400
 REVIEW_FRAME_WINDOWS = {}
 REVIEW_FRAME_WINDOWS_LOCK = Lock()
 HDR_TRANSFERS = {"smpte2084": "HDR (PQ)", "arib-std-b67": "HDR (HLG)"}
+GIF_MAX_DIMENSION = 480
+GIF_FPS = 12
 
 
 def run_media(args, timeout=None, stopping=None, *, cwd=None, input_bytes=None):
@@ -165,7 +167,9 @@ def make_gif(source, target, start, end):
             "-v", "error", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(source),
             "-filter_complex_threads", "1",
             "-filter_complex",
-            "[0:V:0]fps=12,scale=w='min(480,iw)':h=-2:flags=lanczos,split[a][b];"
+            f"[0:V:0]fps={GIF_FPS},scale=w='min({GIF_MAX_DIMENSION},iw)':"
+            f"h='min({GIF_MAX_DIMENSION},ih)':force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2:flags=lanczos,split[a][b];"
             "[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
             "-an", "-t", f"{end - start:.3f}", "-loop", "0", str(target),
         ],

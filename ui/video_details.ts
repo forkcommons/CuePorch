@@ -91,6 +91,10 @@ const emailIncludePoster = document.querySelector<HTMLInputElement>("#emailInclu
 const emailGif = document.querySelector<HTMLSelectElement>("#emailGif")!;
 const emailHtml = document.querySelector<HTMLTextAreaElement>("#emailEmbedHtml")!;
 const copyEmailEmbed = document.querySelector<HTMLButtonElement>("#copyEmailEmbed")!;
+const emailGifActions = document.querySelector<HTMLElement>("#emailGifActions")!;
+const emailGifLink = document.querySelector<HTMLInputElement>("#emailGifLink")!;
+const emailGifDownload = document.querySelector<HTMLAnchorElement>("#emailGifDownload")!;
+const copyEmailGifLink = document.querySelector<HTMLButtonElement>("#copyEmailGifLink")!;
 const emailEmbedStatus = document.querySelector<HTMLElement>("#emailEmbedStatus")!;
 const custom = document.querySelector<HTMLFormElement>("#customLink")!;
 const expires = document.querySelector<HTMLElement>("#customExpires")!;
@@ -215,14 +219,37 @@ function safeEmailUrl(value: string, httpsOnly = false) {
   }
 }
 
-function defaultWatchAddress() {
-  const uid = document.body.dataset.work;
-  return uid ? address(`/watch/work/${encodeURIComponent(uid)}`) : null;
+function emailWatchAddress() {
+  const path = sharing?.alias?.path || sharing?.watch || info?.watch;
+  if (!path) return null;
+  const target = address(path);
+  if (sharing?.watch && start.validity.valid && start.valueAsNumber > 0) {
+    target.searchParams.set("start", start.value);
+  }
+  return target;
 }
 
 function emailPosterAddress() {
   const uid = document.body.dataset.work;
   return uid ? new URL(`/email-preview/${encodeURIComponent(uid)}/poster`, location.origin) : null;
+}
+
+function updateEmailGifActions() {
+  const selected = emailGifs.find(gif => gif.id === emailGif.value);
+  const ready = Boolean(selected) && emailGifAvailable && emailGifCheckedId === selected!.id;
+  emailGifActions.hidden = !ready;
+  if (ready && selected) {
+    const url = address(selected.path);
+    emailGifLink.value = url.href;
+    const download = new URL(url.href);
+    download.searchParams.set("download", "1");
+    emailGifDownload.href = download.href;
+    copyEmailGifLink.disabled = false;
+  } else {
+    emailGifLink.value = "";
+    emailGifDownload.removeAttribute("href");
+    copyEmailGifLink.disabled = true;
+  }
 }
 
 function formatGifTime(ms: number) {
@@ -255,8 +282,8 @@ async function checkEmailGif() {
   emailGifAvailable = false;
   emailGifCheckedId = null;
   emailIncludePoster.disabled = Boolean(selected) || !emailPosterAvailable;
+  composeEmail();
   if (!selected) {
-    composeEmail();
     return;
   }
   try {
@@ -275,6 +302,7 @@ async function checkEmailGif() {
     if (generation !== emailGifGeneration) return;
   }
   if (generation !== emailGifGeneration) return;
+  emailIncludePoster.disabled = emailGifAvailable || !emailPosterAvailable;
   composeEmail();
 }
 
@@ -283,6 +311,7 @@ function hideEmail() {
   emailHtml.value = "";
   copyEmailEmbed.disabled = true;
   emailEmbedStatus.textContent = "";
+  updateEmailGifActions();
 }
 
 function composeEmail() {
@@ -291,23 +320,19 @@ function composeEmail() {
     hideEmail();
     return;
   }
-  const selectedGif = emailGifs.find(gif => gif.id === emailGif.value);
-  const gifReady = Boolean(selectedGif) && emailGifAvailable && emailGifCheckedId === selectedGif!.id;
-  const posterReady = !selectedGif && emailPosterAvailable;
-  if (!gifReady && !posterReady) {
-    hideEmail();
-    return;
-  }
+  emailEmbed.hidden = false;
+  updateEmailGifActions();
   const supplied = emailDestination.value.trim();
   const destination = supplied ? safeEmailUrl(supplied, true) : fallback;
   if (!destination) {
-    emailEmbed.hidden = false;
     emailHtml.value = "";
     copyEmailEmbed.disabled = true;
     emailEmbedStatus.textContent = "Enter a valid HTTPS destination without credentials.";
     return;
   }
-  emailEmbed.hidden = false;
+  const selectedGif = emailGifs.find(gif => gif.id === emailGif.value);
+  const gifReady = Boolean(selectedGif) && emailGifAvailable && emailGifCheckedId === selectedGif!.id;
+  const posterReady = !gifReady && emailPosterAvailable;
   const title = heading.textContent?.trim() || "this video";
   const wrapper = document.createElement("div");
   const linkParagraph = document.createElement("p");
@@ -331,6 +356,13 @@ function composeEmail() {
       statusText = "Public thumbnail is available only while this video remains public.";
     }
   }
+  if (!imageUrl) {
+    if (selectedGif) {
+      statusText = "That animated preview is unavailable. Email HTML includes a text link instead.";
+    } else if (!emailPosterAvailable) {
+      statusText = "No public thumbnail is available. Email HTML includes a text link only.";
+    }
+  }
   if (imageUrl) {
     const imageParagraph = document.createElement("p");
     const imageLink = document.createElement("a");
@@ -352,9 +384,8 @@ async function checkEmailPoster() {
   const generation = ++emailPosterGeneration;
   emailPosterAvailable = false;
   emailIncludePoster.disabled = true;
-  hideEmail();
+  composeEmail();
   if (!poster || !emailDefaultTarget) {
-    composeEmail();
     return;
   }
   try {
@@ -391,20 +422,23 @@ async function checkEmailPoster() {
     }
     if (generation !== emailPosterGeneration) return;
   }
-  emailIncludePoster.disabled = Boolean(emailGif.value) || !emailPosterAvailable;
+  const selected = emailGifs.find(gif => gif.id === emailGif.value);
+  const gifReady = Boolean(selected) && emailGifAvailable && emailGifCheckedId === selected!.id;
+  emailIncludePoster.disabled = gifReady || !emailPosterAvailable;
   composeEmail();
 }
 
 function renderEmail() {
-  const target = defaultWatchAddress();
+  const target = emailWatchAddress();
   if (!target) {
     emailPosterGeneration++;
     emailGifGeneration++;
     emailDefaultTarget = null;
-    emailEmbed.hidden = true;
-    emailHtml.value = "";
-    copyEmailEmbed.disabled = true;
-    emailEmbedStatus.textContent = "";
+    emailChecksStarted = false;
+    emailPosterAvailable = false;
+    emailGifAvailable = false;
+    emailGifCheckedId = null;
+    hideEmail();
     return;
   }
   const targetChanged = emailDefaultTarget?.href !== target.href;
@@ -417,6 +451,7 @@ function renderEmail() {
     if (!current || current === previousDefault) emailDestination.value = target.href;
   }
   emailDestination.dataset.default = target.href;
+  emailEmbed.hidden = false;
   if (targetChanged || !emailChecksStarted) {
     emailChecksStarted = true;
     void checkEmailPoster();
@@ -620,13 +655,31 @@ function copy(button: HTMLButtonElement, field: HTMLInputElement | HTMLTextAreaE
 copy(document.querySelector<HTMLButtonElement>("#copyWatch")!, viewerLink, "Viewer link copied.");
 copy(copyEmbed, embedCode, "Embed code copied.");
 copy(copyReview, reviewLink, "Review link copied.");
-copy(copyEmailEmbed, emailHtml, "Email HTML copied.");
+copyEmailEmbed.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(emailHtml.value);
+    emailEmbedStatus.textContent = "Email HTML copied.";
+  } catch {
+    emailHtml.focus();
+    emailHtml.select();
+    emailEmbedStatus.textContent = "Email HTML selected for copying.";
+  }
+};
+copyEmailGifLink.onclick = async () => {
+  if (!emailGifLink.value) return;
+  try {
+    await navigator.clipboard.writeText(emailGifLink.value);
+    emailEmbedStatus.textContent = "GIF link copied.";
+  } catch {
+    emailGifLink.focus();
+    emailGifLink.select();
+    emailEmbedStatus.textContent = "GIF link selected for copying.";
+  }
+};
 emailDestination.oninput = composeEmail;
 emailIncludePoster.onchange = composeEmail;
 emailGif.onchange = () => {
   emailGifUserSelected = true;
-  emailGifAvailable = false;
-  emailGifCheckedId = null;
   void checkEmailGif();
 };
 
