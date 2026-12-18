@@ -1,7 +1,8 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Home · CuePorch</title>
 <body>
+{% include "skip_link.html" %}
 {% include "operator_navigation.html" %}
-<main>
+<main id="main-content" tabindex="-1">
 {% set workspace_heading = brand.label ~ ' · CuePorch' %}{% include "workspace_mark.html" %}
 <form class="workspace-search" method="get" action="{{ url_for('operator_search') }}" role="search" aria-label="Find videos">
   <label>Search videos <input type="search" maxlength="120" name="q" required></label>

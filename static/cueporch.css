@@ -18,6 +18,11 @@
   background: var(--interface-bg);
 }
 * { box-sizing: border-box; }
+.skip-link {
+  position: absolute; inset-block-start: -4rem; inset-inline-start: .75rem; z-index: 30;
+  padding: .55rem .85rem; border-radius: .3rem; background: #164e5a; color: #fff; font-weight: 650;
+}
+.skip-link:focus { inset-block-start: .75rem; }
 body { max-width: 76rem; margin: 0 auto; padding: clamp(1.1rem, 4vw, 3.5rem); }
 main { max-width: 65rem; }
 .operator-navigation {
@@ -256,7 +261,8 @@ body:not(.watch-catalog) .viewer-watch-nav { margin-block-end: 1.2rem; }
 /* An embed fills the frame the publisher gives it: no page padding and no viewport height cap. */
 [data-surface="embed"] { padding: 0; max-width: none; }
 [data-surface="embed"] video { max-height: none; }
-.themed-video-page nav a { color: var(--viewer-text); }
+.themed-video-page a { color: var(--viewer-text); }
+.themed-video-page dialog { background: var(--viewer-background); color: var(--viewer-text); }
 .archive-player { position: relative; background: #111; color: var(--viewer-icon); }
 .archive-player:fullscreen { display: flex; flex-direction: column; justify-content: center; }
 .archive-player[data-ambient="yes"] { box-shadow: 0 .2rem 3rem var(--viewer-accent); }
@@ -408,6 +414,8 @@ th { background: #e6ece6; }
 pre, output { white-space: pre-wrap; overflow-wrap: anywhere; }
 video { display: block; width: 100%; background: #111; max-height: 88vh; }
 body:has(>video) { background: #111; color: white; max-width: none; padding: 0; }
+body:has(>video) a { color: #e5efef; }
+body:has(>video) dialog a { color: #13596a; }
 @media (max-width: 42rem) { table { display: block; overflow-x: auto; } }
 
 /* Operator library */
