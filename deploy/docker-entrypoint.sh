@@ -6,6 +6,15 @@ COLLECTION_DIR="${DATA_DIR}/collection"
 DB_PATH="${DATA_DIR}/institution.sqlite"
 INSTITUTION="${CUEPORCH_INSTITUTION:-CuePorch}"
 
+if [ -z "${CUEPORCH_OPERATOR_KEY:-}" ]; then
+  echo "CUEPORCH_OPERATOR_KEY must be set" >&2
+  exit 1
+fi
+if [ "${#CUEPORCH_OPERATOR_KEY}" -lt 24 ]; then
+  echo "CUEPORCH_OPERATOR_KEY must contain at least 24 characters" >&2
+  exit 1
+fi
+
 mkdir -p "${COLLECTION_DIR}/objects"
 
 if [ ! -f "${COLLECTION_DIR}/manifest.json" ]; then

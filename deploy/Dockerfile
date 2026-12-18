@@ -5,18 +5,41 @@ WORKDIR /build
 COPY ui ./ui
 COPY static ./static
 COPY integrations ./integrations
-RUN cd ui && npm ci && npm run build
+RUN cd ui && npm ci --no-audit --no-fund && npm run build
+
+FROM python:3.13-slim-bookworm AS python-deps
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential \
+      pkg-config \
+      libxml2-dev \
+      libxslt1-dev \
+      libxmlsec1-dev \
+      libxmlsec1-openssl \
+      libssl-dev \
+      libffi-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY requirements.txt ./
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --upgrade pip \
+    && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
 
 FROM python:3.13-slim-bookworm AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:${PATH}" \
     CUEPORCH_BIND_HOST=0.0.0.0 \
     CUEPORCH_PORT=19001 \
-    CUEPORCH_HTTP_THREADS=16
+    CUEPORCH_HTTP_THREADS=16 \
+    CUEPORCH_DATA_DIR=/data
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg \
       libxml2 \
+      libxslt1.1 \
+      libxmlsec1 \
       libxmlsec1-openssl \
       curl \
       ca-certificates \
@@ -25,9 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd --create-home --home-dir /home/cueporch --shell /usr/sbin/nologin cueporch
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
-
+COPY --from=python-deps /opt/venv /opt/venv
 COPY . .
 COPY --from=ui-builder /build/static ./static
 COPY --from=ui-builder /build/integrations ./integrations
