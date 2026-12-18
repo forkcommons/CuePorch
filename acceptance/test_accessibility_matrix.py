@@ -184,6 +184,7 @@ def test_keyboard_and_screen_reader_matrix(tmp_path, monkeypatch):
             ), "audio track menu does not follow the captions menu in keyboard order"
             watch_page.keyboard.press("ArrowDown")
             expect(audio).to_have_value("dubbed:es")
+            expect(audio).to_be_enabled()
             assert watch_page.evaluate(
                 "document.activeElement.matches('[data-archive-audio] select')"
             )

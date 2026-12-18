@@ -291,9 +291,13 @@ class Exhibition(unittest.TestCase):
                 closing(sqlite3.connect(tmp / "restored.sqlite")) as dst,
             ):
                 src.backup(dst)
-            restored_client = create_app(
+            restored_app = create_app(
                 restored, tmp / "restored.sqlite", secret, "Arts"
-            ).test_client()
+            )
+            for name, stop in restored_app.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    stack.callback(stop)
+            restored_client = restored_app.test_client()
             with patch("institution.time.time", return_value=clock + 29):
                 self.assertEqual(
                     restored_client.get(
