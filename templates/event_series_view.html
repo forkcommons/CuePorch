@@ -44,7 +44,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{{ settings.title }} · CuePorch</title>
-  {% if settings.description %}<meta name="description" content="{{ settings.description }}">{% endif %}
+  {% if settings.description and not search_metadata %}<meta name="description" content="{{ settings.description }}">{% endif %}
+  {% include "public_search_metadata.html" %}
   <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
   <script type="module" src="{{ url_for('static', filename='ui/event_series_dates.js') }}"></script>
 </head>
