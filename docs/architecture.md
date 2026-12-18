@@ -1,6 +1,6 @@
 # CuePorch architecture
 
-CuePorch 0.3.0 has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. They share product code, but not the same exposure or bootstrap path.
+CuePorch 0.4.0 has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. They share product code, but not the same exposure or bootstrap path. `institution.sqlite` runs with SQLite `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, `PRAGMA user_version` (`SCHEMA_VERSION`), and mtime/size-guarded `manifest.json` caching.
 
 [Manual](../USER-MANUAL.md#architecture) · [Operations](../OPERATIONS.md) · [Release evidence and limits](release-status.md)
 
@@ -89,6 +89,8 @@ Stop or quiesce writes before snapshots. Database-backed backups retain saved sl
 | `library_caption_jobs.py`, `live_caption_worker.py` | Caption work |
 | `event_media.py`, `event_backup.py`, `live_slide_recovery.py` | Event media and saved state |
 | `organization_live_analytics.py` | Explicitly enrolled aggregate reporting |
+| `network_runtime.py` | Trusted `X-Forwarded-For` rate-limit IP resolution, bounded HTTP threads, and version identity |
+| `init_owner.py` | Headless CLI bootstrap for the first active workspace Owner |
 | `packaging/build.py`, `packaging/release_identity.py` | Native packaging and coherent version identity |
 | `.github/workflows/acceptance.yml`, `.github/workflows/native.yml` | Source and native validation |
 

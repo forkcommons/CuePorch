@@ -1,14 +1,14 @@
 # CuePorch by ForkCommons
 
-**0.4.0 release candidate · Windows x64, macOS Apple Silicon, Linux amd64, and Docker/systemd server**
+**0.4.0 released · Windows x64, macOS Apple Silicon, Linux amd64, and Docker/systemd server**
 
 CuePorch helps organizations and independent creators preserve, publish and control access to video. Keep a private library, move accessible work from Vimeo, review cuts, record and edit in the browser, run live events, and grant a venue a timed screening. Publish eligible viewing copies through a PeerTube host you control.
 
-[Releases](https://github.com/forkcommons/CuePorch/releases) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
+[Download 0.4.0](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
 
 ## Install and get your first video playing
 
-Download the package for your platform from the [Releases](https://github.com/forkcommons/CuePorch/releases) page and verify it against the release `SHA256SUMS.txt`.
+Download the package for your platform from the [CuePorch 0.4.0 release](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) and verify it against `SHA256SUMS.txt`.
 
 | Platform | Package | Release verification |
 | --- | --- | --- |
@@ -62,7 +62,7 @@ For an authorized Windows release, build from a clean checkout and use `python p
 
 Use **Quit CuePorch** before updates or offline backups. Preserve the complete private data directory, credentials and separate video-host data. A portable export is not a full disaster-recovery backup. Defaults are `%LOCALAPPDATA%\ForkCommons\CuePorch\Data` on Windows, `~/Library/Application Support/ForkCommons/CuePorch` on macOS, and `$XDG_DATA_HOME/cueporch` (normally `~/.local/share/cueporch`) on Linux. The native launcher accepts `--data PATH` and `--headless`. [Backup and restore](OPERATIONS.md#recover-and-exit)
 
-The withdrawn 0.2.0 release, its checksums and earlier acceptance reports are historical provenance, not current downloads or a 0.3.0 upgrade guarantee. [Historical comparison](evidence/vimeo-comparison.md) · [Acceptance record](evidence/ACCEPTANCE.md)
+The withdrawn 0.2.0 release, its checksums and earlier 0.3.0/0.2.0 acceptance reports are historical provenance, not current downloads or an automated upgrade guarantee. [Historical comparison](evidence/vimeo-comparison.md) · [Acceptance record](evidence/ACCEPTANCE.md) · [Security policy](SECURITY.md)
 
 CuePorch is AGPL-3.0-or-later. Native packages include FFmpeg; third-party components retain their licenses. See [LICENSE](LICENSE) and [NOTICES.md](NOTICES.md).
 
