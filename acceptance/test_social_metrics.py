@@ -238,3 +238,158 @@ def test_analytics_read_scopes_are_opt_in(config, monkeypatch):
         (config.scope + " " + config.analytics_scope).split()
     )
     assert connection.scope_allowed(config.scope)
+
+
+def test_social_report_stale_response_and_csv_truncation_notice(social_station):
+    base, _auth, owner_page, _browser, _database = social_station
+    owner_page.goto(base + "/operator/analytics/social")
+    expect(owner_page.locator("#socialMetricsPanel")).to_be_visible()
+    status = owner_page.locator("#socialMetricsStatus")
+    provider_select = owner_page.get_by_label("Platform")
+    report_button = owner_page.locator("#socialMetricsReport")
+    csv_button = owner_page.locator("#socialMetricsCsv")
+    report_panel = owner_page.locator("#socialMetricsReportPanel")
+    report_rows = owner_page.locator("#socialMetricsReportRows")
+    report_summary = owner_page.locator("#socialMetricsReportSummary")
+
+    owner_page.evaluate("""() => {
+      const originalFetch = window.fetch.bind(window);
+      window.__pendingReports = [];
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input.url;
+        if (url.includes("/api/analytics/social/report")) {
+          return new Promise((resolve, reject) => {
+            window.__pendingReports.push({ url, resolve, reject });
+          });
+        }
+        return originalFetch(input, init);
+      };
+    }""")
+
+    provider_select.select_option("youtube")
+    expect(status).to_have_text("No eligible confirmed publications.")
+    report_button.click()
+    expect(report_button).to_be_disabled()
+    expect(status).to_have_text("Loading social report...")
+    assert owner_page.evaluate("() => window.__pendingReports.length") == 1
+    assert "provider=youtube" in owner_page.evaluate("() => window.__pendingReports[0].url")
+
+    provider_select.select_option("linkedin")
+    expect(status).to_have_text("No eligible confirmed publications.")
+    expect(report_panel).to_be_hidden()
+    expect(report_rows.get_by_role("row")).to_have_count(0)
+    expect(report_summary).to_have_text("")
+    expect(report_button).to_be_enabled()
+
+    stale_youtube_report = {
+        "filters": {"video": None, "provider": "youtube", "destination": None},
+        "count": 1,
+        "statuses": {"reported": 1},
+        "totals": {"views": 999, "impressions": None, "likes": 1, "comments": 0, "shares": 0},
+        "reported": {"views": 1, "impressions": 0, "likes": 1, "comments": 1, "shares": 1},
+        "publications": [],
+        "videos": [{
+            "work": "stale-work", "title": "Stale YouTube Film", "count": 1,
+            "statuses": {"reported": 1},
+            "totals": {"views": 999, "impressions": None, "likes": 1, "comments": 0, "shares": 0},
+            "reported": {"views": 1, "impressions": 0, "likes": 1, "comments": 1, "shares": 1},
+        }],
+        "destinations": [],
+        "truncated": False,
+    }
+    owner_page.evaluate("""async (payload) => {
+      window.__pendingReports[0].resolve(new Response(JSON.stringify(payload), {
+        status: 200, headers: { "Content-Type": "application/json" }
+      }));
+      await new Promise(r => setTimeout(r, 0));
+    }""", stale_youtube_report)
+    expect(report_panel).to_be_hidden()
+    expect(report_rows.get_by_role("row")).to_have_count(0)
+    expect(report_summary).to_have_text("")
+    expect(status).to_have_text("No eligible confirmed publications.")
+
+    report_button.click()
+    assert owner_page.evaluate("() => window.__pendingReports.length") == 2
+    provider_select.select_option("youtube")
+    expect(status).to_have_text("No eligible confirmed publications.")
+    owner_page.evaluate("""async () => {
+      window.__pendingReports[1].reject(new Error("Stale LinkedIn report error"));
+      await new Promise(r => setTimeout(r, 0));
+    }""")
+    expect(report_panel).to_be_hidden()
+    expect(status).to_have_text("No eligible confirmed publications.")
+
+    fresh_youtube_report = dict(stale_youtube_report, videos=[dict(stale_youtube_report["videos"][0], title="Fresh YouTube Film")])
+    report_button.click()
+    assert owner_page.evaluate("() => window.__pendingReports.length") == 3
+    owner_page.evaluate("""async (payload) => {
+      window.__pendingReports[2].resolve(new Response(JSON.stringify(payload), {
+        status: 200, headers: { "Content-Type": "application/json" }
+      }));
+      await new Promise(r => setTimeout(r, 0));
+    }""", fresh_youtube_report)
+    expect(report_panel).to_be_visible()
+    expect(report_summary).to_contain_text("1 publication")
+    expect(report_rows).to_contain_text("Fresh YouTube Film")
+    expect(status).to_have_text("")
+
+    csv_button.click()
+    assert owner_page.evaluate("() => window.__pendingReports.length") == 4
+    owner_page.evaluate("""async () => {
+      window.__pendingReports[3].resolve(new Response("video_id\\r\\n", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv",
+          "X-CuePorch-Report-Truncated": "true",
+          "X-CuePorch-Report-Limit": "100",
+        }
+      }));
+      await new Promise(r => setTimeout(r, 0));
+    }""")
+    expect(status).to_contain_text("truncated to the newest 100 publications")
+    expect(csv_button).to_be_enabled()
+
+    csv_button.click()
+    assert owner_page.evaluate("() => window.__pendingReports.length") == 5
+    owner_page.evaluate("""async () => {
+      window.__pendingReports[4].resolve(new Response("video_id\\r\\n", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv",
+          "X-CuePorch-Report-Truncated": "false",
+          "X-CuePorch-Report-Limit": "100",
+        }
+      }));
+      await new Promise(r => setTimeout(r, 0));
+    }""")
+    expect(status).to_have_text("")
+    expect(csv_button).to_be_enabled()
+
+    csv_button.click()
+    assert owner_page.evaluate("() => window.__pendingReports.length") == 6
+    provider_select.select_option("linkedin")
+    expect(status).to_have_text("No eligible confirmed publications.")
+    owner_page.evaluate("""async () => {
+      window.__pendingReports[5].resolve(new Response("video_id\\r\\n", {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv",
+          "X-CuePorch-Report-Truncated": "true",
+          "X-CuePorch-Report-Limit": "100",
+        }
+      }));
+      await new Promise(r => setTimeout(r, 0));
+    }""")
+    expect(status).to_have_text("No eligible confirmed publications.")
+    expect(csv_button).to_be_enabled()
+
+    csv_button.click()
+    assert owner_page.evaluate("() => window.__pendingReports.length") == 7
+    provider_select.select_option("youtube")
+    expect(status).to_have_text("No eligible confirmed publications.")
+    owner_page.evaluate("""async () => {
+      window.__pendingReports[6].reject(new Error("Stale CSV error"));
+      await new Promise(r => setTimeout(r, 0));
+    }""")
+    expect(status).to_have_text("No eligible confirmed publications.")
+    expect(csv_button).to_be_enabled()

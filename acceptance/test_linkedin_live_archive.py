@@ -490,6 +490,136 @@ class LinkedInLiveArchive(unittest.TestCase):
             self.assertEqual("unconfirmed", dedupe_unconfirmed.json()["archive"]["state"])
             self.assertEqual(before_dedupe, (init_owners, len(posts)))
 
+    def test_archive_post_receipt_matches_requested_company_page(self):
+        with ExitStack() as cleanup:
+            root = Path(cleanup.enter_context(TemporaryDirectory()))
+            (root / "objects").mkdir()
+            (root / "manifest.json").write_text(json.dumps(dict(institution="station", schema=1, works=[])))
+            clip = root / "archive.mp4"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                            "-i", "testsrc2=size=640x360:rate=24", "-t", "5", "-c:v", "libx264",
+                            "-preset", "ultrafast", "-crf", "18", "-movflags", "+faststart", str(clip)],
+                           check=True, capture_output=True)
+            video = clip.read_bytes()
+            digest = hashlib.sha256(video).hexdigest()
+            database = root / "workspace.sqlite"
+            operator = secrets.token_urlsafe(32)
+            auth = {"Authorization": "Bearer " + operator}
+            post_headers = auth | {"X-CuePorch-Social": "1"}
+            company_a, company_b = "11111", "22222"
+            company_connection = linkedin.CompanyConnection(None, operator)
+            rev_company = uuid4().hex
+            company_blob = company_connection.cipher.encrypt(json.dumps(
+                dict(access="fixture-linkedin", expires=None, refresh=None)).encode())
+
+            def start_station(company_id):
+                stack = ExitStack()
+                stack.enter_context(patch.dict("os.environ", {
+                    "CUEPORCH_PUBLIC_URL": "",
+                    "CUEPORCH_LINKEDIN_CLIENT_ID": "cueporch",
+                    "CUEPORCH_LINKEDIN_CLIENT_SECRET": "fixture-secret",
+                    "CUEPORCH_LINKEDIN_COMPANY_ID": company_id,
+                }))
+                with patch("institution.library_worker.start", return_value=lambda: None):
+                    app = create_app(root, database, operator, "station")
+                stops = [stop for name, stop in app.extensions.items() if name.startswith("stop_")]
+
+                def stop_app():
+                    while stops:
+                        stops.pop()()
+
+                service = make_server("127.0.0.1", 0, app, request_handler=QuietHandler, threaded=True)
+                stack.enter_context(service_worker(service))
+                stack.callback(stop_app)
+                return stack, f"http://127.0.0.1:{service.server_port}"
+
+            starts = (datetime.now(timezone.utc) - timedelta(days=4)).replace(second=0, microsecond=0)
+            settings = dict(
+                title="Multi-page replay", description="", visibility="public", type="live",
+                latency="standard", save_replay=True, archive_replay=True,
+                schedule=dict(
+                    timezone="UTC", repeat="none", interval=1, weekdays=[], count=None, until=None,
+                    start=starts.strftime("%Y-%m-%dT%H:%M"),
+                    end=(starts + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
+                ),
+            )
+            eid = str(uuid4())
+            opens = int(starts.timestamp())
+            archive_path = f"/api/live-events/{eid}/{opens}/destinations/linkedin/archive"
+
+            station_a, base_a = start_station(company_a)
+            with station_a:
+                upload = requests.post(base_a + "/api/library/uploads", headers=auth, files={
+                    "file": ("archive.mp4", video, "video/mp4"),
+                }, data={"upload_id": str(uuid4())}, timeout=30)
+                self.assertEqual(201, upload.status_code, upload.text)
+                clip_uid = upload.json()["id"]
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute("INSERT INTO workspace_integration_connection VALUES(?,?,?)",
+                               (company_connection.key, rev_company, company_blob))
+                    db.execute("INSERT INTO live_event VALUES(?,?,?,?,?,?)",
+                               (eid, "multi-page-replay", uuid4().hex, json.dumps(settings), "public",
+                                starts.isoformat()))
+                    db.execute("INSERT INTO live_occurrence VALUES(?,?,?,?,?)",
+                               (eid, opens, "fixture-origin", "fixture-remote-0", "replay"))
+                    db.execute("INSERT INTO live_imported_replay VALUES(?,?,?,?,?,?)",
+                               (eid, opens, "fixture-remote-0", clip_uid, digest, "approved"))
+                self.assertTrue(requests.put(base_a + "/api/policy/publication", headers=auth,
+                                             json={"required": True}, timeout=10).ok)
+                initial_a = requests.get(base_a + archive_path, headers=auth, timeout=10)
+                self.assertEqual(200, initial_a.status_code, initial_a.text)
+                cut = initial_a.json()["cut"]
+                req_a = str(uuid4())
+                body_a = {
+                    "id": req_a, "title": "Page A replay", "description": "", "visibility": "public",
+                    "connection_scope": "workspace", "connection_revision": rev_company, "cut": cut,
+                }
+                created_a = requests.post(base_a + archive_path, headers=post_headers, json=body_a, timeout=10)
+                self.assertEqual(202, created_a.status_code, created_a.text)
+                job_a = "linkedin-" + UUID(req_a).hex
+                self.assertEqual((job_a, company_a),
+                                 (created_a.json()["archive"]["id"], created_a.json()["archive"]["company"]))
+
+            station_b, base_b = start_station(company_b)
+            with station_b:
+                req_b = str(uuid4())
+                body_b = {
+                    "id": req_b, "title": "Page B replay", "description": "", "visibility": "public",
+                    "connection_scope": "workspace", "connection_revision": rev_company, "cut": cut,
+                }
+                created_b = requests.post(base_b + archive_path, headers=post_headers, json=body_b, timeout=10)
+                self.assertEqual(202, created_b.status_code, created_b.text)
+                job_b = "linkedin-" + UUID(req_b).hex
+                self.assertEqual((job_b, company_b),
+                                 (created_b.json()["archive"]["id"], created_b.json()["archive"]["company"]))
+                self.assertNotEqual(job_a, job_b)
+
+            station_a2, base_a2 = start_station(company_a)
+            with station_a2:
+                repeat_a = requests.post(base_a2 + archive_path, headers=post_headers, json=body_a, timeout=10)
+                self.assertEqual(200, repeat_a.status_code, repeat_a.text)
+                self.assertEqual((job_a, company_a),
+                                 (repeat_a.json()["archive"]["id"], repeat_a.json()["archive"]["company"]))
+                dedupe_a = requests.post(base_a2 + archive_path, headers=post_headers,
+                                         json=body_a | {"id": str(uuid4())}, timeout=10)
+                self.assertEqual(200, dedupe_a.status_code, dedupe_a.text)
+                self.assertEqual((job_a, company_a),
+                                 (dedupe_a.json()["archive"]["id"], dedupe_a.json()["archive"]["company"]))
+                get_a = requests.get(base_a2 + archive_path, headers=auth,
+                                     params={"company": company_a}, timeout=10)
+                self.assertEqual(200, get_a.status_code, get_a.text)
+                self.assertEqual((job_a, company_a),
+                                 (get_a.json()["archive"]["id"], get_a.json()["archive"]["company"]))
+                get_b = requests.get(base_a2 + archive_path, headers=auth,
+                                     params={"company": company_b}, timeout=10)
+                self.assertEqual(200, get_b.status_code, get_b.text)
+                self.assertEqual((job_b, company_b),
+                                 (get_b.json()["archive"]["id"], get_b.json()["archive"]["company"]))
+                get_latest = requests.get(base_a2 + archive_path, headers=auth, timeout=10)
+                self.assertEqual(200, get_latest.status_code, get_latest.text)
+                self.assertEqual((job_b, company_b),
+                                 (get_latest.json()["archive"]["id"], get_latest.json()["archive"]["company"]))
+
 
 if __name__ == "__main__":
     unittest.main()

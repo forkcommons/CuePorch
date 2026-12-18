@@ -18,7 +18,7 @@ def app_version():
             return version.strip()
     except (OSError, ValueError):
         pass
-    return "0.6.0"
+    return "0.6.1"
 
 
 def trusted_proxy_networks():
