@@ -634,6 +634,102 @@ def create_app(root, database, operator, institution, simulation=None, *,
                     return candidate
         return dict(state="unavailable", issue=None)
 
+    def chapter_entries(work):
+        chapters = work.get("chapters") or []
+        if isinstance(chapters, dict):
+            chapters = list(chapters.values())
+        return [chapter for chapter in chapters if isinstance(chapter, dict)]
+
+    def migration_source_index(data, account):
+        index = {}
+
+        def add(resource, source_id, uri, canonical=None):
+            if source_id not in (None, "") and uri:
+                key = str(source_id)
+                index.setdefault((resource, key), (canonical or key, uri))
+
+        for group in data.get("groups", []):
+            if isinstance(group, dict):
+                add("group", group.get("source_id"), group.get("uri"))
+        for folder in data.get("folders", []):
+            if isinstance(folder, dict):
+                uri = folder.get("source_uri", "")
+                add("folder", uri, uri)
+                add("folder", folder.get("id"), uri, canonical=uri)
+        for key, kind in (("showcases", "showcase"), ("channels", "channel")):
+            for collection in data.get(key, []):
+                if isinstance(collection, dict):
+                    uri = collection.get("uri", "")
+                    add(kind, collection.get("source_id"), uri)
+                    add("form", collection.get("source_id"), uri)
+                    for member in collection.get("source_members") or []:
+                        add(kind + " video", member, uri)
+        for work in data.get("works", []):
+            if not isinstance(work, dict):
+                continue
+            source_id = work.get("source_id")
+            uri = f"/videos/{source_id}"
+            for resource in ("video", "video metadata", "review link", "public catalog link", "form"):
+                add(resource, source_id, uri)
+            for position, chapter in enumerate(chapter_entries(work), 1):
+                chapter_id = chapter.get("uri") or f"{source_id}:chapter:{position}"
+                add("chapter", chapter_id, chapter.get("uri") or uri)
+            for version in work.get("version_recovery") or []:
+                if not isinstance(version, dict):
+                    continue
+                version_uri = version.get("uri") or uri
+                add("video version", version.get("uri"), version_uri)
+                for track in version.get("text_tracks") or []:
+                    if isinstance(track, dict):
+                        add("version text track", track.get("uri"), track.get("uri") or version_uri)
+            for track in work.get("audio_recovery") or []:
+                if isinstance(track, dict):
+                    add("version audio track", track.get("uri"),
+                        track.get("uri") or track.get("version_uri") or uri)
+        for event in data.get("live_event_archives", []):
+            if not isinstance(event, dict):
+                continue
+            source_id = event.get("source_id")
+            uri = f"/live_events/{source_id}"
+            for resource in ("live event", "event registration", "event registrants", "form"):
+                add(resource, source_id, uri)
+            for recording in event.get("recordings") or []:
+                if isinstance(recording, dict):
+                    recording_id = recording.get("source_id")
+                    recording_uri = f"/videos/{recording_id}"
+                    add("event recording", recording_id, recording_uri)
+                    add("event replay", recording_id, recording_uri)
+                    add("form", recording_id, recording_uri)
+        if account:
+            numeric = account.rsplit("/", 1)[-1]
+            add("analytics", numeric, account + "/analytics")
+            add("workspace branding", numeric, account + "/branding")
+            add("collaborator", numeric, account + "/team")
+            add("form", numeric, account + "/lead_capture_form")
+        return index
+
+    def migration_source(con, data, account, resource, source_id, index=None):
+        """Resolve an API-supplied identifier to its canonical saved source identity."""
+        if not isinstance(source_id, str) or not source_id:
+            return None
+        index = index if index is not None else migration_source_index(data, account)
+        resolved = index.get((resource, source_id))
+        if resolved is None and not source_id.startswith("/"):
+            resolved = index.get((resource, "/" + source_id))
+        if resolved is not None:
+            return resolved
+        if resource == "event series" and account:
+            if con.execute(
+                "SELECT 1 FROM vimeo_event_series_cutover WHERE account=? AND source_id=?",
+                (account, source_id),
+            ).fetchone():
+                return source_id, "/event_series/" + source_id
+        return None
+
+    def migration_source_uri(con, data, account, resource, source_id, index=None):
+        resolved = migration_source(con, data, account, resource, source_id, index)
+        return resolved[1] if resolved else None
+
     @app.get("/api/migration")
     def migration_status():
         staff()
@@ -727,7 +823,16 @@ def create_app(root, database, operator, institution, simulation=None, *,
                               channels=channels, channel_issue=data.get("channel_issue"),
                               groups=data.get("groups", []), group_issue=data.get("group_issue"),
                               folders=data.get("folders", []), folder_issue=data.get("folder_issue"))
-            except (ValueError, OSError, KeyError):
+                if state == "transferred" and account:
+                    try:
+                        with tx() as con:
+                            current = {work["id"]: work for work in read_library_works()}
+                            report_rows = disposition_report_rows(con, data, current, account)
+                        status["disposition_summary"] = vimeo_cutover_disposition.summarize(report_rows)
+                    except (ValueError, KeyError, TypeError):
+                        pass
+            except (ValueError, OSError, KeyError) as error:
+                app.logger.warning("Saved Vimeo migration status failed: %r", error)
                 return dict(state="failed", detail="The saved inventory is unavailable. Preview the transfer again.")
         return private(status)
 
@@ -775,11 +880,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 {work["id"]: work for work in read_library_works()})
         return private(result, 201 if result["created"] else 200)
 
-    @app.route("/api/migration/dispositions/<resource>/<source_id>", methods=["POST", "DELETE"])
-    def migration_disposition(resource, source_id):
+    def record_migration_disposition(resource, source_id, body=None):
         actor = staff()
         if resource not in vimeo_cutover_disposition.RESOURCES:
             abort(404, "That cutover resource type has no manual disposition.")
+        source_id = vimeo_cutover_disposition._source(resource, source_id)
         if not transfer_lock.acquire(blocking=False):
             abort(409, "Wait for the current migration operation to finish.")
         try:
@@ -791,24 +896,37 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 data = json.loads(snapshot.read_text(encoding="utf8"))
             except (OSError, ValueError):
                 abort(409, "The saved inventory is unavailable. Preview the transfer again.")
-            group = next((item for item in data.get("groups", [])
-                          if isinstance(item, dict) and item.get("source_id") == source_id), None)
-            if group is None:
-                abort(404, "That group is not in the saved Vimeo inventory.")
             with tx() as con:
+                resolved = migration_source(con, data, account, resource, source_id)
+                if resolved is None:
+                    abort(404, "That resource is not in the saved Vimeo inventory.")
+                canonical, source_uri = resolved
                 if request.method == "DELETE":
                     result = vimeo_cutover_disposition.clear(
-                        con, account, resource, source_id)
+                        con, account, resource, canonical)
                 else:
-                    body = request.get_json(silent=True)
                     if not isinstance(body, dict):
                         abort(400, "Choose a manual disposition and enter a follow-up note.")
                     result = vimeo_cutover_disposition.save(
-                        con, account, resource, source_id, group.get("uri", ""),
+                        con, account, resource, canonical, source_uri,
                         body.get("disposition"), body.get("note"), actor)
             return private(result)
         finally:
             transfer_lock.release()
+
+    @app.route("/api/migration/dispositions/<resource>/<path:source_id>", methods=["POST", "DELETE"])
+    def migration_disposition(resource, source_id):
+        body = request.get_json(silent=True) if request.method == "POST" else None
+        return record_migration_disposition(resource, source_id, body)
+
+    @app.route("/api/migration/dispositions/<resource>", methods=["POST", "DELETE"])
+    def migration_disposition_identified(resource):
+        """Identify the resource in the request body or query when its ID contains slashes."""
+        body = request.get_json(silent=True) if request.method == "POST" else None
+        source_id = body.get("source_id") if isinstance(body, dict) else None
+        if not isinstance(source_id, str) or not source_id:
+            source_id = request.args.get("source_id")
+        return record_migration_disposition(resource, source_id, body)
 
     @app.get("/api/migration/profile")
     def migration_profile():
@@ -907,9 +1025,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
         def playable(uid):
             return retained_playback(uid) and not library_privacy.blocked(con, uid)
 
-        group_targets = vimeo_group_recreation.targets(con, migration_account())
+        account = migration_account()
+        group_targets = vimeo_group_recreation.targets(con, account)
         manual_dispositions = vimeo_cutover_disposition.records(
-            con, migration_account(), "group")
+            con, account, "group")
 
         def recovery_row(kind, item, *, label, parent, target):
             state = item.get("state", "unknown").replace("_", " ")
@@ -926,6 +1045,25 @@ def create_app(root, database, operator, institution, simulation=None, *,
                                        ("live event", "live_event_archives_issue")):
             if data.get(issue):
                 yield row(collection_type, "", "", "", "inventory incomplete", data[issue])
+
+        if account:
+            numeric = account.rsplit("/", 1)[-1]
+            profile = data.get("source_profile") if isinstance(data.get("source_profile"), dict) else {}
+            yield row("workspace branding", numeric, profile.get("name") or "Vimeo workspace branding", "",
+                      "requires manual recreation",
+                      "Recreate the workspace name, logo, colors, and policy links in CuePorch settings.")
+            try:
+                analytics_count = con.execute("SELECT COUNT(*) FROM vimeo_analytics_snapshot").fetchone()[0]
+            except sqlite3.OperationalError:
+                analytics_count = 0
+            yield row("analytics", numeric, "Vimeo analytics history", "",
+                      "archived" if analytics_count else "owner export needed",
+                      f"{analytics_count} archived Vimeo analytics reports." if analytics_count
+                      else "Import an owner CSV or Vimeo API analytics report in Analytics.")
+            yield row("collaborator", numeric, "Vimeo collaborators", "", "owner export needed",
+                      "Import the owner-supplied Vimeo team roster CSV in Workspace team to invite collaborators.")
+            yield row("form", numeric, "Vimeo account lead-capture form", "", "owner export needed",
+                      "Import the owner-supplied Vimeo form definition in Registration and review consent fields.")
 
         folders = {folder["id"] for folder in library_folders.visible_folders(con)}
         for folder in data.get("folders", []):
@@ -1079,6 +1217,25 @@ def create_app(root, database, operator, institution, simulation=None, *,
             if library_privacy.blocked(con, uid):
                 media_state = "held or withdrawn"
             yield row("video", source_id, work["title"], target, media_state, work.get("disposition", ""))
+            catalog = catalog_candidate(con, work, current) or {}
+            catalog_state = catalog.get("state", "unavailable")
+            catalog_detail = (
+                "Restore the public listing from the saved Vimeo sharing settings."
+                if catalog_state in ("ready", "pending") else
+                "Public listing is already managed locally." if catalog_state in ("existing", "local") else
+                "No public listing is ready to restore." if catalog_state == "unavailable" else ""
+            )
+            yield row("public catalog link", source_id, work["title"], target, catalog_state, catalog_detail)
+            for position, chapter in enumerate(chapter_entries(work), 1):
+                chapter_id = chapter.get("uri") or f"{source_id}:chapter:{position}"
+                chapter_detail = (f"Starts at {chapter['timecode']}." if chapter.get("timecode") else "")
+                yield row("chapter", chapter_id, chapter.get("title") or f"Chapter {position}", target,
+                          media_state, chapter_detail)
+            if con.execute("SELECT 1 FROM viewer_form WHERE kind='video' AND subject=?", (uid,)).fetchone():
+                active_form = library_registration.active(con, "video", uid)
+                yield row("form", source_id, work["title"], uid,
+                          "configured locally" if active_form else "requires manual setup",
+                          "Review the local video registration form against the owner-supplied Vimeo definition.")
             for name, status in sorted(work.get("unavailable_metadata", {}).items()):
                 yield row("video metadata", name, work["title"], target, "inventory incomplete",
                           f"Vimeo returned HTTP {status}.", source_collection=video_uri, destination_collection=target)
@@ -1113,6 +1270,95 @@ def create_app(root, database, operator, institution, simulation=None, *,
             if count := registration_counts.get(uid):
                 yield row("registration history", source_id, work["title"], uid, "archived",
                           f"{count} historical rows. Review the active registration form separately.")
+
+    def annotated_resource_rows(con, data, current, account):
+        cached = {}
+        for source_row in resource_reconciliation_rows(con, data, current):
+            row = list(source_row)
+            if not row[11] and account:
+                kind = row[0]
+                if kind not in cached:
+                    cached[kind] = vimeo_cutover_disposition.records(con, account, kind)
+                manual = cached[kind].get(row[1])
+                if manual:
+                    row[11] = f"{manual['disposition']}: {manual['note']}"
+            yield tuple(row)
+
+    def disposition_report_rows(con, data, current, account):
+        index = migration_source_index(data, account)
+        manual_cache = {}
+        report = []
+        for row in annotated_resource_rows(con, data, current, account):
+            kind, source_id, title, target, state, detail = row[:6]
+            manual = None
+            if account:
+                if kind not in manual_cache:
+                    manual_cache[kind] = vimeo_cutover_disposition.records(con, account, kind)
+                manual = manual_cache[kind].get(source_id)
+            report.append(dict(
+                resource=kind,
+                source_id=source_id,
+                title=title,
+                source_uri=migration_source_uri(con, data, account, kind, source_id, index) or "",
+                destination_id=target,
+                state=state,
+                category=vimeo_cutover_disposition.category(kind, state, target, manual),
+                manual_disposition=row[11],
+                detail=detail,
+            ))
+        return report
+
+    @app.get("/api/migration/dispositions.csv")
+    @app.get("/api/migration/dispositions.json")
+    def migration_disposition_report():
+        staff()
+        if not transfer_lock.acquire(blocking=False):
+            abort(409, "Wait for the current migration operation to finish.")
+        try:
+            if transfer_status["state"] != "transferred":
+                abort(409, "Transfer the Vimeo inventory privately first.")
+            try:
+                snapshot = transfer_snapshot("transferred")
+                data = json.loads(snapshot.read_text(encoding="utf8"))
+            except (OSError, ValueError, KeyError, TypeError):
+                abort(409, "The saved transfer inventory is unavailable.")
+            account = migration_account()
+            if not account:
+                abort(409, "Preview the Vimeo account before exporting a disposition report.")
+            resource = request.args.get("resource")
+            category = request.args.get("category")
+            if resource is not None and resource not in vimeo_cutover_disposition.RESOURCES:
+                abort(422, "Choose a supported cutover resource.")
+            if category is not None and category not in vimeo_cutover_disposition.CATEGORIES:
+                abort(422, "Choose a supported disposition category.")
+            with tx() as con:
+                current = {work["id"]: work for work in read_library_works()}
+                rows = disposition_report_rows(con, data, current, account)
+            if resource is not None:
+                rows = [row for row in rows if row["resource"] == resource]
+            if category is not None:
+                rows = [row for row in rows if row["category"] == category]
+            summary = vimeo_cutover_disposition.summarize(rows)
+            if request.path.endswith(".json"):
+                return private(dict(account=account, filters=dict(resource=resource, category=category),
+                                    summary=summary, rows=rows))
+            buf = io.StringIO(newline="")
+            writer = csv.writer(buf)
+            writer.writerow(["resource", "source_id", "title", "source_uri", "destination_id", "state",
+                             "category", "manual_disposition", "detail"])
+            for row in rows:
+                writer.writerow(team_accounts.spreadsheet_cell(str(row[key] or ""))
+                                for key in ("resource", "source_id", "title", "source_uri",
+                                            "destination_id", "state", "category",
+                                            "manual_disposition", "detail"))
+            return private(Response(
+                buf.getvalue(),
+                mimetype="text/csv",
+                headers={"Content-Disposition":
+                         'attachment; filename="cueporch-vimeo-disposition-report.csv"'},
+            ))
+        finally:
+            transfer_lock.release()
 
     @app.get("/api/migration/reconciliation.csv")
     @app.get("/api/migration/resources.csv")
@@ -1149,7 +1395,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             with tx() as con:
                 current = {work["id"]: work for work in read_library_works()}
                 if resources:
-                    for row in resource_reconciliation_rows(con, data, current):
+                    for row in annotated_resource_rows(con, data, current, migration_account()):
                         writer.writerow(team_accounts.spreadsheet_cell(str(value or "")) for value in row)
                 else:
                     writer.writerows(reconciliation_row(con, entry, current) for entry in entries)

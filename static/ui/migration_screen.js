@@ -31,7 +31,9 @@ const cutover = document.querySelector("#migrationCutover");
 const exportMap = document.querySelector("#migrationExportMap");
 const exportReconciliation = document.querySelector("#migrationExportReconciliation");
 const exportResources = document.querySelector("#migrationExportResources");
+const exportDispositions = document.querySelector("#migrationExportDispositions");
 const cutoverStatus = document.querySelector("#migrationCutoverStatus");
+const dispositionSummary = document.querySelector("#migrationDispositionSummary");
 const catalogColumn = document.querySelector("#migrationCatalogColumn");
 const restoreCatalog = document.querySelector("#migrationRestoreCatalog");
 const undoCatalog = document.querySelector("#migrationUndoCatalog");
@@ -306,6 +308,15 @@ async function poll(page = currentPage) {
     }
     cutover.hidden = data.state !== "transferred";
     catalogColumn.hidden = cutover.hidden;
+    if (data.disposition_summary) {
+        const totals = data.disposition_summary.categories || {};
+        dispositionSummary.textContent = `Disposition report: ${totals["migrated"] || 0} migrated · ` +
+            `${totals["owner-export"] || 0} owner export · ${totals["reconstructed"] || 0} reconstructed · ` +
+            `${totals["unavailable"] || 0} unavailable · ${data.disposition_summary.manual || 0} manual follow-ups`;
+    }
+    else {
+        dispositionSummary.textContent = "";
+    }
     creatorProfile.hidden = !data.profile_available;
     seriesPanel.hidden = active || !data.source_account;
     if (!seriesPanel.hidden) {
@@ -774,6 +785,23 @@ exportResources.onclick = async () => {
     }
     finally {
         exportResources.disabled = false;
+    }
+};
+exportDispositions.onclick = async () => {
+    cutoverStatus.textContent = "Preparing disposition report CSV…";
+    exportDispositions.disabled = true;
+    try {
+        const response = await fetch("/api/migration/dispositions.csv", { headers: headers() });
+        if (!response.ok)
+            throw new Error(`Could not download disposition report CSV (${response.status}).`);
+        await saveEmbedMap(response, "cueporch-vimeo-disposition-report.csv");
+        cutoverStatus.textContent = "Disposition report CSV downloaded.";
+    }
+    catch (error) {
+        cutoverStatus.textContent = error instanceof Error ? error.message : "Could not download disposition report CSV.";
+    }
+    finally {
+        exportDispositions.disabled = false;
     }
 };
 exportMap.onclick = async () => {
