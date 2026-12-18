@@ -79,6 +79,8 @@ class UrllibTransport:
             raw = urllib.request.urlopen(req, timeout=self.timeout)
         except urllib.error.HTTPError as error:
             return Response(error.code, dict(error.headers), [error.read()])
+        except (urllib.error.URLError, OSError, TimeoutError):
+            return Response(0, {}, [])
         return Response(raw.status, dict(raw.headers), self._iter(raw))
 
     @staticmethod
@@ -214,8 +216,12 @@ def gate_release(report, transport, repo, version, tag):
             digest, size = stream_digest(response)
             measured[name] = digest
         declared = response.headers.get("content-length")
+        try:
+            declared_length = int(declared) if declared is not None else None
+        except (TypeError, ValueError):
+            declared_length = None
         report.add(gate, f"byte count {name}", size == asset.get("size") and
-                   (declared is None or int(declared) == size),
+                   (declared is None or declared_length == size),
                    f"downloaded={size} api={asset.get('size')} content-length={declared}")
 
     if sums_text is not None:
@@ -232,6 +238,7 @@ def gate_release(report, transport, repo, version, tag):
 
 def gate_ghcr(report, transport, image, version, require_arches):
     gate = "ghcr"
+    image = image.lower()
     token_url = "https://ghcr.io/token?" + urllib.parse.urlencode(
         {"scope": f"repository:{image}:pull", "service": "ghcr.io"}, safe=":/")
     data, status = get_json(transport, token_url)
@@ -273,8 +280,15 @@ def gate_ghcr(report, transport, image, version, require_arches):
             report.add(gate, f"{ref} single manifest well-formed", ok)
             if ok and require_arches:
                 resp = transport.request(f"{base}/blobs/{doc['config']['digest']}", auth)
-                config = resp.json() if resp.status == 200 else {}
-                if resp.status != 200:
+                config = {}
+                if resp.status == 200:
+                    try:
+                        loaded = resp.json()
+                    except ValueError:
+                        loaded = None
+                    if isinstance(loaded, dict):
+                        config = loaded
+                else:
                     resp.read()
                 arches.add(config.get("architecture"))
         if require_arches:
@@ -291,11 +305,30 @@ def load_receipt(path):
 
 
 def receipt_hash(doc, *keys):
+    if not isinstance(doc, dict):
+        return None
     for key in keys:
         value = doc.get(key)
         if isinstance(value, str):
             return value.lower()
     return None
+
+
+def macos_receipt_hash(doc):
+    """Return (digest, conflict_detail) from a dict or list-of-dict macOS receipt."""
+    if isinstance(doc, dict):
+        return receipt_hash(doc, "installer_sha256", "package_sha256", "sha256"), None
+    if not isinstance(doc, list):
+        return None, None
+    digests = set()
+    for entry in doc:
+        if isinstance(entry, dict):
+            value = receipt_hash(entry, "installer_sha256", "package_sha256", "sha256")
+            if value is not None:
+                digests.add(value)
+    if len(digests) > 1:
+        return None, ", ".join(sorted(digests))
+    return (next(iter(digests)) if digests else None), None
 
 
 def gate_receipts(report, measured, version, receipts_dir, macos_receipt, strict_macos):
@@ -306,6 +339,9 @@ def gate_receipts(report, measured, version, receipts_dir, macos_receipt, strict
         asset = names[role]
         doc, error = load_receipt(Path(receipts_dir) / filename) if receipts_dir else (None, "no --receipts-dir")
         if not report.add(gate, f"{filename} readable", doc is not None, error or ""):
+            continue
+        if not report.add(gate, f"{filename} is a JSON object", isinstance(doc, dict),
+                          f"got {type(doc).__name__}"):
             continue
         digest = receipt_hash(doc, *keys)
         report.add(gate, f"{filename} has a SHA-256", bool(digest and HEX64.fullmatch(digest)), str(digest))
@@ -322,20 +358,25 @@ def gate_receipts(report, measured, version, receipts_dir, macos_receipt, strict
     doc, error = load_receipt(macos_receipt)
     if not report.add(gate, "macOS cutover receipt readable", doc is not None, error or ""):
         return
-    digest = receipt_hash(doc, "installer_sha256", "package_sha256", "sha256")
+    digest, conflict = macos_receipt_hash(doc)
+    if conflict:
+        report.add(gate, "macOS cutover receipt has a single installer_sha256", False,
+                   f"conflicting hashes: {conflict}")
+    valid_digest = bool(digest and HEX64.fullmatch(digest))
     published = measured.get(names["macos"])
-    report.add(gate, "macOS cutover receipt has a SHA-256", bool(digest and HEX64.fullmatch(digest)), str(digest))
+    report.add(gate, "macOS cutover receipt has a SHA-256", valid_digest, str(digest))
     report.flags["macos_cutover_checked"] = True
-    equal = bool(digest and published and digest == published)
-    report.flags["macos_cutover_unsigned_dev"] = not equal
-    if equal:
-        report.add(gate, "macOS cutover receipt hash == published .pkg", True)
-    else:
-        report.flags["macos_cutover_receipt_sha256"] = digest
-        report.flags["macos_published_sha256"] = published
-        report.add(gate, "macOS cutover receipt hash differs from published signed .pkg "
-                   "(macos_cutover_unsigned_dev: true)", not strict_macos,
-                   f"receipt={digest} published={published}", warning=True)
+    if valid_digest and published:
+        equal = digest == published
+        report.flags["macos_cutover_unsigned_dev"] = not equal
+        if equal:
+            report.add(gate, "macOS cutover receipt hash == published .pkg", True)
+        else:
+            report.flags["macos_cutover_receipt_sha256"] = digest
+            report.flags["macos_published_sha256"] = published
+            report.add(gate, "macOS cutover receipt hash differs from published signed .pkg "
+                       "(macos_cutover_unsigned_dev: true)", not strict_macos,
+                       f"receipt={digest} published={published}", warning=True)
 
 
 def resolve_tag_commit(transport, repo, tag):
@@ -379,22 +420,23 @@ def gate_acceptance(report, transport, repo, tag, commit_override=None):
 def is_leftover(name, version):
     """True for *-signed-* names, or *-rc.* names that belong to this version."""
     if "-signed-" in name:
-        return version in name
+        return re.search(rf"(?<![0-9.]){re.escape(version)}-signed-", name) is not None
     return "-rc." in name and re.search(rf"(?<![0-9.]){re.escape(version)}-rc\.", name) is not None
 
 
 def gate_leftovers(report, transport, repo, version, git_dir, git_runner):
     gate = "leftovers"
+    report.flags["draft_releases_invisible_anonymously"] = True
     releases, error = paged(transport, f"https://api.github.com/repos/{repo}/releases")
-    if not report.add(gate, "releases listable", error is None, error or ""):
-        pass
-    bad = sorted({r.get("tag_name") or r.get("name") or "?" for r in releases
-                  if is_leftover(r.get("tag_name") or "", version) or is_leftover(r.get("name") or "", version)})
-    report.add(gate, "no leftover -signed- / -rc. releases", not bad, ", ".join(bad))
+    if report.add(gate, "releases listable", error is None, error or ""):
+        bad = sorted({r.get("tag_name") or r.get("name") or "?" for r in releases
+                      if is_leftover(r.get("tag_name") or "", version)
+                      or is_leftover(r.get("name") or "", version)})
+        report.add(gate, "no leftover -signed- / -rc. releases", not bad, ", ".join(bad))
     tags, error = paged(transport, f"https://api.github.com/repos/{repo}/tags")
-    report.add(gate, "tags listable", error is None, error or "")
-    bad = sorted(t.get("name", "?") for t in tags if is_leftover(t.get("name", ""), version))
-    report.add(gate, "no leftover -signed- / -rc. remote tags", not bad, ", ".join(bad))
+    if report.add(gate, "tags listable", error is None, error or ""):
+        bad = sorted(t.get("name", "?") for t in tags if is_leftover(t.get("name", ""), version))
+        report.add(gate, "no leftover -signed- / -rc. remote tags", not bad, ", ".join(bad))
     if git_dir:
         try:
             out = git_runner(git_dir, "for-each-ref", "--format=%(refname:short)", "refs/tags")

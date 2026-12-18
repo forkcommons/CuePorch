@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import urllib.error
 
 import pytest
 
@@ -132,6 +133,34 @@ def test_asset_names_match_published_v061_layout():
         "linux": "cueporch_0.6.1_amd64.deb"}
 
 
+# ------------------------------------------------------------ transport
+
+@pytest.mark.parametrize("error", [
+    urllib.error.URLError("offline"),
+    OSError("offline"),
+    TimeoutError("timed out"),
+])
+def test_urllib_transport_network_error_returns_clean_response(monkeypatch, error):
+    def boom(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(vr.urllib.request, "urlopen", boom)
+    response = vr.UrllibTransport(timeout=1).request("https://example.invalid/")
+    assert response.status == 0
+    assert response.read() == b""
+
+
+def test_urllib_transport_network_error_produces_fail_report(monkeypatch):
+    def boom(*args, **kwargs):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(vr.urllib.request, "urlopen", boom)
+    report = vr.verify(REPO, VERSION, TAG, skip={"ghcr", "receipts", "acceptance", "leftovers"},
+                       transport=vr.UrllibTransport(timeout=1))
+    assert not report.ok
+    assert "release: release metadata for v0.7.0" in failed(report)
+
+
 # ------------------------------------------------------------ gate 1
 
 def test_release_metadata_404_fails_fast():
@@ -182,6 +211,14 @@ def test_truncated_download_vs_content_length_fails():
     name = NAMES["macos"]
     routes[f"https://dl.example/{name}"] = vr.Response(
         200, {"content-length": str(len(BLOBS[name]) + 10)}, [BLOBS[name]])
+    assert f"release: byte count {name}" in failed(run(routes, skip={"ghcr", "receipts", "acceptance", "leftovers"})[0])
+
+
+def test_malformed_content_length_fails_cleanly():
+    routes = world()
+    name = NAMES["macos"]
+    routes[f"https://dl.example/{name}"] = vr.Response(
+        200, {"content-length": "not-a-number"}, [BLOBS[name]])
     assert f"release: byte count {name}" in failed(run(routes, skip={"ghcr", "receipts", "acceptance", "leftovers"})[0])
 
 
@@ -284,6 +321,23 @@ def test_ghcr_without_require_arches_does_not_fetch_blob():
     assert not any("/blobs/" in url for url, _ in transport.log)
 
 
+def test_ghcr_config_blob_invalid_json_fails_cleanly():
+    routes = world()
+    routes[f"{GHCR}/blobs/sha256:cfg"] = (200, b"not json")
+    bad = failed(ghcr_only(routes))
+    assert f"ghcr: {VERSION} has required architectures amd64" in bad
+    assert "ghcr: latest has required architectures amd64" in bad
+
+
+def test_ghcr_image_path_is_lowercased():
+    report, transport = run(world(), image="ForkCommons/CuePorch",
+                            skip={"release", "receipts", "acceptance", "leftovers"})
+    assert report.ok, failed(report)
+    urls = [url for url, _ in transport.log]
+    assert any("forkcommons/cueporch" in url for url in urls)
+    assert not any("ForkCommons/CuePorch" in url for url in urls)
+
+
 # ------------------------------------------------------------ gate 3
 
 def receipts_only(routes, receipts_dir, **kwargs):
@@ -362,6 +416,79 @@ def test_macos_receipt_unreadable_fails(receipts):
 
 def test_macos_not_supplied_is_recorded(receipts):
     assert receipts_only(world(), receipts).flags["macos_cutover_checked"] is False
+
+
+@pytest.mark.parametrize("filename", ["signed-acceptance.json", "hosted-roles-recovery.json"])
+def test_non_object_receipt_fails_cleanly(receipts, filename):
+    (receipts / filename).write_text(json.dumps([
+        {"package_sha256": SHA[NAMES["windows"]], "installer_sha256": SHA[NAMES["linux"]]}]))
+    report = receipts_only(world(), receipts)
+    assert f"receipts: {filename} is a JSON object" in failed(report)
+
+
+def test_macos_list_receipt_matching_hash_passes(receipts):
+    mac = receipts / "installed-tests.json"
+    mac.write_text(json.dumps([
+        {"upgrade": False, "installer_sha256": SHA[NAMES["macos"]]},
+        {"upgrade": True, "installer_sha256": SHA[NAMES["macos"]]}]))
+    report = receipts_only(world(), receipts, macos_receipt=mac)
+    assert report.ok, failed(report)
+    assert report.flags["macos_cutover_unsigned_dev"] is False
+
+
+def test_macos_list_receipt_differing_hash_flags_unsigned_dev(receipts):
+    mac = receipts / "installed-tests.json"
+    mac.write_text(json.dumps([
+        {"upgrade": False, "installer_sha256": "1" * 64},
+        {"upgrade": True, "installer_sha256": "1" * 64}]))
+    report = receipts_only(world(), receipts, macos_receipt=mac)
+    assert report.ok  # warning, not failure, by default
+    assert report.flags["macos_cutover_unsigned_dev"] is True
+    warn = [c for c in report.checks if c["warning"]]
+    assert len(warn) == 1 and "macos_cutover_unsigned_dev: true" in warn[0]["name"]
+    strict = receipts_only(world(), receipts, macos_receipt=mac, strict_macos=True)
+    assert not strict.ok
+
+
+def test_macos_list_receipt_conflicting_hashes_fail_cleanly(receipts):
+    mac = receipts / "installed-tests.json"
+    mac.write_text(json.dumps([
+        {"installer_sha256": "1" * 64},
+        {"installer_sha256": "2" * 64}]))
+    report = receipts_only(world(), receipts, macos_receipt=mac)
+    assert not report.ok
+    assert "receipts: macOS cutover receipt has a single installer_sha256" in failed(report)
+    assert "receipts: macOS cutover receipt has a SHA-256" in failed(report)
+    assert "macos_cutover_unsigned_dev" not in report.flags
+
+
+def test_macos_list_receipt_missing_hash_fails_cleanly(receipts):
+    mac = receipts / "installed-tests.json"
+    mac.write_text(json.dumps([{"upgrade": False}, {"upgrade": True}]))
+    report = receipts_only(world(), receipts, macos_receipt=mac)
+    assert "receipts: macOS cutover receipt has a SHA-256" in failed(report)
+    assert "macos_cutover_unsigned_dev" not in report.flags
+
+
+def test_macos_unsigned_dev_not_set_when_package_not_downloaded(receipts):
+    routes = world()
+    routes[f"https://dl.example/{NAMES['macos']}"] = (500, {})
+    report = receipts_only(routes, receipts, macos_receipt=receipts / "installed-tests.json")
+    assert not report.ok
+    assert "macos_cutover_unsigned_dev" not in report.flags
+
+
+@pytest.mark.parametrize("payload", [
+    {"installer_name": NAMES["macos"]},
+    {"installer_sha256": "z" * 64},
+    [{"installer_name": NAMES["macos"]}],
+])
+def test_macos_unsigned_dev_not_set_without_valid_hash(receipts, payload):
+    mac = receipts / "installed-tests.json"
+    mac.write_text(json.dumps(payload))
+    report = receipts_only(world(), receipts, macos_receipt=mac)
+    assert "receipts: macOS cutover receipt has a SHA-256" in failed(report)
+    assert "macos_cutover_unsigned_dev" not in report.flags
 
 
 # ------------------------------------------------------------ gate 4
@@ -461,6 +588,22 @@ def test_rc_of_a_different_version_is_not_a_leftover():
     assert not vr.is_leftover("v0.7.0", "0.7.0")
 
 
+def test_signed_leftover_requires_version_boundary():
+    assert vr.is_leftover("cueporch-0.7.0-signed-0123456789ab", "0.7.0")
+    assert not vr.is_leftover("cueporch-10.7.0-signed-0123456789ab", "0.7.0")
+    assert not vr.is_leftover("cueporch-0.7.00-signed-0123456789ab", "0.7.0")
+
+
+def test_signed_superstring_tags_do_not_trip_leftovers():
+    routes = world()
+    routes[f"{API}/tags"] = (200, [
+        {"name": TAG},
+        {"name": "cueporch-10.7.0-signed-0123456789ab"},
+        {"name": "cueporch-0.7.00-signed-0123456789ab"}])
+    report, _ = leftovers_only(routes)
+    assert report.ok, failed(report)
+
+
 def test_pagination_is_followed():
     routes = world()
     page1 = [{"name": f"filler-{i}"} for i in range(100)]
@@ -481,6 +624,23 @@ def test_listing_error_fails():
     routes = world()
     routes[f"{API}/tags"] = (500, {})
     assert "leftovers: tags listable" in failed(leftovers_only(routes)[0])
+
+
+@pytest.mark.parametrize("endpoint,listable,leftover", [
+    ("releases", "leftovers: releases listable", "leftovers: no leftover -signed- / -rc. releases"),
+    ("tags", "leftovers: tags listable", "leftovers: no leftover -signed- / -rc. remote tags"),
+])
+def test_listing_error_skips_leftover_pass_check(endpoint, listable, leftover):
+    routes = world()
+    routes[f"{API}/{endpoint}"] = (500, {})
+    report, _ = leftovers_only(routes)
+    assert listable in failed(report)
+    assert leftover not in [f"{c['gate']}: {c['name']}" for c in report.checks]
+
+
+def test_draft_releases_invisible_anonymously_flag():
+    report, _ = leftovers_only(world())
+    assert report.flags["draft_releases_invisible_anonymously"] is True
 
 
 def test_local_git_tags_checked():
