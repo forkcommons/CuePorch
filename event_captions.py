@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
-from threading import Event, Thread
+from threading import Event, Thread, current_thread
 from time import monotonic, time
 
 from filelock import FileLock, Timeout
@@ -193,7 +193,9 @@ class LiveCaptionJobs:
 
     def scan(self):
         while not self.stopping.wait(2):
-            with self.tx() as con:
+            if self.stopping.is_set():
+                return
+            with self.tx(write=False) as con:
                 rows = con.execute("""SELECT o.event,o.opens,o.origin,o.remote,e.settings,
                     COALESCE(s.language,json_extract(e.settings,'$.setup.captions.language')) AS language
                     FROM live_occurrence o JOIN live_event e ON o.event=e.id
@@ -202,8 +204,12 @@ class LiveCaptionJobs:
                       AND o.delivery='ready' AND o.opens<=?
                       AND NOT EXISTS(SELECT 1 FROM live_caption_contributor c
                                      WHERE c.event=o.event AND c.opens=o.opens)""", (int(time()),)).fetchall()
+            if self.stopping.is_set():
+                return
             self.jobs = {scope: job for scope, job in self.jobs.items() if job.is_alive()}
             for row in rows:
+                if self.stopping.is_set():
+                    return
                 scope = (row["event"], row["opens"])
                 if scope not in self.jobs and len(self.jobs) < 4 and self.allowed(scope):
                     job = Thread(target=self.process, args=(row,), name="CuePorch local live captions", daemon=True)
@@ -211,7 +217,7 @@ class LiveCaptionJobs:
                     job.start()
 
     def allowed(self, scope):
-        with self.tx() as con:
+        with self.tx(write=False) as con:
             row = settings(con, *scope)
             return bool(row and row["enabled"] and not generation_restriction(con, *scope, job=approval_key(*scope))
                         and self.access(con, *scope))
@@ -287,9 +293,11 @@ class LiveCaptionJobs:
                                        (*scope, program.identity)).fetchone()
                 watermark = last["processed"] if last else 0
             self.read_program(scope, audio, runtime, watermark, language, program)
-            self.update(scope, language, "stopped")
+            if not self.stopping.is_set():
+                self.update(scope, language, "stopped")
         except (StopIteration, OSError, ValueError, KeyError, subprocess.TimeoutExpired, requests.RequestException):
-            self.update(scope, language, "media_or_engine_unavailable")
+            if not self.stopping.is_set():
+                self.update(scope, language, "media_or_engine_unavailable")
 
     def read_program(self, scope, audio, runtime, watermark, language, program=None):
         worker = reader = None
@@ -353,9 +361,12 @@ class LiveCaptionJobs:
 
     def close(self):
         self.stopping.set()
-        self.thread.join(timeout=4)
-        for thread in self.jobs.values():
-            thread.join(timeout=24)
+        current = current_thread()
+        if self.thread is not current:
+            self.thread.join()
+        for thread in list(self.jobs.values()):
+            if thread is not current:
+                thread.join()
 
 
 def register(app, tx, staff, operator_access, audience_access, ai_actor, action, caption_slot, operator_close, origin,

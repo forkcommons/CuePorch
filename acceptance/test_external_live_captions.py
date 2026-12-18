@@ -1,18 +1,27 @@
 """Send timed WebVTT over HTTP and play it as an admitted event viewer."""
 
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
+import logging
+from pathlib import Path
+import secrets
 import subprocess
+import tempfile
+import threading
+import time
 from unittest.mock import Mock
 
 from playwright.sync_api import expect, sync_playwright
+import pytest
 import requests
 from werkzeug.serving import make_server
 
 from browser import chromium
+import event_captions
 from event_media import Gateway
+from institution import create_app
 from installed_events import play_event
 from subtitles import formatted
 from test_drive_import import QuietHandler, service_worker
@@ -197,3 +206,74 @@ def test_external_caption_contributor(station, monkeypatch, tmp_path, record_pro
         assert requests.post(operator_url, headers=auth, json={"language": "en"}, timeout=10).status_code == 409
         record_property("external_caption_contribution", "real HTTP WebVTT sender, password-gated Chromium player and decoded HLS clock")
         record_property("contributor_scope_and_publication", "occurrence isolation, rotation, revocation, approval, retry and incremental receipt")
+
+
+def test_live_caption_scheduler_teardown_is_clean(monkeypatch):
+    """A failing earlier shutdown step must not leave the caption poller behind."""
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
+    for worker in ("library_worker", "library_caption_jobs", "review_push"):
+        monkeypatch.setattr(f"institution.{worker}.start", lambda *args, **kwargs: None)
+
+    unhandled = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: unhandled.append(args.exc_value))
+    logged = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            logged.append(record.getMessage())
+
+    collector = Capture()
+    logging.getLogger().addHandler(collector)
+    jobs = {}
+    original_init = event_captions.LiveCaptionJobs.__init__
+
+    def capture(self, *args):
+        original_init(self, *args)
+        jobs["live"] = self
+
+    monkeypatch.setattr(event_captions.LiveCaptionJobs, "__init__", capture)
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "collection"
+            root.mkdir()
+            (root / "manifest.json").write_text('{"institution":"station","schema":1,"works":[]}')
+            baseline = {thread for thread in threading.enumerate() if thread.name.startswith("CuePorch")}
+            app = create_app(root, Path(directory) / "workspace.sqlite", secrets.token_urlsafe(32), "station")
+            scheduler = jobs["live"]
+            linkedin = app.extensions["stop_linkedin_live"]
+            try:
+                assert scheduler.thread.is_alive()
+
+                def fail_linkedin():
+                    raise RuntimeError("linkedin teardown failed")
+
+                app.extensions["stop_linkedin_live"] = fail_linkedin
+                with pytest.raises(RuntimeError, match="linkedin teardown failed"):
+                    app.extensions["stop_event_capture"]()
+                assert not scheduler.thread.is_alive(), "Live caption scheduler escaped shutdown"
+            finally:
+                app.extensions["stop_linkedin_live"] = linkedin
+                with suppress(Exception):
+                    app.extensions["stop_event_capture"]()
+                for name, stop in reversed(list(app.extensions.items())):
+                    if name.startswith("stop_") and name != "stop_event_capture" and callable(stop):
+                        with suppress(Exception):
+                            stop()
+                deadline = time.monotonic() + 2
+                while True:
+                    survivors = [thread.name for thread in threading.enumerate()
+                                 if thread.name.startswith("CuePorch") and thread not in baseline
+                                 and thread.is_alive()]
+                    if not survivors or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+                assert not survivors, f"Workers survived teardown: {survivors}"
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline and not unhandled and not any(
+            "no such table: live_occurrence" in message for message in logged
+        ):
+            time.sleep(0.05)
+        assert not unhandled, f"Background thread failed during teardown: {unhandled}"
+        assert not any("no such table: live_occurrence" in message for message in logged), logged
+    finally:
+        logging.getLogger().removeHandler(collector)

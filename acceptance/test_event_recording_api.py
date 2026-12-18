@@ -66,9 +66,8 @@ def test_service_token_library_recording_route(monkeypatch, tmp_path):
     database = root / "institution.sqlite"
     app = create_app(root, database, operator, "station")
     with ExitStack() as stack:
-        for handler in ("stop_editor", "stop_file_links", "stop_ai_drafts", "stop_event_capture"):
-            stop = app.extensions.get(handler)
-            if stop:
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
                 stack.callback(stop)
         _run(app, origin, operator, database)
 
