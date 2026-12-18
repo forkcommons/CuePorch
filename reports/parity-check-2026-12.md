@@ -1,6 +1,8 @@
-# Parity reconciliation — December 17, 2026 (0.5.0 baseline)
+# Parity reconciliation — December 18, 2026 (0.5.0)
 
 **Baseline:** `main` at `119af40` (0.4.0 released December 17, 2026; baseline `32c41bd`).
+
+**Final 0.5.0 result (December 18, 2026):** CuePorch 0.5.0 is published at tag [`v0.5.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.5.0), commit `067efbc9262e5f592084d23b7a145006a0cd64e6` (tree `f43fa2faaa9ed5443dddea277d4af10c10f64df1`). The scoped items below landed in PRs `#338` (docs CI guard), `#340` (M1 player/library/workspace), `#341` (M2 SEO/Watch shell), `#342`/`#343`/`#344` (M3 migration dispositions, forms/events, operator-inventory Series boundary), `#345` (M4 accessibility), and `#346` (release preparation, narrow live PeerTube v8.3.2 alternate-audio check). The narrow live check verified both the `alternate_audio_unsupported` warning path and the optional separate-private-video `alternate_audio_auxiliary_video` path; it is not a full live station pilot. **Remaining 0.6.0 carry-forward:** LinkedIn Live archive publishing/social reporting and automatic Vimeo Series reconstruction from the Vimeo API. Exact package identity, signing links, hashes, CI runs, and verification limits are in [docs/release-status.md](../docs/release-status.md).
 
 The December 2 parity audit reports (`reports/parity-audit-*.md`) were produced against `bd9d9fc`. The Dec 2–4 parity PR wave (`#280`–`#322`) and the 0.4.0 release (`#327`–`#330`) already landed much of the planned 0.5.0 scope. This report records the delta between the audit and current `main` so the 0.5.0 work verifies shipped behavior with regression tests rather than rebuilding it.
 

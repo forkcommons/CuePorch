@@ -1,6 +1,6 @@
 # CuePorch user manual
 
-**Released version 0.4.0 · ForkCommons · Documentation refreshed December 17, 2026**
+**Released version 0.5.0 · ForkCommons · Documentation refreshed December 18, 2026**
 
 [Project home](README.md) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [Operations](OPERATIONS.md) · [Acceptance record](evidence/ACCEPTANCE.md)
 
@@ -54,7 +54,7 @@ If your institution already runs CuePorch, ask its operator for the site address
 
 ### Open CuePorch
 
-CuePorch 0.4.0 has [released installers for Windows x64, macOS arm64 and Linux amd64](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) alongside [container and systemd server packaging](docs/quickstart-server.md). Follow the [download, checksum and signature checks](README.md#install-and-get-your-first-video-playing), then open CuePorch from your applications menu. The native launcher starts a loopback service and opens your system browser, showing the current version badge and a **Download diagnostics** button (sanitized status and scrubbed `service.log` tail). Desktop tabs persist via the `cueporch_desktop` cookie on loopback. If your organization already operates CuePorch, use its site address instead. A public institutional server can initialize its first Owner cleanly with `init_owner.py` (see [Server quickstart](docs/quickstart-server.md) and [Operations](OPERATIONS.md#create-the-first-workspace-owner)) rather than exposing the desktop service. The withdrawn 0.2.0 instructions are historical only.
+CuePorch 0.5.0 has [released installers for Windows x64, macOS arm64 and Linux amd64](https://github.com/forkcommons/CuePorch/releases/tag/v0.5.0) alongside [container and systemd server packaging](docs/quickstart-server.md). Follow the [download, checksum and signature checks](README.md#install-and-get-your-first-video-playing), then open CuePorch from your applications menu. The native launcher starts a loopback service and opens your system browser, showing the current version badge and a **Download diagnostics** button (sanitized status and scrubbed `service.log` tail). Desktop tabs persist via the `cueporch_desktop` cookie on loopback. If your organization already operates CuePorch, use its site address instead. A public institutional server can initialize its first Owner cleanly with `init_owner.py` (see [Server quickstart](docs/quickstart-server.md) and [Operations](OPERATIONS.md#create-the-first-workspace-owner)) rather than exposing the desktop service. The withdrawn 0.2.0 instructions are historical only.
 
 Enter an institution name of up to 32 characters and choose a workspace accent. You can add a JPEG or PNG logo up to 5 MB. Select **Save setup**, then open the operator console. You can change the branding later in **Team settings**. To publish video, connect a PeerTube host using its address and publishing account, or use **Set up a local video host** with a running Docker-compatible engine. The local desktop console opens on this computer. The operations guide describes the separate deployment for a public institutional site.
 
@@ -950,7 +950,7 @@ For a work-specific problem, select **Report video** under the player, describe 
 
 ### Deployment choices
 
-The source-deployment arrangements below are current configuration choices. For `0.4.0` runtime environment variables (`CUEPORCH_TRUSTED_PROXIES`, `CUEPORCH_HTTP_THREADS`, `CUEPORCH_SMTP_TLS_MODE`, `CUEPORCH_MEDIA_KEY`), `/healthz` and `/ready` probes, and `init_owner.py`, see [Operations](OPERATIONS.md) and the [Server quickstart](docs/quickstart-server.md). The third column is **historical 0.1.0 evidence**, not current package validation. For `0.4.0` and historical `0.3.0` platform evidence and carry-forwards, read the [release status](docs/release-status.md).
+The source-deployment arrangements below are current configuration choices. For current runtime environment variables (`CUEPORCH_TRUSTED_PROXIES`, `CUEPORCH_HTTP_THREADS`, `CUEPORCH_SMTP_TLS_MODE`, `CUEPORCH_MEDIA_KEY`, added in `0.4.0`), `/healthz` and `/ready` probes, and `init_owner.py`, see [Operations](OPERATIONS.md) and the [Server quickstart](docs/quickstart-server.md). The third column is **historical 0.1.0 evidence**, not current package validation. For `0.5.0` and earlier `0.4.0`/`0.3.0` platform evidence and carry-forwards, read the [release status](docs/release-status.md).
 
 | Arrangement | Setup | Historical 0.1.0 evidence |
 |---|---|---|
@@ -1190,7 +1190,7 @@ A second museum has its own grant and session. Revocation is scoped to the selec
 
 ## Evidence and release boundaries
 
-0.4.0 is public at tag [`v0.4.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) (commit `c2189e15`), building on the 0.3.0 core subset with P0 server hardening, catalog caching, opt-in `CUEPORCH_MEDIA_KEY` custody, `init_owner.py` onboarding, desktop diagnostics, and container/systemd server packaging. All 0.4.0 checks ran against synthetic media and local protocol fixtures; live third-party vendor accounts and separate-WAN capacity remain outside automated fixture claims. [Exact package identity, test links and limits](docs/release-status.md)
+0.5.0 is public at tag [`v0.5.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.5.0) (commit `067efbc`), adding the player Share dialog and click-to-share intents, PeerTube alternate-audio warnings and optional auxiliary-video publishing (with a narrow live PeerTube v8.3.2 check), public SEO and Watch navigation completion, per-resource Vimeo migration dispositions and lead-capture forms, operator-inventory Event Series hardening, and WCAG 2.2 AA accessibility checks. It builds on the 0.4.0 server hardening, catalog caching, opt-in `CUEPORCH_MEDIA_KEY` custody, `init_owner.py` onboarding, desktop diagnostics, and container/systemd packaging. Validation used synthetic media and local protocol fixtures plus the narrow PeerTube check; live third-party vendor accounts, full station pilots, and separate-WAN capacity remain outside automated fixture claims. [Exact package identity, test links and limits](docs/release-status.md)
 
 The historical 0.3.0 proof (`76dd1576`, core subset plus disclosure) and earlier records are retained in the [release status](docs/release-status.md) and [acceptance record](evidence/ACCEPTANCE.md). Installed desktop organization flows and unsaved same-tab Live Studio scene/brand recovery remain unverified carry-forwards unless separately exercised.
 

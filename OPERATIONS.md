@@ -1,10 +1,10 @@
 # Operating CuePorch
 
-**CuePorch by ForkCommons · Released version 0.4.0 · December 17, 2026**
+**CuePorch by ForkCommons · Released version 0.5.0 · December 18, 2026**
 
 For public institutional hosting, deploy via [deploy/compose.server.yml](deploy/compose.server.yml), [deploy/cueporch.service](deploy/cueporch.service), or the source deployment (`--host`, `/healthz`, `/ready`). See the [Server quickstart](docs/quickstart-server.md). The desktop installer runs a loopback operator service.
 
-[Install 0.4.0](README.md#install-and-get-your-first-video-playing) · [Server quickstart](docs/quickstart-server.md) · [Manual](USER-MANUAL.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
+[Install 0.5.0](README.md#install-and-get-your-first-video-playing) · [Server quickstart](docs/quickstart-server.md) · [Manual](USER-MANUAL.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
 
 ## Operator checklist
 
@@ -15,7 +15,7 @@ For public institutional hosting, deploy via [deploy/compose.server.yml](deploy/
 5. Stop or quiesce the service for backups. Preserve every workspace, database, credential, receipt, protected-media generation and separate host volume.
 6. Restore into isolated storage and verify public and restricted playback before moving domains or deleting a backup.
 
-The 0.4.0 release adds production server hardening (trusted `X-Forwarded-For` rate limits, SQLite WAL + `foreign_keys=ON`, configurable `CUEPORCH_HTTP_THREADS`, SMTP `STARTTLS` 587, `/healthz`, `/ready`, `init_owner.py`, opt-in `CUEPORCH_MEDIA_KEY`, and Docker/systemd packaging) verified across Windows, macOS, and Ubuntu native CI plus a synthetic full-stack station pilot. Saved slide recovery is verified in retained proof; unsaved same-tab scene/brand recovery and installed desktop organization flows retain their 0.3.0 carry-forward boundaries. This runbook describes configuration, not live third-party tenant or multi-WAN proof.
+The 0.5.0 release adds the player Share dialog with click-to-share intents, PeerTube alternate-audio warning and optional auxiliary-video publishing (with a narrow live PeerTube v8.3.2 check), public SEO/Watch navigation completion, per-resource Vimeo migration dispositions and lead-capture forms, operator-inventory Event Series hardening, and a WCAG 2.2 AA accessibility pass. The 0.4.0 server hardening (trusted `X-Forwarded-For` rate limits, SQLite WAL + `foreign_keys=ON`, configurable `CUEPORCH_HTTP_THREADS`, SMTP `STARTTLS` 587, `/healthz`, `/ready`, `init_owner.py`, opt-in `CUEPORCH_MEDIA_KEY`, and Docker/systemd packaging) remains current. Validation uses synthetic media and local protocol fixtures plus the narrow PeerTube check; it is not a live third-party tenant, multi-WAN, or full station pilot proof. Saved slide recovery is verified in retained proof; unsaved same-tab scene/brand recovery and installed desktop organization flows retain their 0.3.0 carry-forward boundaries. This runbook describes configuration, not live third-party tenant or multi-WAN proof.
 
 ## Guide navigation
 
