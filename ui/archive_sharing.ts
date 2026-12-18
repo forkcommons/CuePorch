@@ -13,3 +13,22 @@ for (const panel of document.querySelectorAll<HTMLElement>("[data-archive-copy]"
     }
   };
 }
+const dialog = document.querySelector<HTMLDialogElement>("[data-share-dialog]");
+const opener = document.querySelector<HTMLButtonElement>("[data-share-open]");
+if (dialog && opener) {
+  const close = () => {
+    if (typeof dialog.close === "function") dialog.close();
+    else dialog.removeAttribute("open");
+  };
+  opener.addEventListener("click", () => {
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+  });
+  for (const button of dialog.querySelectorAll<HTMLElement>("[data-share-close]")) {
+    button.addEventListener("click", close);
+  }
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) close();
+  });
+  dialog.addEventListener("close", () => opener.focus());
+}

@@ -14,4 +14,28 @@ for (const panel of document.querySelectorAll("[data-archive-copy]")) {
         }
     };
 }
+const dialog = document.querySelector("[data-share-dialog]");
+const opener = document.querySelector("[data-share-open]");
+if (dialog && opener) {
+    const close = () => {
+        if (typeof dialog.close === "function")
+            dialog.close();
+        else
+            dialog.removeAttribute("open");
+    };
+    opener.addEventListener("click", () => {
+        if (typeof dialog.showModal === "function")
+            dialog.showModal();
+        else
+            dialog.setAttribute("open", "");
+    });
+    for (const button of dialog.querySelectorAll("[data-share-close]")) {
+        button.addEventListener("click", close);
+    }
+    dialog.addEventListener("click", (event) => {
+        if (event.target === dialog)
+            close();
+    });
+    dialog.addEventListener("close", () => opener.focus());
+}
 export {};

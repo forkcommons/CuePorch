@@ -97,11 +97,18 @@ def test_publisher_controls_keep_surface_and_media_rights_independent(tmp_path, 
         expect(page.locator("[data-like-toggle]")).to_have_count(0)
         expect(page.get_by_role("button", name="Add to collection")).to_be_visible()
         expect(page.get_by_role("link", name="Download video")).to_have_count(0)
-        page.get_by_text("Share video", exact=True).click()
+        page.get_by_role("button", name="Share video", exact=True).click()
         expect(page.get_by_label("Video link")).to_have_value(base + f"/watch/work/{uid}")
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_be_visible()
+        for name in ("Email", "Bluesky", "Threads", "Pinterest", "Reddit", "WhatsApp", "Text message"):
+            expect(dialog.get_by_role("link", name=name, exact=True)).to_be_visible()
+        assert "bsky.app/intent/compose" in dialog.get_by_role("link", name="Bluesky").get_attribute("href")
         page.get_by_role("button", name="Copy link").click()
-        expect(page.locator("details[data-archive-copy]").first.get_by_role("status")).to_have_text(
+        expect(page.get_by_role("dialog").get_by_role("status")).to_have_text(
             re.compile("Copied|Selected"))
+        page.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
         watch_video = page.locator("video")
         watch_video_url = watch_video.get_attribute("src")
         assert client.get(watch_video_url + "?download=1", headers={"Range": "bytes=0-63"}).status_code == 206
