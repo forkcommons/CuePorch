@@ -178,6 +178,7 @@ def register(app, tx, staff, read_works):
     @app.post("/api/library/recently-deleted")
     def remove_library_items():
         actor = staff()
+        request.max_content_length = 2 * 1024 * 1024
         body = request.get_json()
         with tx() as con:
             return remove(con, actor, body, read_works)

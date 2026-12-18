@@ -160,6 +160,7 @@ def test_paged_bulk_move_delete_and_restore(tmp_path):
             protect = page.get_by_role("checkbox", name=f"Select {protected['title']}", exact=True)
             protect.check()
             delete = page.get_by_role("button", name="Delete selected", exact=True)
+            page.once("dialog", lambda dialog: dialog.accept())
             with page.expect_response(lambda response: response.url == base + TRASH) as denied:
                 delete.click()
             assert denied.value.status == 409
@@ -169,6 +170,7 @@ def test_paged_bulk_move_delete_and_restore(tmp_path):
             assert viewer.get(public_media).status_code == 200
 
             protect.uncheck()
+            page.once("dialog", lambda dialog: dialog.accept())
             with page.expect_response(lambda response: response.url == base + TRASH) as deleted:
                 delete.click()
             assert deleted.value.status == 202

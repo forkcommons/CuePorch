@@ -215,16 +215,23 @@
           </details>
           <details id="emailEmbed" hidden>
             <summary>Embed in email</summary>
-            <p id="emailEmbedHelp">Include a visible text link and, only for public videos with an available preview image, an optional static thumbnail.</p>
+            <p id="emailEmbedHelp">Include a visible text link and, for public videos, an optional animated GIF or static thumbnail. Mail clients that block images still show the text link.</p>
             <label for="emailDestination">Email link destination (optional HTTPS URL)</label>
             <input id="emailDestination" type="url" inputmode="url" autocomplete="url" placeholder="https://example.com/">
             <label><input id="emailIncludePoster" type="checkbox" disabled> Include public thumbnail (requires a public video and available preview image)</label>
             <label for="emailGif">Animated preview (optional)</label>
             <select id="emailGif"><option value="">No animated preview</option></select>
+            <div id="emailGifActions" hidden>
+              <label for="emailGifLink">GIF link</label>
+              <input id="emailGifLink" type="url" readonly>
+              <a id="emailGifDownload" download="cueporch-email-preview.gif">Download GIF</a>
+              <button type="button" id="copyEmailGifLink">Copy GIF link</button>
+            </div>
             <label for="emailEmbedHtml">Email HTML</label>
             <textarea id="emailEmbedHtml" rows="5" readonly></textarea>
             <button type="button" id="copyEmailEmbed" disabled>Copy email HTML</button>
             <p id="emailEmbedStatus" aria-live="polite"></p>
+            <p><a id="emailGifEditor" href="/operator/videos/{{ work }}/editing">Create or manage email GIFs</a></p>
           </details>
         </div>
         <form id="customLink" hidden>

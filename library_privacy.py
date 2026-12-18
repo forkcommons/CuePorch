@@ -564,17 +564,19 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     @app.put("/api/library/privacy")
     def bulk_privacy():
         actor = staff()
+        request.max_content_length = 2 * 1024 * 1024
         body = request.get_json()
         ids = body.get("works") if isinstance(body, dict) else None
         if not isinstance(ids, list) or not ids or any(not isinstance(uid, str) for uid in ids):
             abort(400, "Select videos to update.")
         settings, password_hash = requested_settings(body)
-        members = set(ids)
+        members = list(dict.fromkeys(ids))
+        selected = set(members)
         with tx() as con:
-            works = [work for work in read_works() if work["id"] in members]
-            if len(works) != len(members) or any(hidden(con, "work", uid) for uid in members):
+            works = [work for work in read_works() if work["id"] in selected]
+            if len(works) != len(selected) or any(hidden(con, "work", uid) for uid in selected):
                 abort(404, "A selected work no longer exists.")
-            if any(not editable(work) for work in works) or any(protected_route(con, uid) for uid in members):
+            if any(not editable(work) for work in works) or any(protected_route(con, uid) for uid in selected):
                 abort(409, "Select Library videos that can use these privacy settings.")
             for work in works:
                 uid = work["id"]
@@ -584,7 +586,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 note_privacy(con, actor, uid, DEFAULTS | (previous or {}), settings)
             apply_pending(con)
             waiting = {row[0] for row in con.execute("SELECT work FROM library_privacy_change")}
-        return dict(updated=len(members - waiting), pending=len(members & waiting))
+        return dict(updated=len(selected - waiting), pending=len(selected & waiting))
 
     @app.route("/api/library/work/<uid>/privacy", methods=["GET", "PUT"])
     def privacy(uid):
@@ -844,7 +846,11 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if row is None or row[0] != video_version_key(work) or not row[3]:
                 return deny()
             data = row[3]
-        response = send_file(BytesIO(data), mimetype="image/gif", max_age=0)
+        download = request.args.get("download") == "1"
+        response = send_file(
+            BytesIO(data), mimetype="image/gif", max_age=0,
+            as_attachment=download, download_name="cueporch-email-preview.gif",
+        )
         response.cache_control.no_store = True
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response

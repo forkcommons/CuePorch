@@ -2229,7 +2229,14 @@ async function removeItems(kind: "work" | "folder", ids: string[]) {
   await load();
 }
 
-action(deleteWorks, () => removeItems("work", [...selected.keys()]));
+action(deleteWorks, async () => {
+  const count = selected.size;
+  const message = count === 1
+    ? "Move the selected item to Recently deleted? You can restore it for 30 days."
+    : `Move ${count} selected items to Recently deleted? You can restore them for 30 days.`;
+  if (!window.confirm(message)) return;
+  await removeItems("work", [...selected.keys()]);
+});
 action(document.querySelector<HTMLButtonElement>("#refreshTrash")!, loadTrash);
 trashType.onchange = trashActor.oninput = renderTrash;
 
