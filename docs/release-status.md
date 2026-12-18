@@ -1,6 +1,20 @@
-# CuePorch 0.4.0 & 0.3.0 release evidence and limits
+# CuePorch 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
 
-## CuePorch 0.4.0 (Current Release — Published December 17, 2026)
+## CuePorch 0.5.0 (Everyday Vimeo Parity & Discovery)
+
+CuePorch `0.5.0` closes everyday player, library and workspace parity gaps, completes public discovery surfaces, finishes Vimeo migration dispositions/forms, and adds a WCAG 2.2 AA accessibility pass:
+
+- **Player, library & workspace (`05.10`, `11.04`, `05.05`, `05.17`, `03.11`, `02.07`, `03.08`, `04.14`):** player Share dialog with copy link, email, embed code, and click-to-share intents (Bluesky, Threads, Pinterest, Reddit, WhatsApp, SMS) without third-party scripts before click; PeerTube alternate-audio publication records a structured `alternate_audio_unsupported` warning and offers an optional `--auxiliary-audio` separate-video fallback; alternate audio carries through direct file links and live/replay HLS switching; regression locks cover viewer muted/autoplay preferences, follow creator, trash purge, 5 MB logo limit, translation batch restore, and Collections Slack topic.
+- **Public SEO & Watch shell (`15.02`, `02.08`):** `og:video` and Twitter cards, creator/channel metadata and sitemap coverage, Event Series metadata, robots directives, and public Watch navigation to Staff Picks, Categories, Channels and policy links.
+- **Vimeo migration (`04.05`):** per-resource cutover disposition reporting across all resource classes (CSV/JSON + summary), account-wide and video-level lead-capture form definitions with remaining event settings, and hardened operator-inventory Event Series validation/reporting (automatic Vimeo Series reconstruction is deferred to 0.6.0).
+- **Accessibility (`01.02`):** `@axe-core/playwright` WCAG 2.2 AA audit harness across operator, creator/review, library/watch, and embed surfaces; zero critical/serious axe violations; keyboard matrix and override-safety tests; extended installed desktop accessibility checks.
+- **CI docs guard:** Acceptance workflow `paths-ignore` skips docs-only PRs so documentation changes do not consume full Acceptance CI.
+- **Live PeerTube check:** a narrow run against the disposable pinned PeerTube v8.3.2 host verifies the alternate-audio structured warning and auxiliary-video upload paths. It is not a full live station pilot.
+- **Verification boundary:** validation uses synthetic media and local protocol fixtures plus the narrow PeerTube v8.3.2 check; live external Vimeo accounts, LinkedIn Live archive publishing/social reporting (deferred to 0.6.0), automatic Series reconstruction (0.6.0), multi-WAN deployments, and full station pilots remain outside 0.5.0 claims. Final package identity, hashes, signing and CI run links are recorded here after publication.
+
+---
+
+## CuePorch 0.4.0 (Previous Release — Published December 17, 2026)
 
 Public release tag [`v0.4.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.4.0) points to commit `c2189e150ec762b4c16595d8c3acd046df5a9a32` (tree `07d265690b141b0e0aec19c6e8b1e7bef724e0e9`).
 
@@ -24,7 +38,7 @@ Public release tag [`v0.4.0`](https://github.com/forkcommons/CuePorch/releases/t
 
 ## CuePorch 0.3.0 (Historical Release Evidence)
 
-**Current release, published December 5, 2026.** This page separates package availability, retained runtime evidence and work that remains unverified. It does not assign full-equivalence credit to a feature ledger.
+**Historical release, published December 5, 2026.** This page separates package availability, retained runtime evidence and work that remains unverified. It does not assign full-equivalence credit to a feature ledger.
 
 [Download release and bounded notes](https://github.com/forkcommons/CuePorch/releases/tag/cueporch-0.3.0-signed-314bf4558b5d) · [README](../README.md) · [Manual](../USER-MANUAL.md) · [Operations](../OPERATIONS.md)
 
