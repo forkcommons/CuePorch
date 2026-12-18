@@ -304,6 +304,13 @@ jobs:
           docker compose --project-directory "$RUNNER_TEMP/video-host" config --images > dist/host-image-digests.txt
           python acceptance/installed_host.py "$LAUNCHER" http://localhost:19000 dist/hosted-roles-recovery.json \
             --tested-package "$TESTED_PACKAGE" --roles-and-recovery
+      - name: Verify live PeerTube v8.3.2 alternate-audio warning and auxiliary upload
+        if: (inputs.suite == 'hosted' || inputs.suite == 'full') && runner.os == 'Linux'
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CUEPORCH_PROCESSING_TIMEOUT: '600'
+        run: python acceptance/peertube_multiaudio_live.py http://localhost:19000 dist/hosted-multiaudio.json
       - name: Exercise installed production, encrypted SRT and webhook recovery
         if: inputs.suite == 'full' && runner.os == 'Linux'
         shell: bash
@@ -399,6 +406,7 @@ jobs:
             dist/installed-lan-edge.xml
             dist/hosted-playback.json
             dist/hosted-roles-recovery.json
+            dist/hosted-multiaudio.json
             dist/live-production-parity.json
             dist/installed-replay.json
             dist/hosted-failsafe.json
