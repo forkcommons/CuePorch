@@ -63,9 +63,9 @@ def upload_url(value, video):
     abort(502, "LinkedIn returned an unexpected address for the video.")
 
 
-def start(connection, revision, company, size):
+def start_for(connection, revision, owner, size):
     payload = dict(initializeUploadRequest=dict(
-        owner="urn:li:organization:" + company, fileSizeBytes=size, uploadCaptions=False, uploadThumbnail=False,
+        owner=owner, fileSizeBytes=size, uploadCaptions=False, uploadThumbnail=False,
     ))
     with connection.api(revision, "POST", API + "/videos", params={"action": "initializeUpload"},
                         headers=HEADERS, json=payload) as response:
@@ -96,6 +96,10 @@ def start(connection, revision, company, size):
     return dict(video=video, parts=instructions, token=token, expires=expires, tags=[], finalized=False)
 
 
+def start(connection, revision, company, size):
+    return start_for(connection, revision, "urn:li:organization:" + company, size)
+
+
 def send_part(session, address, data):
     with provider_request("PUT", upload_url(address, session["video"]), data=data,
                           headers={"Content-Type": "application/octet-stream"}) as response:
@@ -107,20 +111,24 @@ def send_part(session, address, data):
     return tag
 
 
-def status(connection, revision, session, company):
+def status_for(connection, revision, session, owner, destination="LinkedIn Company Page"):
     video = session["video"]
     with connection.api(revision, "GET", API + "/videos/" + quote(video, safe=""), headers=HEADERS) as response:
         if response.status_code != 200:
             denied(response)
         item = response_object(response)
-    if item.get("id") != video or item.get("owner") != "urn:li:organization:" + company:
-        abort(409, "The uploaded video does not belong to the selected LinkedIn Company Page.")
+    if item.get("id") != video or item.get("owner") != owner:
+        abort(409, f"The uploaded video does not belong to the selected {destination}.")
     value = item.get("status")
     if value == "PROCESSING_FAILED":
         abort(422, "LinkedIn could not process the video. Check its format and duration.")
     if value not in ("WAITING_UPLOAD", "PROCESSING", "AVAILABLE"):
         abort(502, "LinkedIn returned an unknown video processing state.")
     return value
+
+
+def status(connection, revision, session, company):
+    return status_for(connection, revision, session, "urn:li:organization:" + company)
 
 
 def finalize(connection, revision, session):
@@ -133,9 +141,9 @@ def finalize(connection, revision, session):
             denied(response)
 
 
-def post(connection, revision, video, metadata):
+def post_for(connection, revision, video, author, metadata):
     payload = dict(
-        author="urn:li:organization:" + metadata["company"], commentary=metadata["description"],
+        author=author, commentary=metadata["description"],
         visibility="PUBLIC", lifecycleState="PUBLISHED",
         distribution=dict(feedDistribution="MAIN_FEED", targetEntities=[], thirdPartyDistributionChannels=[]),
         content=dict(media=dict(id=video, title=metadata["title"])), isReshareDisabledByAuthor=False,
@@ -147,6 +155,10 @@ def post(connection, revision, video, metadata):
     if not POST.fullmatch(post_id):
         abort(502, "LinkedIn did not return a usable post ID.")
     return post_id
+
+
+def post(connection, revision, video, metadata):
+    return post_for(connection, revision, video, "urn:li:organization:" + metadata["company"], metadata)
 
 
 def link(post_id):

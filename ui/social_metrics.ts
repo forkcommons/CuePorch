@@ -1,7 +1,26 @@
 type Metric = "views" | "impressions" | "likes" | "comments" | "shares";
 interface Publication { id: string; work: string; title: string; provider: string; link: string | null }
-interface Counts { status: string; metrics: Record<Metric, number | null> }
+interface Counts { status: string; metrics: Record<Metric, number | null>; reason?: string | null }
 interface Report { publications: Publication[]; next: string | null }
+interface Summary {
+  count: number;
+  statuses: Record<string, number>;
+  totals: Record<Metric, number | null>;
+  reported: Record<Metric, number>;
+}
+interface VideoSummary extends Summary { work: string; title: string }
+interface DestinationSummary extends Summary { provider: string; provider_name: string; destination: string | null }
+interface ConsolidatedReport extends Summary {
+  filters: { video: string | null; provider: string | null; destination: string | null };
+  publications: Array<{
+    id: string; work: string; title: string; provider: string; provider_name: string;
+    destination: string | null; link: string | null; status: string; reason: string | null;
+    metrics: Record<Metric, number | null>;
+  }>;
+  videos: VideoSummary[];
+  destinations: DestinationSummary[];
+  truncated: boolean;
+}
 
 const metrics: Metric[] = ["views", "impressions", "likes", "comments", "shares"];
 const team = document.body.dataset.team === "1";
@@ -14,6 +33,11 @@ const provider = document.querySelector<HTMLSelectElement>("#socialMetricsProvid
 const rows = document.querySelector<HTMLTableSectionElement>("#socialMetricsRows")!;
 const totals = document.querySelector<HTMLTableSectionElement>("#socialMetricsTotals")!;
 const more = document.querySelector<HTMLButtonElement>("#socialMetricsMore")!;
+const reportButton = document.querySelector<HTMLButtonElement>("#socialMetricsReport")!;
+const csvButton = document.querySelector<HTMLButtonElement>("#socialMetricsCsv")!;
+const reportPanel = document.querySelector<HTMLElement>("#socialMetricsReportPanel")!;
+const reportSummary = document.querySelector<HTMLElement>("#socialMetricsReportSummary")!;
+const reportRows = document.querySelector<HTMLTableSectionElement>("#socialMetricsReportRows")!;
 const number = new Intl.NumberFormat();
 const results = new Map<string, Counts>();
 const providerNames = new Map(Array.from(provider.options, option => [option.value, option.text]));
@@ -47,6 +71,21 @@ async function request(suffix: string, body?: { video: string | null }) {
   return response.json();
 }
 
+async function reportRequest(format: "csv"): Promise<Blob>;
+async function reportRequest(format: "json"): Promise<ConsolidatedReport>;
+async function reportRequest(format: "json" | "csv"): Promise<ConsolidatedReport | Blob> {
+  const headers: Record<string, string> = {
+    Authorization: "Bearer " + (team ? "team-session" : key?.value || ""),
+  };
+  const query = new URLSearchParams();
+  if (work) query.set("video", work);
+  if (provider.value) query.set("provider", provider.value);
+  query.set("format", format);
+  const response = await fetch("/api/analytics/social/report?" + query, { headers });
+  if (!response.ok) throw new Error("Social analytics report is unavailable for this account or video.");
+  return format === "csv" ? response.blob() : response.json();
+}
+
 function renderTotals() {
   totals.replaceChildren();
   totals.hidden = !provider.value || !results.size;
@@ -64,6 +103,34 @@ function renderTotals() {
     row.insertCell().textContent = known.length ? number.format(total) + ` (${known.length} reported)` : "Unavailable";
   }
   row.insertCell();
+}
+
+function renderReportRow(group: string, name: string, summary: Summary) {
+  const row = reportRows.insertRow();
+  row.insertCell().textContent = group;
+  row.insertCell().textContent = name;
+  row.insertCell().textContent = String(summary.count);
+  row.insertCell().textContent = String(summary.statuses.reported ?? 0);
+  row.insertCell().textContent = String(summary.statuses.unavailable ?? 0);
+  for (const metric of metrics) {
+    const total = summary.totals[metric];
+    const count = summary.reported[metric] ?? 0;
+    row.insertCell().textContent = total === null ? "Unavailable" : number.format(total) + ` (${count} reported)`;
+  }
+}
+
+function renderReport(report: ConsolidatedReport) {
+  reportRows.replaceChildren();
+  renderReportRow("Overall", "All publications", report);
+  for (const video of report.videos) renderReportRow("Video", video.title, video);
+  for (const destination of report.destinations) {
+    const name = destination.provider_name + (destination.destination ? ` · ${destination.destination}` : "");
+    renderReportRow("Destination", name, destination);
+  }
+  const counts = Object.entries(report.statuses).map(([name, count]) => `${count} ${name}`).join(", ");
+  reportSummary.textContent = `${report.count} publication${report.count === 1 ? "" : "s"}`
+    + (counts ? ` · ${counts}` : "") + (report.truncated ? " · truncated" : "");
+  reportPanel.hidden = false;
 }
 
 function renderPublication(publication: Publication) {
@@ -111,6 +178,7 @@ function renderPublication(publication: Publication) {
         cells[index].textContent = value === null ? "Unavailable" : number.format(value);
       }
       state.textContent = messages[result.status] || messages.unavailable;
+      if (result.reason) state.title = result.reason;
       renderTotals();
     } catch {
       for (const cell of cells) cell.textContent = "Unavailable";
@@ -128,6 +196,9 @@ async function load(append = false) {
     rows.replaceChildren();
     results.clear();
     publications = [];
+    reportPanel.hidden = true;
+    reportRows.replaceChildren();
+    reportSummary.textContent = "";
     renderTotals();
   }
   status.textContent = "Loading publications...";
@@ -159,4 +230,35 @@ async function load(append = false) {
 if (identity) identity.onsubmit = event => { event.preventDefault(); void load(); };
 provider.onchange = () => void load();
 more.onclick = () => void load(true);
+reportButton.onclick = async () => {
+  reportButton.disabled = true;
+  status.textContent = "Loading social report...";
+  try {
+    renderReport(await reportRequest("json"));
+    status.textContent = "";
+  } catch (error) {
+    reportPanel.hidden = true;
+    status.textContent = (error as Error).message;
+  } finally {
+    reportButton.disabled = false;
+  }
+};
+csvButton.onclick = async () => {
+  csvButton.disabled = true;
+  try {
+    const blob = await reportRequest("csv");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "cueporch-social-report.csv";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    status.textContent = (error as Error).message;
+  } finally {
+    csvButton.disabled = false;
+  }
+};
 if (team || key?.value) void load();

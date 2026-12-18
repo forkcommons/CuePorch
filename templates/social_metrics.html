@@ -37,6 +37,23 @@
       </table>
     </div>
     <button id="socialMetricsMore" hidden>Show more publications</button>
+    <p>
+      <button id="socialMetricsReport" type="button">Open consolidated report</button>
+      <button id="socialMetricsCsv" type="button">Download CSV report</button>
+    </p>
+    <section id="socialMetricsReportPanel" hidden>
+      <h2>Consolidated report</h2>
+      <p id="socialMetricsReportSummary" role="status"></p>
+      <div class="analytics-table">
+        <table>
+          <thead><tr><th scope="col">Group</th><th scope="col">Name</th><th scope="col">Publications</th>
+            <th scope="col">Reported</th><th scope="col">Unavailable</th><th scope="col">Video views</th>
+            <th scope="col">Post impressions</th><th scope="col">Likes</th>
+            <th scope="col">Comments or replies</th><th scope="col">Shares or reposts</th></tr></thead>
+          <tbody id="socialMetricsReportRows"></tbody>
+        </table>
+      </div>
+    </section>
   </section>
 </main>
 <script type="module" src="/static/ui/social_metrics.js"></script>
