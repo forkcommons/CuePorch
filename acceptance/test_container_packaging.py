@@ -207,7 +207,7 @@ def test_entrypoint_aligns_with_dockerfile_and_institution_cli():
 
 def test_compose_supports_published_image_and_local_build():
     compose = _read("deploy/compose.server.yml")
-    assert "image: ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.6.0}" in compose
+    assert "image: ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.6.1}" in compose
     assert "build:\n      context: ..\n      dockerfile: deploy/Dockerfile" in compose
     assert "cueporch_data:/data" in compose
     assert "curl -fsS http://127.0.0.1:19001/ready" in compose
