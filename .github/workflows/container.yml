@@ -28,10 +28,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  container:
-    name: Build and smoke test container
-    runs-on: ubuntu-24.04
+  build:
+    name: Build and smoke test (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    outputs:
+      publish: ${{ steps.publish.outputs.enabled }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -79,33 +91,82 @@ jobs:
             org.opencontainers.image.title=CuePorch
             org.opencontainers.image.description=CuePorch institutional video publishing server
 
-      - name: Build container image
-        id: build
+      - name: Build and load container image
+        if: steps.publish.outputs.enabled != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/Dockerfile
-          platforms: linux/amd64
-          push: ${{ steps.publish.outputs.enabled == 'true' }}
-          load: ${{ steps.publish.outputs.enabled != 'true' }}
+          platforms: ${{ matrix.platform }}
+          push: false
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: ${{ steps.publish.outputs.enabled == 'true' && 'mode=max' || 'false' }}
-          sbom: ${{ steps.publish.outputs.enabled == 'true' }}
+          cache-from: type=gha,scope=container-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=container-${{ matrix.arch }}
+          provenance: false
+          sbom: false
+
+      - name: Build and push by digest
+        id: build
+        if: steps.publish.outputs.enabled == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/forkcommons/cueporch,push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=container-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=container-${{ matrix.arch }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Export digest
+        if: steps.publish.outputs.enabled == 'true'
+        shell: bash
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${BUILD_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Build did not return a valid image digest: ${BUILD_DIGEST}" >&2
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${BUILD_DIGEST#sha256:}"
+
+      - name: Upload digest
+        if: steps.publish.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Smoke test container
         shell: bash
         env:
           PUBLISHED: ${{ steps.publish.outputs.enabled }}
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          IFS= read -r image <<< "${IMAGE_TAGS}"
-          if [[ -z "${image}" ]]; then
-            echo "No image tag produced by metadata action" >&2
-            exit 1
+          image=""
+          if [[ "${PUBLISHED}" == "true" ]]; then
+            if [[ ! "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Missing image digest for published smoke test" >&2
+              exit 1
+            fi
+            image="ghcr.io/forkcommons/cueporch@${IMAGE_DIGEST}"
+            docker pull "${image}"
+          else
+            IFS= read -r image <<< "${IMAGE_TAGS}"
+            if [[ -z "${image}" ]]; then
+              echo "No image tag produced by metadata action" >&2
+              exit 1
+            fi
           fi
           name="cueporch-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           volume="${name}-data"
@@ -114,9 +175,6 @@ jobs:
             docker volume rm "${volume}" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          if [[ "${PUBLISHED}" == "true" ]]; then
-            docker pull "${image}"
-          fi
           if ! docker run -d \
             --name "${name}" \
             -p 127.0.0.1:19001:19001 \
@@ -145,4 +203,94 @@ jobs:
               exit 1
             fi
             echo "/${endpoint} returned HTTP 200"
+          done
+
+  merge:
+    name: Publish multi-arch manifest
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download platform digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/forkcommons/cueporch
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short,prefix=sha-
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+          labels: |
+            org.opencontainers.image.title=CuePorch
+            org.opencontainers.image.description=CuePorch institutional video publishing server
+
+      - name: Create and push multi-arch manifest
+        shell: bash
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mapfile -t digests < <(find "${RUNNER_TEMP}/digests" -maxdepth 1 -type f -printf '%f\n' | sort)
+          if [[ "${#digests[@]}" -ne 2 ]]; then
+            echo "Expected 2 platform digests, found ${#digests[@]}: ${digests[*]}" >&2
+            exit 1
+          fi
+          digest_refs=()
+          for digest in "${digests[@]}"; do
+            if [[ ! "${digest}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "Invalid digest filename: ${digest}" >&2
+              exit 1
+            fi
+            digest_refs+=("ghcr.io/forkcommons/cueporch@sha256:${digest}")
+          done
+          mapfile -t tags < <(jq -r '.tags[]' <<< "${DOCKER_METADATA_OUTPUT_JSON}")
+          if [[ "${#tags[@]}" -eq 0 ]]; then
+            echo "No image tags produced by metadata action" >&2
+            exit 1
+          fi
+          tag_args=()
+          for tag in "${tags[@]}"; do
+            tag_args+=("-t" "${tag}")
+          done
+          docker buildx imagetools create "${tag_args[@]}" "${digest_refs[@]}"
+
+      - name: Verify published multi-arch manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(jq -r '.tags[]' <<< "${DOCKER_METADATA_OUTPUT_JSON}")
+          if [[ "${#tags[@]}" -eq 0 ]]; then
+            echo "No image tags produced by metadata action" >&2
+            exit 1
+          fi
+          for image in "${tags[@]}"; do
+            platforms="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '.manifests[] | select(.platform) | "\(.platform.os)/\(.platform.architecture)"' | sort -u)"
+            for expected in linux/amd64 linux/arm64; do
+              if ! grep -qx "${expected}" <<< "${platforms}"; then
+                echo "Published manifest ${image} is missing ${expected}; found: ${platforms}" >&2
+                exit 1
+              fi
+            done
+            echo "${image} contains linux/amd64 and linux/arm64"
           done

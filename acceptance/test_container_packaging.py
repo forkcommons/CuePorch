@@ -209,6 +209,7 @@ def test_compose_supports_published_image_and_local_build():
     compose = _read("deploy/compose.server.yml")
     assert "image: ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.6.1}" in compose
     assert "build:\n      context: ..\n      dockerfile: deploy/Dockerfile" in compose
+    assert "platform:" not in compose, "Compose should let Docker select the host architecture"
     assert "cueporch_data:/data" in compose
     assert "curl -fsS http://127.0.0.1:19001/ready" in compose
     assert "CUEPORCH_OPERATOR_KEY: ${CUEPORCH_OPERATOR_KEY:?set 24+ char operator key}" in compose
@@ -258,13 +259,14 @@ def test_container_workflow_builds_and_pushes_with_ghcr_metadata():
     for setting in (
         "context: .",
         "file: deploy/Dockerfile",
-        "platforms: linux/amd64",
+        "platforms: ${{ matrix.platform }}",
         "cache-from: type=gha",
         "cache-to: type=gha,mode=max",
         "provenance:",
         "sbom:",
-        "push: ${{ steps.publish.outputs.enabled == 'true' }}",
-        "load: ${{ steps.publish.outputs.enabled != 'true' }}",
+        "push: false",
+        "load: true",
+        "outputs: type=image,name=ghcr.io/forkcommons/cueporch,push-by-digest=true,name-canonical=true,push=true",
     ):
         assert setting in workflow, f"container workflow missing {setting}"
 
@@ -288,3 +290,48 @@ def test_container_workflow_smoke_tests_health_and_ready():
     assert "http://127.0.0.1:19001/${endpoint}" in workflow
     assert '"${code}" == "200"' in workflow
     assert "docker logs" in workflow
+
+
+def test_dockerfile_has_no_hardcoded_architecture_assumptions():
+    dockerfile = _read("deploy/Dockerfile")
+    lowered = dockerfile.lower()
+    for architecture in ("amd64", "x86_64", "aarch64", "arm64"):
+        assert architecture not in lowered, (
+            f"deploy/Dockerfile must stay architecture-neutral; found {architecture}"
+        )
+
+
+def test_container_workflow_builds_native_amd64_and_arm64():
+    workflow = _read(".github/workflows/container.yml")
+    assert "runs-on: ${{ matrix.runner }}" in workflow
+    assert "fail-fast: false" in workflow
+    for platform, arch, runner in (
+        ("linux/amd64", "amd64", "ubuntu-24.04"),
+        ("linux/arm64", "arm64", "ubuntu-24.04-arm"),
+    ):
+        assert (
+            f"          - platform: {platform}\n"
+            f"            arch: {arch}\n"
+            f"            runner: {runner}"
+        ) in workflow
+    assert workflow.count("platforms: ${{ matrix.platform }}") >= 2
+    assert "push: false" in workflow
+    assert "load: true" in workflow
+
+
+def test_container_workflow_merges_and_verifies_multiarch_manifest():
+    workflow = _read(".github/workflows/container.yml")
+    assert "if: needs.build.outputs.publish == 'true'" in workflow
+    assert "actions/upload-artifact@" in workflow
+    assert "actions/download-artifact@" in workflow
+    assert "name: digests-${{ matrix.arch }}" in workflow
+    assert "pattern: digests-*" in workflow
+    assert "merge-multiple: true" in workflow
+
+    merge_block = workflow.split("\n  merge:\n", 1)[1]
+    assert "images: ghcr.io/forkcommons/cueporch" in merge_block
+    assert "type=semver,pattern={{version}}" in merge_block
+    assert "type=raw,value=latest,enable=" in merge_block
+    assert "docker buildx imagetools create" in merge_block
+    assert "docker buildx imagetools inspect" in merge_block
+    assert "for expected in linux/amd64 linux/arm64; do" in merge_block
