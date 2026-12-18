@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from io import StringIO
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 from flask import abort, render_template, request, Response
@@ -38,6 +39,7 @@ YOUTUBE_DATA = "https://www.googleapis.com/youtube/v3"
 YOUTUBE_REPORTS = "https://youtubeanalytics.googleapis.com/v2/reports"
 PAGE_SIZE = 25
 REPORT_LIMIT = 100
+MAX_WORKERS = 8
 TIKTOK_ADVERTISER = re.compile(r"[0-9]{1,30}")
 TUMBLR_POST = re.compile(r"[1-9][0-9]{0,19}")
 JOB = re.compile(r"(" + "|".join(sorted(PROVIDERS, key=len, reverse=True)) + r")-[0-9a-f]{32}")
@@ -394,6 +396,26 @@ def measure(job, connection, revision, destination):
         return status, empty_metrics(), reason
 
 
+def measure_all(pending, max_workers=MAX_WORKERS):
+    """Run provider lookups in a bounded pool; results follow input order.
+
+    Readers open their own short-lived SQLite connections and HTTP requests, and
+    OAuth refresh is serialised by the connection lock, so only network lookups
+    run on workers; callers keep their own transaction on the calling thread.
+    An unexpected error is re-raised (first in input order) after every sibling finishes.
+    """
+    def one(item):
+        _entry, job, connection, revision, destination = item
+        return measure(job, connection, revision, destination if isinstance(destination, str) else None)
+    items = list(pending)
+    if len(items) <= 1:
+        return [one(item) for item in items]
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(items))),
+                            thread_name_prefix="social-metrics") as pool:
+        futures = [pool.submit(one, item) for item in items]
+    return [future.result() for future in futures]
+
+
 def summarize(entries):
     statuses = {}
     for entry in entries:
@@ -572,9 +594,7 @@ def register(app, tx, origin, connections, read_works, title_for, operator_name,
             owner, actor = visibility(con, video)
             entries, pending, truncated = report_entries(con, video, provider, destination, owner, actor)
 
-        for entry, job, connection, revision, destination_value in pending:
-            destination_arg = destination_value if isinstance(destination_value, str) else None
-            status, values, reason = measure(job, connection, revision, destination_arg)
+        for (entry, *_rest), (status, values, reason) in zip(pending, measure_all(pending)):
             entry["status"], entry["metrics"], entry["reason"] = status, values, reason
 
         if pending:
