@@ -3,9 +3,25 @@ name: Acceptance CI
 on:
   workflow_dispatch:
   pull_request:
+    # Documentation-only changes skip the ~35-minute Acceptance run.
+    # main has no required status checks today; revisit if branch protection is enabled.
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "reports/**"
+      - "evidence/**"
+      - ".impeccable/**"
+      - "LICENSE*"
   push:
     branches:
       - main
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "reports/**"
+      - "evidence/**"
+      - ".impeccable/**"
+      - "LICENSE*"
 
 permissions:
   contents: read
