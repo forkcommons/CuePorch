@@ -699,6 +699,18 @@ async function load() {
             else {
                 element("vimeoScheduleNotice").hidden = false;
             }
+            const sourceNotice = element("vimeoSourceNotice");
+            const privacy = draft.source_visibility && draft.source_visibility !== "unknown"
+                ? `Vimeo source visibility was "${draft.source_visibility}".` : "";
+            const registration = draft.registration_required
+                ? "Vimeo required registration." : draft.registration_form
+                ? "Vimeo had an optional registration form." : "";
+            if (privacy || registration) {
+                sourceNotice.textContent = [privacy, registration,
+                    "CuePorch saves Vimeo events privately with embeds disabled; review registration, privacy, password/link settings, " +
+                        "capacity or waitlists, and Vimeo-only form logic in Live Events after saving."].filter(Boolean).join(" ");
+                sourceNotice.hidden = false;
+            }
             field("visibility").value = "private";
             showEmbedPolicy({ mode: "disabled", domains: [] });
             recurrence();
@@ -722,6 +734,9 @@ button("calendarRefresh").onclick = () => void action(load);
 function openEditor(current) {
     vimeoEvent = undefined;
     element("vimeoScheduleNotice").hidden = true;
+    const vimeoSourceNotice = element("vimeoSourceNotice");
+    vimeoSourceNotice.hidden = true;
+    vimeoSourceNotice.textContent = "";
     editing = current;
     form.reset();
     element("eventEditorHeading").textContent = current ? "Edit event" : "New event";

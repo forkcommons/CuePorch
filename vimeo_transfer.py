@@ -1691,9 +1691,9 @@ def live_event_archive_inventory(institution, source, account, video_ids):
             draft["registration_form"] = True
         if forced is True:
             draft["registration_required"] = True
-            issues.append("Vimeo reports required registration. Open Registration in Live Events to review the owner-supplied form and consent text.")
+            issues.append("Vimeo reports required registration. Open Registration in Live Events to review the owner-supplied form and consent text. Vimeo-only form logic, payment or ticketing fields, capacity or waitlist limits, and third-party form integrations must be recreated by hand.")
         elif registration is True:
-            issues.append("Vimeo reports a registration form. Open Registration in Live Events to review the owner-supplied form and consent text.")
+            issues.append("Vimeo reports a registration form. Open Registration in Live Events to review the owner-supplied form and consent text. Vimeo-only form logic, payment or ticketing fields, capacity or waitlist limits, and third-party form integrations must be recreated by hand.")
         inventory.append(dict(source_id=identifier, title=(title.strip()[:128] if isinstance(title, str) else "")
                               or "Untitled live event", source_visibility=visibility,
                               recordings=recordings, issues=issues, **draft))
