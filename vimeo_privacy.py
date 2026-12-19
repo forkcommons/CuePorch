@@ -1,10 +1,9 @@
 """Translate documented Vimeo visibility metadata into CuePorch sharing rules."""
 
-import json
-
 from flask import abort, request
 
 import library_privacy as sharing
+import safe_json
 from creator_private_mode import restricted
 import library_peer_handoff as handoff
 from library_trash import hidden
@@ -76,7 +75,7 @@ def catalog_state(con, work):
     elif con.execute("SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)).fetchone():
         state = "pending"
     elif (row := sharing.get_privacy(con, uid)) is not None:
-        state = "existing" if json.loads(row["settings"]) == settings else "local"
+        state = "existing" if sharing.decode_settings(row["settings"]) == settings else "local"
     else:
         state = "ready"
     return dict(state=state, issue=issue)
@@ -91,8 +90,10 @@ def catalog_restore_revision(con, uid):
            )""",
         (uid, uid),
     ).fetchone()
-    if row and row["payload"] and json.loads(row["payload"]).get("source") == CATALOG_RESTORE:
-        return row["id"].removeprefix("library-share-")
+    if row and row["payload"]:
+        payload = safe_json.loads(row["payload"])
+        if isinstance(payload, dict) and payload.get("source") == CATALOG_RESTORE:
+            return row["id"].removeprefix("library-share-")
     return None
 
 
@@ -113,6 +114,7 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
             ).fetchone()
             eligible = sharing.playback(work) is not None and managed_video is not False and not transferring
             current = sharing.get_privacy(con, uid)
+            current_settings = sharing.decode_settings(current["settings"]) if current else None
             if request.method == "PUT":
                 if not eligible:
                     abort(409, "Recover an MP4 viewing copy and complete any public hosted handoff before restoring source privacy.")
@@ -121,15 +123,16 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
                     abort(400)
                 settings, password = sharing.requested_settings(
                     dict(settings, password=body.get("password", "")),
-                    current["password_hash"] if current and json.loads(current["settings"])["visibility"] == "password" else None,
+                    current["password_hash"] if current_settings and current_settings["visibility"] == "password" else None,
                 )
-                enforce_sharing(con, settings=settings, prior=json.loads(current["settings"]) if current else None)
+                enforce_sharing(con, settings=settings, prior=current_settings)
                 if managed_video:
                     handoff.request_handoff(con, uid, managed_video)
                     recent_handoff = handoff.get(con, uid)
                 sharing.apply_settings(con, action, work, settings, password)
                 sharing.apply_pending(con)
                 current = sharing.get_privacy(con, uid)
+                current_settings = sharing.decode_settings(current["settings"]) if current else None
             pending = con.execute("SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
             return dict(
                 settings=settings,
@@ -141,5 +144,5 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
                 handoff=recent_handoff["state"] if recent_handoff else None,
                 handoff_error=recent_handoff["error"] if recent_handoff else None,
                 paths=sharing.share_paths(uid, current, restricted(con, uid))
-                if current and permits(work, json.loads(current["settings"])) else None,
+                if current and current_settings is not None and permits(work, current_settings) else None,
             )

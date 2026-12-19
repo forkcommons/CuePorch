@@ -1,7 +1,6 @@
 """Expiring account-free review links for an institution's retained video versions."""
 
 import hashlib
-import json
 import math
 import os
 import re
@@ -505,9 +504,12 @@ def register(app, tx, staff, credential_owner, get_work, title_for, root, replac
         if handoff and handoff["state"] == "pending":
             return False
         privacy_row = library_privacy.get_privacy(con, slug)
-        settings = json.loads(privacy_row["settings"]) if privacy_row is not None else None
-        if settings is not None and settings["visibility"] != "public":
-            return False
+        if privacy_row is not None:
+            settings = library_privacy.decode_settings(privacy_row["settings"])
+            if settings is None or settings["visibility"] != "public":
+                return False
+        else:
+            settings = None
         work = works_by_id.get(slug)
         if work is None:
             return True

@@ -2803,10 +2803,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 "SELECT j.work,j.status,j.remote,j.error,r.kind AS route_kind FROM publication_job j LEFT JOIN route r ON r.slug=j.work AND r.kind=j.kind ORDER BY j.rowid"
             ).fetchall()
             placement = dict(con.execute("SELECT work,folder FROM library_placement"))
-            visibility = {
-                row["work"]: json.loads(row["settings"])["visibility"]
-                for row in con.execute("SELECT work,settings FROM library_privacy")
-            }
+            visibility = {}
+            for row in con.execute("SELECT work,settings FROM library_privacy"):
+                settings = library_privacy.decode_settings(row["settings"])
+                visibility[row["work"]] = settings["visibility"] if settings is not None else "private"
             protected = {row[0] for row in con.execute("SELECT slug FROM route WHERE public_record=1")}
             local_delivery = {row[0] for row in con.execute(
                 "SELECT work FROM library_privacy UNION SELECT work FROM library_privacy_change "
@@ -2913,8 +2913,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 if not library_privacy.blocked(con, row["work"])
                 and not library_privacy.protected_route(con, row["work"])
             }
-            embed_pages = {row["work"]: json.loads(row["pages"])
-                           for row in con.execute("SELECT work,pages FROM library_embed_pages")}
+            embed_pages = {}
+            for row in con.execute("SELECT work,pages FROM library_embed_pages"):
+                pages = safe_json.loads(row["pages"])
+                if isinstance(pages, list) and all(isinstance(page, str) for page in pages):
+                    embed_pages[row["work"]] = pages
         buf = io.StringIO(newline="")
         csvout = csv.writer(buf)
         csvout.writerow(
@@ -2933,7 +2936,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
             kind = routes.get(w["id"])
             prefix = kind + "/" + w["id"] if kind else ""
             local = local_routes.get(w["id"])
-            if local and vimeo_privacy.permits(w, json.loads(local["settings"])):
+            local_settings = library_privacy.decode_settings(local["settings"]) if local is not None else None
+            if local is not None and local_settings is None:
+                paths = dict(watch=None, embed_url=None)
+            elif local is not None and vimeo_privacy.permits(w, local_settings):
                 paths = library_privacy.share_paths(w["id"], local, w["id"] in creator_private)
             elif w["id"] in creator_private:
                 paths = dict(watch=None, embed_url=None)

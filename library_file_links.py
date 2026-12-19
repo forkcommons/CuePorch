@@ -55,7 +55,9 @@ def active_policy(con, work, permits):
     if (row is None or library_privacy.blocked(con, uid) or library_privacy.protected_route(con, uid)
             or library_protected_media.managed(con, uid) or creator_private_mode.restricted(con, uid)):
         return None, None
-    settings = json.loads(row["settings"])
+    settings = library_privacy.decode_settings(row["settings"])
+    if settings is None:
+        return None, None
     handoff = library_peer_handoff.get(con, uid)
     if (settings["visibility"] != "public" or settings["embed"] != "anywhere"
             or library_registration.active(con, "video", uid) or not permits(work, settings)

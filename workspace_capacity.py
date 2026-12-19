@@ -1,7 +1,6 @@
 """Installation capacity and usage for the workspace Owner."""
 
 from datetime import datetime, timedelta, timezone
-import json
 import os
 import re
 import shutil
@@ -11,7 +10,7 @@ from flask import abort
 import ai_usage
 from browser_account_security import private, same_origin, secure_site
 from library_upload import max_upload_bytes
-from library_privacy import playback, unrestricted_for_search
+from library_privacy import decode_settings, playback, unrestricted_for_search
 import creator_private_mode
 import media_bandwidth
 import team_ai_policy
@@ -20,15 +19,17 @@ from team_group_roles import EFFECTIVE_ROLE, ROLES
 
 
 def storage_exempt_objects(con, works):
-    public = {row[0]: json.loads(row[1]) for row in con.execute("""
+    public = {}
+    for work, raw in con.execute("""
         SELECT p.work,p.settings FROM library_privacy p
-        WHERE json_extract(p.settings,'$.visibility')='public'
-          AND json_extract(p.settings,'$.embed')='disabled'
-          AND NOT EXISTS (SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=p.work)
+        WHERE NOT EXISTS (SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=p.work)
           AND NOT EXISTS (SELECT 1 FROM case_hold h WHERE h.active=1 AND h.work=p.work)
           AND NOT EXISTS (SELECT 1 FROM route r WHERE r.public_record=1 AND r.slug=p.work)
           AND NOT EXISTS (SELECT 1 FROM library_peer_handoff h WHERE h.work=p.work AND h.state='pending')
-    """)}
+    """):
+        settings = decode_settings(raw)
+        if settings and settings["visibility"] == "public" and settings["embed"] == "disabled":
+            public[work] = settings
     if not public:
         return set()
     restricted = creator_private_mode.restricted_works(con)

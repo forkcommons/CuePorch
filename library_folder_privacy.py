@@ -6,7 +6,6 @@ from flask import abort, request
 
 import library_privacy as sharing
 import library_upload_metadata as upload_metadata
-import safe_json
 from library_trash import hidden
 
 SCHEMA = """
@@ -32,8 +31,8 @@ def closest(con, folder):
 def apply_to_works(con, action, works, rule, enforce_sharing):
     if not rule:
         return 0
-    settings = safe_json.loads(rule["settings"])
-    if not isinstance(settings, dict):
+    settings = sharing.decode_settings(rule["settings"])
+    if settings is None:
         return 0
     affected = 0
     for work in works:
@@ -87,8 +86,8 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
                     upload_metadata.save_folder_defaults(con, folder, body[upload_metadata.FIELD])
                 if enabled:
                     settings, password = sharing.requested_settings(body, direct["password_hash"] if direct else None)
-                    prior = safe_json.loads(direct["settings"]) if direct else None
-                    enforce_sharing(con, settings=settings, prior=prior if isinstance(prior, dict) else None)
+                    prior = sharing.decode_settings(direct["settings"]) if direct else None
+                    enforce_sharing(con, settings=settings, prior=prior)
                     con.execute(
                         """INSERT INTO library_folder_privacy VALUES(?,?,?) ON CONFLICT(folder) DO UPDATE SET
                            settings=excluded.settings,password_hash=excluded.password_hash""",
@@ -100,7 +99,7 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
                 elif enabled is False:
                     con.execute("DELETE FROM library_folder_privacy WHERE folder=?", (folder,))
             effective = closest(con, folder)
-            effective_settings = safe_json.loads(effective["settings"]) if effective else None
+            effective_settings = sharing.decode_settings(effective["settings"]) if effective else None
             own_metadata, inherited_metadata = upload_metadata.folder_defaults(con, folder)
             appearance_presets = upload_metadata.appearance_presets(con)
             allowed = sharing_access(con)

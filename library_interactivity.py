@@ -132,6 +132,8 @@ def presentation(con, work, *, embed=False):
 
 
 def public_videos(con, read_works, title_for, eligible, except_id, eligible_candidate=None):
+    from library_privacy import decode_settings
+
     hosted = {
         row[0] for row in con.execute(
             """SELECT slug FROM route r WHERE kind='work'
@@ -153,7 +155,12 @@ def public_videos(con, read_works, title_for, eligible, except_id, eligible_cand
         uid = item["id"]
         if uid == except_id or uid in private or item.get("asset_type", "video") != "video":
             continue
-        access = json.loads(settings[uid]) if uid in settings else None
+        if uid in settings:
+            access = decode_settings(settings[uid])
+            if access is None:
+                continue
+        else:
+            access = None
         private_source = (
             isinstance(item.get("source_privacy"), str)
             and item["source_privacy"] not in ("public", "anybody")

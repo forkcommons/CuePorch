@@ -32,7 +32,10 @@ def restricted_works(con):
 
 def preview(con, member):
     row = con.execute("SELECT enabled,revision FROM creator_private_mode WHERE member=?", (member,)).fetchone()
-    works = con.execute("""SELECT o.work,p.revision, json_extract(p.settings,'$.visibility') AS visibility,
+    works = con.execute("""SELECT o.work,p.revision,
+        CASE WHEN json_valid(p.settings) THEN
+            CASE WHEN json_type(p.settings)='object' THEN json_extract(p.settings,'$.visibility') END
+        END AS visibility,
         EXISTS(SELECT 1 FROM route r WHERE r.slug=o.work AND r.kind='work' AND r.public_record=0) AS hosted,
         (SELECT c.revision FROM library_privacy_change c WHERE c.work=o.work) AS pending
         FROM team_owned_work o LEFT JOIN library_privacy p ON p.work=o.work WHERE o.member=?

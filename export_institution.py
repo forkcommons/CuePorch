@@ -14,6 +14,7 @@ from live_slide_recovery import copy_decks, has_table
 from portable_live_bindings import export_bindings
 from subtitle_translation_batches import export_history
 from protected_dash_recovery import FOLDER as PROTECTED_DASH
+import library_privacy
 import safe_json
 
 
@@ -211,8 +212,9 @@ def export(collection, database, target):
                            privacy.settings FROM library_protected_media media
                            LEFT JOIN library_privacy privacy ON media.work=privacy.work ORDER BY media.work""")
                 for row in rows:
+                    privacy = library_privacy.decode_settings(row["settings"]) if row["settings"] else None
                     protected[row["work"]] = dict(work=row["work"], state=row["state"], retained=row["retained"],
-                                                    privacy=json.loads(row["settings"]) if row["settings"] else None)
+                                                    privacy=privacy)
                 if protected:
                     record["library_protected_media"] = list(protected.values())
                     for work in manifest["works"]:
@@ -257,7 +259,7 @@ def export(collection, database, target):
                 from regional_availability import validated
 
                 record["library_regional_availability"] = [
-                    {"work": row["work"], "policy": validated(json.loads(row["policy"]))}
+                    {"work": row["work"], "policy": validated(safe_json.loads(row["policy"]))}
                     for row in db.execute(
                         "SELECT work, policy FROM library_regional_availability ORDER BY work"
                     )

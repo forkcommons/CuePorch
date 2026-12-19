@@ -17,7 +17,7 @@ from werkzeug.exceptions import HTTPException
 from catalog import video_version_key
 import creator_private_mode
 from event_capture import BusyError, CapacityError
-from library_privacy import blocked, get_privacy, protected_route
+from library_privacy import blocked, decode_settings, get_privacy, protected_route
 from library_protected_media import managed as protected_media_managed
 from library_timeline import find_cut, video_source
 from timeline_render import Clip, render
@@ -57,7 +57,8 @@ def permitted(con, work, visibility):
         return False
     policy = get_privacy(con, uid)
     if policy:
-        return json.loads(policy["settings"])["visibility"] == "public"
+        settings = decode_settings(policy["settings"])
+        return settings is not None and settings["visibility"] == "public"
     return protected_route(con, uid) or work.get("source_privacy") in ("public", "anybody")
 
 

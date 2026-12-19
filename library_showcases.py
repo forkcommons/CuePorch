@@ -6,6 +6,7 @@ from io import StringIO
 import json
 import math
 import re
+import safe_json
 from secrets import token_urlsafe
 from time import time
 from urllib.parse import urlsplit
@@ -156,7 +157,8 @@ def get_showcase(con, value, by_slug=False):
 
 
 def state(row):
-    return DEFAULTS | json.loads(row["settings"])
+    settings = safe_json.loads(row["settings"])
+    return DEFAULTS | (settings if isinstance(settings, dict) else {})
 
 
 def roku_visible(con, row, settings):
@@ -278,7 +280,12 @@ def content_policy(con, work, permits, showcase, embed, ancestor, internal, *, c
     if pending or (handoff and handoff["state"] == "pending"):
         return None
     row = privacy.get_privacy(con, uid)
-    policy = json.loads(row["settings"]) if row else privacy.DEFAULTS
+    if row:
+        policy = privacy.decode_settings(row["settings"])
+        if policy is None:
+            return None
+    else:
+        policy = privacy.DEFAULTS
     public_route = con.execute("SELECT 1 FROM route WHERE slug=? AND kind IN ('work','meeting')", (uid,)).fetchone()
     if not row and public_route:
         policy = (target_settings(work)[0] if work["provider"] == "vimeo"

@@ -17,11 +17,18 @@ from PIL import Image
 import pytest
 from werkzeug.security import check_password_hash
 
+import creator_private_mode
+import event_program
+import group_protected
 import institution
 import library_appearance
+import library_file_links
+import library_interactivity
 import library_registration
+import library_showcases
 import review_settings
 import unified_presets
+import vimeo_privacy
 from export_institution import export
 from installed_brand_kits import FIXTURE_FONT
 from installed_editing import fixture
@@ -4012,3 +4019,437 @@ def test_showcase_whitespace_password_handling(workspace):
         assert db.execute(
             "SELECT password FROM video_showcase WHERE id=?", (created["id"],)
         ).fetchone()[0] == digest
+
+
+def test_sharing_policy_withdrawal_tolerates_corrupt_legacy_privacy_rows(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    non_string = json.dumps({
+        "visibility": ["password"], "embed": "disabled", "domains": [], "download": False,
+    })
+    valid = json.dumps({
+        "visibility": "password", "embed": "disabled", "domains": [], "download": False,
+    })
+    valid_upload = json.dumps({
+        "visibility": "password", "embed": "anywhere", "domains": ["example.org"], "download": True,
+        "upload_metadata": {"license": "cc0"},
+    })
+    corrupt = (malformed, deep_json, non_string)
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT INTO library_privacy(work,settings,password_hash,revision,share_key) VALUES(?,?,?,?,NULL)",
+            ("valid-policy", valid, "stored-hash", "rev-valid"),
+        )
+        db.execute(
+            "INSERT INTO library_privacy_change VALUES(?,?,?,?,NULL,?,NULL)",
+            ("valid-change", valid, "stored-hash", "rev-valid", "approval-valid"),
+        )
+        db.execute(
+            "INSERT INTO library_upload_defaults VALUES(?,?,?)",
+            ("valid-upload", valid_upload, "stored-hash"),
+        )
+        db.execute(
+            "INSERT INTO library_folder_privacy VALUES(?,?,?)",
+            ("valid-folder", valid, "stored-hash"),
+        )
+        for index, raw in enumerate(corrupt):
+            db.execute(
+                "INSERT INTO library_privacy(work,settings,password_hash,revision,share_key) VALUES(?,?,?,?,NULL)",
+                (f"bad-policy-{index}", raw, "stored-hash", "rev-bad"),
+            )
+            db.execute(
+                "INSERT INTO library_privacy_change VALUES(?,?,?,?,NULL,?,NULL)",
+                (f"bad-change-{index}", raw, "stored-hash", "rev-bad", f"approval-bad-{index}"),
+            )
+            db.execute(
+                "INSERT INTO library_upload_defaults VALUES(?,?,?)",
+                (f"bad-upload-{index}", raw, "stored-hash"),
+            )
+            db.execute(
+                "INSERT INTO library_folder_privacy VALUES(?,?,?)",
+                (f"bad-folder-{index}", raw, "stored-hash"),
+            )
+
+    policy = ws.client.get("/api/team/sharing-policy", headers=ws.auth)
+    assert policy.status_code == 200, policy.get_data(as_text=True)
+    policy = policy.get_json()
+    rules = policy["rules"]
+    rules["admin"]["modes"] = ["private"]
+    rules["contributor"]["modes"] = ["private"]
+    changed = ws.client.put("/api/team/sharing-policy", headers=ws.mut, json={
+        "revision": policy["revision"], "rules": rules,
+    })
+    assert changed.status_code == 200, changed.get_data(as_text=True)
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        assert json.loads(db.execute(
+            "SELECT settings FROM library_privacy WHERE work='valid-policy'"
+        ).fetchone()[0]) == {"visibility": "private", "embed": "disabled", "domains": [], "download": False}
+        assert db.execute(
+            "SELECT password_hash FROM library_privacy WHERE work='valid-policy'"
+        ).fetchone()[0] is None
+        assert db.execute(
+            "SELECT 1 FROM library_privacy_change WHERE work='valid-change'"
+        ).fetchone() is None
+        valid_defaults = json.loads(db.execute(
+            "SELECT settings FROM library_upload_defaults WHERE actor='valid-upload'"
+        ).fetchone()[0])
+        assert valid_defaults["visibility"] == "private" and valid_defaults["upload_metadata"] == {"license": "cc0"}
+        assert db.execute(
+            "SELECT password_hash FROM library_upload_defaults WHERE actor='valid-upload'"
+        ).fetchone()[0] is None
+        assert json.loads(db.execute(
+            "SELECT settings FROM library_folder_privacy WHERE folder='valid-folder'"
+        ).fetchone()[0])["visibility"] == "private"
+        assert db.execute(
+            "SELECT password_hash FROM library_folder_privacy WHERE folder='valid-folder'"
+        ).fetchone()[0] is None
+        for table, key, prefix in (
+            ("library_privacy", "work", "bad-policy-"),
+            ("library_privacy_change", "work", "bad-change-"),
+            ("library_upload_defaults", "actor", "bad-upload-"),
+            ("library_folder_privacy", "folder", "bad-folder-"),
+        ):
+            assert db.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE {key} LIKE ? AND settings IN (?,?,?)",
+                (prefix + "%", *corrupt),
+            ).fetchone()[0] == 3
+
+
+def test_upload_multipart_deep_overrides_and_corrupt_folder_fallback(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    defaults = ws.client.put("/api/library/upload-defaults", headers=ws.mut, json={
+        "visibility": "unlisted", "embed": "anywhere", "domains": [], "download": False,
+    })
+    assert defaults.status_code == 200, defaults.get_data(as_text=True)
+
+    for field, value in (("privacy", deep_json), ("privacy", "[]"), ("upload_metadata", deep_json)):
+        response = ws.client.post("/api/library/uploads", headers=ws.mut, data={
+            "file": (io.BytesIO(ws.clip), f"Deep {field}.mp4"),
+            "upload_id": str(uuid.uuid4()),
+            field: value,
+        })
+        assert response.status_code == 400, response.get_data(as_text=True)
+
+    folder = create_folder(ws, "Corrupt folder rule")
+    non_string = json.dumps({
+        "visibility": ["unlisted"], "embed": "disabled", "domains": [], "download": False,
+    })
+    first = None
+    for index, raw in enumerate((deep_json, "{not-json", non_string)):
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute(
+                """INSERT INTO library_folder_privacy(folder,settings,password_hash) VALUES(?,?,?)
+                   ON CONFLICT(folder) DO UPDATE SET settings=excluded.settings,password_hash=excluded.password_hash""",
+                (folder, raw, "stored-hash"),
+            )
+        upload_id = str(uuid.uuid4())
+        uploaded = ws.client.post("/api/library/uploads", headers=ws.mut, data={
+            "file": (io.BytesIO(ws.clip), f"Corrupt folder {index}.mp4"),
+            "upload_id": upload_id,
+            "folder": folder,
+        })
+        assert uploaded.status_code == 201, uploaded.get_data(as_text=True)
+        receipt = uploaded.get_json()
+        assert receipt["visibility"] == "unlisted"
+        if first is None:
+            first = (receipt["id"], upload_id)
+
+    uid, upload_id = first
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE library_privacy SET settings=? WHERE work=?", (deep_json, uid))
+    repeated = ws.client.post("/api/library/uploads", headers=ws.mut, data={
+        "file": (io.BytesIO(ws.clip), "Corrupt folder 0.mp4"),
+        "upload_id": upload_id,
+    })
+    assert repeated.status_code == 200, repeated.get_data(as_text=True)
+    assert repeated.get_json()["visibility"] == "private"
+
+
+def test_corrupt_legacy_privacy_rows_fail_closed_for_library_privacy_group_and_watch_reads(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    non_string = json.dumps({
+        "visibility": ["public"], "embed": "anywhere", "domains": [], "download": False,
+    })
+    public = upload_video(ws, "Valid public privacy read")
+    works = [upload_video(ws, f"Corrupt privacy read {index}") for index in range(3)]
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        for uid, raw in zip(works, (deep_json, malformed, non_string)):
+            db.execute("UPDATE library_privacy SET settings=? WHERE work=?", (raw, uid))
+        db.execute("INSERT INTO library_embed_pages VALUES(?,?)", (works[0], deep_json))
+
+    listed = ws.client.get("/api/library", headers=ws.auth)
+    assert listed.status_code == 200, listed.get_data(as_text=True)
+    visible = {item["id"]: item for item in listed.get_json()}
+    assert visible[public]["visibility"] == "public"
+    for uid in works:
+        assert visible[uid]["visibility"] == "private"
+
+    for uid in works:
+        privacy = ws.client.get(f"/api/library/work/{uid}/privacy", headers=ws.auth)
+        assert privacy.status_code == 200, privacy.get_data(as_text=True)
+        privacy = privacy.get_json()
+        assert privacy["visibility"] == "private"
+        assert privacy["watch"] is None and privacy["embed_url"] is None
+
+    group = ws.client.get(f"/api/library/work/{works[0]}/group-playback", headers=ws.auth)
+    assert group.status_code == 200, group.get_data(as_text=True)
+    assert group.get_json()["can_grant"] is False
+
+    for uid in works:
+        watch = ws.client.get(f"/watch/work/{uid}")
+        assert watch.status_code == 404, watch.get_data(as_text=True)
+
+    valid_watch = ws.client.get(f"/watch/work/{public}")
+    assert valid_watch.status_code == 200, valid_watch.get_data(as_text=True)
+    links = ws.client.get(f"/api/library/work/{works[0]}/file-links", headers=ws.auth)
+    assert links.status_code == 200, links.get_data(as_text=True)
+    assert links.get_json()["state"] == "unavailable"
+    storage = ws.client.get("/api/library/storage", headers=ws.auth)
+    assert storage.status_code == 200, storage.get_data(as_text=True)
+
+    mapping = ws.client.get("/api/embed-map.csv", headers=ws.auth)
+    assert mapping.status_code == 200, mapping.get_data(as_text=True)
+    text = mapping.get_data(as_text=True)
+    assert f"/watch/work/{works[0]}" not in text
+    assert f"/embed/work/{works[0]}" not in text
+
+    manifest = json.loads((ws.root / "manifest.json").read_text(encoding="utf-8"))
+    works_by_id = {item["id"]: item for item in manifest["works"]}
+    with closing(sqlite3.connect(ws.db)) as db:
+        db.row_factory = sqlite3.Row
+        corrupt_work = works_by_id[works[0]]
+        assert event_program.permitted(db, corrupt_work, "public") is False
+        assert library_file_links.active_policy(db, corrupt_work, vimeo_privacy.permits) == (None, None)
+        assert library_showcases.content_policy(
+            db, corrupt_work, vimeo_privacy.permits, library_showcases.DEFAULTS,
+            False, "", False,
+        ) is None
+        public_videos = library_interactivity.public_videos(
+            db, lambda: list(works_by_id.values()), lambda con, item: item["title"],
+            vimeo_privacy.permits, works[0],
+        )
+        assert public in {item["id"] for item in public_videos}
+        assert not ({*works} & {item["id"] for item in public_videos})
+        db.execute("INSERT INTO team_owned_work(work,member) VALUES(?,?)", (works[0], "preview-member"))
+        preview = creator_private_mode.preview(db, "preview-member")
+        assert preview["owned"] == 1 and preview["public"] == 0
+        revision = db.execute(
+            "SELECT revision FROM library_privacy WHERE work=?", (works[0],)
+        ).fetchone()["revision"]
+        db.execute(
+            "INSERT INTO audience_group VALUES(?,?,?,?,?,?,?,?)",
+            ("group-1", "group-one", "owner-1", "Group one", "", "public", "group-rev", 0.0),
+        )
+        db.execute(
+            "INSERT INTO action(id,step,payload,status,decision,actor,created) VALUES(?,?,?,?,?,?,?)",
+            ("group-grant-action", "publication", "{}", "eligible", "automatic", None, 0.0),
+        )
+        db.execute(
+            "INSERT INTO audience_group_playback_grant VALUES(?,?,?,?,?)",
+            ("group-1", works[0], revision, "grant-rev", "group-grant-action"),
+        )
+        db.commit()
+        assert group_protected.available(db, "group-1") == []
+
+
+def test_corrupt_legacy_regional_policy_and_export_stay_safe(workspace):
+    ws = workspace
+    work = upload_video(ws, "Corrupt regional policy work")
+    deep_json = "[" * 5000 + "]" * 5000
+    variants = (
+        deep_json,
+        "{not-json",
+        json.dumps({"mode": ["allow"], "areas": ["US-CO"]}),
+    )
+    for raw in variants:
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute("INSERT OR REPLACE INTO library_regional_availability(work,policy) VALUES(?,?)", (work, raw))
+        regions = ws.client.get(f"/api/library/work/{work}/regions", headers=ws.auth)
+        assert regions.status_code == 409, regions.get_data(as_text=True)
+        exported = ws.client.get(f"/api/library/work/{work}/regions/export", headers=ws.auth)
+        assert exported.status_code == 409, exported.get_data(as_text=True)
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("INSERT OR REPLACE INTO library_regional_availability(work,policy) VALUES(?,?)", (work, deep_json))
+    watch = ws.client.get(f"/watch/work/{work}")
+    assert watch.status_code == 404, watch.get_data(as_text=True)
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("DELETE FROM library_regional_availability WHERE work=?", (work,))
+        db.execute("UPDATE library_privacy SET settings=? WHERE work=?", (deep_json, work))
+        db.execute(
+            """INSERT OR REPLACE INTO library_protected_media(work,state,source,active_source)
+               VALUES(?,?,?,NULL)""",
+            (work, "ready", work),
+        )
+    target = ws.tmp / "corrupt-privacy-export"
+    export(ws.root, ws.db, target)
+    rights = json.loads((target / "rights-and-routes.json").read_text(encoding="utf-8"))
+    record, = [item for item in rights["library_protected_media"] if item["work"] == work]
+    assert record["privacy"] is None
+    manifest = json.loads((target / "collection" / "manifest.json").read_text(encoding="utf-8"))
+    assert next(item for item in manifest["works"] if item["id"] == work)["publication"] == "private"
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("INSERT OR REPLACE INTO library_regional_availability(work,policy) VALUES(?,?)", (work, deep_json))
+    failed = ws.tmp / "deep-regional-export"
+    with pytest.raises(ValueError):
+        export(ws.root, ws.db, failed)
+    assert not failed.exists()
+
+
+def test_corrupt_legacy_privacy_blocks_review_link_recommendations(workspace):
+    ws = workspace
+    reviewed = upload_video(ws, "Review link host")
+    eligible = upload_video(ws, "Eligible recommendation")
+    corrupt = upload_video(ws, "Corrupt recommendation")
+    deep_json = "[" * 5000 + "]" * 5000
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE library_privacy SET settings=? WHERE work=?", (deep_json, corrupt))
+        for uid, title in ((eligible, "Eligible recommendation"), (corrupt, "Corrupt recommendation")):
+            db.execute(
+                """INSERT OR REPLACE INTO route
+                   (kind,slug,destination,description,public_record,current_action)
+                   VALUES('work',?,?,?,?,NULL)""",
+                (uid, "/watch/work/" + uid, title, 0),
+            )
+
+    created = ws.client.post(
+        f"/api/library/work/{reviewed}/review-links", headers=ws.mut,
+        json={
+            "name": "Corrupt recommendation", "password": "review-passphrase",
+            "allow_comment": True, "show_other_videos": True,
+        },
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    link = created.get_json()
+    anonymous = ws.app.test_client()
+    locked = anonymous.get(link["path"])
+    assert locked.status_code == 200, locked.get_data(as_text=True)
+    unlocked = anonymous.post(link["path"] + "/unlock", data={"password": "review-passphrase"})
+    assert unlocked.status_code == 303, unlocked.get_data(as_text=True)
+    page = anonymous.get(unlocked.headers["Location"])
+    assert page.status_code == 200, page.get_data(as_text=True)
+    html = page.get_data(as_text=True)
+    assert f'href="/watch/work/{eligible}"' in html
+    assert f'href="/watch/work/{corrupt}"' not in html
+
+
+def test_corrupt_legacy_discovery_and_sitemap_reads_stay_available(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "https://station.example")
+    monkeypatch.setattr(institution.library_worker, "start", lambda *args, **kwargs: lambda: None)
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    (root / "manifest.json").write_text(
+        json.dumps(dict(institution="Station", schema=1, works=[])), encoding="utf-8",
+    )
+    clip = tmp_path / "clip.mp4"
+    fixture(clip)
+    operator = secrets.token_urlsafe(32)
+    database = tmp_path / "workspace.sqlite"
+    deep_json = "[" * 5000 + "]" * 5000
+    with ExitStack() as cleanup:
+        app = institution.create_app(root, database, operator, "Station")
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        client = app.test_client()
+        auth = {"Authorization": "Bearer " + operator}
+        ws = SimpleNamespace(
+            app=app, client=client, auth=auth, mut=auth | LOGIN_HEADERS,
+            root=root, db=database, tmp=tmp_path, clip=clip.read_bytes(),
+        )
+        public_work = upload_video(ws, "Discovery public work")
+        corrupt_work = upload_video(ws, "Discovery corrupt work")
+        nonstring_work = upload_video(ws, "Discovery non-string work")
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE library_privacy SET settings=? WHERE work=?", (deep_json, corrupt_work))
+            db.execute(
+                "UPDATE library_privacy SET settings=? WHERE work=?",
+                (json.dumps({
+                    "visibility": ["public"], "embed": "anywhere", "domains": [], "download": False,
+                }), nonstring_work),
+            )
+            db.execute(
+                "INSERT INTO action VALUES(?,?,?,?,?,?,?)",
+                ("deep-series-action", "publication", "{}", "eligible", "automatic", None, 0.0),
+            )
+            db.execute(
+                "INSERT INTO live_series_page VALUES(?,?,?,?,?,?)",
+                ("deep-series", "deep-series", "deep-rev", deep_json, "deep-series-action",
+                 "2026-01-01T00:00:00Z"),
+            )
+            db.execute(
+                "INSERT INTO video_showcase VALUES(?,?,?,?,NULL,?)",
+                ("corrupt-showcase", "corrupt-showcase", "corrupt-showcase-rev", deep_json,
+                 "2026-01-01T00:00:00Z"),
+            )
+
+        listing = client.get("/")
+        assert listing.status_code == 200, listing.get_data(as_text=True)
+        html = listing.get_data(as_text=True)
+        assert f"/watch/work/{public_work}" in html
+        assert corrupt_work not in html
+        assert nonstring_work not in html
+
+        sitemap = client.get("/sitemap.xml")
+        assert sitemap.status_code == 200, sitemap.get_data(as_text=True)
+        xml = sitemap.get_data(as_text=True)
+        assert f"/watch/work/{public_work}" in xml
+        assert corrupt_work not in xml and nonstring_work not in xml
+        assert "deep-series" not in xml
+        assert "corrupt-showcase" not in xml
+
+
+def test_corrupt_legacy_privacy_survives_vimeo_source_privacy_reads(workspace):
+    ws = workspace
+    manifest_path = ws.root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    digest = hashlib.sha256(ws.clip).hexdigest()
+    (ws.root / "objects" / digest).write_bytes(ws.clip)
+    work = {
+        "id": "vimeo-corrupt-privacy-read",
+        "title": "Vimeo corrupt privacy read",
+        "provider": "vimeo",
+        "asset_type": "video",
+        "source_id": "123",
+        "source_url": "https://vimeo.com/123",
+        "source_privacy": "public",
+        "source_embed_policy": "public",
+        "source_privacy_details": {"download": False},
+        "disposition": "playable",
+        "files": [{"role": "playback", "format": "mp4", "sha256": digest, "bytes": len(ws.clip)}],
+    }
+    manifest["works"].append(work)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    deep_json = "[" * 5000 + "]" * 5000
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute(
+            "INSERT INTO library_privacy(work,settings,password_hash,revision,share_key) VALUES(?,?,?,?,NULL)",
+            (work["id"], deep_json, None, "corrupt-rev"),
+        )
+        db.execute(
+            "INSERT INTO action VALUES(?,?,?,?,?,?,?)",
+            ("library-share-corrupt-rev", "publication", deep_json, "eligible", "automatic", None, 0.0),
+        )
+        assert vimeo_privacy.catalog_state(db, work)["state"] == "local"
+        assert vimeo_privacy.catalog_restore_revision(db, work["id"]) is None
+
+    endpoint = f"/api/library/work/{work['id']}/source-privacy"
+    current = ws.client.get(endpoint, headers=ws.auth)
+    assert current.status_code == 200, current.get_data(as_text=True)
+    current = current.get_json()
+    assert current["settings"]["visibility"] == "public"
+    assert current["paths"] is None
+
+    restored = ws.client.put(endpoint, headers=ws.mut, json={"password": ""})
+    assert restored.status_code == 200, restored.get_data(as_text=True)
+    restored = restored.get_json()
+    assert restored["settings"]["visibility"] == "public"
+    assert restored["paths"]["watch"] == f"/watch/work/{work['id']}"

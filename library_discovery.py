@@ -14,7 +14,8 @@ import creator_private_mode
 import viewer_locale
 import team_branding
 import public_search_metadata
-from library_privacy import playback, unrestricted_for_search
+import safe_json
+from library_privacy import DEFAULTS, decode_settings, playback, unrestricted_for_search
 from library_thumbnail import selected_thumbnail, thumbnail_type
 
 SCHEMA = """
@@ -35,7 +36,7 @@ def listing(con, read_works, title_for, permits, item=None):
     )}
     private.update(creator_private_mode.restricted_works(con))
     handoffs = dict(con.execute("SELECT work,state FROM library_peer_handoff"))
-    access = {row[0]: json.loads(row[1]) for row in con.execute("SELECT work,settings FROM library_privacy")}
+    access = {row[0]: decode_settings(row[1], DEFAULTS) for row in con.execute("SELECT work,settings FROM library_privacy")}
     routes = con.execute("SELECT kind,slug,description,public_record FROM route").fetchall()
     protected = {row["slug"] for row in routes if row["public_record"]}
     entries = {}
@@ -145,8 +146,9 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
             except sqlite3.OperationalError:
                 series_rows = []
             for row in series_rows:
-                values = json.loads(row["settings"])
-                if values.get("visibility") == "public" and not values.get("custom_host"):
+                values = safe_json.loads(row["settings"])
+                if (isinstance(values, dict) and values.get("visibility") == "public"
+                        and not values.get("custom_host")):
                     paths.append(url_for("event_series_view", slug=row["slug"]))
         if page is None and len(paths) > SITEMAP_LIMIT:
             document = xml.Element("sitemapindex", xmlns=SITEMAP_NAMESPACE)
