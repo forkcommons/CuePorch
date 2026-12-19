@@ -3242,6 +3242,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
         manifest = read_manifest()
         queued = 0
         with tx() as con:
+            enforce_sharing(con, feature="outbound",
+                            settings=library_privacy.DEFAULTS | {"visibility": "public"})
             for item in manifest["works"]:
                 if (
                     item["provider"] != "vimeo"
