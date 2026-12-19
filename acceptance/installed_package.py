@@ -4,6 +4,7 @@ import argparse, csv, hashlib, io, json, os, platform, shutil, socket, subproces
 from contextlib import ExitStack
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
 import requests
 from playwright.sync_api import expect, sync_playwright
 from demo_source import build_server
@@ -1031,7 +1032,18 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     section2_navigation_help_activity = check_section2_navigation_activity(
                         pw, browser, base, home, auth, root,
                     )
-                    workspace_tours = check_workspace_tour(browser, base, auth, copy["work"])
+                    with replacement.open("rb") as stream:
+                        tour_upload = requests.post(
+                            base + "/api/library/uploads",
+                            headers=auth,
+                            timeout=30,
+                            data={"upload_id": uuid4().hex},
+                            files={"file": ("Workspace tour.mp4", stream, "video/mp4")},
+                        )
+                    tour_upload.raise_for_status()
+                    workspace_tours = check_workspace_tour(
+                        browser, base, auth, tour_upload.json()["id"],
+                    )
                     browser.close()
                     results.append(
                         dict(

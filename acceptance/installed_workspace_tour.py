@@ -8,6 +8,10 @@ import requests
 from playwright.sync_api import expect
 
 
+REVIEW_PASSWORD = "Installed workspace tour review password"
+LIVE_EVENT_LEAD = timedelta(minutes=10)
+LIVE_EVENT_DURATION = timedelta(minutes=15)
+LIVE_EVENT_TIME_FORMAT = "%Y-%m-%dT%H:%M"
 VIDEO_DETAILS_TOUR_STEPS = (
     ("#previewTitle", "Preview the video"),
     ("#videoMetaTitle", "Describe the video"),
@@ -25,6 +29,64 @@ LIVE_STUDIO_TOUR_STEPS = (
 )
 
 
+def live_event_payload(now, nonce):
+    """Build the scheduled Live Studio production payload for the tour check."""
+    start = now + LIVE_EVENT_LEAD
+    end = start + LIVE_EVENT_DURATION
+    return dict(
+        title=f"Installed tour production {nonce}",
+        slug=f"installed-tour-{nonce}",
+        type="live",
+        latency="standard",
+        visibility="private",
+        save_replay=False,
+        dvr_seconds=120,
+        schedule=dict(
+            timezone="UTC",
+            repeat="none",
+            start=start.strftime(LIVE_EVENT_TIME_FORMAT),
+            end=end.strftime(LIVE_EVENT_TIME_FORMAT),
+        ),
+    )
+
+
+def review_link_payload(nonce, password=REVIEW_PASSWORD):
+    """Build the password-protected, commenting review-link payload."""
+    return dict(
+        name=f"Installed workspace tour {nonce}",
+        password=password,
+        allow_comment=True,
+    )
+
+
+def prepare_workspace_tour(base, auth, work, *, post=requests.post, now=None, nonce=None):
+    """Create the live production and protected review link used by the tour checks."""
+    nonce = nonce or uuid4().hex[:8]
+    now = now or datetime.now(timezone.utc)
+    event = post(
+        base + "/api/live-events",
+        headers=auth,
+        timeout=10,
+        json=live_event_payload(now, nonce),
+    )
+    assert event.status_code == 201, event.text
+    production = event.json()
+    occurrence = production["occurrences"][0]["id"]
+    review = post(
+        base + f"/api/library/work/{work}/review-links",
+        headers=auth,
+        timeout=10,
+        json=review_link_payload(nonce),
+    )
+    assert review.status_code == 201, review.text
+    return dict(
+        production=production,
+        occurrence=occurrence,
+        review_password=REVIEW_PASSWORD,
+        review_path=review.json()["path"],
+    )
+
+
 def check_tour(page, steps):
     """Walk one workspace tour from keyboard entry through dismiss and finish."""
     open_tour = page.get_by_role("button", name="Take a tour")
@@ -34,7 +96,7 @@ def check_tour(page, steps):
     def step(position):
         anchor, title = steps[position - 1]
         expect(page.locator(f"{anchor}.workspace-tour-highlight + #workspaceTourMark")).to_be_visible()
-        expect(mark.get_by_role("heading", name=title)).to_be_focused()
+        expect(mark.get_by_role("heading", name=title, exact=True)).to_be_focused()
         expect(progress).to_have_text(f"Step {position} of {len(steps)}")
 
     expect(open_tour).to_be_visible()
@@ -64,44 +126,11 @@ def check_tour(page, steps):
 def check_workspace_tour(browser, base, auth, work):
     """Verify installed details, protected-review and Live Studio tours."""
     token = auth["Authorization"].split(" ", 1)[1]
-    now = datetime.now(timezone.utc)
-    event = requests.post(
-        base + "/api/live-events",
-        headers=auth,
-        timeout=10,
-        json=dict(
-            title=f"Installed tour production {uuid4().hex[:8]}",
-            slug=f"installed-tour-{uuid4().hex[:8]}",
-            type="live",
-            latency="standard",
-            visibility="private",
-            save_replay=False,
-            dvr_seconds=120,
-            schedule=dict(
-                timezone="UTC",
-                repeat="none",
-                start=(now + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M"),
-                end=(now + timedelta(minutes=25)).strftime("%Y-%m-%dT%H:%M"),
-            ),
-        ),
-    )
-    assert event.status_code == 201, event.text
-    production = event.json()
-    occurrence = production["occurrences"][0]["id"]
-
-    review_password = "Installed workspace tour review password"
-    review = requests.post(
-        base + f"/api/library/work/{work}/review-links",
-        headers=auth,
-        timeout=10,
-        json=dict(
-            name=f"Installed workspace tour {uuid4().hex[:8]}",
-            password=review_password,
-            allow_comment=True,
-        ),
-    )
-    assert review.status_code == 201, review.text
-    review_path = review.json()["path"]
+    setup = prepare_workspace_tour(base, auth, work)
+    production = setup["production"]
+    occurrence = setup["occurrence"]
+    review_password = setup["review_password"]
+    review_path = setup["review_path"]
 
     with browser.new_context() as operator, browser.new_context(viewport={"width": 1366, "height": 900}) as visitor:
         operator.add_init_script(f"sessionStorage.setItem('cueporchOperator', {json.dumps(token)})")

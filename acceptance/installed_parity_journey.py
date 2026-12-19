@@ -32,7 +32,7 @@ def expected_navigation_label(href):
     """Return the primary navigation landmark rendered for an in-app destination."""
     parts = urlsplit(href)
     path = parts.path or "/"
-    team = parse_qs(parts.query).get("team") == ["1"]
+    team = parse_qs(parts.query).get("team", [None])[0] == "1"
     if path == "/team" or path.startswith("/team/"):
         return "Team workspace navigation"
     if path in ("/operator/presets", "/operator/brand-kits"):
@@ -42,6 +42,30 @@ def expected_navigation_label(href):
     if path in ("/help", "/help/requests", "/whats-new") or path.startswith(("/help/", "/whats-new/")):
         return "Team workspace navigation" if team else "Operator workspace"
     return "Watch"
+
+
+def wait_for_team_navigation_hydration(page, timeout=15000):
+    """Wait for refreshTeamNavigation() to reveal the session-scoped team links."""
+    page.wait_for_function(
+        """() => {
+            const nav = document.querySelector('[data-team-navigation]');
+            return Boolean(nav)
+                && [...nav.querySelectorAll('a[data-access]')].every(link => !link.hidden);
+        }""",
+        timeout=timeout,
+    )
+
+
+def assert_preserved_destination(current_url, destination, label):
+    """Assert navigation kept the route path and any query parameters it was given."""
+    current = urlsplit(current_url)
+    expected = urlsplit(destination)
+    assert current.path == expected.path, f"{label} redirected from {destination} to {current_url}"
+    current_query = parse_qs(current.query)
+    for name, values in parse_qs(expected.query).items():
+        assert current_query.get(name) == values, (
+            f"{label} did not preserve {name}={values[0]} from {destination} (loaded {current_url})"
+        )
 
 
 def check_four_role_journey(pw, browser, base, home, auth, workdir):
@@ -209,24 +233,34 @@ def check_navigation_destinations(browser, base, admin, admin_id, headers):
     expect(page.locator("#teamIdentity")).to_be_visible()
     team_nav = page.get_by_role("navigation", name="Team workspace navigation", exact=True)
     expect(team_nav).to_be_visible()
+    wait_for_team_navigation_hydration(page)
     team_routes = []
     for index in range(team_nav.get_by_role("link").count()):
         link = team_nav.get_by_role("link").nth(index)
         if link.is_visible():
             href = link.get_attribute("href")
-            if href and urlsplit(href).netloc == "" and not href.startswith("/operator"):
-                team_routes.append((link.inner_text().strip(), href))
+            if href and urlsplit(href).netloc == "":
+                parts = urlsplit(href)
+                team_operator = (
+                    parts.path.startswith("/operator")
+                    and parse_qs(parts.query).get("team", [None])[0] == "1"
+                )
+                if not parts.path.startswith("/operator") or team_operator:
+                    team_routes.append((link.inner_text().strip(), href))
     assert team_routes, "The Owner account had no visible local team navigation destinations."
     for label, href in team_routes:
         destination = urljoin(base + "/", href)
         response = page.goto(destination)
         assert response and response.status == 200, f"{label} at {href}: {response.status if response else None}"
-        assert urlsplit(page.url).path == urlsplit(destination).path, f"{label} redirected from {href} to {page.url}"
+        assert_preserved_destination(page.url, destination, label)
         landmark = expected_navigation_label(href)
         nav = page.get_by_role("navigation", name=landmark, exact=True)
-        expect(nav).to_be_visible()
-        if landmark != "Watch":
-            expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible()
+        expect(nav).to_be_visible(timeout=15000)
+        if landmark == "Team workspace navigation":
+            wait_for_team_navigation_hydration(page)
+            expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible(timeout=15000)
+        elif landmark != "Watch":
+            expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible(timeout=15000)
 
     console = browser.new_page()
     console.add_init_script(
@@ -247,12 +281,12 @@ def check_navigation_destinations(browser, base, admin, admin_id, headers):
         destination = urljoin(base + "/", href)
         response = console.goto(destination)
         assert response and response.status == 200, f"{label} at {href}: {response.status if response else None}"
-        assert urlsplit(console.url).path == urlsplit(destination).path, f"{label} redirected from {href} to {console.url}"
+        assert_preserved_destination(console.url, destination, label)
         landmark = expected_navigation_label(href)
         nav = console.get_by_role("navigation", name=landmark, exact=True)
-        expect(nav).to_be_visible()
+        expect(nav).to_be_visible(timeout=15000)
         if landmark != "Watch":
-            expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible()
+            expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible(timeout=15000)
     return dict(team_destinations=len(team_routes), operator_destinations=len(operator_routes))
 
 
