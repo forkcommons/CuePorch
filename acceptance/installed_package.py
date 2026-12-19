@@ -50,6 +50,7 @@ from installed_showcases import check_showcases, check_transferred_showcase
 from installed_timeline import check_timeline, timeline_fixtures
 from installed_brand_kits import check_brand_kits, check_studio_brand_kits
 from installed_parity_journey import check_four_role_journey, check_section2_navigation_activity
+from installed_workspace_tour import check_workspace_tour
 
 p = argparse.ArgumentParser()
 p.add_argument("launcher", type=Path)
@@ -1030,6 +1031,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     section2_navigation_help_activity = check_section2_navigation_activity(
                         pw, browser, base, home, auth, root,
                     )
+                    workspace_tours = check_workspace_tour(browser, base, auth, copy["work"])
                     browser.close()
                     results.append(
                         dict(
@@ -1070,6 +1072,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             event_regions=event_regions,
                             installed_four_role_journey=installed_four_role_journey,
                             section2_navigation_help_activity=section2_navigation_help_activity,
+                            workspace_tours=workspace_tours,
                         )
                     )
                 shut_down(proc, base, desktop, home)

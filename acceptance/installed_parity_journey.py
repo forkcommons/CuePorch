@@ -11,7 +11,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 from uuid import uuid4
 
 import requests
@@ -26,6 +26,22 @@ from installed_embed_builder import PublisherPage
 from installed_team_accounts import PASSWORD, TEAM
 from test_cross_role_journey import COMMENT, PUBLIC, PRIVATE, TITLE, decode, invite
 from test_exhibition import running
+
+
+def expected_navigation_label(href):
+    """Return the primary navigation landmark rendered for an in-app destination."""
+    parts = urlsplit(href)
+    path = parts.path or "/"
+    team = parse_qs(parts.query).get("team") == ["1"]
+    if path == "/team" or path.startswith("/team/"):
+        return "Team workspace navigation"
+    if path in ("/operator/presets", "/operator/brand-kits"):
+        return "Team workspace navigation" if team else "Operator workspace"
+    if path == "/operator" or path.startswith("/operator/"):
+        return "Operator workspace"
+    if path in ("/help", "/help/requests", "/whats-new") or path.startswith(("/help/", "/whats-new/")):
+        return "Team workspace navigation" if team else "Operator workspace"
+    return "Watch"
 
 
 def check_four_role_journey(pw, browser, base, home, auth, workdir):
@@ -190,6 +206,7 @@ def check_navigation_destinations(browser, base, admin, admin_id, headers):
 
     page = admin.new_page()
     assert page.goto(base + "/team").ok
+    expect(page.locator("#teamIdentity")).to_be_visible()
     team_nav = page.get_by_role("navigation", name="Team workspace navigation", exact=True)
     expect(team_nav).to_be_visible()
     team_routes = []
@@ -201,14 +218,15 @@ def check_navigation_destinations(browser, base, admin, admin_id, headers):
                 team_routes.append((link.inner_text().strip(), href))
     assert team_routes, "The Owner account had no visible local team navigation destinations."
     for label, href in team_routes:
-        response = page.goto(urljoin(base + "/", href))
+        destination = urljoin(base + "/", href)
+        response = page.goto(destination)
         assert response and response.status == 200, f"{label} at {href}: {response.status if response else None}"
-        team_nav = page.get_by_role("navigation", name="Team workspace navigation", exact=True)
-        if team_nav.count():
-            expect(team_nav).to_be_visible()
-            expect(team_nav.get_by_role("link", name=label, exact=True)).to_be_visible()
-        else:
-            expect(page.get_by_role("navigation", name="Watch", exact=True)).to_be_visible()
+        assert urlsplit(page.url).path == urlsplit(destination).path, f"{label} redirected from {href} to {page.url}"
+        landmark = expected_navigation_label(href)
+        nav = page.get_by_role("navigation", name=landmark, exact=True)
+        expect(nav).to_be_visible()
+        if landmark != "Watch":
+            expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible()
 
     console = browser.new_page()
     console.add_init_script(
@@ -226,14 +244,15 @@ def check_navigation_destinations(browser, base, admin, admin_id, headers):
                 operator_routes.append((link.inner_text().strip(), href))
     assert operator_routes, "The Operator account had no visible local navigation destinations."
     for label, href in operator_routes:
-        response = console.goto(urljoin(base + "/", href))
+        destination = urljoin(base + "/", href)
+        response = console.goto(destination)
         assert response and response.status == 200, f"{label} at {href}: {response.status if response else None}"
-        operator_nav = console.get_by_role("navigation", name="Operator workspace", exact=True)
-        if operator_nav.count():
-            expect(operator_nav).to_be_visible()
-            expect(operator_nav.get_by_role("link", name=label, exact=True)).to_be_visible()
-        else:
-            expect(console.get_by_role("navigation", name="Watch", exact=True)).to_be_visible()
+        assert urlsplit(console.url).path == urlsplit(destination).path, f"{label} redirected from {href} to {console.url}"
+        landmark = expected_navigation_label(href)
+        nav = console.get_by_role("navigation", name=landmark, exact=True)
+        expect(nav).to_be_visible()
+        if landmark != "Watch":
+            expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible()
     return dict(team_destinations=len(team_routes), operator_destinations=len(operator_routes))
 
 
@@ -261,14 +280,18 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
         assert admin_page.reload().ok
         # A visible but ungranted work is absent from both the team's private library and public search.
         page = viewer.new_page()
-        page.goto(base + "/team")
+        assert page.goto(base + "/team").ok
+        expect(page.locator("#teamIdentity")).to_be_visible()
         nav = page.get_by_role("navigation", name="Team workspace navigation", exact=True)
+        expect(nav).to_be_visible()
         public_watch = nav.get_by_role("link", name="All videos", exact=True)
         expect(public_watch).to_be_visible()
         href = public_watch.get_attribute("href")
         assert href
-        page.goto(base + "/team")
+        assert page.goto(base + "/team").ok
+        expect(page.locator("#teamIdentity")).to_be_visible()
         search = page.get_by_role("search", name="Find videos")
+        expect(search).to_be_visible()
         search.get_by_label("Search videos").fill(title)
         search.get_by_role("button", name="Search", exact=True).click()
         expect(page.get_by_text("No videos in your Team Library match your search.")).to_be_visible()
@@ -302,6 +325,7 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
                             ("/whats-new?team=1", "What's New")):
             assert page.goto(base + path).ok
             nav = page.get_by_role("navigation", name="Team workspace navigation", exact=True)
+            expect(nav).to_be_visible()
             expect(nav.get_by_role("link", name=label, exact=True)).to_be_visible()
             for hidden in ("Manage team members", "Team settings", "Sharing restrictions", "Edit creator profile"):
                 expect(nav.get_by_role("link", name=hidden, exact=True)).to_have_count(0)
@@ -373,7 +397,8 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
                                           data={"subject": f"Installed support item {index:02}",
                                                 "message": "Pagination fixture."})
             assert created.status == 201, created.text()
-        page.goto(base + "/team")
+        assert page.goto(base + "/team").ok
+        expect(page.locator("#teamIdentity")).to_be_visible()
         bell = page.locator(".workspace-activity summary")
         panel = page.get_by_role("region", name="Workspace activity")
         bell.click()
@@ -387,6 +412,7 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
         read_button = panel.get_by_role("button", name=f"Mark as read: {title}", exact=False)
         expect(read_button).to_be_visible()
         read_button.click()
+        expect(panel.get_by_text("Activity marked as read.")).to_be_visible()
         fresh = browser.new_context()
         try:
             signed = fresh.request.post(base + "/api/team/session", headers=TEAM,
@@ -394,11 +420,15 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
             assert signed.ok, signed.text()
             fresh_page = fresh.new_page()
             assert fresh_page.goto(base + "/team").ok
+            expect(fresh_page.locator("#teamIdentity")).to_be_visible()
             fresh_page.locator(".workspace-activity summary").click()
             fresh_panel = fresh_page.get_by_role("region", name="Workspace activity")
             share_link = fresh_panel.get_by_role("link", name=title, exact=True)
+            expect(fresh_panel.get_by_role("link").first).to_be_visible()
             if not share_link.count():
-                fresh_panel.get_by_role("button", name="Show older activity").click()
+                older = fresh_panel.get_by_role("button", name="Show older activity")
+                expect(older).to_be_visible()
+                older.click()
                 expect(fresh_panel.get_by_role("link")).to_have_count(33, timeout=10000)
             expect(share_link).to_be_visible()
             share_entry_text = share_link.evaluate("anchor => anchor.parentElement.innerText")
@@ -409,6 +439,7 @@ def check_section2_navigation_activity(pw, browser, base, home, auth, workdir):
 
         # The Administrator path shows the live-event setup and member-management tools.
         assert admin_page.goto(base + "/team").ok
+        expect(admin_page.locator("#teamIdentity")).to_be_visible()
         assert admin_id
 
         # Withdrawal removes the item from the authorized viewer's Library and media route.
