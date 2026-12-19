@@ -584,8 +584,12 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
 
     with ExitStack() as cleanup:
         app = create_app(root, db, operator, INSTITUTION)
-        app.logger.addHandler(collector)
-        app.logger.setLevel(logging.DEBUG)
+        root_logger = logging.getLogger()
+        previous_root_level = root_logger.level
+        root_logger.addHandler(collector)
+        root_logger.setLevel(logging.DEBUG)
+        cleanup.callback(root_logger.removeHandler, collector)
+        cleanup.callback(root_logger.setLevel, previous_root_level)
         for name, stop in app.extensions.items():
             if name.startswith("stop_") and callable(stop):
                 cleanup.callback(stop)
@@ -875,7 +879,6 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
         for name, passed in receipt["checks"].items():
             if not passed:
                 record_failure(f"integrity check failed: {name}")
-        app.logger.removeHandler(collector)
 
     operation_summary = {}
     for operation, values in timings.items():
@@ -953,23 +956,23 @@ def test_scale_environment_validation_records_requested_values(monkeypatch):
 
 def test_scale_log_collector_captures_exception_tracebacks():
     collector = _LogCollector()
-    logger = logging.getLogger("cueporch.acceptance.scale-collector-test")
-    previous_handlers = list(logger.handlers)
-    previous_level = logger.level
-    previous_propagate = logger.propagate
-    logger.handlers = [collector]
-    logger.setLevel(logging.ERROR)
-    logger.propagate = False
+    root_logger = logging.getLogger()
+    previous_level = root_logger.level
+    root_logger.addHandler(collector)
+    root_logger.setLevel(logging.DEBUG)
     try:
         try:
             raise RuntimeError("database is locked")
         except RuntimeError:
-            logger.exception("background scale worker failed")
+            logging.getLogger("media_bandwidth").exception("Could not record media bandwidth")
+            logging.getLogger("library_analytics").exception("Could not record download analytics")
     finally:
-        logger.handlers = previous_handlers
-        logger.setLevel(previous_level)
-        logger.propagate = previous_propagate
+        root_logger.removeHandler(collector)
+        root_logger.setLevel(previous_level)
     captured = "\n".join(collector.messages)
-    assert "background scale worker failed" in captured
+    assert "Could not record media bandwidth" in captured
+    assert "Could not record download analytics" in captured
     assert "Traceback (most recent call last)" in captured
     assert "RuntimeError: database is locked" in captured
+    assert collector not in root_logger.handlers
+    assert root_logger.level == previous_level

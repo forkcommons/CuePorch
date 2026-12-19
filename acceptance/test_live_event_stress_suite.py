@@ -833,6 +833,8 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
     server_context = None
     origin_server = None
     origin_thread = None
+    root_logger = None
+    previous_root_level = None
     stop_callbacks = []
     error = None
     try:
@@ -854,7 +856,10 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
         operator_token = secrets.token_urlsafe(32)
         operator = {"Authorization": "Bearer " + operator_token}
         app = create_app(collection, db, operator_token, "station")
-        app.logger.addHandler(log_collector)
+        root_logger = logging.getLogger()
+        previous_root_level = root_logger.level
+        root_logger.addHandler(log_collector)
+        root_logger.setLevel(logging.DEBUG)
         stop_callbacks = [
             (name, stop) for name, stop in app.extensions.items()
             if name.startswith("stop_") and callable(stop)
@@ -1511,9 +1516,11 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
                 callback()
             except Exception as exc:
                 cleanup_errors.append(f"{name}: {type(exc).__name__}: {exc}")
-        if app is not None:
+        if root_logger is not None:
             with suppress(Exception):
-                app.logger.removeHandler(log_collector)
+                root_logger.removeHandler(log_collector)
+            with suppress(Exception):
+                root_logger.setLevel(previous_root_level)
         if stream_root.exists():
             try:
                 shutil.rmtree(stream_root)
@@ -1644,27 +1651,27 @@ def test_live_environment_validation_records_requested_values(monkeypatch):
 
 def test_live_log_collector_captures_exception_tracebacks():
     collector = _LogCollector()
-    logger = logging.getLogger("cueporch.acceptance.live-collector-test")
-    previous_handlers = list(logger.handlers)
-    previous_level = logger.level
-    previous_propagate = logger.propagate
-    logger.handlers = [collector]
-    logger.setLevel(logging.ERROR)
-    logger.propagate = False
+    root_logger = logging.getLogger()
+    previous_level = root_logger.level
+    root_logger.addHandler(collector)
+    root_logger.setLevel(logging.DEBUG)
     try:
         try:
             raise RuntimeError("database is locked")
         except RuntimeError:
-            logger.exception("background live worker failed")
+            logging.getLogger("media_bandwidth").exception("Could not record media bandwidth")
+            logging.getLogger("library_analytics").exception("Could not record download analytics")
     finally:
-        logger.handlers = previous_handlers
-        logger.setLevel(previous_level)
-        logger.propagate = previous_propagate
+        root_logger.removeHandler(collector)
+        root_logger.setLevel(previous_level)
     captured = "\n".join(collector.messages)
-    assert "background live worker failed" in captured
+    assert "Could not record media bandwidth" in captured
+    assert "Could not record download analytics" in captured
     assert "Traceback (most recent call last)" in captured
     assert "RuntimeError: database is locked" in captured
     assert collector.lock_errors()
+    assert collector not in root_logger.handlers
+    assert root_logger.level == previous_level
 
 
 def test_live_frozen_event_analytics_clock_prevents_window_drop():
