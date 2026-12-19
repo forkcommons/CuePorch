@@ -22,6 +22,7 @@ import pytest
 import ai_usage
 import caption_adapter
 import event_captions
+import event_landing_translation
 import event_replay_captions
 import event_series_pages
 import event_series_translation
@@ -29,6 +30,7 @@ import institution
 import library_ai_drafts
 import library_ai_dubbing
 import library_ai_highlights
+import library_caption_jobs
 import library_registration
 import local_model
 import studio_scripts
@@ -161,6 +163,20 @@ def ledger_rows(database, *, feature=None, work=None):
     with sqlite3.connect(database) as con:
         con.row_factory = sqlite3.Row
         return [dict(row) for row in con.execute(query, params)]
+
+
+def wait_ledger_row(database, job_id, status=None, timeout=10):
+    deadline = monotonic() + timeout
+    row = None
+    while monotonic() < deadline:
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            found = con.execute("SELECT * FROM ai_usage_ledger WHERE job_id=?", (job_id,)).fetchone()
+        row = dict(found) if found else None
+        if row and (status is None or row["status"] == status):
+            return row
+        sleep(0.01)
+    raise AssertionError(f"Ledger row {job_id} did not reach {status or 'any status'}: {row}")
 
 
 def wait_voice_ledger(database, session, timeout=10):
@@ -2567,3 +2583,738 @@ def test_vimeo_transfer_cli_documents_exemption_and_does_not_caption(tmp_path, m
         for work in manifest["works"]
         for field in work.get("files", [])
     )
+
+
+def test_dubbing_cloud_switch_during_render_preserves_local_backend(tmp_path, monkeypatch):
+    app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        work = media_work(root, "dub-cloud-switch")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [
+            dict(id="fixture-voice", label="Fixture Voice", language="en")
+        ])
+        render_capture = []
+
+        def render(root_arg, work_arg, job_arg, scratch, cancellation):
+            render_capture.append((
+                ai_usage.resolve_backend("ai_dubbing", "Windows Speech", "Fixture Voice"),
+                ai_usage.backend_kind("Windows Speech", "Fixture Voice", feature="ai_dubbing"),
+            ))
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "ai_dubbing")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+            assert ai_usage.resolve_backend("ai_dubbing", "Windows Speech", "Fixture Voice") == (
+                "Fixture Cloud", "fixture-cloud-model")
+            source, rendition = scratch / "dub.wav", scratch / "dub.mp4"
+            source.write_bytes(b"fixture-dub-wav")
+            rendition.write_bytes(b"fixture-dub-mp4")
+            return dict(
+                source=dict(sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                            bytes=source.stat().st_size, format="wav"),
+                rendition=dict(sha256=hashlib.sha256(rendition.read_bytes()).hexdigest(),
+                               bytes=rendition.stat().st_size, format="mp4"),
+                voice="Fixture Voice", backend="Windows Speech", cues=2,
+            )
+
+        monkeypatch.setattr(library_ai_dubbing, "render", render)
+        client = app.test_client()
+        queued = client.post(
+            f"/api/library/work/{work['id']}/ai-drafts",
+            headers=AUTH,
+            json=dict(version=version, step="ai_dubbing", source_language="en",
+                      voice="fixture-voice", revision="", apply=False),
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"]["ai_dubbing"]["id"]
+
+        captured["CuePorch video draft worker"](Event())
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft = dict(con.execute("SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            usage = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_dubbing'", (job_id,)
+            ).fetchone())
+            result = dict(con.execute("SELECT * FROM team_ai_result WHERE id=?", (job_id,)).fetchone())
+        assert render_capture == [(("Windows Speech", "Fixture Voice"), "local")]
+        assert ai_usage.cloud_enabled("ai_dubbing")
+        assert draft["state"] == "draft" and draft["error"] is None
+        assert usage["status"] == "draft" and usage["error"] is None
+        assert usage["backend_kind"] == "local"
+        assert usage["backend_provider"] == "Windows Speech"
+        assert usage["backend_model"] == "Fixture Voice"
+        assert json.loads(usage["metadata"])["backend"] == "Windows Speech"
+        assert json.loads(usage["metadata"])["voice"] == "Fixture Voice"
+        assert result["workflow"] == "ai_dubbing"
+        assert result["backend"] == "Windows Speech" and result["model"] == "Fixture Voice"
+    finally:
+        stop_app(app)
+
+
+@pytest.mark.parametrize("kind", ["series", "landing", "form"])
+def test_translation_cloud_switch_preserves_local_backend_for_all_job_types(
+        tmp_path, monkeypatch, kind):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        feature = {
+            "series": "event_series_translation",
+            "landing": "event_landing_translation",
+            "form": "form_localization",
+        }[kind]
+        monkeypatch.setattr(caption_adapter, "translation_runtime", lambda: (
+            ["fixture-python", "-c", "fixture"], {"TEXTFLOWKIT_TRANSLATE_MODEL": "fixture-translate"}
+        ))
+        client = app.test_client()
+        now = time()
+        if kind == "series":
+            series = "series-cloud-switch"
+            revision = "series-rev"
+            title = "Review series"
+            with db_tx(database) as con:
+                con.execute(
+                    "INSERT INTO live_series_page VALUES(?,?,?,?,?,?)",
+                    (series, series, revision,
+                     json.dumps({"title": title, "description": "A review series.",
+                                 "presentation": {}}),
+                     None, "2026-01-01T00:00:00+00:00"),
+                )
+        elif kind == "landing":
+            event_id, _ = create_live_event(client, "translation-cloud-landing")
+            with db_tx(database) as con:
+                con.execute("INSERT INTO live_event_landing VALUES(?,?,?)",
+                            (event_id, "landing-r1", json.dumps({"enabled": True})))
+                revision = event_landing_translation.read_source(con, event_id)["revision"]
+            series = "event:" + event_id
+            title = "Review event"
+        else:
+            settings = library_registration.DEFAULT | dict(
+                enabled=True,
+                heading="Register now",
+                description="Join the showcase.",
+                fields=[dict(id="field_org", type="text", label="Organization", required=False, options=[])],
+            )
+            with db_tx(database) as con:
+                con.execute("INSERT INTO viewer_form VALUES(?,?,?,?)",
+                            ("showcase", "showcase-cloud", "form-rev", json.dumps(settings)))
+            series = "form:showcase:showcase-cloud"
+            revision = "form-rev"
+            title = "Register now"
+        job_id = f"{kind}-cloud-switch"
+        with db_tx(database) as con:
+            insert_action(con, job_id, "translation", {"title": title, "language": "fr"})
+            con.execute(
+                """INSERT INTO live_series_translation
+                    (id,series,revision,language,member,apply_now,state,result,error,created)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (job_id, series, revision, "fr", None, 0, "queued", None, None, now),
+            )
+        translated_locally = []
+
+        def translate_cues(cues, language, stopping=None):
+            translated_locally.append(not ai_usage.cloud_enabled(feature))
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", feature)
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+            return [dict(text=f"{language}: " + cue["text"]) for cue in cues]
+
+        monkeypatch.setattr(caption_adapter, "translate_cues", translate_cues)
+
+        def unexpected_save(*args):
+            raise AssertionError("Draft translation must not be applied.")
+
+        event_series_translation.process(tx, unexpected_save, Event())
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            job = dict(con.execute("SELECT * FROM live_series_translation WHERE id=?", (job_id,)).fetchone())
+            ledger = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature=?", (job_id, feature)
+            ).fetchone())
+            result = dict(con.execute("SELECT * FROM team_ai_result WHERE id=?", (job_id,)).fetchone())
+        assert translated_locally and translated_locally[0]
+        assert ai_usage.cloud_enabled(feature)
+        assert job["state"] == "draft" and job["error"] is None
+        assert ledger["status"] == "draft" and ledger["error"] is None
+        assert ledger["backend_kind"] == "local"
+        assert ledger["backend_provider"] == "TextFlowKit / Ollama"
+        assert ledger["backend_model"] == "fixture-translate"
+        assert result["workflow"] == feature
+        assert result["backend"] == "TextFlowKit / Ollama"
+        assert result["model"] == "fixture-translate"
+    finally:
+        stop_app(app)
+
+
+def test_library_caption_cloud_switch_preserves_local_backend(tmp_path, monkeypatch):
+    real_caption_start = library_caption_jobs.start
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    stop = None
+    try:
+        work = media_work(root, "caption-cloud-switch", add_caption=False)
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        monkeypatch.setattr(caption_adapter, "command", lambda: ("fixture-textflowkit", {}))
+
+        def transcribe(collection, media, language=None, stopping=None):
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "caption")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+            return VTT, TRANSCRIPT
+
+        monkeypatch.setattr(caption_adapter, "transcribe_caption", transcribe)
+        client = app.test_client()
+        queued = client.post(
+            f"/api/library/work/{work['id']}/caption-jobs",
+            headers=AUTH, json={"version": version},
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"][0]["id"]
+
+        stop = real_caption_start(app, root, tx, lambda work: None)
+        row = wait_ledger_row(database, job_id, "complete")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            job = dict(con.execute("SELECT * FROM caption_job WHERE id=?", (job_id,)).fetchone())
+            result = dict(con.execute("SELECT * FROM team_ai_result WHERE id=?", (job_id,)).fetchone())
+        assert ai_usage.cloud_enabled("caption")
+        assert job["state"] == "complete" and job["error"] is None
+        assert row["feature"] == "caption" and row["status"] == "complete"
+        assert row["backend_kind"] == "local"
+        assert row["backend_provider"] == "TextFlowKit"
+        assert row["backend_model"] == "fixture-asr"
+        assert row["cues"] == 1 and row["audio_seconds"] == pytest.approx(2.0)
+        assert result["workflow"] == "caption"
+        assert result["backend"] == "TextFlowKit" and result["model"] == "fixture-asr"
+    finally:
+        if stop is not None:
+            stop()
+        stop_app(app)
+
+
+def test_auto_caption_cloud_switch_preserves_local_backend(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        def enable_cloud_in_transcribe(collection, media, language=None, stopping=None):
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "auto_caption")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+            return VTT, TRANSCRIPT
+
+        monkeypatch.setattr(caption_adapter, "transcribe_caption", enable_cloud_in_transcribe)
+        work = media_work(root, "auto-cloud", add_caption=False, media_language=None)
+        institution.auto_caption_work(tx, work, root, actor="operator", member=None)
+        rows = ledger_rows(database, feature="auto_caption", work=work["id"])
+        assert len(rows) == 1
+        row = rows[0]
+        assert ai_usage.cloud_enabled("auto_caption")
+        assert row["status"] == "completed" and row["error"] is None
+        assert row["backend_kind"] == "local"
+        assert row["backend_provider"] == "TextFlowKit" and row["backend_model"] == "fixture-asr"
+        assert row["language"] == "en" and row["audio_seconds"] == pytest.approx(2.0)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            result = dict(con.execute(
+                "SELECT * FROM team_ai_result WHERE workflow='auto_caption' AND work=?", (work["id"],)
+            ).fetchone())
+        assert result["backend"] == "TextFlowKit" and result["model"] == "fixture-asr"
+
+        monkeypatch.delenv("CUEPORCH_AI_CLOUD_FEATURES")
+        monkeypatch.delenv("CUEPORCH_AI_CLOUD_PROVIDER")
+        monkeypatch.delenv("CUEPORCH_AI_CLOUD_MODEL")
+        original_restriction = team_ai_policy.restriction
+        calls = []
+        reason = "Workspace AI policy changed during captioning."
+
+        def restriction(con, feature, member, settings=None, *, job=None, check_capacity=True):
+            if feature == "caption" and job and job.startswith("auto-caption-auto-cloud-blocked"):
+                calls.append(job)
+                if len(calls) >= 2:
+                    return reason
+            return original_restriction(con, feature, member, settings, job=job,
+                                         check_capacity=check_capacity)
+
+        monkeypatch.setattr(team_ai_policy, "restriction", restriction)
+        blocked = media_work(root, "auto-cloud-blocked", add_caption=False, media_language=None)
+        blocked["duration_seconds"] = 7.5
+        institution.auto_caption_work(tx, blocked, root, actor="operator", member=None)
+        assert len(calls) == 2
+        assert not any(item.get("role") == "caption" for item in blocked["files"])
+        assert blocked["caption_status"] == reason
+        blocked_rows = ledger_rows(database, feature="auto_caption", work=blocked["id"])
+        assert len(blocked_rows) == 1
+        blocked_row = blocked_rows[0]
+        assert blocked_row["status"] == "blocked" and blocked_row["error"] == reason
+        assert blocked_row["backend_kind"] == "local"
+        assert blocked_row["backend_provider"] == "TextFlowKit"
+        assert blocked_row["backend_model"] == "fixture-asr"
+        assert blocked_row["language"] == "en" and blocked_row["audio_seconds"] == pytest.approx(7.5)
+        with sqlite3.connect(database) as con:
+            blocked_result = con.execute(
+                "SELECT * FROM team_ai_result WHERE workflow='auto_caption' AND work=?", (blocked["id"],)
+            ).fetchone()
+        assert blocked_result is None
+    finally:
+        stop_app(app)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_live_caption_cloud_switch_preserves_local_backend(tmp_path, monkeypatch, failure):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        event = "event-live-cloud-switch"
+        opens = 81 if failure else 80
+        scope = (event, opens)
+        now = time()
+        with db_tx(database) as con:
+            con.execute("INSERT INTO team_member VALUES(?,?,?,?,?,?,NULL)",
+                        ("member-cloud", "cloud@example.com", "Cloud Requester", "owner",
+                         "fixture-hash", now))
+            con.execute("INSERT INTO live_event VALUES(?,?,?,?,?,?)",
+                        (event, "live-caption-cloud", "rev", json.dumps({
+                            "setup": {"captions": {"enabled": True, "language": "en"}}
+                        }), None, "2026-01-01T00:00:00+00:00"))
+            con.execute("INSERT INTO live_caption_setting VALUES(?,?,?,?)", (event, opens, 1, "en"))
+            con.execute("INSERT INTO live_caption_requester VALUES(?,?,?)",
+                        (event, str(opens), "member-cloud"))
+
+        def record_action(con, uid, step, payload):
+            row = con.execute("SELECT status FROM action WHERE id=?", (uid,)).fetchone()
+            if row:
+                return row["status"]
+            con.execute("INSERT INTO action VALUES(?,?,?,?,?,?,?)",
+                        (uid, step, json.dumps(payload, sort_keys=True), "eligible", "automatic", None, time()))
+            return "eligible"
+
+        class FixtureProgram:
+            identity = f"fixture-cloud-{opens}"
+            path = tmp_path
+
+            def live(self):
+                return True
+
+        program = FixtureProgram()
+        jobs = event_captions.LiveCaptionJobs.__new__(event_captions.LiveCaptionJobs)
+        jobs.tx = tx
+        jobs.action = record_action
+        jobs.access = lambda con, event_arg, opens_arg: True
+        jobs.stopping = Event()
+        jobs.station_program = lambda *args: program
+
+        def live_runtime(language):
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "live_caption")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+            return "fixture-runtime", {}
+
+        monkeypatch.setattr(event_captions, "live_runtime", live_runtime)
+
+        def read_program(scope_arg, audio, runtime, watermark, language, program=None,
+                         stats=None, stats_lock=None):
+            line = json.dumps({"type": "cue", "event": {
+                "committed_delta": "Cloud switch live caption",
+                "words": [{"start": 0.0, "end": 1.0}],
+            }}).encode("utf8") + b"\n"
+            jobs.ingest(io.BytesIO(line), scope_arg, 0.0, language, stats=stats, stats_lock=stats_lock)
+            with stats_lock:
+                stats["audio_seconds"] += 0.5
+            if failure:
+                raise ValueError("Fixture live engine failed.")
+
+        jobs.read_program = read_program
+        jobs.run({"language": "en"}, scope)
+        key = event_captions.approval_key(*scope)
+        rows = ledger_rows(database, feature="live_caption")
+        aggregate = next(row for row in rows if row["job_id"] == key)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            result = dict(con.execute("SELECT * FROM team_ai_result WHERE id=?", (key,)).fetchone())
+            state = con.execute(
+                "SELECT state FROM live_caption_job WHERE event=? AND opens=?", scope
+            ).fetchone()["state"]
+        assert ai_usage.cloud_enabled("live_caption")
+        assert aggregate["status"] == "completed" and aggregate["error"] is None
+        assert aggregate["backend_kind"] == "local"
+        assert aggregate["backend_provider"] == "TextFlowKit" and aggregate["backend_model"] == ""
+        assert aggregate["cues"] == 1
+        assert result["backend"] == "TextFlowKit" and result["model"] == ""
+        if failure:
+            assert state == "media_or_engine_unavailable"
+            failed = next(row for row in rows if row["job_id"] != key)
+            assert failed["status"] == "failed"
+            assert failed["error"] == "The live caption media or local engine was unavailable."
+            assert failed["backend_kind"] == "local"
+            assert failed["backend_provider"] == "TextFlowKit" and failed["backend_model"] == ""
+            assert failed["audio_seconds"] == pytest.approx(0.5)
+            assert aggregate["audio_seconds"] == 0
+        else:
+            assert state == "stopped"
+            assert len(rows) == 1
+            assert aggregate["audio_seconds"] == pytest.approx(0.5)
+    finally:
+        stop_app(app)
+
+
+def test_studio_voice_cloud_switch_preserves_local_backend(tmp_path, monkeypatch):
+    app, root, database, _, _ = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        idle_script = (
+            "import json, time; print(json.dumps({'type': 'ready'}), flush=True); time.sleep(60)"
+        )
+
+        def live_runtime(language):
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "studio_voice")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+            monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+            return [sys.executable, "-c", idle_script], os.environ.copy()
+
+        monkeypatch.setattr(studio_voice, "live_runtime", live_runtime)
+        client = app.test_client()
+        started = client.post("/api/studio/teleprompter/voice", headers=AUTH)
+        assert started.status_code == 201, started.get_data(as_text=True)
+        session = started.json["session"]
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            listening = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=?", (session,)
+            ).fetchone())
+        assert listening["status"] == "listening"
+        assert listening["backend_kind"] == "local"
+        assert listening["backend_provider"] == "TextFlowKit" and listening["backend_model"] == ""
+
+        cancelled = client.delete(f"/api/studio/teleprompter/voice/{session}", headers=AUTH)
+        assert cancelled.status_code == 204
+        row = wait_voice_ledger(database, session)
+        assert ai_usage.cloud_enabled("studio_voice")
+        assert row["status"] == "cancelled"
+        assert row["backend_kind"] == "local"
+        assert row["backend_provider"] == "TextFlowKit" and row["backend_model"] == ""
+    finally:
+        stop_app(app)
+
+
+def test_library_caption_graceful_shutdown_excludes_downtime_and_resumes_cleanly(tmp_path, monkeypatch):
+    real_caption_start = library_caption_jobs.start
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    clock = [100.0]
+    monkeypatch.setattr(library_caption_jobs, "time", SimpleNamespace(time=lambda: clock[0]))
+    first_entered = Event()
+    second_entered = Event()
+    second_release = Event()
+    calls = 0
+    stops = []
+    try:
+        work = media_work(root, "caption-graceful", add_caption=False)
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        monkeypatch.setattr(caption_adapter, "command", lambda: ("fixture-textflowkit", {}))
+
+        def transcribe(collection, media, language=None, stopping=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_entered.set()
+                assert stopping.wait(10)
+                return VTT, TRANSCRIPT
+            second_entered.set()
+            assert second_release.wait(10)
+            return VTT, TRANSCRIPT
+
+        monkeypatch.setattr(caption_adapter, "transcribe_caption", transcribe)
+        client = app.test_client()
+        queued = client.post(
+            f"/api/library/work/{work['id']}/caption-jobs",
+            headers=AUTH, json={"version": version},
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"][0]["id"]
+
+        first_stop = real_caption_start(app, root, tx, lambda work: None)
+        stops.append(first_stop)
+        assert first_entered.wait(10)
+        running = wait_ledger_row(database, job_id, "running")
+        assert running["backend_kind"] == "local"
+        assert running["backend_provider"] == "TextFlowKit"
+
+        clock[0] = 100.25
+        first_stop()
+        stops.remove(first_stop)
+        paused = wait_ledger_row(database, job_id, "queued")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            paused_job = dict(con.execute(
+                "SELECT * FROM caption_job WHERE id=?", (job_id,)
+            ).fetchone())
+        assert paused_job["state"] == "queued" and paused_job["error"] is None
+        assert paused["status"] == "queued" and paused["error"] is None
+        assert paused["started_at"] == pytest.approx(100.0)
+        assert paused["ended_at"] == pytest.approx(100.25)
+        assert paused["duration_seconds"] == pytest.approx(0.25)
+        assert paused["backend_kind"] == "local"
+        assert paused["backend_provider"] == "TextFlowKit"
+        assert paused["backend_model"] == "fixture-asr"
+        assert paused["audio_seconds"] == pytest.approx(2.0)
+        assert paused["tokens"] > 0
+
+        clock[0] = 102.5
+        second_stop = real_caption_start(app, root, tx, lambda work: None)
+        stops.append(second_stop)
+        assert second_entered.wait(10)
+        resumed = wait_ledger_row(database, job_id, "running")
+        assert resumed["started_at"] == pytest.approx(100.0)
+        assert resumed["ended_at"] == pytest.approx(102.5)
+        assert resumed["duration_seconds"] == pytest.approx(0.25)
+        assert resumed["backend_kind"] == "local"
+        assert resumed["backend_provider"] == "TextFlowKit"
+        assert resumed["backend_model"] == "fixture-asr"
+
+        clock[0] = 102.7
+        second_release.set()
+        finished = wait_ledger_row(database, job_id, "complete")
+        second_stop()
+        stops.remove(second_stop)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            finished_job = dict(con.execute(
+                "SELECT * FROM caption_job WHERE id=?", (job_id,)
+            ).fetchone())
+            result = dict(con.execute("SELECT * FROM team_ai_result WHERE id=?", (job_id,)).fetchone())
+        assert finished_job["state"] == "complete" and finished_job["error"] is None
+        assert finished["status"] == "complete" and finished["error"] is None
+        assert finished["started_at"] == pytest.approx(100.0)
+        assert finished["ended_at"] == pytest.approx(102.7)
+        assert finished["duration_seconds"] == pytest.approx(0.45)
+        assert finished["backend_kind"] == "local"
+        assert finished["backend_provider"] == "TextFlowKit"
+        assert finished["backend_model"] == "fixture-asr"
+        assert finished["cues"] == 1
+        assert result["backend"] == "TextFlowKit" and result["model"] == "fixture-asr"
+    finally:
+        second_release.set()
+        for stop in stops:
+            stop()
+        stop_app(app)
+
+
+def test_event_series_graceful_shutdown_excludes_downtime_and_resumes_cleanly(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    clock = [200.0]
+    monkeypatch.setattr(event_series_translation, "time", SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(caption_adapter, "translation_runtime", lambda: (
+        ["fixture-python", "-c", "fixture"], {"TEXTFLOWKIT_TRANSLATE_MODEL": "fixture-translate"}
+    ))
+    first_entered = Event()
+    second_entered = Event()
+    second_release = Event()
+    stoppings = [Event(), Event()]
+    calls = 0
+    workers = []
+    try:
+        with db_tx(database) as con:
+            con.execute("INSERT INTO live_series_page VALUES(?,?,?,?,?,?)",
+                        ("series-graceful", "series-graceful", "series-rev",
+                         json.dumps({"title": "Graceful series", "description": "A series.",
+                                     "presentation": {}}),
+                         None, "2026-01-01T00:00:00+00:00"))
+            insert_action(con, "series-graceful-job", "translation",
+                          {"title": "Graceful series", "language": "fr"})
+            con.execute(
+                """INSERT INTO live_series_translation
+                    (id,series,revision,language,member,apply_now,state,result,error,created)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                ("series-graceful-job", "series-graceful", "series-rev", "fr", None, 0,
+                 "queued", None, None, 199.0),
+            )
+
+        def translate_cues(cues, language, stopping=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_entered.set()
+                assert stopping.wait(10)
+                return [dict(text=f"{language}: " + cue["text"]) for cue in cues]
+            second_entered.set()
+            assert second_release.wait(10)
+            return [dict(text=f"{language}: " + cue["text"]) for cue in cues]
+
+        monkeypatch.setattr(caption_adapter, "translate_cues", translate_cues)
+        first = Thread(target=event_series_translation.process,
+                       args=(tx, lambda *args: None, stoppings[0]), daemon=True)
+        workers.append(first)
+        first.start()
+        assert first_entered.wait(10)
+        running = wait_ledger_row(database, "series-graceful-job", "running")
+        assert running["backend_kind"] == "local"
+        assert running["backend_provider"] == "TextFlowKit / Ollama"
+        assert running["backend_model"] == "fixture-translate"
+
+        clock[0] = 200.25
+        stoppings[0].set()
+        first.join(timeout=10)
+        assert not first.is_alive()
+        paused = wait_ledger_row(database, "series-graceful-job", "queued")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            paused_job = dict(con.execute(
+                "SELECT * FROM live_series_translation WHERE id='series-graceful-job'"
+            ).fetchone())
+        assert paused_job["state"] == "queued" and paused_job["error"] is None
+        assert paused["status"] == "queued" and paused["error"] is None
+        assert paused["started_at"] == pytest.approx(200.0)
+        assert paused["ended_at"] == pytest.approx(200.25)
+        assert paused["duration_seconds"] == pytest.approx(0.25)
+        assert paused["backend_kind"] == "local"
+        assert paused["backend_provider"] == "TextFlowKit / Ollama"
+        assert paused["backend_model"] == "fixture-translate"
+
+        clock[0] = 202.5
+        second = Thread(target=event_series_translation.process,
+                        args=(tx, lambda *args: None, stoppings[1]), daemon=True)
+        workers.append(second)
+        second.start()
+        assert second_entered.wait(10)
+        resumed = wait_ledger_row(database, "series-graceful-job", "running")
+        assert resumed["started_at"] == pytest.approx(200.0)
+        assert resumed["ended_at"] == pytest.approx(202.5)
+        assert resumed["duration_seconds"] == pytest.approx(0.25)
+        assert resumed["backend_kind"] == "local"
+        assert resumed["backend_provider"] == "TextFlowKit / Ollama"
+        assert resumed["backend_model"] == "fixture-translate"
+
+        clock[0] = 202.65
+        second_release.set()
+        second.join(timeout=10)
+        assert not second.is_alive()
+        finished = wait_ledger_row(database, "series-graceful-job", "draft")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            finished_job = dict(con.execute(
+                "SELECT * FROM live_series_translation WHERE id='series-graceful-job'"
+            ).fetchone())
+            result = dict(con.execute(
+                "SELECT * FROM team_ai_result WHERE id='series-graceful-job'"
+            ).fetchone())
+        assert finished_job["state"] == "draft" and finished_job["error"] is None
+        assert finished["status"] == "draft" and finished["error"] is None
+        assert finished["started_at"] == pytest.approx(200.0)
+        assert finished["ended_at"] == pytest.approx(202.65)
+        assert finished["duration_seconds"] == pytest.approx(0.40)
+        assert finished["backend_kind"] == "local"
+        assert finished["backend_provider"] == "TextFlowKit / Ollama"
+        assert finished["backend_model"] == "fixture-translate"
+        assert result["backend"] == "TextFlowKit / Ollama" and result["model"] == "fixture-translate"
+    finally:
+        for stopping in stoppings:
+            stopping.set()
+        second_release.set()
+        for worker in workers:
+            worker.join(timeout=10)
+        stop_app(app)
+
+
+def test_studio_script_graceful_shutdown_excludes_downtime_and_resumes_cleanly(tmp_path, monkeypatch):
+    app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
+    clock = [300.0]
+    monkeypatch.setattr(studio_scripts, "time", SimpleNamespace(time=lambda: clock[0]))
+    first_entered = Event()
+    second_entered = Event()
+    second_release = Event()
+    stoppings = [Event(), Event()]
+    calls = 0
+    workers = []
+    try:
+        brief = dict(brief="Explain the graceful fixture.", template="", tone="Direct",
+                     length="Short", mode="fresh")
+
+        def generate(prompt, schema):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_entered.set()
+                assert stoppings[0].wait(10)
+                raise local_model.ModelError("Fixture interruption.")
+            second_entered.set()
+            assert second_release.wait(10)
+            return {"script": "Resumed script."}
+
+        monkeypatch.setattr(local_model, "generate", generate)
+        worker = captured["CuePorch studio script worker"]
+        client = app.test_client()
+        queued = client.post("/api/studio/scripts", headers=AUTH, json=brief)
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["job"]["id"]
+
+        first = Thread(target=worker, args=(stoppings[0],), daemon=True)
+        workers.append(first)
+        first.start()
+        assert first_entered.wait(10)
+        running = wait_ledger_row(database, job_id, "running")
+        assert running["backend_kind"] == "local"
+        assert running["backend_provider"] == "Ollama"
+        assert running["backend_model"] == "fixture-local:latest"
+
+        clock[0] = 300.2
+        stoppings[0].set()
+        first.join(timeout=10)
+        assert not first.is_alive()
+        paused = wait_ledger_row(database, job_id, "queued")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            paused_job = dict(con.execute(
+                "SELECT * FROM studio_script_job WHERE id=?", (job_id,)
+            ).fetchone())
+            paused_results = con.execute(
+                "SELECT count(*) FROM team_ai_result WHERE id=?", (job_id,)
+            ).fetchone()[0]
+        assert paused_job["state"] == "queued" and paused_job["error"] is None
+        assert paused["status"] == "queued" and paused["error"] is None
+        assert paused["started_at"] == pytest.approx(300.0)
+        assert paused["ended_at"] == pytest.approx(300.2)
+        assert paused["duration_seconds"] == pytest.approx(0.2)
+        assert paused["backend_kind"] == "local"
+        assert paused["backend_provider"] == "Ollama"
+        assert paused["backend_model"] == "fixture-local:latest"
+        assert paused_results == 0
+
+        clock[0] = 302.5
+        second = Thread(target=worker, args=(stoppings[1],), daemon=True)
+        workers.append(second)
+        second.start()
+        assert second_entered.wait(10)
+        resumed = wait_ledger_row(database, job_id, "running")
+        assert resumed["started_at"] == pytest.approx(300.0)
+        assert resumed["ended_at"] == pytest.approx(302.5)
+        assert resumed["duration_seconds"] == pytest.approx(0.2)
+        assert resumed["backend_kind"] == "local"
+        assert resumed["backend_provider"] == "Ollama"
+        assert resumed["backend_model"] == "fixture-local:latest"
+
+        clock[0] = 302.7
+        second_release.set()
+        second.join(timeout=10)
+        assert not second.is_alive()
+        finished = wait_ledger_row(database, job_id, "ready")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            finished_job = dict(con.execute(
+                "SELECT * FROM studio_script_job WHERE id=?", (job_id,)
+            ).fetchone())
+            result = dict(con.execute(
+                "SELECT * FROM team_ai_result WHERE id=?", (job_id,)
+            ).fetchone())
+        assert finished_job["state"] == "ready" and finished_job["error"] is None
+        assert finished_job["result"] == "Resumed script."
+        assert finished["status"] == "ready" and finished["error"] is None
+        assert finished["started_at"] == pytest.approx(300.0)
+        assert finished["ended_at"] == pytest.approx(302.7)
+        assert finished["duration_seconds"] == pytest.approx(0.4)
+        assert finished["backend_kind"] == "local"
+        assert finished["backend_provider"] == "Ollama"
+        assert finished["backend_model"] == "fixture-local:latest"
+        assert result["backend"] == "Ollama" and result["model"] == "fixture-local:latest"
+    finally:
+        for stopping in stoppings:
+            stopping.set()
+        second_release.set()
+        for worker_thread in workers:
+            worker_thread.join(timeout=10)
+        stop_app(app)

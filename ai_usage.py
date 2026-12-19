@@ -138,15 +138,19 @@ def translation_backend(feature=None):
     return "TextFlowKit / Ollama", ""
 
 
-def caption_backend(transcript, feature=None):
-    if cloud_enabled(feature):
-        return cloud_runtime()
+def transcript_engine(transcript):
     try:
         metadata = json.loads(transcript) if isinstance(transcript, (bytes, bytearray)) else transcript
     except (ValueError, TypeError):
         metadata = None
     engine = metadata.get("engine") if isinstance(metadata, dict) else None
-    return "TextFlowKit", engine if isinstance(engine, str) else ""
+    return engine if isinstance(engine, str) else ""
+
+
+def caption_backend(transcript, feature=None):
+    if cloud_enabled(feature):
+        return cloud_runtime()
+    return "TextFlowKit", transcript_engine(transcript)
 
 
 def live_backend(feature="live_caption"):

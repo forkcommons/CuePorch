@@ -22,10 +22,13 @@ MAX_RECORDERS = 8
 
 
 class Recognition:
-    def __init__(self, actor, runtime, *, ledger=None, job_id=None, started_at=None):
+    def __init__(self, actor, runtime, *, ledger=None, job_id=None, started_at=None,
+                 backend=None, backend_kind=None):
         self.actor = actor
         self.ledger = ledger
         self.job_id = job_id
+        self.backend = backend
+        self.backend_kind = backend_kind
         self.started_at = time() if started_at is None else started_at
         self.pcm = Queue(maxsize=8)
         self.lines = deque(maxlen=16)
@@ -128,7 +131,8 @@ class Recognition:
                             started_at=self.started_at, ended_at=ended,
                             duration_seconds=max(0.0, ended - self.started_at),
                             audio_seconds=round(received / 32000.0, 3),
-                            tokens=ai_usage.estimate_tokens(spoken), cues=cues, metadata=metadata)
+                            tokens=ai_usage.estimate_tokens(spoken), cues=cues, metadata=metadata,
+                            backend=self.backend, backend_kind=self.backend_kind)
         finally:
             self.done.set()
 
@@ -169,17 +173,23 @@ def register(app, staff, tx=None):
         return actor, None
 
     def write_ledger(job_id, actor, *, status, error=None, started_at, ended_at=None,
-                     duration_seconds=None, audio_seconds=0.0, tokens=0, cues=None, metadata=None):
+                     duration_seconds=None, audio_seconds=0.0, tokens=0, cues=None, metadata=None,
+                     backend=None, backend_kind=None):
         if tx is None:
             return
+        if backend is None:
+            backend = ai_usage.live_backend("studio_voice")
+        if backend_kind is None:
+            backend_kind = ai_usage.backend_kind(
+                *ai_usage.normalize_backend(backend), feature="studio_voice")
         actor_value, member = ledger_actor(actor)
         try:
             with tx() as con:
-                ai_usage.record(con, job_id, "studio_voice", ai_usage.live_backend("studio_voice"),
+                ai_usage.record(con, job_id, "studio_voice", backend,
                                 status=status, error=error, started_at=started_at, ended_at=ended_at,
                                 duration_seconds=duration_seconds, audio_seconds=audio_seconds,
                                 tokens=tokens, cues=cues, actor=actor_value, member_id=member,
-                                metadata=metadata)
+                                metadata=metadata, backend_kind=backend_kind)
         except Exception:
             logging.getLogger(__name__).exception("Could not record studio voice session %s", job_id)
 
@@ -194,6 +204,9 @@ def register(app, staff, tx=None):
 
     def start_for(actor):
         nonlocal keeper
+        backend = ai_usage.live_backend("studio_voice")
+        backend_kind = ai_usage.backend_kind(
+            *ai_usage.normalize_backend(backend), feature="studio_voice")
         runtime = live_runtime("en")
         if not runtime:
             abort(503, "Install the local TextFlowKit voice runtime to use Auto.")
@@ -210,10 +223,12 @@ def register(app, staff, tx=None):
             for session in sessions.values():
                 if session.actor == actor:
                     session.cancel()
-            write_ledger(session_id, actor, status="listening", started_at=started_at)
+            write_ledger(session_id, actor, status="listening", started_at=started_at,
+                         backend=backend, backend_kind=backend_kind)
             try:
                 sessions[session_id] = Recognition(actor, runtime, ledger=write_ledger,
-                                                   job_id=session_id, started_at=started_at)
+                                                   job_id=session_id, started_at=started_at,
+                                                   backend=backend, backend_kind=backend_kind)
             except OSError:
                 failed = True
             else:
@@ -223,7 +238,8 @@ def register(app, staff, tx=None):
         if failed:
             write_ledger(session_id, actor, status="failed",
                          error="CuePorch could not start local speech recognition.",
-                         started_at=started_at, ended_at=time())
+                         started_at=started_at, ended_at=time(),
+                         backend=backend, backend_kind=backend_kind)
             abort(503, "CuePorch could not start local speech recognition.")
         response = make_response({"session": session_id}, 201)
         response.cache_control.no_store = True

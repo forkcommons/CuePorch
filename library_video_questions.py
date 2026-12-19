@@ -145,6 +145,8 @@ def register(app, tx, root, secret, origin, enabled, authorized_work, *, resourc
             started = time.time()
             job_id = "video-answer-" + uuid4().hex
             backend = ai_usage.generation_backend("video_question")
+            backend_kind = ai_usage.backend_kind(
+                *ai_usage.normalize_backend(backend), feature="video_question")
             audio_seconds = 0.0
             source_text = ""
             try:
@@ -160,7 +162,7 @@ def register(app, tx, root, secret, origin, enabled, authorized_work, *, resourc
                     ai_usage.record(con, job_id, "video_question", backend, status="failed", error=str(error),
                                     started_at=started, ended_at=time.time(), audio_seconds=audio_seconds,
                                     tokens=ai_usage.estimate_tokens(question, source_text), work=work_id,
-                                    language=language, actor="viewer")
+                                    language=language, actor="viewer", backend_kind=backend_kind)
                 abort(503, str(error))
             except Exception:
                 app.logger.exception("Video question generation failed")
@@ -169,7 +171,7 @@ def register(app, tx, root, secret, origin, enabled, authorized_work, *, resourc
                                     error="The video question could not be answered right now.",
                                     started_at=started, ended_at=time.time(), audio_seconds=audio_seconds,
                                     tokens=ai_usage.estimate_tokens(question, source_text), work=work_id,
-                                    language=language, actor="viewer")
+                                    language=language, actor="viewer", backend_kind=backend_kind)
                 abort(503, "The video question could not be answered right now.")
             error_code = error_message = None
             seek = None
@@ -188,14 +190,14 @@ def register(app, tx, root, secret, origin, enabled, authorized_work, *, resourc
                                     status="completed", started_at=started, ended_at=ended,
                                     duration_seconds=ended - started, audio_seconds=audio_seconds,
                                     tokens=ai_usage.estimate_tokens(question, source_text, result),
-                                    actor="viewer")
+                                    actor="viewer", backend_kind=backend_kind)
             if error_code is not None:
                 with tx() as con:
                     ai_usage.record(con, job_id, "video_question", backend, status="failed",
                                     error=error_message or "The video changed before the answer was ready.",
                                     started_at=started, ended_at=time.time(), audio_seconds=audio_seconds,
                                     tokens=ai_usage.estimate_tokens(question, source_text), work=work_id,
-                                    language=language, actor="viewer")
+                                    language=language, actor="viewer", backend_kind=backend_kind)
                 if error_message is None:
                     abort(error_code)
                 abort(error_code, error_message)

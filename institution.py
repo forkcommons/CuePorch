@@ -230,36 +230,49 @@ def auto_caption_work(tx, work, collection, *, actor=None, member=None):
             return team_ai_policy.restriction(con, "caption", member, job=stable_id)
 
     original_length = len(files)
+    backend = ai_usage.caption_backend(None, "auto_caption")
+    backend_kind = ai_usage.backend_kind(
+        *ai_usage.normalize_backend(backend), feature="auto_caption")
+
+    def captured(transcript=None):
+        provider, model = ai_usage.normalize_backend(backend)
+        if (transcript is not None and not model and provider == "TextFlowKit"
+                and backend_kind != "cloud"):
+            model = ai_usage.transcript_engine(transcript) or model
+        return (provider, model), backend_kind
+
     started = time.time()
     try:
         transcript = caption_work(work, collection, restriction=restriction)
     except Exception as error:
         ended = time.time()
+        backend_value, backend_kind_value = captured()
         with tx() as con:
-            ai_usage.record_failure(con, usage_id, "auto_caption",
-                                    ai_usage.caption_backend(None, "auto_caption"),
+            ai_usage.record_failure(con, usage_id, "auto_caption", backend_value,
                                     status="failed", error=str(error) or type(error).__name__,
                                     work=work_id, language=media_language(),
                                     started_at=started, ended_at=ended,
                                     duration_seconds=ended - started, audio_seconds=0, tokens=0,
-                                    actor=actor, member_id=member)
+                                    actor=actor, member_id=member,
+                                    backend_kind=backend_kind_value)
         raise
     ended = time.time()
     if transcript is not None:
+        backend_value, backend_kind_value = captured(transcript)
         with tx() as con:
             reason = team_ai_policy.restriction(con, "caption", member, job=stable_id)
             if reason:
                 del work.setdefault("files", [])[original_length:]
                 work["caption_status"] = reason
-                ai_usage.record_failure(con, usage_id, "auto_caption",
-                                        ai_usage.caption_backend(transcript, "auto_caption"),
+                ai_usage.record_failure(con, usage_id, "auto_caption", backend_value,
                                         status="blocked", error=reason, work=work_id,
                                         language=media_language(transcript),
                                         started_at=started, ended_at=ended,
                                         duration_seconds=ended - started,
                                         audio_seconds=work.get("duration_seconds") or 0,
                                         tokens=ai_usage.estimate_tokens(transcript),
-                                        actor=actor, member_id=member)
+                                        actor=actor, member_id=member,
+                                        backend_kind=backend_kind_value)
             else:
                 added = work.setdefault("files", [])[original_length:]
                 language = (next((item.get("language") for item in added
@@ -276,23 +289,24 @@ def auto_caption_work(tx, work, collection, *, actor=None, member=None):
                     tokens = ai_usage.estimate_tokens(transcript, cues)
                 except (OSError, ValueError, StopIteration):
                     pass
-                ai_usage.record(con, usage_id, "auto_caption",
-                                ai_usage.caption_backend(transcript, "auto_caption"),
+                ai_usage.record(con, usage_id, "auto_caption", backend_value,
                                 work=work_id, language=language, status="completed",
                                 started_at=started, ended_at=ended, duration_seconds=ended - started,
                                 audio_seconds=audio_seconds, tokens=tokens,
-                                actor=actor, member_id=member, result_id=stable_id)
+                                actor=actor, member_id=member, result_id=stable_id,
+                                backend_kind=backend_kind_value)
     elif media and not had_caption and work.get("caption_status"):
         error = work["caption_status"]
+        backend_value, backend_kind_value = captured()
         with tx() as con:
             reason = team_ai_policy.restriction(con, "caption", member, job=stable_id)
-            ai_usage.record_failure(con, usage_id, "auto_caption",
-                                    ai_usage.caption_backend(None, "auto_caption"),
+            ai_usage.record_failure(con, usage_id, "auto_caption", backend_value,
                                     status="blocked" if reason and reason == error else "failed",
                                     error=error, work=work_id, language=media_language(),
                                     started_at=started, ended_at=ended,
                                     duration_seconds=ended - started, audio_seconds=0, tokens=0,
-                                    actor=actor, member_id=member)
+                                    actor=actor, member_id=member,
+                                    backend_kind=backend_kind_value)
 
 
 def create_app(root, database, operator, institution, simulation=None, *,

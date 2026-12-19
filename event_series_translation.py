@@ -90,10 +90,12 @@ def form_metadata(series):
     return metadata
 
 
-def ledger(con, job, state, error=None, *, backend=None, started=None, tokens=0, ended=None):
+def ledger(con, job, state, error=None, *, backend=None, backend_kind=None, started=None,
+           prior_duration=0.0, duration_seconds=None, tokens=0, ended=None):
     feature = feature_for(job["series"])
     existing = con.execute(
-        "SELECT backend_provider,backend_model FROM ai_usage_ledger WHERE job_id=? AND feature=?",
+        "SELECT backend_provider,backend_model,backend_kind FROM ai_usage_ledger "
+        "WHERE job_id=? AND feature=?",
         (job["id"], feature),
     ).fetchone()
     if backend is None:
@@ -101,30 +103,49 @@ def ledger(con, job, state, error=None, *, backend=None, started=None, tokens=0,
             backend = (existing["backend_provider"], existing["backend_model"])
         else:
             backend = ai_usage.translation_backend(feature)
+    provider, model = ai_usage.normalize_backend(backend)
+    if backend_kind is None:
+        if (existing and existing["backend_kind"] in ("local", "cloud")
+                and existing["backend_provider"] == provider
+                and existing["backend_model"] == model):
+            backend_kind = existing["backend_kind"]
+        else:
+            backend_kind = ai_usage.backend_kind(provider, model, feature=feature)
+    else:
+        backend_kind = str(backend_kind).strip().casefold()
+        if backend_kind not in ("local", "cloud"):
+            backend_kind = ai_usage.backend_kind(provider, model, feature=feature)
     work, event = identifiers(job["series"])
     member = job["member"]
     actor = ("team:" + member) if member else "operator"
     now = time.time() if ended is None else ended
     if started is None:
-        started_at, duration = now, 0.0
+        started_at = now
+        duration = (max(0.0, float(duration_seconds)) if duration_seconds is not None
+                    else max(0.0, float(prior_duration)))
     else:
-        started_at, duration = started, max(0.0, now - started)
+        started_at = started
+        duration = (max(0.0, float(duration_seconds)) if duration_seconds is not None
+                    else max(0.0, float(prior_duration)) + max(0.0, now - started))
     metadata = {"queued_at": job["created"]} if job["created"] is not None else {}
     form = form_metadata(job["series"])
     if form:
         metadata.update(form)
-    ai_usage.record(con, job["id"], feature, backend, status=state, error=error,
+    ai_usage.record(con, job["id"], feature, (provider, model), status=state, error=error,
+                    backend_kind=backend_kind,
                     started_at=started_at, ended_at=now, duration_seconds=duration,
                     audio_seconds=0, tokens=tokens, work=work, event=event,
                     language=job["language"], actor=actor, member_id=member,
                     metadata=metadata or None)
 
 
-def checked_series(con, job, *, backend=None, started=None, tokens=0):
+def checked_series(con, job, *, backend=None, backend_kind=None, started=None,
+                   prior_duration=0.0, tokens=0):
     reason = team_ai_policy.restriction(con, 'translation', job['member'])
     if reason:
         update_job(con, job, 'blocked', error=reason)
-        ledger(con, job, 'blocked', reason, backend=backend, started=started, tokens=tokens)
+        ledger(con, job, 'blocked', reason, backend=backend, backend_kind=backend_kind,
+               started=started, prior_duration=prior_duration, tokens=tokens)
         return None
     page = con.execute(
         "SELECT * FROM live_series_page WHERE id=? AND revision=?",
@@ -135,7 +156,8 @@ def checked_series(con, job, *, backend=None, started=None, tokens=0):
         con.execute("""UPDATE action SET status='rejected',decision='superseded'
             WHERE id=? AND status IN ('waiting','eligible')""", (job["id"],))
         ledger(con, job, 'superseded', 'series revision is not current',
-               backend=backend, started=started, tokens=tokens)
+               backend=backend, backend_kind=backend_kind, started=started,
+               prior_duration=prior_duration, tokens=tokens)
         return None
     return page
 
@@ -172,11 +194,13 @@ def translation_fields(settings, language, stopping):
     return result
 
 
-def checked_landing(con, job, *, backend=None, started=None, tokens=0):
+def checked_landing(con, job, *, backend=None, backend_kind=None, started=None,
+                    prior_duration=0.0, tokens=0):
     reason = team_ai_policy.restriction(con, 'translation', job['member'])
     if reason:
         update_job(con, job, 'blocked', error=reason)
-        ledger(con, job, 'blocked', reason, backend=backend, started=started, tokens=tokens)
+        ledger(con, job, 'blocked', reason, backend=backend, backend_kind=backend_kind,
+               started=started, prior_duration=prior_duration, tokens=tokens)
         return None
     source = event_landing_translation.read_source(
         con, job['series'].removeprefix('event:')
@@ -186,16 +210,19 @@ def checked_landing(con, job, *, backend=None, started=None, tokens=0):
         con.execute("""UPDATE action SET status='rejected',decision='superseded'
             WHERE id=? AND status IN ('waiting','eligible')""", (job["id"],))
         ledger(con, job, 'superseded', 'landing source changed',
-               backend=backend, started=started, tokens=tokens)
+               backend=backend, backend_kind=backend_kind, started=started,
+               prior_duration=prior_duration, tokens=tokens)
         return None
     return source
 
 
-def checked_form(con, job, *, backend=None, started=None, tokens=0):
+def checked_form(con, job, *, backend=None, backend_kind=None, started=None,
+                 prior_duration=0.0, tokens=0):
     reason = team_ai_policy.restriction(con, "form_localization", job["member"])
     if reason:
         update_job(con, job, "blocked", error=reason)
-        ledger(con, job, "blocked", reason, backend=backend, started=started, tokens=tokens)
+        ledger(con, job, "blocked", reason, backend=backend, backend_kind=backend_kind,
+               started=started, prior_duration=prior_duration, tokens=tokens)
         return None
     _, kind, uid = job["series"].split(":", 2)
     source = registration_locale.translation_source(con, kind, uid)
@@ -204,7 +231,8 @@ def checked_form(con, job, *, backend=None, started=None, tokens=0):
         con.execute("""UPDATE action SET status='rejected',decision='superseded'
             WHERE id=? AND status IN ('waiting','eligible')""", (job["id"],))
         ledger(con, job, "superseded", "Registration form changed.",
-               backend=backend, started=started, tokens=tokens)
+               backend=backend, backend_kind=backend_kind, started=started,
+               prior_duration=prior_duration, tokens=tokens)
         return None
     return source
 
@@ -229,24 +257,63 @@ def process(tx, save_translation, stopping):
         ).fetchone()
         if job is None:
             return
+        feature = feature_for(job['series'])
+        existing = con.execute(
+            "SELECT status,duration_seconds,backend_provider,backend_model,backend_kind "
+            "FROM ai_usage_ledger WHERE job_id=? AND feature=?",
+            (job["id"], feature),
+        ).fetchone()
+        prior_duration = 0.0
+        if existing and existing["status"] in ai_usage.PENDING_STATUSES:
+            prior_duration = max(0.0, float(existing["duration_seconds"] or 0.0))
+        backend = None
+        backend_kind = None
+        if existing and (existing["backend_provider"] or existing["backend_model"]):
+            backend = (existing["backend_provider"], existing["backend_model"])
+            if existing["backend_kind"] in ("local", "cloud"):
+                backend_kind = existing["backend_kind"]
+        if backend is None:
+            backend = ai_usage.translation_backend(feature)
+        if backend_kind is None:
+            backend_kind = ai_usage.backend_kind(
+                *ai_usage.normalize_backend(backend), feature=feature)
         if job['gate'] == 'rejected':
             update_job(con, job, 'rejected')
-            ledger(con, job, 'rejected', 'The request was rejected before generation.')
+            ledger(con, job, 'rejected', 'The request was rejected before generation.',
+                   backend=backend, backend_kind=backend_kind, prior_duration=prior_duration)
             return
         is_landing = job['series'].startswith('event:')
         checker = checked_landing if is_landing else checked_series
         is_form = job["series"].startswith("form:")
         if is_form:
             checker = checked_form
-        source = checker(con, job)
+        source = checker(con, job, backend=backend, backend_kind=backend_kind,
+                         prior_duration=prior_duration)
         if source is None:
             return
+        started = time.time()
         update_job(con, job, 'running')
-
-    backend = ai_usage.translation_backend(feature_for(job['series']))
-    started = time.time()
+        ledger(con, job, 'running', backend=backend, backend_kind=backend_kind,
+               started=started, ended=started, duration_seconds=prior_duration)
     source_payload = None
     tokens = 0
+
+    def requeue():
+        with tx() as con:
+            changed = con.execute(
+                "UPDATE live_series_translation SET state='queued',error=NULL "
+                "WHERE id=? AND state='running'",
+                (job["id"],),
+            ).rowcount
+            if changed:
+                ended = time.time()
+                ledger(con, job, 'queued', error=None, backend=backend,
+                       backend_kind=backend_kind, started=started, ended=ended,
+                       prior_duration=prior_duration, tokens=tokens)
+
+    if stopping.is_set():
+        requeue()
+        return
     try:
         if is_form:
             source_payload = source["settings"]
@@ -263,27 +330,37 @@ def process(tx, save_translation, stopping):
             translated = translation_fields(settings, job['language'], stopping)
         tokens = ai_usage.estimate_tokens(source_payload, translated)
     except (HTTPException, OSError, ValueError):
-        if not stopping.is_set():
+        if stopping.is_set():
+            requeue()
+        else:
             with tx() as con:
                 update_job(con, job, 'failed', error='Translation could not be generated.')
-                ledger(con, job, 'failed', 'Translation could not be generated.', backend=backend, started=started,
+                ledger(con, job, 'failed', 'Translation could not be generated.',
+                       backend=backend, backend_kind=backend_kind, started=started,
+                       prior_duration=prior_duration,
                        tokens=ai_usage.estimate_tokens(source_payload) if source_payload is not None else 0)
         return
     except Exception:
         logging.getLogger(__name__).exception("Translation job %s failed unexpectedly", job["id"])
-        if not stopping.is_set():
+        if stopping.is_set():
+            requeue()
+        else:
             with tx() as con:
                 update_job(con, job, 'failed', error='Translation could not be generated.')
-                ledger(con, job, 'failed', 'Translation could not be generated.', backend=backend, started=started,
+                ledger(con, job, 'failed', 'Translation could not be generated.',
+                       backend=backend, backend_kind=backend_kind, started=started,
+                       prior_duration=prior_duration,
                        tokens=ai_usage.estimate_tokens(source_payload) if source_payload is not None else 0)
         return
 
     if stopping.is_set():
+        requeue()
         return
 
     try:
         with tx() as con:
-            source = checker(con, job, backend=backend, started=started, tokens=tokens)
+            source = checker(con, job, backend=backend, backend_kind=backend_kind,
+                             started=started, prior_duration=prior_duration, tokens=tokens)
             if not source:
                 return
             if job['apply_now']:
@@ -298,14 +375,18 @@ def process(tx, save_translation, stopping):
                 update_job(con, job, 'draft', result=translated)
             record_state = 'saved' if job['apply_now'] else 'draft'
             ended = time.time()
-            ledger(con, job, record_state, backend=backend, started=started, tokens=tokens, ended=ended)
+            ledger(con, job, record_state, backend=backend, backend_kind=backend_kind,
+                   started=started, prior_duration=prior_duration, tokens=tokens, ended=ended)
     except Exception:
         logging.getLogger(__name__).exception("Translation job %s could not finish", job["id"])
-        if not stopping.is_set():
+        if stopping.is_set():
+            requeue()
+        else:
             with tx() as con:
                 update_job(con, job, 'failed', error='Translation could not be saved.')
                 ledger(con, job, 'failed', 'Translation could not be saved.', backend=backend,
-                       started=started, tokens=tokens)
+                       backend_kind=backend_kind, started=started,
+                       prior_duration=prior_duration, tokens=tokens)
 
 
 def register(app, tx, ai_actor, action):
