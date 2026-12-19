@@ -150,6 +150,13 @@ def _encoded(settings):
     return json.dumps(settings, sort_keys=True)
 
 
+def _decode_legacy_json(raw):
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 def _settings(row):
     value = json.loads(row["settings"])
     return value if isinstance(value, dict) else {}
@@ -202,19 +209,6 @@ def _upload_settings(con, settings):
     return result
 
 
-def _validate_registration(settings):
-    configured = library_registration.configured(settings)
-    if configured.get("attendance_analytics"):
-        return library_registration.validation(configured, "event")
-    try:
-        return library_registration.validation(configured, "video")
-    except HTTPException as video_error:
-        try:
-            return library_registration.validation(configured, "event")
-        except HTTPException:
-            raise video_error
-
-
 def _normalize(con, kind, settings):
     if kind in ("embed", "watch"):
         return library_appearance.validate(con, settings, kind)
@@ -233,7 +227,7 @@ def _normalize(con, kind, settings):
             abort(400, "Choose valid registration settings.")
         if not isinstance(settings.get("appearance", {}), dict):
             abort(400, "Choose valid registration settings.")
-        values = _validate_registration(settings)
+        values = library_registration.validate_preset(settings)
         library_registration.check_images(con, values)
         return values
     if kind == "review":
@@ -362,7 +356,7 @@ def _cleanup_stale_shared_legacy(con):
 def _sync_appearance_legacy_row(con, row):
     try:
         surface = row["surface"]
-        raw = json.loads(row["settings"])
+        raw = _decode_legacy_json(row["settings"])
         if (surface not in library_appearance.SURFACES or not isinstance(raw, dict)
                 or not isinstance(row["name"], str)):
             return False
@@ -378,7 +372,7 @@ def _sync_appearance_legacy_row(con, row):
 
 def _sync_registration_legacy_row(con, row):
     try:
-        raw = json.loads(row["settings"])
+        raw = _decode_legacy_json(row["settings"])
         if not isinstance(raw, dict) or not isinstance(row["name"], str):
             return False
         if not isinstance(raw.get("appearance", {}), dict):
@@ -395,7 +389,7 @@ def _sync_registration_legacy_row(con, row):
         if any(appearance.get(field) is not None and not isinstance(appearance.get(field), str)
                for field in ("logo", "background_image")):
             return False
-        values = _validate_registration(configured)
+        values = library_registration.validate_preset(configured)
         return _sync_legacy_record(con, "registration", name, values,
                                    _registration_legacy_key(name), 0) is not None
     except (TypeError, ValueError, AttributeError, LookupError, RecursionError, HTTPException):
@@ -483,10 +477,7 @@ def _sync_shared_legacy(con, limit=None):
         "SELECT settings,password_hash FROM review_defaults WHERE id=1"
     ).fetchone()
     if review is not None:
-        try:
-            raw = json.loads(review["settings"])
-        except (TypeError, ValueError):
-            raw = {}
+        raw = _decode_legacy_json(review["settings"])
         if not isinstance(raw, dict):
             raw = {}
         settings = {key: raw.get(key, default) for key, default in review_settings.DEFAULTS.items()}
@@ -516,10 +507,7 @@ def _sync_upload_legacy(con, actor):
         "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
     ).fetchone()
     if upload is not None:
-        try:
-            raw = json.loads(upload["settings"])
-        except (TypeError, ValueError):
-            raw = {}
+        raw = _decode_legacy_json(upload["settings"])
         if not isinstance(raw, dict):
             raw = {}
         has_metadata = library_upload_metadata.FIELD in raw
@@ -565,10 +553,7 @@ def reconcile_withdrawn_upload_modes(con, removed):
     if not removed:
         return
     for row in con.execute("SELECT * FROM workspace_preset WHERE kind='upload'").fetchall():
-        try:
-            raw = json.loads(row["settings"])
-        except (TypeError, ValueError):
-            continue
+        raw = _decode_legacy_json(row["settings"])
         if not isinstance(raw, dict) or raw.get("visibility") not in removed:
             continue
         settings = dict(raw)
@@ -894,10 +879,7 @@ def _update_metadata_refs(con, fields, name, replacement=None):
         return result, dirty
 
     for row in con.execute("SELECT folder,settings FROM library_folder_upload_metadata").fetchall():
-        try:
-            raw = json.loads(row["settings"])
-        except (TypeError, ValueError):
-            continue
+        raw = _decode_legacy_json(row["settings"])
         if not isinstance(raw, dict):
             continue
         updated, dirty = changed(raw)
@@ -911,11 +893,10 @@ def _update_metadata_refs(con, fields, name, replacement=None):
         else:
             con.execute("DELETE FROM library_folder_upload_metadata WHERE folder=?", (row["folder"],))
     for row in con.execute("SELECT id,settings FROM workspace_preset WHERE kind='upload'").fetchall():
-        try:
-            raw = json.loads(row["settings"])
-        except (TypeError, ValueError):
+        raw = _decode_legacy_json(row["settings"])
+        if not isinstance(raw, dict):
             continue
-        metadata = raw.get(library_upload_metadata.FIELD) if isinstance(raw, dict) else None
+        metadata = raw.get(library_upload_metadata.FIELD)
         if not isinstance(metadata, dict):
             continue
         updated, dirty = changed(metadata)
@@ -927,11 +908,10 @@ def _update_metadata_refs(con, fields, name, replacement=None):
             (_encoded(raw), _revision(), time.time(), row["id"]),
         )
     for row in con.execute("SELECT actor,settings FROM library_upload_defaults").fetchall():
-        try:
-            raw = json.loads(row["settings"])
-        except (TypeError, ValueError):
+        raw = _decode_legacy_json(row["settings"])
+        if not isinstance(raw, dict):
             continue
-        metadata = raw.get(library_upload_metadata.FIELD) if isinstance(raw, dict) else None
+        metadata = raw.get(library_upload_metadata.FIELD)
         if not isinstance(metadata, dict):
             continue
         updated, dirty = changed(metadata)

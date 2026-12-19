@@ -3093,6 +3093,69 @@ def test_unified_presets_backfill_and_api_accept_event_registration_labels(works
     assert fetched.get_json()["settings"] == imported_preset["settings"]
 
 
+def test_legacy_registration_export_import_accepts_event_long_labels(workspace):
+    ws = workspace
+    long_label = ("Legacy event label " + "x" * 500)[:500]
+    assert len(long_label) == 500
+    event_settings = library_registration.validation(library_registration.configured({
+        "enabled": True,
+        "heading": "Legacy event registration",
+        "fields": [
+            {"id": "field_question", "type": "text", "label": long_label, "required": True},
+        ],
+        "attendance_analytics": False,
+    }), "event")
+    assert event_settings["attendance_analytics"] is False
+    assert event_settings["fields"][0]["label"] == long_label
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            ("Legacy event long labels", json.dumps(event_settings)),
+        )
+
+    exported = ws.client.get(
+        "/api/team/presets/export",
+        headers=ws.auth,
+        query_string={"kind": "viewer_form_preset", "name": "Legacy event long labels"},
+    )
+    assert exported.status_code == 200, exported.get_data(as_text=True)
+    package = exported.get_json()
+    assert package["record"]["settings"]["attendance_analytics"] is False
+    assert package["record"]["settings"]["fields"][0]["label"] == long_label
+    package["record"]["name"] = "Legacy event long labels imported"
+
+    imported = ws.client.post("/api/team/presets/import", headers=ws.mut, json=package)
+    assert imported.status_code == 200, imported.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        row = db.execute(
+            "SELECT settings FROM viewer_form_preset WHERE name=?",
+            ("Legacy event long labels imported",),
+        ).fetchone()
+    assert row is not None
+    saved = json.loads(row[0])
+    assert saved["attendance_analytics"] is False
+    assert saved["fields"][0]["label"] == long_label
+    listed = ws.client.get("/api/presets?kind=registration", headers=ws.auth).get_json()["presets"]
+    unified = next(
+        (preset for preset in listed if preset["name"] == "Legacy event long labels imported"), None
+    )
+    assert unified is not None
+    assert unified["settings"]["attendance_analytics"] is False
+    assert unified["settings"]["fields"][0]["label"] == long_label
+
+    rejected_package = json.loads(json.dumps(package))
+    rejected_package["record"]["name"] = "Legacy event both invalid"
+    rejected_package["record"]["settings"].update(timing="during", time_seconds=30)
+    rejected = ws.client.post("/api/team/presets/import", headers=ws.mut, json=rejected_package)
+    assert rejected.status_code == 422, rejected.get_data(as_text=True)
+    assert "Enter a field label of up to 240 characters." in rejected.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT 1 FROM viewer_form_preset WHERE name=?", ("Legacy event both invalid",)
+        ).fetchone() is None
+
+
 def test_unified_presets_owner_sync_survives_deeply_nested_legacy_json(workspace):
     ws = workspace
     deep_json = "[" * 5000 + "]" * 5000
@@ -3116,6 +3179,150 @@ def test_unified_presets_owner_sync_survives_deeply_nested_legacy_json(workspace
         ("registration", "Valid deep form"),
         ("watch", "Valid watch"),
     ]
+
+
+def test_unified_presets_deep_legacy_review_defaults_survive_sync_backfill_and_startup(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        assert db.execute("SELECT json_valid(?)", (deep_json,)).fetchone()[0] == 0
+        db.execute("INSERT INTO review_defaults VALUES(1,?,?)", (deep_json, "stored-hash"))
+        unified_presets.sync_from_legacy(db, "operator")
+        synced = db.execute(
+            """SELECT legacy_key,requires_password FROM workspace_preset
+               WHERE kind='review' AND legacy_key='review:default'"""
+        ).fetchone()
+        assert synced is not None
+        assert synced["requires_password"] == 1
+
+        db.execute("DELETE FROM workspace_preset_default WHERE kind='review'")
+        db.execute("DELETE FROM workspace_preset_apply WHERE kind='review'")
+        db.execute("DELETE FROM workspace_preset WHERE kind='review'")
+        unified_presets.backfill_legacy(db)
+        backed = db.execute(
+            """SELECT legacy_key,requires_password FROM workspace_preset
+               WHERE kind='review' AND legacy_key='review:default'"""
+        ).fetchone()
+        assert backed is not None
+        assert backed["requires_password"] == 1
+
+        db.execute("DELETE FROM workspace_preset_default WHERE kind='review'")
+        db.execute("DELETE FROM workspace_preset_apply WHERE kind='review'")
+        db.execute("DELETE FROM workspace_preset WHERE kind='review'")
+
+    with ExitStack() as cleanup:
+        second = institution.create_app(ws.root, ws.db, secrets.token_urlsafe(32), "Station")
+        for name, stop in second.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+
+    with closing(sqlite3.connect(ws.db)) as db:
+        db.row_factory = sqlite3.Row
+        started = db.execute(
+            """SELECT legacy_key,requires_password FROM workspace_preset
+               WHERE kind='review' AND legacy_key='review:default'"""
+        ).fetchone()
+        assert started is not None
+        assert started["requires_password"] == 1
+
+
+def test_unified_presets_deep_legacy_upload_defaults_survive_sync_backfill_and_startup(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        assert db.execute("SELECT json_valid(?)", (deep_json,)).fetchone()[0] == 0
+        db.execute(
+            "INSERT INTO library_upload_defaults VALUES(?,?,?)",
+            ("operator", deep_json, "stored-hash"),
+        )
+        unified_presets.sync_from_legacy(db, "operator")
+        synced = db.execute(
+            """SELECT legacy_key,requires_password FROM workspace_preset
+               WHERE kind='upload' AND legacy_key='upload:operator'"""
+        ).fetchone()
+        assert synced is not None
+        assert synced["requires_password"] == 1
+
+        db.execute("DELETE FROM workspace_preset_default WHERE kind='upload'")
+        db.execute("DELETE FROM workspace_preset_apply WHERE kind='upload'")
+        db.execute("DELETE FROM workspace_preset WHERE kind='upload'")
+        unified_presets.backfill_legacy(db)
+        backed = db.execute(
+            """SELECT legacy_key,requires_password FROM workspace_preset
+               WHERE kind='upload' AND legacy_key='upload:operator'"""
+        ).fetchone()
+        assert backed is not None
+        assert backed["requires_password"] == 1
+
+        db.execute("DELETE FROM workspace_preset_default WHERE kind='upload'")
+        db.execute("DELETE FROM workspace_preset_apply WHERE kind='upload'")
+        db.execute("DELETE FROM workspace_preset WHERE kind='upload'")
+
+    with ExitStack() as cleanup:
+        second = institution.create_app(ws.root, ws.db, secrets.token_urlsafe(32), "Station")
+        for name, stop in second.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+
+    with closing(sqlite3.connect(ws.db)) as db:
+        db.row_factory = sqlite3.Row
+        started = db.execute(
+            """SELECT legacy_key,requires_password FROM workspace_preset
+               WHERE kind='upload' AND legacy_key='upload:operator'"""
+        ).fetchone()
+        assert started is not None
+        assert started["requires_password"] == 1
+
+
+def test_unified_presets_deep_legacy_upload_guards_skip_corrupt_rows(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    watch = ws.client.post("/api/presets", headers=ws.mut, json={
+        "kind": "watch",
+        "name": "Deep guard watch",
+        "settings": {"theme": "dark", "background": "#224466"},
+    })
+    assert watch.status_code == 201, watch.get_data(as_text=True)
+    watch = watch.get_json()
+    deep_id = uuid.uuid4().hex
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute(
+            "INSERT INTO library_folder_upload_metadata VALUES(?,?)",
+            ("folder-deep-guard", deep_json),
+        )
+        db.execute(
+            """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
+                   requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (deep_id, "upload", "Deep guard upload", deep_json, "stale", None, 0, 0.0, 0.0),
+        )
+        db.execute(
+            "INSERT INTO library_upload_defaults VALUES(?,?,NULL)",
+            ("team:deep-guard", deep_json),
+        )
+        unified_presets.reconcile_withdrawn_upload_modes(db, {"password"})
+
+    deleted = ws.client.delete(
+        f"/api/presets/{watch['id']}",
+        headers=ws.mut,
+        json={"revision": watch["revision"]},
+    )
+    assert deleted.status_code == 204, deleted.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        db.row_factory = sqlite3.Row
+        assert db.execute(
+            "SELECT settings FROM workspace_preset WHERE id=?", (deep_id,)
+        ).fetchone()["settings"] == deep_json
+        assert db.execute(
+            "SELECT settings FROM library_folder_upload_metadata WHERE folder=?",
+            ("folder-deep-guard",),
+        ).fetchone()["settings"] == deep_json
+        assert db.execute(
+            "SELECT settings FROM library_upload_defaults WHERE actor=?",
+            ("team:deep-guard",),
+        ).fetchone()["settings"] == deep_json
 
 
 def test_unified_presets_registration_image_references_must_be_strings(workspace):

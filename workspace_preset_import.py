@@ -245,8 +245,7 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                 appearance_settings(con, record | {"settings": settings}, replace, package=package)
             elif kind == REGISTRATION:
                 name = library_registration.text_field(record.get("name"), "a registration preset name", 80, True)
-                source = "event" if settings.get("attendance_analytics") else "video"
-                values = library_registration.validation(library_registration.DEFAULT | settings, source)
+                values = library_registration.validate_preset(settings)
                 if package is not None:
                     restore_assets(con, kind, values, package)
                 library_registration.check_images(con, values)

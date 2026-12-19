@@ -11,6 +11,7 @@ import time
 import uuid
 
 from flask import Response, abort, current_app, make_response, render_template, request
+from werkzeug.exceptions import HTTPException
 
 from library_appearance import brand_image
 from library_interactivity import image_id, text_field, web_link
@@ -173,6 +174,23 @@ def validation(body, kind="video"):
             field["default_value"] = text_field(entry.get("default_value", ""), "a hidden field default", 250)
         fields.append(field)
     return dict(result, fields=fields, translations=registration_locale.validate(body.get("translations", {}), fields))
+
+
+def validate_preset(settings):
+    if not isinstance(settings, dict):
+        abort(422, "Choose valid registration settings.")
+    if not isinstance(settings.get("appearance", {}), dict):
+        abort(422, "Choose a registration appearance.")
+    configured_settings = configured(settings)
+    if configured_settings.get("attendance_analytics"):
+        return validation(configured_settings, "event")
+    try:
+        return validation(configured_settings, "video")
+    except HTTPException as video_error:
+        try:
+            return validation(configured_settings, "event")
+        except HTTPException:
+            raise video_error
 
 
 def check_images(con, settings):
