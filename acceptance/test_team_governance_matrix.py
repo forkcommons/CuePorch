@@ -13,7 +13,9 @@ from uuid import uuid4
 
 from flask import Flask
 from PIL import Image
+import pytest
 
+from governance_errors import PolicyIntegrityError
 import team_sharing_policy
 import team_accounts
 import team_ai_policy
@@ -283,7 +285,16 @@ def test_role_capability_matrix_and_legacy_grants(tmp_path, monkeypatch):
             {"permission": "view", "capabilities": ["details"]}, status=400,
         )
         assert "Viewers can only be granted comment access." in invalid.get_data(as_text=True)
-        _work_grant(operator, auth, viewer_record["id"], uid, {"permission": "edit"})
+        viewer_legacy_edit = _work_grant(
+            operator, auth, viewer_record["id"], uid, {"permission": "edit"}, status=400,
+        )
+        assert "Viewers can only be granted comment access." in viewer_legacy_edit.get_data(as_text=True)
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as con:
+            stored = con.execute(
+                "SELECT permission,can_comment,capabilities FROM team_work_grant WHERE member=? AND work=?",
+                (viewer_record["id"], uid),
+            ).fetchone()
+        assert stored[0] == "view" and stored[1] == 1 and json.loads(stored[2]) == ["comment"]
         assert _request(viewer, "GET", "/api/team/account", headers=SESSION)["capabilities"] == ["comment"]
         _request(viewer, "PUT", f"/api/library/work/{uid}/details", 404, SESSION,
                  json=_work_details_body())
@@ -538,6 +549,28 @@ def test_folder_management_permissions_and_inheritance(tmp_path, monkeypatch):
             json={"permission": "view", "capabilities": ["folders"]},
         )
         assert "Viewers can only be granted comment access." in viewer_explicit.get_data(as_text=True)
+        viewer_legacy_edit = _request(
+            operator, "PUT", f"/api/team/members/{viewer_record['id']}/folders/{root}", 400, auth,
+            json={"permission": "edit"},
+        )
+        assert "Viewers can only be granted comment access." in viewer_legacy_edit.get_data(as_text=True)
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as con:
+            assert con.execute(
+                "SELECT 1 FROM team_folder_grant WHERE member=? AND folder=?",
+                (viewer_record["id"], root),
+            ).fetchone() is None
+        _request(
+            operator, "PUT", f"/api/team/members/{viewer_record['id']}/folders/{root}", 204, auth,
+            json={"permission": "comment"},
+        )
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as con:
+            stored = con.execute(
+                "SELECT permission,can_manage,can_comment,capabilities FROM team_folder_grant "
+                "WHERE member=? AND folder=?",
+                (viewer_record["id"], root),
+            ).fetchone()
+        assert stored[0] == "view" and stored[1] == 0 and stored[2] == 1
+        assert json.loads(stored[3]) == ["comment"]
 
         group = _request(
             manager, "POST", "/api/team/groups", 201, SESSION,
@@ -595,6 +628,9 @@ def test_scoped_sharing_rules_withdrawal_and_org_intersection(tmp_path, monkeypa
             {"missing-folder": {"contributor": open_rule}},
             {root: {"owner": open_rule}},
             {root: {"admin": _rule(["private"]), "contributor": _rule(["private", "public"])}},
+            {root: {"contributor": _rule(["private"])}, "folder:" + root: {"contributor": _rule(["private", "public"])}},
+            {root: {"contributor": _rule(["private"])}, "folder:" + root: {"contributor": _rule(["private"])}},
+            {root: {"contributor_plus": _rule(["private"]), "viewer": _rule(["private", "unlisted"])}},
         )
         for bad_scopes in bad_scope_cases:
             _request(
@@ -605,27 +641,39 @@ def test_scoped_sharing_rules_withdrawal_and_org_intersection(tmp_path, monkeypa
                     "scopes": bad_scopes,
                 },
             )
+        unchanged = _request(operator, "GET", "/api/team/sharing-policy", headers=auth)
+        assert unchanged["revision"] == current["revision"]
+        assert "scopes" not in unchanged
 
-        scopes = {
+        canonical_scopes = {
             root: {"contributor": _rule(["private", "unlisted"])},
-            "folder:" + child: {
+            child: {
                 "contributor_plus": _rule(["private", "unlisted"]),
                 "viewer": _rule(["private"], domains=False, outbound=False, file_links=False),
             },
             other: {"contributor": _rule(["private", "public"])},
         }
+        scopes = {
+            "folder:" + root: canonical_scopes[root],
+            child: canonical_scopes[child],
+            other: canonical_scopes[other],
+        }
         saved = _set_policy(operator, auth, {"admin": open_rule, "contributor": open_rule}, scopes=scopes)
         assert saved["withdrawn"] == 0
-        assert saved["scopes"] == scopes
+        assert saved["scopes"] == canonical_scopes
         policy = _request(operator, "GET", "/api/team/sharing-policy", headers=auth)
-        assert policy["scopes"] == scopes
+        assert policy["scopes"] == canonical_scopes
         assert {item["id"] for item in policy["folders"]} >= {root, child, other}
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as con:
+            assert {row[0] for row in con.execute("SELECT scope FROM team_sharing_policy_scope")} == {
+                root, child, other,
+            }
 
         preserved = _request(
             operator, "PUT", "/api/team/sharing-policy", 200, auth,
             json={"revision": policy["revision"], "rules": policy["rules"]},
         )
-        assert preserved["scopes"] == scopes
+        assert preserved["scopes"] == canonical_scopes
 
         for uid in (first, second, third):
             _work_grant(
@@ -659,8 +707,8 @@ def test_scoped_sharing_rules_withdrawal_and_org_intersection(tmp_path, monkeypa
 
         narrower = {
             root: {"contributor": _rule(["private"])},
-            "folder:" + child: scopes["folder:" + child],
-            other: scopes[other],
+            child: canonical_scopes[child],
+            other: canonical_scopes[other],
         }
         withdrawn = _set_policy(operator, auth, {"admin": open_rule, "contributor": open_rule}, scopes=narrower)
         assert withdrawn["withdrawn"] == 1
@@ -790,6 +838,235 @@ def test_scoped_sharing_rules_withdrawal_and_org_intersection(tmp_path, monkeypa
         _request(contributor, "PUT", f"/api/library/work/{third}/privacy", 200, SESSION,
                  json={"visibility": "public", "embed": "anywhere"})
         _request(contributor, "GET", f"/api/library/work/{third}/file-links", 200, SESSION)
+
+
+def test_corrupt_local_sharing_policy_and_scopes_fail_closed(tmp_path, monkeypatch):
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    fixture = tmp_path / "policy-integrity.mp4"
+    make_fixture(fixture)
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        contributor, contributor_record = _member(app, operator, auth, "Policy Contributor", "contributor")
+        folder = _folder(operator, auth, "Policy integrity folder")
+        work = _upload_operator(operator, auth, fixture, "Policy integrity work")
+        _place(operator, auth, [work], folder)
+        _work_grant(operator, auth, contributor_record["id"], work,
+                    {"permission": "view", "capabilities": ["publish"]})
+        open_rule = _open_rule()
+        policy = _set_policy(
+            operator, auth, {"admin": open_rule, "contributor": open_rule},
+            scopes={folder: {"contributor": _rule(["private"])}},
+        )
+        database = tmp_path / "station.sqlite"
+        with closing(sqlite3.connect(database)) as con, con:
+            con.execute("UPDATE team_sharing_policy SET rules='{broken' WHERE singleton=1")
+        with closing(sqlite3.connect(database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                team_sharing_policy.load(con)
+        _request(operator, "GET", "/api/team/sharing-policy", 503, auth)
+        denied = _request(
+            contributor, "PUT", f"/api/library/work/{work}/privacy", 403, SESSION,
+            json={"visibility": "public", "embed": "disabled"},
+        )
+        assert "This video’s sharing is managed by your workspace administrators." in denied.get_data(as_text=True)
+
+        with closing(sqlite3.connect(database)) as con, con:
+            con.execute("UPDATE team_sharing_policy SET rules=? WHERE singleton=1",
+                        (json.dumps(policy["rules"]),))
+            con.execute("UPDATE team_sharing_policy_scope SET rules='{broken' WHERE scope=?", (folder,))
+        with closing(sqlite3.connect(database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                team_sharing_policy.load_scopes(con)
+        _request(operator, "GET", "/api/team/sharing-policy", 503, auth)
+        denied_scope = _request(
+            contributor, "PUT", f"/api/library/work/{work}/privacy", 403, SESSION,
+            json={"visibility": "unlisted", "embed": "disabled"},
+        )
+        assert "This video’s sharing is managed by your workspace administrators." in denied_scope.get_data(as_text=True)
+
+        with closing(sqlite3.connect(database)) as con, con:
+            con.execute(
+                "ALTER TABLE team_sharing_policy_scope RENAME TO team_sharing_policy_scope_unavailable"
+            )
+        with closing(sqlite3.connect(database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                team_sharing_policy.load_scopes(con)
+        _request(operator, "GET", "/api/team/sharing-policy", 503, auth)
+        _request(
+            contributor, "PUT", f"/api/library/work/{work}/privacy", 403, SESSION,
+            json={"visibility": "unlisted", "embed": "disabled"},
+        )
+
+
+def test_corrupt_local_ai_policy_fails_closed(tmp_path, monkeypatch):
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    database = tmp_path / "station.sqlite"
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        current = _request(operator, "GET", "/api/team/ai", headers=auth)
+        settings = current["settings"]
+        settings["result_limit"] = 5
+        settings["viewer_questions"] = True
+        saved = _request(
+            operator, "PUT", "/api/team/ai", 200, auth,
+            json={"revision": current["revision"], "settings": settings},
+        )
+        assert saved["usage"]["limit"] == 5
+
+        with closing(sqlite3.connect(database)) as con, con:
+            con.execute("UPDATE team_ai_policy SET settings='{broken' WHERE singleton=1")
+        with closing(sqlite3.connect(database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                team_ai_policy.load(con)
+            assert team_ai_policy.viewer_questions(con) is False
+            assert team_ai_policy.restriction(con, "caption", None, check_capacity=False)
+        _request(operator, "GET", "/api/team/ai", 503, auth)
+
+        invalid_limit = dict(settings, result_limit="bad")
+        with closing(sqlite3.connect(database)) as con, con:
+            con.execute("UPDATE team_ai_policy SET settings=? WHERE singleton=1",
+                        (json.dumps(invalid_limit),))
+        with closing(sqlite3.connect(database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                team_ai_policy.load(con)
+            with pytest.raises(PolicyIntegrityError):
+                team_ai_policy._stricter_limit(5, "bad")
+            assert team_ai_policy.viewer_questions(con) is False
+        _request(operator, "GET", "/api/team/ai", 503, auth)
+
+        with closing(sqlite3.connect(database)) as con, con:
+            con.execute("ALTER TABLE team_ai_policy RENAME TO team_ai_policy_unavailable")
+        with closing(sqlite3.connect(database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                team_ai_policy.load(con)
+            assert team_ai_policy.viewer_questions(con) is False
+        _request(operator, "GET", "/api/team/ai", 503, auth)
+
+
+def test_corrupt_organization_policy_and_ai_cap_fail_closed(tmp_path, monkeypatch):
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    fixture = tmp_path / "organization-policy-integrity.mp4"
+    make_fixture(fixture)
+    organization_database = home / organization.DATABASE
+    station_database = tmp_path / "station.sqlite"
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        contributor, contributor_record = _member(
+            app, operator, auth, "Organization Policy Contributor", "contributor",
+        )
+        work = _upload_operator(operator, auth, fixture, "Organization policy integrity")
+        open_rule = _open_rule()
+        _set_policy(operator, auth, {"admin": open_rule, "contributor": open_rule})
+        _work_grant(operator, auth, contributor_record["id"], work,
+                    {"permission": "view", "capabilities": ["publish"]})
+        current = _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )
+        ai_cap = {"disabled_features": [], "result_limit": 5, "viewer_questions": True}
+        published = org_client.post(
+            "/desktop/api/organization/policy", headers=_headers(OWNER),
+            json={
+                "enabled": True,
+                "revision": current["policy"]["revision"],
+                "rules": {"admin": open_rule, "contributor": open_rule},
+                "ai": ai_cap,
+            },
+        )
+        assert published.status_code == 200, published.get_data(as_text=True)
+        accepted = _request(
+            operator, "POST", "/api/team/organization-policy/accept", 200, auth,
+            json={"revision": published.json["policy"]["revision"]},
+        )
+        assert accepted["decision"] == "accepted"
+        baseline = _request(
+            contributor, "PUT", f"/api/library/work/{work}/privacy", 200, SESSION,
+            json={"visibility": "public", "embed": "disabled"},
+        )
+        assert baseline["visibility"] == "public"
+
+        with closing(sqlite3.connect(organization_database)) as con, con:
+            con.execute("UPDATE organization_policy SET rules='{broken' WHERE enabled=1")
+        with closing(sqlite3.connect(organization_database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                organization.sharing_policy(home, workspace["id"])
+        _request(org_client, "GET", "/desktop/api/organization", 503, _headers(OWNER),
+                 origin="http://localhost")
+        _request(operator, "GET", "/api/team/organization-policy", 503, auth)
+        denied = _request(
+            contributor, "PUT", f"/api/library/work/{work}/privacy", 403, SESSION,
+            json={"visibility": "unlisted", "embed": "disabled"},
+        )
+        assert "This video’s sharing is managed by your workspace administrators." in denied.get_data(as_text=True)
+        with closing(sqlite3.connect(station_database)) as con:
+            con.row_factory = sqlite3.Row
+            assert team_ai_policy.restriction(con, "caption", None, check_capacity=False)
+
+        valid_policy = json.dumps(dict(
+            rules={"admin": open_rule, "contributor": open_rule}, scopes={}, ai=ai_cap,
+        ))
+        with closing(sqlite3.connect(organization_database)) as con, con:
+            con.execute("UPDATE organization_policy SET rules=? WHERE enabled=1", (valid_policy,))
+        recovered = _request(
+            contributor, "PUT", f"/api/library/work/{work}/privacy", 200, SESSION,
+            json={"visibility": "unlisted", "embed": "disabled"},
+        )
+        assert recovered["visibility"] == "unlisted"
+
+        invalid_ai = json.dumps(dict(
+            rules={"admin": open_rule, "contributor": open_rule}, scopes={},
+            ai={"disabled_features": [], "result_limit": "bad", "viewer_questions": True},
+        ))
+        with closing(sqlite3.connect(organization_database)) as con, con:
+            con.execute("UPDATE organization_policy SET rules=? WHERE enabled=1", (invalid_ai,))
+        with closing(sqlite3.connect(organization_database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                organization.sharing_policy(home, workspace["id"])
+        _request(operator, "GET", "/api/team/ai", 503, auth)
+        with closing(sqlite3.connect(station_database)) as con:
+            con.row_factory = sqlite3.Row
+            assert team_ai_policy.viewer_questions(con) is False
+            assert team_ai_policy.restriction(con, "caption", None, check_capacity=False)
+
+        invalid_scopes = json.dumps(dict(
+            rules={"admin": open_rule, "contributor": open_rule},
+            scopes={"not/a/folder/path": {"contributor": _rule(["private"])}}, ai={},
+        ))
+        with closing(sqlite3.connect(organization_database)) as con, con:
+            con.execute("UPDATE organization_policy SET rules=? WHERE enabled=1", (invalid_scopes,))
+        with closing(sqlite3.connect(organization_database)) as con:
+            con.row_factory = sqlite3.Row
+            with pytest.raises(PolicyIntegrityError):
+                organization.sharing_policy(home, workspace["id"])
+        _request(operator, "GET", "/api/team/ai", 503, auth)
+        denied_scopes = _request(
+            contributor, "PUT", f"/api/library/work/{work}/privacy", 403, SESSION,
+            json={"visibility": "unlisted", "embed": "disabled"},
+        )
+        assert "This video’s sharing is managed by your workspace administrators." in denied_scopes.get_data(as_text=True)
+
+        with closing(sqlite3.connect(organization_database)) as con, con:
+            con.execute(
+                "ALTER TABLE organization_policy RENAME TO organization_policy_unavailable"
+            )
+        try:
+            with closing(sqlite3.connect(organization_database)) as con:
+                con.row_factory = sqlite3.Row
+                with pytest.raises(PolicyIntegrityError):
+                    organization.sharing_policy(home, workspace["id"])
+        finally:
+            with closing(sqlite3.connect(organization_database)) as con, con:
+                con.execute(
+                    "ALTER TABLE organization_policy_unavailable RENAME TO organization_policy"
+                )
 
 
 def test_sharing_withdrawal_respects_governing_role_and_base_rules(tmp_path, monkeypatch):
@@ -1252,6 +1529,243 @@ def _workspace_account_row(directory, account_id):
         ).fetchone()
 
 
+def _linked_child_workspace(home, name, owner_key, *, owner_email, member_email,
+                            member_id, org_cookie):
+    directory = home / "workspaces" / uuid4().hex
+    identity = _workspace(directory, name, owner_key)
+    _enroll_child(home, directory, owner_key)
+    app = _workspace_app(home, directory, owner_key, name)
+    owner = app.test_client()
+    _make_child_owner(owner, owner_key, owner_email)
+    member = app.test_client()
+    account = _make_child_viewer(member, owner_key, member_email)
+    member.set_cookie("cueporch-org", org_cookie)
+    _link_child_member(member, owner, member_id)
+    return SimpleNamespace(directory=directory, identity=identity, app=app,
+                           owner_key=owner_key, owner=owner, member=member, account=account)
+
+
+def _organization_fixture(tmp_path, monkeypatch):
+    monkeypatch.delenv("CUEPORCH_PUBLIC_URL", raising=False)
+    monkeypatch.setattr("institution.library_worker.start", lambda *_: None)
+    home = tmp_path / "primary"
+    _workspace(home, "Primary station", OWNER)
+    org_client = _desktop_owner(home, OWNER)
+    created = org_client.post(
+        "/desktop/api/organization", headers=_headers(OWNER), json={"name": "Governance org"},
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    member_id = _invite_and_claim(home, org_client)
+    org_cookie = _organization_cookie(home)
+    return home, org_client, member_id, org_cookie
+
+
+def _seed_member_cleanup_state(directory, account_id, *, suspended=True):
+    database = directory / "institution.sqlite"
+    folder = "cleanup-folder-" + account_id
+    group = "cleanup-group-" + account_id
+    work = "cleanup-work-" + account_id
+    token_hash = "cleanup-token-" + account_id
+    subject = "cleanup-subject-" + account_id
+    publication = "cleanup-publication-" + account_id
+    other = "other-" + account_id
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute("INSERT INTO library_folder(id,parent,name,color) VALUES(?,NULL,?,?)",
+                    (folder, "Cleanup folder", "#123456"))
+        con.execute("INSERT INTO team_group(id,name,revision) VALUES(?,?,?)",
+                    (group, "Cleanup group " + account_id, "group-revision"))
+        con.execute("INSERT INTO team_group_member(team_group,member) VALUES(?,?)", (group, account_id))
+        con.execute("INSERT INTO team_member_role_override(member) VALUES(?)", (account_id,))
+        if suspended:
+            con.execute("INSERT INTO team_member_suspension(member,reason,at) VALUES(?,?,?)",
+                        (account_id, "manual", 1.0))
+        con.execute(
+            "INSERT INTO team_folder_grant(member,folder,permission,can_comment,capabilities,can_manage) "
+            "VALUES(?,?,?,?,?,?)",
+            (account_id, folder, "edit", 1, '["comment","details"]', 0),
+        )
+        con.execute(
+            "INSERT INTO team_work_grant(member,work,permission,can_comment,capabilities) "
+            "VALUES(?,?,?,?,?)",
+            (account_id, work, "edit", 1, '["comment"]'),
+        )
+        con.execute(
+            "INSERT INTO account_authenticator(scope,account,seed,last_step) VALUES('team',?,?,1)",
+            (account_id, b"seed"),
+        )
+        con.execute(
+            "INSERT INTO account_authenticator(scope,account,seed,last_step) VALUES('team',?,?,1)",
+            (other, b"seed"),
+        )
+        con.execute("INSERT INTO account_recovery_code(scope,account,code_hash) VALUES('team',?,?)",
+                    (account_id, b"recovery"))
+        con.execute("INSERT INTO account_email_factor(scope,account) VALUES('team',?)", (account_id,))
+        con.execute(
+            """INSERT INTO account_email_factor_challenge
+               (scope,account,address,revision,purpose,password_version,proof,created,expires,delivered)
+               VALUES('team',?,?,?,?,?,?,?,?,?)""",
+            (account_id, "sam@example.test", "factor-revision", "sign_in", "v1",
+             b"proof", 1.0, 9999999999.0, 1),
+        )
+        for scope in ("team", "team-address-change"):
+            con.execute(
+                "INSERT INTO account_verified_email(scope,account,address,verified) VALUES(?,?,?,?)",
+                (scope, account_id, "sam@example.test", 1.0),
+            )
+            con.execute(
+                """INSERT INTO account_email_verification
+                   (scope,account,address,revision,code_hash,created,expires,delivered)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (scope, account_id, "new@example.test", "verification-" + scope,
+                 b"code", 1.0, 9999999999.0, 1),
+            )
+            con.execute(
+                """INSERT INTO account_password_reset
+                   (scope,account,address,token_hash,password_version,created,expires,delivered)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (scope, account_id, "new@example.test", "reset-" + scope,
+                 "v1", 1.0, 9999999999.0, 1),
+            )
+            con.execute(
+                "INSERT INTO account_notice_preference(scope,account,kind,address) VALUES(?,?,?,?)",
+                (scope, account_id, "security", "sam@example.test"),
+            )
+            con.execute(
+                """INSERT INTO account_notice
+                   (scope,account,kind,event,resource,created,state,attempts,next_attempt)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (scope, account_id, "security", "cleanup-" + scope, "resource-1",
+                 1.0, "queued", 0, 0.0),
+            )
+        con.execute(
+            "INSERT INTO team_session(token_hash,member,expires,last_active) VALUES(?,?,?,?)",
+            ("session-" + account_id, account_id, 9999999999.0, 0.0),
+        )
+        con.execute(
+            "INSERT INTO team_session(token_hash,member,expires,last_active) VALUES(?,?,?,?)",
+            (token_hash, account_id, 9999999999.0, 0.0),
+        )
+        for provider in ("facebook:" + account_id, "facebook:other-" + account_id):
+            con.execute(
+                """INSERT INTO workspace_integration_attempt
+                   (provider,state,binding,verifier,redirect_uri,expires,claimed,context)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (provider, "pending", "binding", "verifier", "https://example.test/callback",
+                 9999999999, 0, "{}"),
+            )
+            con.execute(
+                "INSERT INTO workspace_integration_connection(provider,revision,token) VALUES(?,?,?)",
+                (provider, "connection-revision", b"token"),
+            )
+        con.execute(
+            """INSERT INTO social_publication
+               (id,provider,connection,actor,work,cut,sha256,bytes,media_type,metadata,
+                state,due,session,connection_owner)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (publication, "facebook", "facebook:" + account_id, "team:" + account_id, work,
+             "cut-1", "0" * 64, 10, "video/mp4", "{}", "queued", 0, b"session", account_id),
+        )
+        con.execute(
+            "INSERT INTO action(id,step,payload,status,decision,actor,created) VALUES(?,?,?,?,?,?,?)",
+            (publication, "publish", "{}", "waiting", None, "team:" + account_id, 1.0),
+        )
+        con.execute(
+            """INSERT INTO video_editor_job(id,work,actor,revision,base,contents,state,result,error)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            ("job-" + account_id, work, "team:" + account_id, "job-revision", "base",
+             "{}", "rendering", None, None),
+        )
+        con.execute("INSERT INTO team_saml_identity(issuer,subject,member) VALUES(?,?,?)",
+                    ("https://idp.test", subject, account_id))
+        con.execute("INSERT INTO team_saml_session(token_hash,subject,session_index) VALUES(?,?,?)",
+                    (token_hash, subject, "session-index"))
+        con.execute(
+            """INSERT INTO team_saml_private_mode(state,member,session,enabled,impact,started)
+               VALUES(?,?,?,?,?,?)""",
+            ("private-" + account_id, account_id, "saml-session", 1, "{}", 1.0),
+        )
+        con.execute(
+            """INSERT INTO team_scim_user
+               (member,issuer,external_id,given_name,family_name,locale,created,modified,deleted)
+               VALUES(?,?,?,?,?,?,?,?,0)""",
+            (account_id, "https://idp.test", "external-" + account_id, "Sam", "Member",
+             "en-US", 1.0, 1.0),
+        )
+
+
+def _assert_member_cleanup(directory, account_id):
+    database = directory / "institution.sqlite"
+    publication = "cleanup-publication-" + account_id
+    scoped = (
+        ("account_authenticator", ("team",)),
+        ("account_recovery_code", ("team",)),
+        ("account_email_factor", ("team",)),
+        ("account_email_factor_challenge", ("team",)),
+        ("account_verified_email", ("team", "team-address-change")),
+        ("account_email_verification", ("team", "team-address-change")),
+        ("account_password_reset", ("team", "team-address-change")),
+        ("account_notice_preference", ("team", "team-address-change")),
+        ("account_notice", ("team", "team-address-change")),
+    )
+    with closing(sqlite3.connect(database)) as con:
+        con.row_factory = sqlite3.Row
+        member = con.execute(
+            "SELECT removed,password_hash FROM team_member WHERE id=?", (account_id,),
+        ).fetchone()
+        assert member["removed"] is not None and member["password_hash"] == ""
+        for table, scopes in scoped:
+            for scope in scopes:
+                assert con.execute(
+                    f"SELECT count(*) FROM {table} WHERE scope=? AND account=?",
+                    (scope, account_id),
+                ).fetchone()[0] == 0
+        for table, column in (
+            ("team_session", "member"),
+            ("team_work_grant", "member"),
+            ("team_folder_grant", "member"),
+            ("team_group_member", "member"),
+            ("team_member_role_override", "member"),
+            ("team_member_suspension", "member"),
+            ("team_saml_identity", "member"),
+            ("team_saml_private_mode", "member"),
+        ):
+            assert con.execute(
+                f"SELECT count(*) FROM {table} WHERE {column}=?", (account_id,),
+            ).fetchone()[0] == 0
+        assert con.execute(
+            "SELECT count(*) FROM team_saml_session WHERE subject=? OR token_hash=?",
+            ("cleanup-subject-" + account_id, "cleanup-token-" + account_id),
+        ).fetchone()[0] == 0
+        for table in ("workspace_integration_attempt", "workspace_integration_connection"):
+            assert con.execute(
+                f"SELECT count(*) FROM {table} WHERE provider=?", ("facebook:" + account_id,),
+            ).fetchone()[0] == 0
+            assert con.execute(
+                f"SELECT count(*) FROM {table} WHERE provider=?",
+                ("facebook:other-" + account_id,),
+            ).fetchone()[0] == 1
+        publication_row = con.execute(
+            "SELECT state,session,error FROM social_publication WHERE id=?", (publication,),
+        ).fetchone()
+        assert publication_row["state"] == "canceled" and publication_row["session"] is None
+        assert publication_row["error"]
+        action_row = con.execute(
+            "SELECT status,decision FROM action WHERE id=?", (publication,),
+        ).fetchone()
+        assert (action_row["status"], action_row["decision"]) == ("canceled", "disconnect")
+        job_row = con.execute(
+            "SELECT state,error FROM video_editor_job WHERE id=?", ("job-" + account_id,),
+        ).fetchone()
+        assert job_row["state"] == "failed" and job_row["error"]
+        scim_row = con.execute(
+            "SELECT deleted FROM team_scim_user WHERE member=?", (account_id,),
+        ).fetchone()
+        assert scim_row["deleted"] == 1
+        assert con.execute(
+            "SELECT count(*) FROM account_authenticator WHERE account=?", ("other-" + account_id,),
+        ).fetchone()[0] == 1
+
+
 def test_organization_propagates_membership_and_roles_across_workspaces(tmp_path, monkeypatch):
     monkeypatch.delenv("CUEPORCH_PUBLIC_URL", raising=False)
     monkeypatch.setattr("institution.library_worker.start", lambda *_: None)
@@ -1438,6 +1952,366 @@ def test_organization_propagates_membership_and_roles_across_workspaces(tmp_path
             json={"email": "sam@example.test", "password": PASSWORD},
         )
         assert refused.status_code == 401
+
+
+def test_organization_propagation_persists_partial_outcomes_and_retries(tmp_path, monkeypatch):
+    home, org_client, member_id, org_cookie = _organization_fixture(tmp_path, monkeypatch)
+    with ExitStack() as cleanup:
+        first = _linked_child_workspace(
+            home, "First", "first-propagation-owner-governance-000",
+            owner_email="first-owner@example.test", member_email="first-member@example.test",
+            member_id=member_id, org_cookie=org_cookie,
+        )
+        second = _linked_child_workspace(
+            home, "Second", "second-propagation-owner-governance-000",
+            owner_email="second-owner@example.test", member_email="second-member@example.test",
+            member_id=member_id, org_cookie=org_cookie,
+        )
+        _close(first.app, cleanup)
+        _close(second.app, cleanup)
+        org_id = _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )["organization"]["id"]
+        with closing(sqlite3.connect(second.directory / "institution.sqlite")) as con, con:
+            con.execute(
+                """CREATE TRIGGER fail_organization_suspend
+                   BEFORE INSERT ON team_member_suspension
+                   BEGIN SELECT RAISE(ABORT,'forced propagation failure'); END"""
+            )
+        suspended = org_client.post(
+            f"/desktop/api/organization/members/{member_id}/suspend",
+            headers=_headers(OWNER), json={"propagate": True},
+        )
+        assert suspended.status_code == 200, suspended.get_data(as_text=True)
+        results = {item["workspace"]: item for item in suspended.json["propagation"]}
+        assert results[first.identity["id"]]["status"] == "updated"
+        assert results[second.identity["id"]]["status"] == "failed"
+        assert results[second.identity["id"]]["reason"] == "workspace_error"
+        assert _workspace_suspension(first.directory, first.account["id"]) == "organization:" + org_id
+        assert _workspace_suspension(second.directory, second.account["id"]) is None
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            intent = con.execute(
+                "SELECT id,state FROM organization_propagation ORDER BY created DESC,id DESC LIMIT 1"
+            ).fetchone()
+            intent_id = intent["id"]
+            assert intent["state"] == "partial"
+            targets = {
+                row["workspace"]: dict(row) for row in con.execute(
+                    "SELECT * FROM organization_propagation_target WHERE intent=?", (intent_id,),
+                )
+            }
+            assert targets[first.identity["id"]]["status"] == "updated"
+            assert targets[second.identity["id"]]["status"] == "failed"
+            assert targets[second.identity["id"]]["retryable"] == 1
+            assert all(row["audited_revision"] == row["outcome_revision"] for row in targets.values())
+
+        with closing(sqlite3.connect(second.directory / "institution.sqlite")) as con, con:
+            con.execute("DROP TRIGGER fail_organization_suspend")
+        _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )
+        assert _workspace_suspension(second.directory, second.account["id"]) == "organization:" + org_id
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            assert con.execute(
+                "SELECT state FROM organization_propagation WHERE id=?", (intent_id,),
+            ).fetchone()["state"] == "completed"
+            targets = con.execute(
+                "SELECT status,audited_revision,outcome_revision FROM organization_propagation_target "
+                "WHERE intent=?", (intent_id,),
+            ).fetchall()
+            assert all(row["status"] == "updated" and row["audited_revision"] == row["outcome_revision"]
+                       for row in targets)
+            events = [row["action"] for row in con.execute(
+                "SELECT action FROM organization_event WHERE action LIKE 'workspace_%'"
+            )]
+            assert events.count("workspace_member_suspended") == 2
+            assert events.count("workspace_propagation_skipped") == 1
+        assert sum(1 for event in _workspace_events(first.directory)
+                   if event["action"] == "organization_member_suspended") == 1
+        assert sum(1 for event in _workspace_events(second.directory)
+                   if event["action"] == "organization_member_suspended") == 1
+
+        _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            events = [row["action"] for row in con.execute(
+                "SELECT action FROM organization_event WHERE action LIKE 'workspace_%'"
+            )]
+            assert events.count("workspace_member_suspended") == 2
+            assert events.count("workspace_propagation_skipped") == 1
+        assert sum(1 for event in _workspace_events(second.directory)
+                   if event["action"] == "organization_member_suspended") == 1
+
+
+def test_organization_propagation_audit_failure_is_surfaced_and_retried(tmp_path, monkeypatch):
+    home, org_client, member_id, org_cookie = _organization_fixture(tmp_path, monkeypatch)
+    with ExitStack() as cleanup:
+        child = _linked_child_workspace(
+            home, "Audit Child", "audit-child-owner-governance-000",
+            owner_email="audit-owner@example.test", member_email="audit-member@example.test",
+            member_id=member_id, org_cookie=org_cookie,
+        )
+        _close(child.app, cleanup)
+        org_id = _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )["organization"]["id"]
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con, con:
+            con.execute(
+                """CREATE TRIGGER fail_organization_propagation_audit
+                   BEFORE INSERT ON organization_event
+                   WHEN NEW.action LIKE 'workspace_member_%'
+                   BEGIN SELECT RAISE(ABORT,'forced propagation audit failure'); END"""
+            )
+        failed = org_client.post(
+            f"/desktop/api/organization/members/{member_id}/suspend",
+            headers=_headers(OWNER), json={"propagate": True},
+        )
+        assert failed.status_code == 503
+        assert _workspace_suspension(child.directory, child.account["id"]) == "organization:" + org_id
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            target = con.execute(
+                """SELECT t.status,t.outcome_revision,t.audited_revision,p.state
+                   FROM organization_propagation_target t
+                   JOIN organization_propagation p ON p.id=t.intent"""
+            ).fetchone()
+            assert target["status"] == "updated"
+            assert target["state"] == "completed"
+            assert target["audited_revision"] < target["outcome_revision"]
+            assert con.execute(
+                "SELECT count(*) FROM organization_event WHERE action LIKE 'workspace_member_%'"
+            ).fetchone()[0] == 0
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con, con:
+            con.execute("DROP TRIGGER fail_organization_propagation_audit")
+        _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            target = con.execute(
+                "SELECT audited_revision,outcome_revision FROM organization_propagation_target"
+            ).fetchone()
+            assert target["audited_revision"] == target["outcome_revision"]
+            assert con.execute(
+                "SELECT count(*) FROM organization_event WHERE action='workspace_member_suspended'"
+            ).fetchone()[0] == 1
+        _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            assert con.execute(
+                "SELECT count(*) FROM organization_event WHERE action='workspace_member_suspended'"
+            ).fetchone()[0] == 1
+
+
+def test_organization_workspace_role_rolls_back_workspace_audit_and_retries_org_audit(tmp_path, monkeypatch):
+    home, org_client, member_id, org_cookie = _organization_fixture(tmp_path, monkeypatch)
+    with ExitStack() as cleanup:
+        child = _linked_child_workspace(
+            home, "Role Child", "role-child-owner-governance-000",
+            owner_email="role-owner@example.test", member_email="role-member@example.test",
+            member_id=member_id, org_cookie=org_cookie,
+        )
+        _close(child.app, cleanup)
+        workspace_id = child.identity["id"]
+        account_id = child.account["id"]
+        role_url = f"/desktop/api/organization/members/{member_id}/workspace-role"
+
+        with closing(sqlite3.connect(child.directory / "institution.sqlite")) as con, con:
+            con.execute(
+                """CREATE TRIGGER fail_workspace_role_event
+                   BEFORE INSERT ON team_membership_event
+                   WHEN NEW.action='organization_role_changed'
+                   BEGIN SELECT RAISE(ABORT,'forced workspace audit failure'); END"""
+            )
+        failed = org_client.post(
+            role_url, headers=_headers(OWNER), json={"workspace": workspace_id, "role": "contributor"},
+        )
+        assert failed.status_code == 503
+        assert _workspace_account_row(child.directory, account_id)["role"] == "viewer"
+        assert not any(event["action"] == "organization_role_changed"
+                       for event in _workspace_events(child.directory))
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            assert con.execute(
+                "SELECT count(*) FROM organization_audit_outbox WHERE action='workspace_role_changed'"
+            ).fetchone()[0] == 0
+            assert con.execute(
+                "SELECT count(*) FROM organization_event WHERE action='workspace_role_changed'"
+            ).fetchone()[0] == 0
+        with closing(sqlite3.connect(child.directory / "institution.sqlite")) as con, con:
+            con.execute("DROP TRIGGER fail_workspace_role_event")
+
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con, con:
+            con.execute(
+                """CREATE TRIGGER fail_organization_role_audit
+                   BEFORE INSERT ON organization_event
+                   WHEN NEW.action='workspace_role_changed'
+                   BEGIN SELECT RAISE(ABORT,'forced organization audit failure'); END"""
+            )
+        failed = org_client.post(
+            role_url, headers=_headers(OWNER), json={"workspace": workspace_id, "role": "contributor"},
+        )
+        assert failed.status_code == 503
+        assert _workspace_account_row(child.directory, account_id)["role"] == "contributor"
+        child_events = _workspace_events(child.directory)
+        assert sum(1 for event in child_events
+                   if event["action"] == "organization_role_changed"
+                   and event["subject"] == account_id
+                   and event["detail"] == "viewer -> contributor") == 1
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            outbox = con.execute(
+                "SELECT action,workspace,detail FROM organization_audit_outbox"
+            ).fetchall()
+            assert len(outbox) == 1
+            assert outbox[0]["action"] == "workspace_role_changed"
+            assert outbox[0]["workspace"] == workspace_id
+            assert "viewer->contributor" in outbox[0]["detail"]
+            assert con.execute(
+                "SELECT count(*) FROM organization_event WHERE action='workspace_role_changed'"
+            ).fetchone()[0] == 0
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con, con:
+            con.execute("DROP TRIGGER fail_organization_role_audit")
+
+        _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            events = con.execute(
+                "SELECT workspace,detail FROM organization_event WHERE action='workspace_role_changed'"
+            ).fetchall()
+            assert len(events) == 1
+            assert events[0]["workspace"] == workspace_id
+            assert "viewer->contributor" in events[0]["detail"]
+            assert con.execute("SELECT count(*) FROM organization_audit_outbox").fetchone()[0] == 0
+        _request(
+            org_client, "GET", "/desktop/api/organization", 200, _headers(OWNER),
+            origin="http://localhost",
+        )
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            assert con.execute(
+                "SELECT count(*) FROM organization_event WHERE action='workspace_role_changed'"
+            ).fetchone()[0] == 1
+        same = org_client.post(
+            role_url, headers=_headers(OWNER), json={"workspace": workspace_id, "role": "contributor"},
+        )
+        assert same.status_code == 200, same.get_data(as_text=True)
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            assert con.execute(
+                "SELECT count(*) FROM organization_event WHERE action='workspace_role_changed'"
+            ).fetchone()[0] == 1
+            assert con.execute("SELECT count(*) FROM organization_audit_outbox").fetchone()[0] == 0
+
+
+def test_organization_propagation_ignores_links_revoked_for_unrelated_causes(tmp_path, monkeypatch):
+    home, org_client, member_id, org_cookie = _organization_fixture(tmp_path, monkeypatch)
+    with ExitStack() as cleanup:
+        child = _linked_child_workspace(
+            home, "Unenrolled Child", "unenrolled-child-owner-governance-000",
+            owner_email="unenrolled-owner@example.test", member_email="unenrolled-member@example.test",
+            member_id=member_id, org_cookie=org_cookie,
+        )
+        _close(child.app, cleanup)
+        before = _workspace_account_row(child.directory, child.account["id"])
+        unenrolled = org_client.delete(
+            f"/desktop/api/organization/workspaces/{child.identity['id']}",
+            headers=_headers(OWNER),
+        )
+        assert unenrolled.status_code == 200, unenrolled.get_data(as_text=True)
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            organization_id = con.execute("SELECT id FROM organization LIMIT 1").fetchone()["id"]
+            link = con.execute(
+                "SELECT state,revocation_cause FROM organization_link WHERE member=? AND workspace=?",
+                (member_id, child.identity["id"]),
+            ).fetchone()
+            assert (link["state"], link["revocation_cause"]) == ("revoked", "workspace_unenrolled")
+        assert _workspace_suspension(child.directory, child.account["id"]) is None
+        _enroll_child(home, child.directory, child.owner_key)
+        with closing(sqlite3.connect(home / organization.DATABASE)) as con:
+            con.row_factory = sqlite3.Row
+            assert organization._member_link_targets(con, organization_id, member_id) == []
+            stale = organization._member_link_targets(
+                con, organization_id, member_id, revoked_causes=("workspace_unenrolled",),
+            )
+            assert [item["account"] for item in stale] == [child.account["id"]]
+
+        suspended = org_client.post(
+            f"/desktop/api/organization/members/{member_id}/suspend",
+            headers=_headers(OWNER), json={"propagate": True},
+        )
+        assert suspended.status_code == 200, suspended.get_data(as_text=True)
+        assert suspended.json["propagation"] == []
+        assert _workspace_suspension(child.directory, child.account["id"]) is None
+        reactivated = org_client.post(
+            f"/desktop/api/organization/members/{member_id}/reactivate",
+            headers=_headers(OWNER), json={"propagate": True},
+        )
+        assert reactivated.status_code == 200, reactivated.get_data(as_text=True)
+        assert reactivated.json["propagation"] == []
+        removed = org_client.delete(
+            f"/desktop/api/organization/members/{member_id}",
+            headers=_headers(OWNER), json={"propagate": True},
+        )
+        assert removed.status_code == 200, removed.get_data(as_text=True)
+        assert removed.json["propagation"] == []
+        after = _workspace_account_row(child.directory, child.account["id"])
+        assert after["removed"] is None
+        assert after["password_hash"] == before["password_hash"]
+
+
+def test_organization_propagated_removal_matches_complete_local_member_cleanup(tmp_path, monkeypatch):
+    home, org_client, member_id, org_cookie = _organization_fixture(tmp_path, monkeypatch)
+    with ExitStack() as cleanup:
+        propagated = _linked_child_workspace(
+            home, "Propagated Cleanup", "cleanup-propagated-owner-governance-000",
+            owner_email="cleanup-propagated-owner@example.test",
+            member_email="cleanup-propagated-member@example.test",
+            member_id=member_id, org_cookie=org_cookie,
+        )
+        _close(propagated.app, cleanup)
+        _seed_member_cleanup_state(propagated.directory, propagated.account["id"])
+
+        local_directory = home / "workspaces" / uuid4().hex
+        local_key = "cleanup-local-owner-governance-000"
+        _workspace(local_directory, "Local Cleanup", local_key)
+        local_app = _workspace_app(home, local_directory, local_key, "Local Cleanup")
+        _close(local_app, cleanup)
+        local_owner = local_app.test_client()
+        _make_child_owner(local_owner, local_key, "cleanup-local-owner@example.test")
+        local_member = local_app.test_client()
+        local_account = _make_child_viewer(
+            local_member, local_key, "cleanup-local-member@example.test",
+        )
+        _seed_member_cleanup_state(local_directory, local_account["id"], suspended=False)
+
+        removed = org_client.delete(
+            f"/desktop/api/organization/members/{member_id}",
+            headers=_headers(OWNER), json={"propagate": True},
+        )
+        assert removed.status_code == 200, removed.get_data(as_text=True)
+        results = {item["workspace"]: item for item in removed.json["propagation"]}
+        assert results[propagated.identity["id"]]["status"] == "updated"
+        _assert_member_cleanup(propagated.directory, propagated.account["id"])
+
+        local_auth = TEAM | {"Authorization": "Bearer " + local_key}
+        _request(
+            local_owner, "DELETE", f"/api/team/members/{local_account['id']}", 204,
+            local_auth, json={},
+        )
+        _assert_member_cleanup(local_directory, local_account["id"])
 
 
 def _manifest_work(collection, uid):

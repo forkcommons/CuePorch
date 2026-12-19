@@ -230,7 +230,7 @@ def current_settings(con, uid):
 
 
 def try_password(con, operator, uid, value, password_hash):
-    if not value or len(value) > 256:
+    if not password_hash or not value or len(value) > 256:
         return False
     visitor = hmac.new(operator.encode(), network_runtime.client_ip().encode(), hashlib.sha256).hexdigest()
     now = time.time()

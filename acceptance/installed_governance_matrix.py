@@ -298,7 +298,8 @@ def _check_role_matrix(ctx):
         status=400,
     )
     assert "Viewers can only be granted comment access." in invalid_viewer.text
-    _set_work_grant(ctx, viewer_id, legacy, {"permission": "edit"})
+    invalid_legacy = _set_work_grant(ctx, viewer_id, legacy, {"permission": "edit"}, status=400)
+    assert "Viewers can only be granted comment access." in invalid_legacy.text
     assert _json(_call(
         sessions["viewer"], "GET", base + "/api/team/account", headers=TEAM,
     ))["capabilities"] == ["comment"]
@@ -656,6 +657,10 @@ def _check_folders(ctx):
         status=400,
     )
     assert "Viewers can only be granted comment access." in viewer_explicit.text
+    viewer_legacy_edit = _set_folder_grant(
+        ctx, viewer_id, root, {"permission": "edit"}, status=400,
+    )
+    assert "Viewers can only be granted comment access." in viewer_legacy_edit.text
 
     group = _json(_call(
         sessions["admin"], "POST", base + "/api/team/groups", 201, headers=TEAM,
@@ -720,6 +725,9 @@ def _check_sharing(ctx):
         {"missing-folder": {"contributor": open_rule}},
         {root: {"owner": open_rule}},
         {root: {"admin": _rule(["private"]), "contributor": _rule(["private", "public"])}},
+        {root: {"contributor": _rule(["private"])}, "folder:" + root: {"contributor": _rule(["private", "public"])}},
+        {root: {"contributor": _rule(["private"])}, "folder:" + root: {"contributor": _rule(["private"])}},
+        {root: {"contributor_plus": _rule(["private"]), "viewer": _rule(["private", "unlisted"])}},
     )
     for bad_scopes in bad_scope_cases:
         _call(
@@ -731,10 +739,15 @@ def _check_sharing(ctx):
                 "scopes": bad_scopes,
             },
         )
+    unchanged = _json(_call(
+        requests, "GET", base + "/api/team/sharing-policy", headers=ctx["auth"],
+    ))
+    assert unchanged["revision"] == current["revision"]
+    assert "scopes" not in unchanged
 
     scopes = {
         root: {"contributor": _rule(["private", "unlisted"])},
-        "folder:" + child: {
+        child: {
             "contributor_plus": _rule(["private", "unlisted"]),
             "viewer": _rule(["private"], domains=False, outbound=False, file_links=False),
         },
@@ -799,7 +812,7 @@ def _check_sharing(ctx):
 
     narrower = {
         root: {"contributor": _rule(["private"])},
-        "folder:" + child: scopes["folder:" + child],
+        child: scopes[child],
         other: scopes[other],
     }
     narrowed = _json(_set_policy(

@@ -17,6 +17,7 @@ import caption_adapter
 import event_captions
 import event_peer
 import event_replay_spool
+from governance_errors import PolicyIntegrityError
 from event_media import root_path
 from media_tools import run_media
 import subtitles
@@ -123,8 +124,13 @@ class ReplayCaptionJobs:
                                         str(error) if isinstance(error, ValueError) else type(error).__name__)
         if not self.stopping.is_set():
             with self.tx() as con:
-                policy = team_ai_policy.load(con)[1]
-                if event_captions.generation_restriction(con, job["event"], job["opens"], policy):
+                try:
+                    policy = team_ai_policy.load(con)[1]
+                except PolicyIntegrityError:
+                    state, cues = "blocked", None
+                    policy = None
+                if policy is None or event_captions.generation_restriction(
+                        con, job["event"], job["opens"], policy):
                     state, cues = "blocked", None
                 elif cues:
                     configured = event_captions.settings(con, job["event"], job["opens"])

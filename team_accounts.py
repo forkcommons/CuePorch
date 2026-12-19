@@ -257,6 +257,115 @@ def reactivate_account(con, member_id):
     return con.execute("DELETE FROM team_member_suspension WHERE member=?", (member_id,)).rowcount > 0
 
 
+def _clear_member_credentials(con, member_id):
+    """Delete every local credential and recovery record owned by one account."""
+    scoped = (
+        ("account_authenticator", ("team",)),
+        ("account_recovery_code", ("team",)),
+        ("account_email_factor", ("team",)),
+        ("account_email_factor_challenge", ("team",)),
+        ("account_verified_email", ("team", "team-address-change")),
+        ("account_email_verification", ("team", "team-address-change")),
+        ("account_password_reset", ("team", "team-address-change")),
+        ("account_notice_preference", ("team", "team-address-change")),
+        ("account_notice", ("team", "team-address-change")),
+    )
+    for table, scopes in scoped:
+        if not _table_exists(con, table):
+            continue
+        placeholders = ",".join("?" for _ in scopes)
+        con.execute(
+            f"DELETE FROM {table} WHERE scope IN ({placeholders}) AND account=?",
+            (*scopes, member_id),
+        )
+    if _table_exists(con, "team_session"):
+        con.execute("DELETE FROM team_session WHERE member=?", (member_id,))
+
+
+def _remove_member_connections(con, member_id):
+    """Delete connected destinations and cancel their queued publications."""
+    suffix = ":" + member_id
+    for table in ("workspace_integration_attempt", "workspace_integration_connection"):
+        if _table_exists(con, table):
+            con.execute(
+                f"DELETE FROM {table} WHERE substr(provider, -length(?))=?",
+                (suffix, suffix),
+            )
+    if not _table_exists(con, "social_publication"):
+        return
+    columns = {row[1] for row in con.execute("PRAGMA table_info(social_publication)")}
+    if "connection_owner" not in columns:
+        return
+    if _table_exists(con, "action"):
+        con.execute(
+            """UPDATE action SET status='canceled',decision='disconnect'
+               WHERE status IN ('waiting','eligible')
+                 AND id IN (SELECT id FROM social_publication
+                            WHERE connection_owner=? AND state='queued')""",
+            (member_id,),
+        )
+    con.execute(
+        """UPDATE social_publication
+           SET state=CASE WHEN final_sent THEN 'unconfirmed' ELSE 'canceled' END,
+               session=NULL,error=?
+           WHERE connection_owner=? AND state='queued'""",
+        ("The destination account disconnected. Check its channel for any transfer already accepted.",
+         member_id),
+    )
+
+
+def _clear_member_federation(con, member_id):
+    """Remove SAML links/sessions and SCIM provisioning records for a removed account."""
+    if _table_exists(con, "team_saml_identity"):
+        subjects = [row[0] for row in con.execute(
+            "SELECT subject FROM team_saml_identity WHERE member=?", (member_id,),
+        )]
+        if _table_exists(con, "team_saml_session"):
+            if _table_exists(con, "team_session"):
+                con.execute(
+                    """DELETE FROM team_saml_session WHERE token_hash IN (
+                           SELECT token_hash FROM team_session WHERE member=?)""",
+                    (member_id,),
+                )
+            if subjects:
+                placeholders = ",".join("?" for _ in subjects)
+                con.execute(
+                    f"DELETE FROM team_saml_session WHERE subject IN ({placeholders})",
+                    subjects,
+                )
+        con.execute("DELETE FROM team_saml_identity WHERE member=?", (member_id,))
+    elif _table_exists(con, "team_saml_session") and _table_exists(con, "team_session"):
+        con.execute(
+            """DELETE FROM team_saml_session WHERE token_hash IN (
+                   SELECT token_hash FROM team_session WHERE member=?)""",
+            (member_id,),
+        )
+    if _table_exists(con, "team_saml_private_mode"):
+        con.execute("DELETE FROM team_saml_private_mode WHERE member=?", (member_id,))
+    if _table_exists(con, "team_scim_user"):
+        con.execute(
+            "UPDATE team_scim_user SET deleted=1,modified=? WHERE member=?",
+            (time.time(), member_id),
+        )
+
+
+def _revoke_member_access(con, member_id, *, remove_member_connections=None):
+    _clear_member_credentials(con, member_id)
+    if remove_member_connections is not None:
+        remove_member_connections(con, member_id)
+    else:
+        _remove_member_connections(con, member_id)
+    _cancel_member_jobs(con, member_id, "removed")
+    con.execute("DELETE FROM team_member_suspension WHERE member=?", (member_id,))
+    con.execute("DELETE FROM team_work_grant WHERE member=?", (member_id,))
+    con.execute("DELETE FROM team_folder_grant WHERE member=?", (member_id,))
+    con.execute("""UPDATE team_group SET revision=lower(hex(randomblob(16)))
+        WHERE id IN (SELECT team_group FROM team_group_member WHERE member=?)""", (member_id,))
+    con.execute("DELETE FROM team_group_member WHERE member=?", (member_id,))
+    if _table_exists(con, "team_member_role_override"):
+        con.execute("DELETE FROM team_member_role_override WHERE member=?", (member_id,))
+
+
 def remove_account(con, member_id, at=None):
     """Remove one workspace account and revoke its stored workspace access."""
     initialize_suspension(con)
@@ -266,15 +375,8 @@ def remove_account(con, member_id, at=None):
         return False
     con.execute("UPDATE team_member SET removed=?,password_hash='' WHERE id=?",
                 (time.time() if at is None else at, member_id))
-    con.execute("DELETE FROM team_session WHERE member=?", (member_id,))
-    con.execute("DELETE FROM team_work_grant WHERE member=?", (member_id,))
-    con.execute("DELETE FROM team_folder_grant WHERE member=?", (member_id,))
-    con.execute("""UPDATE team_group SET revision=lower(hex(randomblob(16)))
-        WHERE id IN (SELECT team_group FROM team_group_member WHERE member=?)""", (member_id,))
-    con.execute("DELETE FROM team_group_member WHERE member=?", (member_id,))
-    con.execute("DELETE FROM team_member_role_override WHERE member=?", (member_id,))
-    _cancel_member_jobs(con, member_id, "removed")
-    con.execute("DELETE FROM team_member_suspension WHERE member=?", (member_id,))
+    _clear_member_federation(con, member_id)
+    _revoke_member_access(con, member_id)
     return True
 
 
@@ -755,24 +857,10 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     )
 
     def clear_local_credentials(con, uid):
-        con.execute("DELETE FROM team_session WHERE member=?", (uid,))
-        authenticator.forget(con, uid)
-        email_factor.forget(con, uid)
-        email_security.forget(con, uid)
-        address_change.forget(con, uid)
-        con.execute("DELETE FROM account_password_reset WHERE scope='team' AND account=?", (uid,))
+        _clear_member_credentials(con, uid)
 
     def revoke_member_access(con, uid):
-        clear_local_credentials(con, uid)
-        remove_member_connections(con, uid)
-        _cancel_member_jobs(con, uid, "removed")
-        con.execute("DELETE FROM team_member_suspension WHERE member=?", (uid,))
-        con.execute("DELETE FROM team_work_grant WHERE member=?", (uid,))
-        con.execute("DELETE FROM team_folder_grant WHERE member=?", (uid,))
-        con.execute("""UPDATE team_group SET revision=lower(hex(randomblob(16)))
-            WHERE id IN (SELECT team_group FROM team_group_member WHERE member=?)""", (uid,))
-        con.execute("DELETE FROM team_group_member WHERE member=?", (uid,))
-        team_group_roles.set_direct_role(con, uid, False)
+        _revoke_member_access(con, uid, remove_member_connections=remove_member_connections)
 
     def delete_group(con, uid):
         con.execute("DELETE FROM team_group_member WHERE team_group=?", (uid,))
@@ -1178,8 +1266,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             if previous == "owner":
                 abort(409, "Transfer ownership before changing this member's role or removing access.")
             if request.method == "DELETE":
-                con.execute("UPDATE team_member SET removed=?,password_hash='' WHERE id=?", (time.time(), uid))
-                revoke_member_access(con, uid)
+                remove_account(con, uid)
                 note(con, actor, "removed", uid, previous)
             else:
                 role = role_from(body)
@@ -1452,6 +1539,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 if explicit is None:
                     if permission == "manage" and role not in (*CONTRIBUTORS, *MANAGERS):
                         abort(400, "Only contributors or administrators can manage folders.")
+                    if role == "viewer" and permission == "edit":
+                        abort(400, "Viewers can only be granted comment access.")
                     if permission == "manage":
                         capabilities = set(CAPABILITIES)
                     elif permission == "edit":
@@ -1497,6 +1586,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 explicit = capabilities_from(body, folder=False)
                 permission = permission_from(body)
                 if explicit is None:
+                    if role == "viewer" and permission == "edit":
+                        abort(400, "Viewers can only be granted comment access.")
                     capabilities = (set(LEGACY_EDIT_CAPABILITIES) if permission == "edit"
                                     else {"comment"} if permission == "comment" else set())
                 else:

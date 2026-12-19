@@ -313,6 +313,14 @@ def test_effective_sharing_is_the_intersection_of_local_and_organization_rules()
         "outbound": True, "file_links": False,
     }
     assert team_sharing_policy._stricter(local_open, None) == local_open
+    assert team_sharing_policy._stricter(
+        local_open, {"modes": ["private"], "domains": "invalid",
+                     "outbound": False, "file_links": False},
+    ) == team_sharing_policy.RESTRICTED
+    assert team_sharing_policy._stricter(
+        {"modes": ["unlisted"], "domains": True, "outbound": True, "file_links": True},
+        organization_open,
+    ) == team_sharing_policy.RESTRICTED
 
 
 def test_owner_publishes_and_accepts_policy_through_browser(tmp_path):

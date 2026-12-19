@@ -11,6 +11,7 @@ sign-up.
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -34,9 +35,11 @@ from browser_account_security import (
     secure_site,
     set_session_cookie,
 )
+from governance_errors import PolicyIntegrityError
 
 
 DATABASE = "organization.sqlite"
+logger = logging.getLogger(__name__)
 NAME_LIMIT = 80
 INVITE_SECONDS = 7 * 24 * 60 * 60
 SESSION_SECONDS = 8 * 60 * 60
@@ -62,24 +65,48 @@ POLICY_RULES = {
 }
 
 
+def _policy_corrupt(reason):
+    logger.error("Corrupt or unreadable organization policy: %s", reason)
+    raise PolicyIntegrityError("The organization sharing policy is unreadable.")
+
+
 def _policy_document(raw):
-    """Read a stored organization policy as rules, folder scopes and AI caps."""
+    """Read and validate a stored organization policy as rules, scopes and AI caps."""
+    import team_ai_policy
+    import team_sharing_policy as sharing_policy
+
+    if not isinstance(raw, str):
+        _policy_corrupt("policy document is not stored as text")
     try:
         parsed = json.loads(raw)
-    except (TypeError, ValueError):
-        return dict(rules=POLICY_RULES, scopes={}, ai={})
+    except (TypeError, ValueError) as error:
+        _policy_corrupt("invalid JSON: %s" % error)
     if not isinstance(parsed, dict):
-        return dict(rules=POLICY_RULES, scopes={}, ai={})
+        _policy_corrupt("policy document is not an object")
     if any(key in parsed for key in ("rules", "scopes", "ai")):
-        rules = parsed.get("rules")
-        scopes = parsed.get("scopes")
-        ai = parsed.get("ai")
-        return dict(
-            rules=rules if isinstance(rules, dict) else POLICY_RULES,
-            scopes=scopes if isinstance(scopes, dict) else {},
-            ai=ai if isinstance(ai, dict) else {},
-        )
-    return dict(rules=parsed, scopes={}, ai={})
+        if parsed.keys() - {"rules", "scopes", "ai"}:
+            _policy_corrupt("policy document has unknown fields")
+        raw_rules = parsed.get("rules")
+        raw_scopes = parsed.get("scopes", {})
+        raw_ai = parsed.get("ai", {})
+    else:
+        raw_rules, raw_scopes, raw_ai = parsed, {}, {}
+    rules = sharing_policy._valid_role_rules(raw_rules, require_base=False)
+    if rules is None:
+        _policy_corrupt("organization rules are invalid")
+    scopes = sharing_policy._valid_scopes(raw_scopes)
+    if scopes is None or any(sharing_policy.canonical_folder_scope(key) is None for key in scopes):
+        _policy_corrupt("organization folder scopes are invalid")
+    if raw_ai in (None, {}):
+        ai = {}
+    else:
+        ai = team_ai_policy.validate_stored_organization(raw_ai)
+        if ai is None:
+            _policy_corrupt("organization AI cap is invalid")
+        if (not ai["disabled_features"] and ai["result_limit"] is None
+                and ai["viewer_questions"]):
+            ai = {}
+    return dict(rules=rules, scopes=scopes, ai=ai)
 
 
 def _validate_organization_rules(rules):
@@ -95,6 +122,7 @@ def _validate_organization_rules(rules):
         ("contributor", "contributor_plus", "A Contributor cannot have sharing options that a Contributor Plus lacks."),
         ("viewer", "contributor", "A Viewer cannot have sharing options that a Contributor lacks."),
         ("viewer", "contributor_plus", "A Viewer cannot have sharing options that a Contributor Plus lacks."),
+        ("viewer", "admin", "A Viewer cannot have sharing options that an Administrator lacks."),
     )
     for lower, upper, message in checks:
         if lower in normalized and upper in normalized:
@@ -249,7 +277,8 @@ CREATE TABLE IF NOT EXISTS organization_link(
  expires REAL NOT NULL,
  decided REAL,
  decided_by TEXT NOT NULL DEFAULT '',
- revision TEXT NOT NULL
+ revision TEXT NOT NULL,
+ revocation_cause TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS organization_link_open
  ON organization_link(organization, member, workspace)
@@ -261,6 +290,46 @@ CREATE INDEX IF NOT EXISTS organization_link_workspace
  ON organization_link(organization, workspace, state);
 CREATE INDEX IF NOT EXISTS organization_link_member
  ON organization_link(organization, member, state);
+CREATE TABLE IF NOT EXISTS organization_propagation(
+ id TEXT PRIMARY KEY,
+ organization TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+ member TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('suspend','reactivate','remove')),
+ actor TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('pending','partial','completed','superseded')),
+ created REAL NOT NULL,
+ updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS organization_propagation_member
+ ON organization_propagation(organization,member,action,created);
+CREATE TABLE IF NOT EXISTS organization_propagation_target(
+ intent TEXT NOT NULL REFERENCES organization_propagation(id) ON DELETE CASCADE,
+ position INTEGER NOT NULL,
+ workspace TEXT NOT NULL,
+ workspace_name TEXT NOT NULL,
+ account TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('pending','updated','skipped','failed')),
+ reason TEXT NOT NULL DEFAULT '',
+ retryable INTEGER NOT NULL DEFAULT 0 CHECK(retryable IN (0,1)),
+ outcome_revision INTEGER NOT NULL DEFAULT 1,
+ audited_revision INTEGER NOT NULL DEFAULT 0,
+ updated REAL NOT NULL,
+ PRIMARY KEY(intent,workspace,account)
+);
+CREATE INDEX IF NOT EXISTS organization_propagation_target_intent
+ ON organization_propagation_target(intent,position);
+CREATE TABLE IF NOT EXISTS organization_audit_outbox(
+ id TEXT PRIMARY KEY,
+ organization TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+ actor TEXT NOT NULL,
+ action TEXT NOT NULL,
+ workspace TEXT,
+ detail TEXT NOT NULL DEFAULT '',
+ dedupe_key TEXT NOT NULL DEFAULT '',
+ created REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_audit_outbox_dedupe
+ ON organization_audit_outbox(dedupe_key) WHERE dedupe_key<>'';
 """
 
 
@@ -320,6 +389,13 @@ def _migrate(con):
         con.execute(
             "ALTER TABLE organization_invitation ADD COLUMN reset INTEGER NOT NULL "
             "DEFAULT 0"
+        )
+    link_columns = {
+        row[1] for row in con.execute("PRAGMA table_info(organization_link)")
+    }
+    if "revocation_cause" not in link_columns:
+        con.execute(
+            "ALTER TABLE organization_link ADD COLUMN revocation_cause TEXT NOT NULL DEFAULT ''"
         )
     con.execute(
         """CREATE UNIQUE INDEX IF NOT EXISTS organization_member_login
@@ -423,10 +499,13 @@ def _events(con, organization):
 
 
 def _policy(con, organization):
-    row = con.execute(
-        "SELECT * FROM organization_policy WHERE organization=?",
-        (organization,),
-    ).fetchone()
+    try:
+        row = con.execute(
+            "SELECT * FROM organization_policy WHERE organization=?",
+            (organization,),
+        ).fetchone()
+    except sqlite3.Error as error:
+        _policy_corrupt("could not read organization policy: %s" % error)
     if row is None:
         return dict(enabled=False, revision="", rules=POLICY_RULES, scopes={}, ai={})
     document = _policy_document(row["rules"])
@@ -455,7 +534,10 @@ def _policy_decision(con, organization, workspace, policy_revision,
 
 
 def _policy_payload(con, organization, current_row, owner_view):
-    policy = _policy(con, organization)
+    try:
+        policy = _policy(con, organization)
+    except PolicyIntegrityError:
+        abort(503, "The organization sharing policy is unreadable. Restore valid policy data before continuing.")
     if not policy["enabled"]:
         policy.update(decision=None, states={} if owner_view else None)
         return policy
@@ -809,7 +891,7 @@ def _expire_links(con, organization):
                row["workspace"], row["id"])
 
 
-def _revoke_links(con, organization, actor, *, member=None, workspace=None):
+def _revoke_links(con, organization, actor, *, member=None, workspace=None, cause=""):
     rows = con.execute(
         """SELECT id,workspace,state FROM organization_link
            WHERE organization=? AND state IN ('proposed','active')
@@ -822,16 +904,17 @@ def _revoke_links(con, organization, actor, *, member=None, workspace=None):
         state = "revoked" if row["state"] == "active" else "canceled"
         con.execute(
             """UPDATE organization_link
-               SET state=?,decided=?,decided_by=?,revision=?
+               SET state=?,decided=?,decided_by=?,revision=?,revocation_cause=?
                WHERE id=? AND state=?""",
-            (state, now, actor, uuid4().hex, row["id"], row["state"]),
+            (state, now, actor, uuid4().hex, cause if state == "revoked" else "",
+             row["id"], row["state"]),
         )
         _audit(con, organization, actor,
                "link_revoked" if state == "revoked" else "link_canceled",
                row["workspace"], row["id"])
 
 
-def _revoke_member_authority(con, organization, member, actor):
+def _revoke_member_authority(con, organization, member, actor, *, cause="member_inactive"):
     """End organization-only authority for a member leaving active status.
 
     Sessions and every pending invitation are deleted, open account links are
@@ -846,16 +929,17 @@ def _revoke_member_authority(con, organization, member, actor):
            WHERE organization=? AND member=? AND state IN ('proposed','invited')""",
         (actor, time.time(), uuid4().hex, organization, member),
     )
-    _revoke_links(con, organization, actor, member=member)
+    _revoke_links(con, organization, actor, member=member, cause=cause)
 
 
-def _decide_link(con, organization, link, state, actor, action):
+def _decide_link(con, organization, link, state, actor, action, *, cause=""):
     revision = uuid4().hex
     con.execute(
         """UPDATE organization_link
-           SET state=?,decided=?,decided_by=?,revision=?
+           SET state=?,decided=?,decided_by=?,revision=?,revocation_cause=?
            WHERE id=? AND state=?""",
-        (state, time.time(), actor, revision, link["id"], link["state"]),
+        (state, time.time(), actor, revision, cause if state == "revoked" else "",
+         link["id"], link["state"]),
     )
     _audit(con, organization, actor, action, link["workspace"], link["id"])
     return revision
@@ -877,7 +961,7 @@ def _revoke_unavailable_links(con, root, organization, *, workspace=None):
         if known and not available:
             _decide_link(
                 con, organization, row, "revoked", "system:account-unavailable",
-                "link_revoked",
+                "link_revoked", cause="account_unavailable",
             )
 
 
@@ -1249,8 +1333,14 @@ def _workspace_accounts_payload(root, con, organization_id, member_ids=None):
     return result
 
 
-def _member_link_targets(con, organization_id, member_id, *, include_revoked=False):
-    states = "l.state IN ('active','revoked')" if include_revoked else "l.state='active'"
+def _member_link_targets(con, organization_id, member_id, *, revoked_causes=()):
+    """Links active now, plus explicitly named member-lifecycle revocations."""
+    causes = tuple(dict.fromkeys(cause for cause in revoked_causes if cause))
+    states = "l.state='active'"
+    values = [organization_id, member_id]
+    if causes:
+        states += " OR (l.state='revoked' AND l.revocation_cause IN (" + ",".join("?" for _ in causes) + "))"
+        values.extend(causes)
     rows = con.execute(
         f"""SELECT l.id AS link,l.member,l.workspace,l.team_account,
                    w.name AS workspace_name
@@ -1259,7 +1349,7 @@ def _member_link_targets(con, organization_id, member_id, *, include_revoked=Fal
               ON w.organization=l.organization AND w.workspace=l.workspace
             WHERE l.organization=? AND l.member=? AND {states} AND w.state='active'
             ORDER BY CASE l.state WHEN 'active' THEN 0 ELSE 1 END,l.requested DESC,l.id""",
-        (organization_id, member_id),
+        values,
     ).fetchall()
     targets = {}
     for row in rows:
@@ -1274,122 +1364,286 @@ def _member_link_targets(con, organization_id, member_id, *, include_revoked=Fal
     return list(targets.values())
 
 
-def _propagate_member_change(root, organization_id, targets, action, actor):
-    """Apply a roster suspend, reactivate or remove to linked workspace accounts."""
-    labels = {"suspend": "suspended", "reactivate": "reactivated", "remove": "removed"}
-    if action not in labels:
+PROPAGATION_LABELS = {"suspend": "suspended", "reactivate": "reactivated", "remove": "removed"}
+
+
+def _supersede_propagations(con, organization_id, member_id):
+    con.execute(
+        """UPDATE organization_propagation SET state='superseded',updated=?
+           WHERE organization=? AND member=? AND state IN ('pending','partial')""",
+        (time.time(), organization_id, member_id),
+    )
+
+
+def _queue_propagation(con, organization_id, member_id, action, actor, targets):
+    """Persist one member transition's workspace targets in the organization database."""
+    if action not in PROPAGATION_LABELS:
         abort(400)
-    results = []
+    _supersede_propagations(con, organization_id, member_id)
     if not targets:
-        return results
-    inventory, conflicts = _inventory(root, {item["workspace"] for item in targets})
-    for target in targets:
-        base = dict(
-            workspace=target["workspace"],
-            workspace_name=target["workspace_name"],
-            account=target["account"],
-        )
-        workspace_id = target["workspace"]
-        entry = inventory.get(workspace_id)
-        if entry is None:
-            results.append(dict(
-                base,
-                status="skipped",
-                reason="conflict" if workspace_id in conflicts else "workspace_unavailable",
-            ))
-            continue
-        database = entry["directory"] / "institution.sqlite"
-        if not database.is_file():
-            results.append(dict(base, status="skipped", reason="workspace_unavailable"))
-            continue
-        try:
-            with closing(sqlite3.connect(database, timeout=30)) as con:
-                con.row_factory = sqlite3.Row
-                con.execute("PRAGMA busy_timeout=30000")
-                con.execute("PRAGMA foreign_keys=ON")
-                con.execute("BEGIN IMMEDIATE")
-                try:
-                    import team_accounts
-                    team_accounts.initialize_permissions(con)
-                    row = con.execute(
-                        "SELECT id,role,removed FROM team_member WHERE id=?",
+        return None
+    now = time.time()
+    intent_id = uuid4().hex
+    con.execute(
+        """INSERT INTO organization_propagation
+           (id,organization,member,action,actor,state,created,updated)
+           VALUES(?,?,?,?,?,'pending',?,?)""",
+        (intent_id, organization_id, member_id, action, actor, now, now),
+    )
+    con.executemany(
+        """INSERT INTO organization_propagation_target
+           (intent,position,workspace,workspace_name,account,status,reason,
+            retryable,outcome_revision,audited_revision,updated)
+           VALUES(?,?,?,?,?,'pending','',0,1,0,?)""",
+        [(intent_id, position, target["workspace"], target["workspace_name"], target["account"], now)
+         for position, target in enumerate(targets)],
+    )
+    return intent_id
+
+
+def _apply_propagation_target(root, inventory, conflicts, organization_id, intent, target):
+    action = intent["action"]
+    base = dict(workspace=target["workspace"], workspace_name=target["workspace_name"],
+                account=target["account"])
+    workspace_id = target["workspace"]
+    entry = inventory.get(workspace_id)
+    if entry is None:
+        return dict(base, status="skipped",
+                    reason="conflict" if workspace_id in conflicts else "workspace_unavailable"), 0
+    database = entry["directory"] / "institution.sqlite"
+    if not database.is_file():
+        return dict(base, status="skipped", reason="workspace_unavailable"), 0
+    event_action = "organization_member_" + PROPAGATION_LABELS[action]
+    try:
+        with closing(sqlite3.connect(database, timeout=30)) as con:
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA busy_timeout=30000")
+            con.execute("PRAGMA foreign_keys=ON")
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                import team_accounts
+                team_accounts.initialize_permissions(con)
+                applied = con.execute(
+                    """SELECT 1 FROM team_membership_event
+                       WHERE action=? AND subject=? AND detail=? AND at>=?""",
+                    (event_action, target["account"], organization_id, intent["created"] - 0.001),
+                ).fetchone()
+                if applied is not None:
+                    con.rollback()
+                    return dict(base, status="updated", reason=""), 0
+                row = con.execute(
+                    "SELECT id,role,removed FROM team_member WHERE id=?",
+                    (target["account"],),
+                ).fetchone()
+                if row is None or row["removed"] is not None:
+                    con.rollback()
+                    return dict(base, status="skipped", reason="account_unavailable"), 0
+                if row["role"] == "owner":
+                    con.rollback()
+                    return dict(base, status="skipped", reason="workspace_owner"), 0
+                if action == "suspend":
+                    existing = con.execute(
+                        "SELECT reason FROM team_member_suspension WHERE member=?",
                         (target["account"],),
                     ).fetchone()
-                    if row is None or row["removed"] is not None:
+                    if (existing is not None and existing["reason"]
+                            and not existing["reason"].startswith("organization:")):
                         con.rollback()
-                        results.append(dict(base, status="skipped", reason="account_unavailable"))
-                        continue
-                    if row["role"] == "owner":
-                        con.rollback()
-                        results.append(dict(base, status="skipped", reason="workspace_owner"))
-                        continue
-                    if action == "suspend":
-                        existing = con.execute(
-                            "SELECT reason FROM team_member_suspension WHERE member=?",
-                            (target["account"],),
-                        ).fetchone()
-                        if (existing is not None and existing["reason"]
-                                and not existing["reason"].startswith("organization:")):
-                            con.rollback()
-                            results.append(dict(base, status="skipped", reason="other_suspension"))
-                            continue
-                        changed = team_accounts.suspend_account(
-                            con, target["account"], "organization:" + organization_id,
-                        )
-                    elif action == "reactivate":
-                        if not team_accounts.account_suspended(con, target["account"]):
-                            con.rollback()
-                            results.append(dict(base, status="skipped", reason="no_change"))
-                            continue
-                        suspension = con.execute(
-                            "SELECT reason FROM team_member_suspension WHERE member=?",
-                            (target["account"],),
-                        ).fetchone()
-                        if (suspension is not None and suspension["reason"]
-                                and not suspension["reason"].startswith("organization:")):
-                            con.rollback()
-                            results.append(dict(base, status="skipped", reason="other_suspension"))
-                            continue
-                        changed = team_accounts.reactivate_account(con, target["account"])
-                    else:
-                        changed = team_accounts.remove_account(con, target["account"])
-                    if not changed:
-                        con.rollback()
-                        results.append(dict(base, status="skipped", reason="no_change"))
-                        continue
-                    team_accounts.note(
-                        con, actor, "organization_member_" + labels[action],
-                        target["account"], organization_id,
+                        return dict(base, status="skipped", reason="other_suspension"), 0
+                    changed = team_accounts.suspend_account(
+                        con, target["account"], "organization:" + organization_id,
                     )
-                    con.commit()
-                    results.append(dict(base, status="updated", reason=""))
-                except Exception:
+                elif action == "reactivate":
+                    if not team_accounts.account_suspended(con, target["account"]):
+                        con.rollback()
+                        return dict(base, status="skipped", reason="no_change"), 0
+                    suspension = con.execute(
+                        "SELECT reason FROM team_member_suspension WHERE member=?",
+                        (target["account"],),
+                    ).fetchone()
+                    if (suspension is not None and suspension["reason"]
+                            and not suspension["reason"].startswith("organization:")):
+                        con.rollback()
+                        return dict(base, status="skipped", reason="other_suspension"), 0
+                    changed = team_accounts.reactivate_account(con, target["account"])
+                else:
+                    changed = team_accounts.remove_account(con, target["account"])
+                if not changed:
                     con.rollback()
-                    raise
-        except sqlite3.Error:
-            results.append(dict(base, status="failed", reason="workspace_error"))
-    return results
+                    return dict(base, status="skipped", reason="no_change"), 0
+                team_accounts.note(
+                    con, intent["actor"], event_action, target["account"], organization_id,
+                )
+                con.commit()
+                return dict(base, status="updated", reason=""), 0
+            except Exception:
+                con.rollback()
+                raise
+    except (sqlite3.Error, OSError):
+        return dict(base, status="failed", reason="workspace_error"), 1
 
 
-def _audit_propagation(root, organization_id, actor, member_id, action, results):
-    if not results:
+def _save_propagation_outcome(root, intent_id, target, result, retryable):
+    with closing(_connect(root)) as con:
+        con.execute("BEGIN IMMEDIATE")
+        current = con.execute(
+            """SELECT status,reason,retryable,outcome_revision
+               FROM organization_propagation_target
+               WHERE intent=? AND workspace=? AND account=?""",
+            (intent_id, target["workspace"], target["account"]),
+        ).fetchone()
+        if current is None or current["status"] not in ("pending", "failed"):
+            con.rollback()
+            return
+        if current["status"] == "failed" and not current["retryable"]:
+            con.rollback()
+            return
+        if current["status"] != result["status"] or current["reason"] != result["reason"]:
+            con.execute(
+                """UPDATE organization_propagation_target
+                   SET status=?,reason=?,retryable=?,outcome_revision=?,updated=?
+                   WHERE intent=? AND workspace=? AND account=?""",
+                (result["status"], result["reason"], int(retryable),
+                 current["outcome_revision"] + 1, time.time(),
+                 intent_id, target["workspace"], target["account"]),
+            )
+        con.commit()
+
+
+def _refresh_propagation_state(con, intent_id):
+    intent = con.execute(
+        "SELECT state FROM organization_propagation WHERE id=?", (intent_id,),
+    ).fetchone()
+    if intent is None or intent["state"] == "superseded":
         return
-    labels = {"suspend": "suspended", "reactivate": "reactivated", "remove": "removed"}
-    try:
+    rows = con.execute(
+        "SELECT status,retryable FROM organization_propagation_target WHERE intent=?", (intent_id,),
+    ).fetchall()
+    if any(row["status"] == "pending" for row in rows):
+        state = "pending"
+    elif any(row["status"] == "failed" and row["retryable"] for row in rows):
+        state = "partial"
+    else:
+        state = "completed"
+    con.execute("UPDATE organization_propagation SET state=?,updated=? WHERE id=?",
+                (state, time.time(), intent_id))
+
+
+def _propagation_results(root, intent_id):
+    with closing(_connect(root)) as con:
+        rows = con.execute(
+            """SELECT workspace,workspace_name,account,status,reason
+               FROM organization_propagation_target WHERE intent=? ORDER BY position""",
+            (intent_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _process_propagation(root, intent_id):
+    with closing(_connect(root)) as con:
+        intent = con.execute(
+            "SELECT * FROM organization_propagation WHERE id=?", (intent_id,),
+        ).fetchone()
+        if intent is None:
+            return []
+        pending = ([] if intent["state"] == "superseded" else con.execute(
+            """SELECT * FROM organization_propagation_target
+               WHERE intent=? AND (status='pending' OR (status='failed' AND retryable=1))
+               ORDER BY position""",
+            (intent_id,),
+        ).fetchall())
+    if pending:
+        inventory, conflicts = _inventory(root, {row["workspace"] for row in pending})
+        for target in pending:
+            result, retryable = _apply_propagation_target(
+                root, inventory, conflicts, intent["organization"], intent, target,
+            )
+            _save_propagation_outcome(root, intent_id, target, result, retryable)
         with closing(_connect(root)) as con:
             con.execute("BEGIN IMMEDIATE")
-            for item in results:
-                detail = f"member:{member_id}:account:{item['account']}"
-                if item["status"] == "updated":
-                    _audit(con, organization_id, actor,
-                           "workspace_member_" + labels.get(action, action),
-                           item["workspace"], detail)
-                else:
-                    _audit(con, organization_id, actor, "workspace_propagation_skipped",
-                           item["workspace"], detail + ":" + item["reason"])
+            _refresh_propagation_state(con, intent_id)
             con.commit()
-    except sqlite3.Error:
-        pass
+    return _propagation_results(root, intent_id)
+
+
+def _flush_propagation_audits(root, organization_id=None):
+    with closing(_connect(root)) as con:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            clause = " AND p.organization=?" if organization_id is not None else ""
+            values = (organization_id,) if organization_id is not None else ()
+            rows = con.execute(
+                f"""SELECT t.intent,t.workspace,t.account,t.status,t.reason,
+                           t.outcome_revision,p.organization,p.member,p.action,p.actor
+                    FROM organization_propagation_target t
+                    JOIN organization_propagation p ON p.id=t.intent
+                    WHERE t.status<>'pending' AND t.audited_revision<t.outcome_revision{clause}
+                    ORDER BY p.created,t.position""",
+                values,
+            ).fetchall()
+            for row in rows:
+                detail = f"member:{row['member']}:account:{row['account']}"
+                if row["status"] == "updated":
+                    _audit(con, row["organization"], row["actor"],
+                           "workspace_member_" + PROPAGATION_LABELS.get(row["action"], row["action"]),
+                           row["workspace"], detail)
+                else:
+                    _audit(con, row["organization"], row["actor"], "workspace_propagation_skipped",
+                           row["workspace"], detail + ":" + row["reason"])
+                con.execute(
+                    """UPDATE organization_propagation_target SET audited_revision=?
+                       WHERE intent=? AND workspace=? AND account=?""",
+                    (row["outcome_revision"], row["intent"], row["workspace"], row["account"]),
+                )
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+
+
+def _flush_organization_audit_outbox(root, organization_id=None):
+    with closing(_connect(root)) as con:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            clause = " WHERE organization=?" if organization_id is not None else ""
+            values = (organization_id,) if organization_id is not None else ()
+            rows = con.execute(
+                "SELECT * FROM organization_audit_outbox" + clause + " ORDER BY created,id",
+                values,
+            ).fetchall()
+            for row in rows:
+                _audit(con, row["organization"], row["actor"], row["action"],
+                       row["workspace"], row["detail"])
+                con.execute("DELETE FROM organization_audit_outbox WHERE id=?", (row["id"],))
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+
+
+def _retry_pending_organization_work(root, organization_id=None):
+    """Retry durable propagation targets and flush pending audit events."""
+    _flush_propagation_audits(root, organization_id)
+    _flush_organization_audit_outbox(root, organization_id)
+    with closing(_connect(root)) as con:
+        clause = " AND organization=?" if organization_id is not None else ""
+        values = (organization_id,) if organization_id is not None else ()
+        intents = con.execute(
+            "SELECT id FROM organization_propagation WHERE state IN ('pending','partial')"
+            + clause + " ORDER BY created,id",
+            values,
+        ).fetchall()
+    for intent in intents:
+        _process_propagation(root, intent["id"])
+    _flush_propagation_audits(root, organization_id)
+    _flush_organization_audit_outbox(root, organization_id)
+
+
+def _run_propagation(root, organization_id, intent_id):
+    results = _process_propagation(root, intent_id) if intent_id else []
+    _flush_propagation_audits(root, organization_id)
+    _flush_organization_audit_outbox(root, organization_id)
+    return results
 
 
 def _workspace_role_target(con, organization, member, workspace_id):
@@ -1423,11 +1677,7 @@ def _propagate_flag():
     return _propagate_value(request.get_json(silent=True))
 
 
-def _change_workspace_account_role(root, workspace_id, account_id, role, actor):
-    import team_accounts
-
-    if role not in team_accounts.ROLES:
-        abort(400, "Choose Administrator, Contributor Plus, Contributor or Viewer.")
+def _role_workspace_database(root, workspace_id):
     inventory, conflicts = _inventory(root, {workspace_id})
     if workspace_id in conflicts:
         abort(409, "This workspace has conflicting local identities. Resolve the conflict first.")
@@ -1437,6 +1687,72 @@ def _change_workspace_account_role(root, workspace_id, account_id, role, actor):
     database = entry["directory"] / "institution.sqlite"
     if not database.is_file():
         abort(409, "Set up the destination workspace before changing its role.")
+    return database
+
+
+def _workspace_account_role(root, workspace_id, account_id, role):
+    import team_accounts
+
+    if role not in team_accounts.ROLES:
+        abort(400, "Choose Administrator, Contributor Plus, Contributor or Viewer.")
+    database = _role_workspace_database(root, workspace_id)
+    try:
+        with closing(sqlite3.connect(database, timeout=30)) as con:
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA busy_timeout=30000")
+            found = con.execute(
+                "SELECT role,removed FROM team_member WHERE id=?", (account_id,),
+            ).fetchone()
+            if found is None or found["removed"] is not None:
+                abort(409, "The linked workspace account is unavailable.")
+            if found["role"] == "owner":
+                abort(409, "The workspace Owner role is managed in the destination workspace.")
+            return found["role"]
+    except sqlite3.Error:
+        abort(503, "Could not change this workspace account role. Try again.")
+
+
+def _queue_workspace_role_audit(root, organization_id, actor, workspace_id,
+                                member_id, account_id, previous, role):
+    detail = f"member:{member_id}:account:{account_id}:{previous}->{role}"
+    dedupe = f"role:{organization_id}:{workspace_id}:{detail}"
+    with closing(_connect(root)) as con:
+        con.execute("BEGIN IMMEDIATE")
+        existing = con.execute(
+            "SELECT id FROM organization_audit_outbox WHERE dedupe_key=?",
+            (dedupe,),
+        ).fetchone()
+        if existing is not None:
+            con.rollback()
+            return existing["id"], False
+        outbox_id = uuid4().hex
+        con.execute(
+            """INSERT INTO organization_audit_outbox
+               (id,organization,actor,action,workspace,detail,dedupe_key,created)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (outbox_id, organization_id, actor, "workspace_role_changed", workspace_id,
+             detail, dedupe, time.time()),
+        )
+        con.commit()
+        return outbox_id, True
+
+
+def _discard_audit_outbox(root, outbox_id):
+    try:
+        with closing(_connect(root)) as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("DELETE FROM organization_audit_outbox WHERE id=?", (outbox_id,))
+            con.commit()
+    except sqlite3.Error:
+        logger.error("Could not discard unused organization audit outbox row %s", outbox_id)
+
+
+def _change_workspace_account_role(root, workspace_id, account_id, role, actor):
+    import team_accounts
+
+    if role not in team_accounts.ROLES:
+        abort(400, "Choose Administrator, Contributor Plus, Contributor or Viewer.")
+    database = _role_workspace_database(root, workspace_id)
     try:
         with closing(sqlite3.connect(database, timeout=30)) as con:
             con.row_factory = sqlite3.Row
@@ -1454,6 +1770,10 @@ def _change_workspace_account_role(root, workspace_id, account_id, role, actor):
                 if found["role"] == "owner":
                     con.rollback()
                     abort(409, "The workspace Owner role is managed in the destination workspace.")
+                previous = found["role"]
+                if previous == role:
+                    con.rollback()
+                    return previous, False
                 previous = team_accounts.set_account_role(con, account_id, role)
                 if previous is None:
                     con.rollback()
@@ -1463,7 +1783,7 @@ def _change_workspace_account_role(root, workspace_id, account_id, role, actor):
                     previous + " -> " + role,
                 )
                 con.commit()
-                return previous
+                return previous, True
             except Exception:
                 try:
                     con.rollback()
@@ -1472,6 +1792,34 @@ def _change_workspace_account_role(root, workspace_id, account_id, role, actor):
                 raise
     except sqlite3.Error:
         abort(503, "Could not change this workspace account role. Try again.")
+
+
+def _change_organization_workspace_role(root, organization_id, actor, workspace_id,
+                                        member_id, account_id, role):
+    """Durably audit one linked workspace role change across both databases."""
+    try:
+        previous = _workspace_account_role(root, workspace_id, account_id, role)
+        if previous != role:
+            outbox_id, created = _queue_workspace_role_audit(
+                root, organization_id, actor, workspace_id, member_id, account_id, previous, role,
+            )
+        else:
+            outbox_id, created = None, False
+    except sqlite3.Error:
+        abort(503, "Could not record this workspace role change. Try again.")
+    if previous != role:
+        try:
+            _, changed = _change_workspace_account_role(root, workspace_id, account_id, role, actor)
+        except Exception:
+            if created:
+                _discard_audit_outbox(root, outbox_id)
+            raise
+        if not changed and created:
+            _discard_audit_outbox(root, outbox_id)
+    try:
+        _flush_organization_audit_outbox(root, organization_id)
+    except sqlite3.Error:
+        abort(503, "The workspace role changed, but its organization audit event could not be recorded. Retry to finish recording it.")
 
 
 def sharing_policy(root, workspace):
@@ -1523,8 +1871,9 @@ def sharing_policy(root, workspace):
             if document["ai"]:
                 result["ai"] = document["ai"]
             return result
-    except sqlite3.Error:
-        return None
+    except sqlite3.Error as error:
+        logger.error("Could not read the organization sharing policy: %s", error)
+        raise PolicyIntegrityError("The organization sharing policy is unreadable.") from error
 
 
 class WorkspaceSharingPolicy:
@@ -1605,6 +1954,8 @@ class WorkspaceSharingPolicy:
                     self.workspace, policy["revision"],
                 )
                 con.commit()
+        except PolicyIntegrityError:
+            abort(503, "The organization sharing policy is unreadable. Restore valid policy data before deciding.")
         except sqlite3.Error:
             abort(503, "Could not record the organization policy decision. Try again.")
         return self.current()
@@ -1625,6 +1976,10 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         authorized()
         if not _database(root).is_file():
             return jsonify(_empty_payload(root, workspace))
+        try:
+            _retry_pending_organization_work(root)
+        except sqlite3.Error:
+            abort(503, "Could not record pending organization audit events. Try again.")
         try:
             with closing(_connect(root)) as con:
                 return jsonify(_payload(con, root, workspace, root == workspace))
@@ -1979,6 +2334,8 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     None, identifier,
                 )
                 con.commit()
+        except PolicyIntegrityError:
+            abort(503, "The organization sharing policy is unreadable. Restore valid policy data before saving.")
         except sqlite3.Error:
             abort(503, "Could not save the organization sharing policy. Try again.")
         with closing(_connect(root)) as con:
@@ -2102,7 +2459,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     _revoke_links(
                         con, organization["id"],
                         "workspace:" + (current_id or "unknown"),
-                        workspace=identifier,
+                        workspace=identifier, cause="workspace_unenrolled",
                     )
                     _audit(con, organization["id"],
                            "workspace:" + (current_id or "unknown"),
@@ -2368,6 +2725,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         propagate = _propagate_flag()
         organization_id = owner_actor = member_id = None
         targets = []
+        intent_id = None
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2401,6 +2759,10 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 member_id = member["id"]
                 if propagate:
                     targets = _member_link_targets(con, organization_id, member_id)
+                intent_id = _queue_propagation(
+                    con, organization_id, member_id, "suspend", owner_actor,
+                    targets if propagate else [],
+                )
                 con.execute(
                     """UPDATE organization_access
                        SET state='canceled',decided_by=?,decided=?,revision=?
@@ -2409,7 +2771,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                      organization["id"], member["id"]),
                 )
                 _revoke_links(con, organization_id, owner_actor,
-                              member=member["id"])
+                              member=member["id"], cause="member_suspended")
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
@@ -2420,11 +2782,11 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         except sqlite3.Error:
             abort(503, "Could not suspend this member. Try again.")
         results = []
-        if propagate and targets:
-            results = _propagate_member_change(
-                root, organization_id, targets, "suspend", owner_actor,
-            )
-            _audit_propagation(root, organization_id, owner_actor, member_id, "suspend", results)
+        if intent_id:
+            try:
+                results = _run_propagation(root, organization_id, intent_id)
+            except sqlite3.Error:
+                abort(503, "The member was suspended, but its audit events could not be recorded. Retry to finish recording them.")
         with closing(_connect(root)) as con:
             payload = _payload(con, root, workspace, True)
         if propagate:
@@ -2442,6 +2804,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         propagate = _propagate_flag()
         organization_id = owner_actor = member_id = None
         targets = []
+        intent_id = None
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2468,8 +2831,13 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 member_id = member["id"]
                 if propagate:
                     targets = _member_link_targets(
-                        con, organization_id, member_id, include_revoked=True,
+                        con, organization_id, member_id,
+                        revoked_causes=("member_suspended",),
                     )
+                intent_id = _queue_propagation(
+                    con, organization_id, member_id, "reactivate", owner_actor,
+                    targets if propagate else [],
+                )
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
@@ -2480,11 +2848,11 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         except sqlite3.Error:
             abort(503, "Could not reactivate this member. Try again.")
         results = []
-        if propagate and targets:
-            results = _propagate_member_change(
-                root, organization_id, targets, "reactivate", owner_actor,
-            )
-            _audit_propagation(root, organization_id, owner_actor, member_id, "reactivate", results)
+        if intent_id:
+            try:
+                results = _run_propagation(root, organization_id, intent_id)
+            except sqlite3.Error:
+                abort(503, "The member was reactivated, but its audit events could not be recorded. Retry to finish recording them.")
         with closing(_connect(root)) as con:
             payload = _payload(con, root, workspace, True)
         if propagate:
@@ -2502,6 +2870,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         propagate = _propagate_flag()
         organization_id = owner_actor = member_id = None
         targets = []
+        intent_id = None
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2532,8 +2901,13 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 member_id = member["id"]
                 if propagate:
                     targets = _member_link_targets(
-                        con, organization_id, member_id, include_revoked=True,
+                        con, organization_id, member_id,
+                        revoked_causes=("member_suspended",),
                     )
+                intent_id = _queue_propagation(
+                    con, organization_id, member_id, "remove", owner_actor,
+                    targets if propagate else [],
+                )
                 con.execute(
                     """UPDATE organization_access
                        SET state='canceled',decided_by=?,decided=?,revision=?
@@ -2542,7 +2916,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                      organization["id"], member["id"]),
                 )
                 _revoke_links(con, organization_id, owner_actor,
-                              member=member["id"])
+                              member=member["id"], cause="member_removed")
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
@@ -2553,11 +2927,11 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
         except sqlite3.Error:
             abort(503, "Could not remove this member. Try again.")
         results = []
-        if propagate and targets:
-            results = _propagate_member_change(
-                root, organization_id, targets, "remove", owner_actor,
-            )
-            _audit_propagation(root, organization_id, owner_actor, member_id, "remove", results)
+        if intent_id:
+            try:
+                results = _run_propagation(root, organization_id, intent_id)
+            except sqlite3.Error:
+                abort(503, "The member was removed, but its audit events could not be recorded. Retry to finish recording them.")
         with closing(_connect(root)) as con:
             payload = _payload(con, root, workspace, True)
         if propagate:
@@ -2592,17 +2966,9 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 account_id = link["team_account"]
         except sqlite3.Error:
             abort(503, "Could not change this workspace role. Try again.")
-        previous = _change_workspace_account_role(root, workspace_id, account_id, role, actor)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                _audit(
-                    con, organization_id, actor, "workspace_role_changed", workspace_id,
-                    f"member:{member_id}:account:{account_id}:{previous}->{role}",
-                )
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not record this workspace role change. Try again.")
+        _change_organization_workspace_role(
+            root, organization_id, actor, workspace_id, member_id, account_id, role,
+        )
         with closing(_connect(root)) as con:
             return jsonify(_payload(con, root, workspace, True))
 
@@ -2880,7 +3246,7 @@ def _register_link_surface(app, root, workspace, secure, same_origin, *,
                 current = _link_workspace(con, organization["id"], identity["id"])
                 if current is None or current["revision"] != link["workspace_revision"]:
                     _decide_link(con, organization["id"], link, "revoked",
-                                 "team:" + team["id"], "link_revoked")
+                                 "team:" + team["id"], "link_revoked", cause="workspace_changed")
                     con.commit()
                     abort(409, "This workspace's enrollment changed. The account link was revoked.")
                 member = con.execute(
@@ -2889,13 +3255,13 @@ def _register_link_surface(app, root, workspace, secure, same_origin, *,
                 ).fetchone()
                 if member is None or member["state"] != "active":
                     _decide_link(con, organization["id"], link, "revoked",
-                                 "team:" + team["id"], "link_revoked")
+                                 "team:" + team["id"], "link_revoked", cause="member_inactive")
                     con.commit()
                     abort(409, "The organization member is no longer active. The account link was revoked.")
                 account = _team_account_row(workspace, link["team_account"])
                 if account is None or account["removed"] is not None:
                     _decide_link(con, organization["id"], link, "revoked",
-                                 "team:" + team["id"], "link_revoked")
+                                 "team:" + team["id"], "link_revoked", cause="account_unavailable")
                     con.commit()
                     abort(409, "The workspace account is no longer available. The account link was revoked.")
                 used = con.execute(
@@ -3511,6 +3877,13 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
         same_origin(secured)
         with tx() as con:
             owner(con, secured)
+        if _database(root).is_file():
+            try:
+                _retry_pending_organization_work(root)
+            except sqlite3.Error:
+                abort(503, "Could not record pending organization audit events. Try again.")
+        with tx() as con:
+            owner(con, secured)
             return private(jsonify(snapshot()))
 
     @app.post("/api/team/organization")
@@ -3673,6 +4046,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
         actor_name = "team:" + actor["id"]
         organization_id = member_id = None
         targets = []
+        intent_id = None
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -3688,6 +4062,10 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 member_id = row["id"]
                 if propagate:
                     targets = _member_link_targets(con, organization_id, member_id)
+                intent_id = _queue_propagation(
+                    con, organization_id, member_id, "suspend", actor_name,
+                    targets if propagate else [],
+                )
                 con.execute(
                     """UPDATE organization_member
                        SET state='suspended',revision=?
@@ -3695,7 +4073,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                     (uuid4().hex, organization["id"], row["id"]),
                 )
                 _revoke_member_authority(
-                    con, organization["id"], row["id"], actor_name,
+                    con, organization["id"], row["id"], actor_name, cause="member_suspended",
                 )
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
@@ -3707,11 +4085,11 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
         except sqlite3.Error:
             abort(503, "Could not suspend this member. Try again.")
         results = []
-        if propagate and targets:
-            results = _propagate_member_change(
-                root, organization_id, targets, "suspend", actor_name,
-            )
-            _audit_propagation(root, organization_id, actor_name, member_id, "suspend", results)
+        if intent_id:
+            try:
+                results = _run_propagation(root, organization_id, intent_id)
+            except sqlite3.Error:
+                abort(503, "The member was suspended, but its audit events could not be recorded. Retry to finish recording them.")
         payload = snapshot()
         if propagate:
             payload["propagation"] = results
@@ -3727,6 +4105,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
         actor_name = "team:" + actor["id"]
         organization_id = member_id = None
         targets = []
+        intent_id = None
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -3742,8 +4121,13 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 member_id = row["id"]
                 if propagate:
                     targets = _member_link_targets(
-                        con, organization_id, member_id, include_revoked=True,
+                        con, organization_id, member_id,
+                        revoked_causes=("member_suspended",),
                     )
+                intent_id = _queue_propagation(
+                    con, organization_id, member_id, "reactivate", actor_name,
+                    targets if propagate else [],
+                )
                 con.execute(
                     """UPDATE organization_member
                        SET state='active',revision=?
@@ -3761,11 +4145,11 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
         except sqlite3.Error:
             abort(503, "Could not reactivate this member. Try again.")
         results = []
-        if propagate and targets:
-            results = _propagate_member_change(
-                root, organization_id, targets, "reactivate", actor_name,
-            )
-            _audit_propagation(root, organization_id, actor_name, member_id, "reactivate", results)
+        if intent_id:
+            try:
+                results = _run_propagation(root, organization_id, intent_id)
+            except sqlite3.Error:
+                abort(503, "The member was reactivated, but its audit events could not be recorded. Retry to finish recording them.")
         payload = snapshot()
         if propagate:
             payload["propagation"] = results
@@ -3894,6 +4278,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
         actor_name = "team:" + actor["id"]
         organization_id = member_id = None
         targets = []
+        intent_id = None
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -3909,8 +4294,13 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 member_id = row["id"]
                 if propagate:
                     targets = _member_link_targets(
-                        con, organization_id, member_id, include_revoked=True,
+                        con, organization_id, member_id,
+                        revoked_causes=("member_suspended",),
                     )
+                intent_id = _queue_propagation(
+                    con, organization_id, member_id, "remove", actor_name,
+                    targets if propagate else [],
+                )
                 con.execute(
                     """UPDATE organization_member
                        SET state='removed',removed=?,revision=?
@@ -3918,7 +4308,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                     (time.time(), uuid4().hex, organization["id"], row["id"]),
                 )
                 _revoke_member_authority(
-                    con, organization["id"], row["id"], actor_name,
+                    con, organization["id"], row["id"], actor_name, cause="member_removed",
                 )
                 _ensure_owner(con, organization, workspace)
                 con.execute(
@@ -3931,11 +4321,11 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
         except sqlite3.Error:
             abort(503, "Could not remove this member. Try again.")
         results = []
-        if propagate and targets:
-            results = _propagate_member_change(
-                root, organization_id, targets, "remove", actor_name,
-            )
-            _audit_propagation(root, organization_id, actor_name, member_id, "remove", results)
+        if intent_id:
+            try:
+                results = _run_propagation(root, organization_id, intent_id)
+            except sqlite3.Error:
+                abort(503, "The member was removed, but its audit events could not be recorded. Retry to finish recording them.")
         payload = snapshot()
         if propagate:
             payload["propagation"] = results
@@ -3961,17 +4351,9 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 account_id = link["team_account"]
         except sqlite3.Error:
             abort(503, "Could not change this workspace role. Try again.")
-        previous = _change_workspace_account_role(root, workspace_id, account_id, role, actor_name)
-        try:
-            with closing(_connect(root)) as con:
-                con.execute("BEGIN IMMEDIATE")
-                _audit(
-                    con, organization_id, actor_name, "workspace_role_changed", workspace_id,
-                    f"member:{member_id}:account:{account_id}:{previous}->{role}",
-                )
-                con.commit()
-        except sqlite3.Error:
-            abort(503, "Could not record this workspace role change. Try again.")
+        _change_organization_workspace_role(
+            root, organization_id, actor_name, workspace_id, member_id, account_id, role,
+        )
         return private(jsonify(snapshot()))
 
     return True

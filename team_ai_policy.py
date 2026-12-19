@@ -4,9 +4,11 @@ import csv
 from datetime import datetime, timezone
 import io
 import json
+import logging
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import threading
 import time
 
@@ -14,6 +16,7 @@ from flask import abort, render_template, request
 
 import ai_usage
 from browser_account_security import json_mutation, private, same_origin, secure_site
+from governance_errors import PolicyIntegrityError
 from library_languages import language_tag
 from team_accounts import active_member, active_member_condition, note
 from team_group_roles import EFFECTIVE_ROLE
@@ -38,6 +41,12 @@ DEFAULTS = {
 MAX_TERMS = 200
 _PROVIDERS = {}
 _PROVIDERS_LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
+
+
+def _policy_error(reason):
+    logger.error("Corrupt or unreadable AI policy data: %s", reason)
+    raise PolicyIntegrityError("The workspace AI settings are unreadable.")
 
 
 def configure(database, provider):
@@ -57,23 +66,23 @@ def _provider_for(con):
     provider = None
     try:
         rows = con.execute("PRAGMA database_list").fetchall()
-        path = next((row[2] for row in rows if row[1] == "main" and row[2]), "")
-        if path:
-            try:
-                key = str(Path(path).resolve())
-            except OSError:
-                key = path
-            with _PROVIDERS_LOCK:
-                provider = _PROVIDERS.get(key)
-    except Exception:
-        provider = None
+    except sqlite3.Error as error:
+        _policy_error("could not inspect the database location: %s" % error)
+    path = next((row[2] for row in rows if row[1] == "main" and row[2]), "")
+    if path:
+        try:
+            key = str(Path(path).resolve())
+        except OSError:
+            key = path
+        with _PROVIDERS_LOCK:
+            provider = _PROVIDERS.get(key)
     if provider is None:
         try:
             from flask import current_app, has_app_context
             if has_app_context():
                 provider = current_app.extensions.get("organization_policy")
-        except Exception:
-            provider = None
+        except Exception as error:
+            _policy_error("organization policy provider lookup failed: %s" % error)
     return provider
 
 
@@ -83,38 +92,45 @@ def _current_organization_policy(con):
         return None
     try:
         value = provider() if callable(provider) else provider
-        if hasattr(value, "current"):
+        if value is None:
+            current = None
+        elif hasattr(value, "current") and callable(value.current):
             current = value.current()
         elif isinstance(value, dict):
             current = value
         else:
-            current = None
-    except Exception:
-        return None
+            _policy_error("organization policy provider returned an invalid value")
+    except Exception as error:
+        if isinstance(error, PolicyIntegrityError):
+            raise
+        _policy_error("organization policy lookup failed: %s" % error)
+    if current is not None and not isinstance(current, dict):
+        _policy_error("organization policy lookup returned an invalid document")
     if isinstance(current, dict) and current.get("decision") == "accepted":
-        ai = current.get("ai")
-        return ai if isinstance(ai, dict) else None
+        if "ai" not in current or current.get("ai") in (None, {}):
+            return None
+        normalized = validate_stored_organization(current.get("ai"))
+        if normalized is None:
+            _policy_error("organization AI cap is invalid")
+        return normalized
     return None
 
 
 def organization_ai(con):
     """Accepted organization-wide AI restrictions for this workspace, if any."""
     ai = _current_organization_policy(con)
-    if not ai:
+    if not ai or (not ai["disabled_features"] and ai["result_limit"] is None
+                  and ai["viewer_questions"]):
         return None
-    disabled = ai.get("disabled_features")
-    disabled = {item for item in disabled if isinstance(item, str) and item in FEATURES} if isinstance(disabled, list) else set()
-    limit = ai.get("result_limit")
-    if type(limit) is not int or limit < 0:
-        limit = None
-    viewer_questions = ai.get("viewer_questions")
-    if not disabled and limit is None and viewer_questions is not False:
-        return None
-    return dict(disabled_features=disabled, result_limit=limit,
-                viewer_questions=viewer_questions is not False)
+    return dict(disabled_features=set(ai["disabled_features"]),
+                result_limit=ai["result_limit"],
+                viewer_questions=ai["viewer_questions"])
 
 
 def _stricter_limit(local, organization):
+    for value in (local, organization):
+        if value is not None and (type(value) is not int or not 0 <= value <= 1_000_000):
+            _policy_error("AI result limit is malformed")
     if organization is None:
         return local
     if local is None:
@@ -145,18 +161,113 @@ def validate_organization(settings):
                 viewer_questions=viewer_questions)
 
 
+def validate_stored_organization(settings):
+    """Validate an already stored organization AI cap without HTTP errors."""
+    if settings is None:
+        return None
+    if not isinstance(settings, dict) or settings.keys() - {
+        "disabled_features", "result_limit", "viewer_questions"
+    }:
+        return None
+    disabled = settings.get("disabled_features", [])
+    if (not isinstance(disabled, list)
+            or any(not isinstance(item, str) or item not in FEATURES for item in disabled)
+            or len(disabled) != len(set(disabled))):
+        return None
+    limit = settings.get("result_limit")
+    if limit is not None and (type(limit) is not int or not 0 <= limit <= 1_000_000):
+        return None
+    viewer = settings.get("viewer_questions", True)
+    if type(viewer) is not bool:
+        return None
+    return dict(disabled_features=sorted(disabled), result_limit=limit,
+                viewer_questions=viewer)
+
+
 def viewer_questions(con):
-    local = load(con)[1]["viewer_questions"]
-    organization = organization_ai(con)
-    return bool(local and (organization is None or organization["viewer_questions"]))
+    try:
+        local = load(con)[1]["viewer_questions"]
+        organization = organization_ai(con)
+        return bool(local and (organization is None or organization["viewer_questions"]))
+    except (PolicyIntegrityError, sqlite3.Error, KeyError, TypeError, ValueError) as error:
+        logger.error("Failing closed because AI policy data is unreadable: %s", error)
+        return False
+
+
+def _valid_dictionary(dictionary):
+    if not isinstance(dictionary, list) or len(dictionary) > MAX_TERMS:
+        return None
+    terms = []
+    seen = set()
+    for entry in dictionary:
+        if (not isinstance(entry, dict) or entry.keys() != {"language", "source", "preferred"}
+                or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 100
+                       or re.search(r"[\x00-\x1f<>]", value) for value in entry.values())):
+            return None
+        try:
+            language = "*" if entry["language"].strip() == "*" else language_tag(entry["language"])
+        except Exception:
+            return None
+        source, preferred = entry["source"].strip(), entry["preferred"].strip()
+        key = (language, source.lower())
+        if key in seen:
+            return None
+        seen.add(key)
+        terms.append(dict(language=language, source=source, preferred=preferred))
+    return terms
+
+
+def _validate_stored_settings(parsed):
+    if not isinstance(parsed, dict) or parsed.keys() - DEFAULTS.keys():
+        return None
+    merged = DEFAULTS | parsed
+    limit = merged["result_limit"]
+    if limit is not None and (type(limit) is not int or not 0 <= limit <= 1_000_000):
+        return None
+    if type(merged["viewer_questions"]) is not bool:
+        return None
+    raw_features = parsed.get("features", {})
+    if not isinstance(raw_features, dict) or raw_features.keys() - FEATURES.keys():
+        return None
+    features = {}
+    for name, default in DEFAULTS["features"].items():
+        rule = raw_features.get(name, {})
+        if (not isinstance(rule, dict) or rule.keys() - {"enabled", "administrators"}
+                or any(type(value) is not bool for value in rule.values())):
+            return None
+        features[name] = default | rule
+    dictionary = _valid_dictionary(merged["dictionary"])
+    if dictionary is None:
+        return None
+    restrictions = merged["member_restrictions"]
+    if (not isinstance(restrictions, dict)
+            or any(not isinstance(member, str) or not isinstance(blocked, list)
+                   or len(blocked) > len(FEATURES)
+                   or any(not isinstance(feature, str) or feature not in FEATURES for feature in blocked)
+                   or len(blocked) != len(set(blocked))
+                   for member, blocked in restrictions.items())):
+        return None
+    return dict(
+        features=features, dictionary=dictionary,
+        viewer_questions=merged["viewer_questions"], result_limit=limit,
+        member_restrictions={member: sorted(blocked) for member, blocked in restrictions.items() if blocked},
+    )
 
 
 def load(con):
-    row = con.execute("SELECT revision,settings FROM team_ai_policy WHERE singleton=1").fetchone()
+    try:
+        row = con.execute("SELECT revision,settings FROM team_ai_policy WHERE singleton=1").fetchone()
+    except sqlite3.Error as error:
+        _policy_error("could not read stored settings: %s" % error)
     if not row:
         return "", DEFAULTS
-    settings = DEFAULTS | json.loads(row["settings"])
-    settings["features"] = DEFAULTS["features"] | settings["features"]
+    try:
+        parsed = json.loads(row["settings"])
+    except (TypeError, ValueError) as error:
+        _policy_error("invalid settings JSON: %s" % error)
+    settings = _validate_stored_settings(parsed)
+    if settings is None:
+        _policy_error("stored settings are structurally invalid")
     return row["revision"], settings
 
 
@@ -193,45 +304,65 @@ def validate(settings, previous, member_ids):
 
 
 def validate_dictionary(dictionary, *, limit=MAX_TERMS, status=400):
-    if not isinstance(dictionary, list) or len(dictionary) > limit:
-        abort(status, f"Use up to {limit} dictionary entries.")
-    terms = []
-    seen = set()
-    for entry in dictionary:
-        if (not isinstance(entry, dict) or entry.keys() != {"language", "source", "preferred"}
-                or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 100
-                       or re.search(r"[\x00-\x1f<>]", value) for value in entry.values())):
+    terms = _valid_dictionary(dictionary) if limit == MAX_TERMS else None
+    if terms is None and isinstance(dictionary, list) and len(dictionary) <= limit:
+        terms = []
+        seen = set()
+        for entry in dictionary:
+            if (not isinstance(entry, dict) or entry.keys() != {"language", "source", "preferred"}
+                    or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 100
+                           or re.search(r"[\x00-\x1f<>]", value) for value in entry.values())):
+                terms = None
+                break
+            try:
+                language = "*" if entry["language"].strip() == "*" else language_tag(entry["language"])
+            except Exception:
+                # Preserve the normal request validation error for an invalid language code.
+                language_tag(entry["language"])
+                raise
+            source, preferred = entry["source"].strip(), entry["preferred"].strip()
+            key = (language, source.lower())
+            if key in seen:
+                terms = None
+                break
+            seen.add(key)
+            terms.append(dict(language=language, source=source, preferred=preferred))
+    if terms is None:
+        if not isinstance(dictionary, list) or len(dictionary) > limit:
+            abort(status, f"Use up to {limit} dictionary entries.")
+        if any(not isinstance(entry, dict) or entry.keys() != {"language", "source", "preferred"}
+               or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 100
+                      or re.search(r"[\x00-\x1f<>]", value) for value in entry.values())
+               for entry in dictionary):
             abort(status, "Each dictionary line needs a language, original phrase and preferred phrase.")
-        language = "*" if entry["language"].strip() == "*" else language_tag(entry["language"])
-        source, preferred = entry["source"].strip(), entry["preferred"].strip()
-        key = (language, source.lower())
-        if key in seen:
-            abort(status, "Each original phrase can appear once per language.")
-        seen.add(key)
-        terms.append(dict(language=language, source=source, preferred=preferred))
+        abort(status, "Each original phrase can appear once per language.")
     return terms
 
 
 def restriction(con, feature, member, settings=None, *, job=None, check_capacity=True):
-    settings = load(con)[1] if settings is None else settings
-    rule = settings["features"][feature]
-    if not rule["enabled"]:
-        return "This workflow is disabled in workspace AI settings."
-    if member is not None:
-        row = active_member(con, member, columns=f"m.id,{EFFECTIVE_ROLE} AS role")
-        if not row or (row["role"] != "owner" and (row["role"] != "admin" or not rule["administrators"])):
-            return ("Your team account is suspended or no longer active."
-                    if not row else "Your team role cannot run this workflow under workspace AI settings.")
-        if feature in settings["member_restrictions"].get(member, ()):
-            return "This workflow is disabled for your account in workspace AI settings."
-    organization = organization_ai(con)
-    if organization is not None:
-        if feature in organization["disabled_features"]:
-            return "This workflow is disabled by your organization policy."
-        limit = _stricter_limit(settings["result_limit"], organization["result_limit"])
-    else:
-        limit = settings["result_limit"]
-    return ai_usage.limit_reason(con, limit, job) if check_capacity else None
+    try:
+        settings = load(con)[1] if settings is None else settings
+        rule = settings["features"][feature]
+        if not rule["enabled"]:
+            return "This workflow is disabled in workspace AI settings."
+        if member is not None:
+            row = active_member(con, member, columns=f"m.id,{EFFECTIVE_ROLE} AS role")
+            if not row or (row["role"] != "owner" and (row["role"] != "admin" or not rule["administrators"])):
+                return ("Your team account is suspended or no longer active."
+                        if not row else "Your team role cannot run this workflow under workspace AI settings.")
+            if feature in settings["member_restrictions"].get(member, ()):
+                return "This workflow is disabled for your account in workspace AI settings."
+        organization = organization_ai(con)
+        if organization is not None:
+            if feature in organization["disabled_features"]:
+                return "This workflow is disabled by your organization policy."
+            limit = _stricter_limit(settings["result_limit"], organization["result_limit"])
+        else:
+            limit = settings["result_limit"]
+        return ai_usage.limit_reason(con, limit, job) if check_capacity else None
+    except (PolicyIntegrityError, sqlite3.Error, KeyError, TypeError, ValueError) as error:
+        logger.error("Failing closed because AI policy data is unreadable: %s", error)
+        return "This workflow is unavailable because the AI policy is unreadable."
 
 
 def apply_dictionary(cues, language, entries):
@@ -337,30 +468,33 @@ def register(app, tx, origin, operator_name, team_member):
         same_origin(secure)
         request.max_content_length = 256 * 1024
         body = json_mutation(secure, "X-CuePorch-Team") if request.method == "PUT" else None
-        with tx() as con:
-            name = owner(con)
-            revision, settings = load(con)
-            members = [dict(row) for row in con.execute(f"""SELECT m.id,m.name,m.email,{EFFECTIVE_ROLE} AS role
-                FROM team_member m WHERE {active_member_condition('m')} ORDER BY m.name,m.email""")]
-            member_ids = {member["id"] for member in members}
-            settings = settings | {"member_restrictions": {
-                member: features for member, features in settings["member_restrictions"].items() if member in member_ids
-            }}
-            if body is not None:
-                if body.get("revision") != revision:
-                    abort(409, "AI settings changed. Reload before saving.")
-                settings, revision = validate(body.get("settings"), settings, member_ids), secrets.token_hex(16)
-                con.execute("""INSERT INTO team_ai_policy VALUES(1,?,?) ON CONFLICT(singleton)
-                    DO UPDATE SET revision=excluded.revision,settings=excluded.settings""",
-                    (revision, json.dumps(settings)))
-                note(con, name, "ai_policy_changed", "workspace")
-            organization = organization_ai(con)
-            effective_limit = _stricter_limit(
-                settings["result_limit"],
-                organization["result_limit"] if organization is not None else None,
-            )
-            return private(dict(revision=revision, settings=settings, members=members,
-                                usage=ai_usage.summary(con, effective_limit)))
+        try:
+            with tx() as con:
+                name = owner(con)
+                revision, settings = load(con)
+                members = [dict(row) for row in con.execute(f"""SELECT m.id,m.name,m.email,{EFFECTIVE_ROLE} AS role
+                    FROM team_member m WHERE {active_member_condition('m')} ORDER BY m.name,m.email""")]
+                member_ids = {member["id"] for member in members}
+                settings = settings | {"member_restrictions": {
+                    member: features for member, features in settings["member_restrictions"].items() if member in member_ids
+                }}
+                if body is not None:
+                    if body.get("revision") != revision:
+                        abort(409, "AI settings changed. Reload before saving.")
+                    settings, revision = validate(body.get("settings"), settings, member_ids), secrets.token_hex(16)
+                    con.execute("""INSERT INTO team_ai_policy VALUES(1,?,?) ON CONFLICT(singleton)
+                        DO UPDATE SET revision=excluded.revision,settings=excluded.settings""",
+                        (revision, json.dumps(settings)))
+                    note(con, name, "ai_policy_changed", "workspace")
+                organization = organization_ai(con)
+                effective_limit = _stricter_limit(
+                    settings["result_limit"],
+                    organization["result_limit"] if organization is not None else None,
+                )
+                return private(dict(revision=revision, settings=settings, members=members,
+                                    usage=ai_usage.summary(con, effective_limit)))
+        except (PolicyIntegrityError, sqlite3.Error):
+            abort(503, "The workspace AI settings are unreadable. Restore valid settings before continuing.")
 
     @app.get("/api/team/ai/usage")
     def team_ai_usage():
