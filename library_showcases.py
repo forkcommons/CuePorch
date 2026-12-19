@@ -83,6 +83,37 @@ def membership_complete(record):
     return not any(issue.startswith("Video list returned HTTP ") for issue in record.get("issues", []))
 
 
+def decode_settings(raw):
+    saved = safe_json.loads(raw)
+    if not isinstance(saved, dict):
+        saved = {}
+    values = DEFAULTS | saved
+    for key, default in DEFAULTS.items():
+        value = saved.get(key, default)
+        if default is None:
+            valid = value is None or isinstance(value, str)
+        elif isinstance(default, bool):
+            valid = type(value) is bool
+        elif isinstance(default, list):
+            valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
+            value = list(value) if valid else []
+        else:
+            valid = isinstance(value, str)
+        values[key] = value if valid else ([] if isinstance(default, list) else default)
+    if values["visibility"] not in VISIBILITIES:
+        values["visibility"] = DEFAULTS["visibility"]
+    for key, allowed in (
+        ("layout", ("grid", "featured")),
+        ("size", ("small", "medium", "large", "extra-large")),
+        ("feature_alignment", ("start", "center", "end")),
+        ("grid_media", ("thumbnails", "players")),
+        ("channel_access", ("public", "moderators", "invited")),
+    ):
+        if values[key] not in allowed:
+            values[key] = DEFAULTS[key]
+    return values
+
+
 def import_showcases(con, records, transfer_root):
     for record in records:
         prior = con.execute("""SELECT m.inventory, s.id, s.revision, s.settings FROM video_showcase_migration m
@@ -90,13 +121,16 @@ def import_showcases(con, records, transfer_root):
         uid = record["id"]
         snapshot = dict(record)
         if prior:
-            pending = json.loads(prior["inventory"]).get("pending_members_revision")
+            inventory = safe_json.loads(prior["inventory"])
+            pending = inventory.get("pending_members_revision") if isinstance(inventory, dict) else None
             if pending and pending == prior["revision"]:
                 if not membership_complete(record):
                     snapshot["pending_members_revision"] = pending
                 else:
-                    settings = json.loads(prior["settings"])
-                    if settings["visibility"] == "private" and settings["videos"] != record["members"]:
+                    saved = safe_json.loads(prior["settings"])
+                    settings = decode_settings(prior["settings"])
+                    if (isinstance(saved, dict) and settings["visibility"] == "private"
+                            and settings["videos"] != record["members"]):
                         settings["videos"] = record["members"]
                         con.execute("UPDATE video_showcase SET settings=?,revision=? WHERE id=?",
                                     (json.dumps(settings), uuid.uuid4().hex, prior["id"]))
@@ -143,9 +177,12 @@ def import_showcases(con, records, transfer_root):
 
 
 def imported_collections(con):
-    return {source: (uid, json.loads(settings)["videos"]) for source, uid, settings in con.execute("""
-        SELECT m.source, s.id, s.settings FROM video_showcase_migration m JOIN video_showcase s ON s.id=m.showcase
-    """)}
+    result = {}
+    for source, uid, raw in con.execute("""
+            SELECT m.source, s.id, s.settings FROM video_showcase_migration m JOIN video_showcase s ON s.id=m.showcase
+    """):
+        result[source] = (uid, decode_settings(raw)["videos"])
+    return result
 
 
 def get_showcase(con, value, by_slug=False):
@@ -157,8 +194,7 @@ def get_showcase(con, value, by_slug=False):
 
 
 def state(row):
-    settings = safe_json.loads(row["settings"])
-    return DEFAULTS | (settings if isinstance(settings, dict) else {})
+    return decode_settings(row["settings"])
 
 
 def roku_visible(con, row, settings):

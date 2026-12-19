@@ -772,7 +772,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
         snapshot = transfer_snapshot(state)
         if snapshot is not None:
             try:
-                data = json.loads(snapshot.read_text(encoding="utf8"))
+                data = safe_json.loads(snapshot.read_text(encoding="utf8"))
+                if not isinstance(data, dict):
+                    raise ValueError("The migration snapshot is invalid.")
                 showcases = data.get("showcases", [])
                 channels = data.get("channels", [])
                 if state == "transferred" and (showcases or channels):

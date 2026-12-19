@@ -73,7 +73,16 @@ def listing(con, read_works, title_for, permits, item=None):
 
 def picks(con):
     saved = con.execute("SELECT revision,items FROM public_staff_picks WHERE singleton=1").fetchone()
-    return (saved["revision"], [tuple(key) for key in json.loads(saved["items"])]) if saved else ("", [])
+    if not saved or not isinstance(saved["revision"], str):
+        return "", []
+    items = safe_json.loads(saved["items"])
+    if not isinstance(items, list):
+        return "", []
+    for item in items:
+        if (not isinstance(item, list) or len(item) != 2
+                or any(not isinstance(value, str) for value in item)):
+            return "", []
+    return saved["revision"], [tuple(item) for item in items]
 
 
 def entry_payload(entry):

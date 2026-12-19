@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -18,10 +18,12 @@ import pytest
 from werkzeug.security import check_password_hash
 
 import creator_private_mode
+import event_series_pages
 import event_program
 import group_protected
 import institution
 import library_appearance
+import library_events
 import library_file_links
 import library_interactivity
 import library_registration
@@ -29,6 +31,7 @@ import library_showcases
 import review_settings
 import unified_presets
 import vimeo_privacy
+from werkzeug.exceptions import HTTPException
 from export_institution import export
 from installed_brand_kits import FIXTURE_FONT
 from installed_editing import fixture
@@ -4453,3 +4456,517 @@ def test_corrupt_legacy_privacy_survives_vimeo_source_privacy_reads(workspace):
     restored = restored.get_json()
     assert restored["settings"]["visibility"] == "public"
     assert restored["paths"]["watch"] == f"/watch/work/{work['id']}"
+
+
+def test_institution_export_rejects_corrupt_legacy_rows_for_every_column(workspace):
+    ws = workspace
+    work = upload_video(ws, "Legacy export table work")
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT OR REPLACE INTO video_editor_project VALUES(?,?,?,?,?,?)",
+            (work, "operator", "export-editor-rev", "base", "{}", "2026-01-01T00:00:00Z"),
+        )
+        db.execute("INSERT OR REPLACE INTO library_embed_pages VALUES(?,?)", (work, "[]"))
+        db.execute("INSERT OR REPLACE INTO library_video_details VALUES(?,?)", (work, "{}"))
+        db.execute(
+            "INSERT OR REPLACE INTO creator_profile VALUES(?,?,?,?,?,?,?,?,?)",
+            ("export-profile-member", "export-profile", "Export profile", "Bio", "[]", 0, None, "[]", "export-profile-rev"),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO creator_profile_display VALUES(?,?,?,?,?)",
+            ("export-profile-member", "", 0, None, "{}"),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO video_file_link VALUES(?,?,?,?,?,?,?,?)",
+            ("export-file-link", work, "export-version", "public", "direct", "ready", "[]", None),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO video_showcase VALUES(?,?,?,?,NULL,?)",
+            ("export-showcase", "export-showcase", "export-showcase-rev", "{}", "2026-01-01T00:00:00Z"),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO team_brand_kit_revision VALUES(?,?,?)",
+            ("export-brand-rev", "export-kit", json.dumps({"style": {}})),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO video_presentation VALUES(?,?,?)",
+            (work, "export-version", json.dumps({"cards": [], "ending": {"mode": "default"}})),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO live_scene_deck VALUES(?,?,?)",
+            ("export-event", "export-scene-rev", "{}"),
+        )
+
+    baseline = ws.tmp / "legacy-export-valid"
+    export(ws.root, ws.db, baseline)
+    rights = json.loads((baseline / "rights-and-routes.json").read_text(encoding="utf-8"))
+    assert rights["library_embed_pages"] == [{"work": work, "pages": []}]
+    assert rights["video_showcase"][0]["settings"] == {}
+    assert "live_scene_decks" not in rights
+
+    targets = (
+        ("video_editor_project", "contents", "work", work, "{}", (malformed, "[]")),
+        ("library_embed_pages", "pages", "work", work, "[]", (malformed, deep_json, "[1]")),
+        ("library_video_details", "metadata", "work", work, "{}", (malformed, "[]")),
+        ("creator_profile", "links", "member", "export-profile-member", "[]", (malformed, "[1]")),
+        ("creator_profile", "featured", "member", "export-profile-member", "[]", (malformed, "{}")),
+        ("creator_profile_display", "work_metadata", "member", "export-profile-member", "{}", (malformed, "[]")),
+        ("video_file_link", "renditions", "id", "export-file-link", "[]", (malformed, "{}")),
+        ("video_showcase", "settings", "id", "export-showcase", "{}", (malformed, deep_json, "[]")),
+        ("team_brand_kit_revision", "settings", "revision", "export-brand-rev",
+         json.dumps({"style": {}}), (malformed, json.dumps({"style": []}))),
+        ("video_presentation", "settings", "work", work,
+         json.dumps({"cards": [], "ending": {"mode": "default"}}),
+         (malformed, json.dumps({"cards": [], "ending": []}))),
+        ("live_scene_deck", "settings", "event", "export-event", "{}", (malformed, "[]")),
+    )
+    for table, column, key_column, key, valid, variants in targets:
+        for index, raw in enumerate(variants):
+            with closing(sqlite3.connect(ws.db)) as db, db:
+                db.execute(f"UPDATE {table} SET {column}=? WHERE {key_column}=?", (raw, key))
+            target = ws.tmp / f"legacy-export-{table}-{column}-{index}"
+            with pytest.raises(ValueError):
+                export(ws.root, ws.db, target)
+            assert not target.exists()
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute(f"UPDATE {table} SET {column}=? WHERE {key_column}=?", (valid, key))
+
+
+def test_event_series_api_public_and_host_reads_tolerate_corrupt_legacy_rows(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    now = datetime.now(timezone.utc) + timedelta(days=2)
+
+    def create_event(slug, title):
+        response = ws.client.post("/api/live-events", headers=ws.mut, json={
+            "title": title,
+            "schedule": {
+                "start": now.strftime("%Y-%m-%dT%H:%M"),
+                "end": (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
+                "repeat": "none", "timezone": "UTC",
+            },
+            "visibility": "public", "type": "live", "latency": "standard",
+            "save_replay": True, "slug": slug,
+        })
+        assert response.status_code == 201, response.get_data(as_text=True)
+        return response.get_json()["id"]
+
+    valid_event = create_event("series-valid-event", "Series valid event")
+    corrupt_event = create_event("series-corrupt-event", "Series corrupt event")
+    draft_response = ws.client.post("/api/event-series", headers=ws.mut, json={})
+    assert draft_response.status_code == 201, draft_response.get_data(as_text=True)
+    draft = draft_response.get_json()
+    settings = draft["settings"] | {
+        "title": "Legacy series", "visibility": "public", "events": [valid_event, corrupt_event],
+    }
+    saved = ws.client.put(f"/api/event-series/{draft['id']}", headers=ws.mut, json={
+        "revision": draft["revision"], "slug": "legacy-series", "settings": settings,
+    })
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    saved = saved.get_json()
+    series_id = draft["id"]
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        original_series = db.execute(
+            "SELECT settings FROM live_series_page WHERE id=?", (series_id,)
+        ).fetchone()[0]
+        original_event = db.execute(
+            "SELECT settings FROM live_event WHERE id=?", (corrupt_event,)
+        ).fetchone()[0]
+        db.execute(
+            "INSERT OR REPLACE INTO live_occurrence VALUES(?,?,?,?,?)",
+            (corrupt_event, 1700000000, "", "", "replay"),
+        )
+
+    for raw in (deep_json, malformed, "[]"):
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute("UPDATE live_series_page SET settings=? WHERE id=?", (raw, series_id))
+        listing = ws.client.get("/api/event-series", headers=ws.auth)
+        assert listing.status_code == 200, listing.get_data(as_text=True)
+        entry = next(item for item in listing.get_json()["series"] if item["id"] == series_id)
+        assert entry["settings"]["visibility"] == "private"
+        assert entry["settings"]["events"] == []
+        public = ws.client.get("/event-series/legacy-series")
+        assert public.status_code == 404, public.get_data(as_text=True)
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE live_series_page SET settings=? WHERE id=?", (deep_json, series_id))
+    repaired = ws.client.put(f"/api/event-series/{series_id}", headers=ws.mut, json={
+        "revision": saved["revision"], "slug": "legacy-series", "settings": settings,
+    })
+    assert repaired.status_code == 200, repaired.get_data(as_text=True)
+
+    for raw in (
+        deep_json,
+        malformed,
+        "[]",
+        json.dumps({"visibility": ["public"]}),
+        json.dumps({"visibility": "public", "schedule": None, "embed_policy": None, "setup": None}),
+    ):
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute("UPDATE live_event SET settings=? WHERE id=?", (raw, corrupt_event))
+        listing = ws.client.get("/api/event-series", headers=ws.auth)
+        assert listing.status_code == 200, listing.get_data(as_text=True)
+        payload = listing.get_json()
+        event_ids = {item["id"] for item in payload["events"]}
+        assert valid_event in event_ids and corrupt_event not in event_ids
+        assert payload["recordings"] == []
+        public = ws.client.get("/event-series/legacy-series")
+        assert public.status_code == 200, public.get_data(as_text=True)
+        html = public.get_data(as_text=True)
+        assert "Series valid event" in html and "Series corrupt event" not in html
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE live_event SET settings=? WHERE id=?", (original_event, corrupt_event))
+        db.execute(
+            "INSERT OR REPLACE INTO live_series_page VALUES(?,?,?,?,NULL,?)",
+            ("alias-valid", "alias-valid", "alias-valid-rev",
+             json.dumps({"title": "Alias", "visibility": "public", "custom_host": "alias.example.test", "events": []}),
+             "2026-01-01T00:00:00Z"),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO live_series_page VALUES(?,?,?,?,NULL,?)",
+            ("alias-deep", "alias-deep", "alias-deep-rev", deep_json, "2026-01-01T00:00:00Z"),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO live_series_page VALUES(?,?,?,?,NULL,?)",
+            ("alias-malformed", "alias-malformed", "alias-malformed-rev", malformed, "2026-01-01T00:00:00Z"),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO live_series_page VALUES(?,?,?,?,NULL,?)",
+            ("alias-shape", "alias-shape", "alias-shape-rev",
+             json.dumps({"custom_host": ["not-a-string"]}), "2026-01-01T00:00:00Z"),
+        )
+    with closing(sqlite3.connect(ws.db)) as db:
+        db.row_factory = sqlite3.Row
+        assert event_series_pages.read_alias(db, "alias.example.test")["id"] == "alias-valid"
+        with pytest.raises(HTTPException) as missing:
+            event_series_pages.read_alias(db, "missing.example.test")
+        assert missing.value.code == 404
+        with pytest.raises(HTTPException) as duplicate:
+            event_series_pages.require_unique_host(db, "new-series", "alias.example.test")
+        assert duplicate.value.code == 409
+        event_series_pages.require_unique_host(db, "new-series", "free.example.test")
+
+
+def test_migration_and_showcase_import_tolerate_corrupt_legacy_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(institution.library_worker, "start", lambda *args, **kwargs: lambda: None)
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    (root / "manifest.json").write_text(
+        json.dumps(dict(institution="Station", schema=1, works=[])), encoding="utf-8",
+    )
+    database = tmp_path / "workspace.sqlite"
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    progress = tmp_path / "workspace-vimeo-progress.json"
+    progress.write_text(json.dumps({"state": "transferred", "action": "transfer-1"}), encoding="utf-8")
+    migration = tmp_path / "workspace-vimeo"
+    migration.mkdir()
+    snapshot = migration / "manifest.json"
+    source = "vimeo:showcase:1"
+    snapshot.write_text(json.dumps({
+        "works": [],
+        "showcases": [{
+            "uri": source, "title": "Legacy showcase", "description": "",
+            "members": ["work-a"], "membership_complete": True,
+        }],
+        "channels": [],
+    }), encoding="utf-8")
+    operator = secrets.token_urlsafe(32)
+    with ExitStack() as cleanup:
+        app = institution.create_app(root, database, operator, "Station")
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        client = app.test_client()
+        auth = {"Authorization": "Bearer " + operator}
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute(
+                "INSERT INTO video_showcase VALUES(?,?,?,?,NULL,?)",
+                ("showcase-a", "showcase-a", "showcase-rev", "{}", "2026-01-01T00:00:00Z"),
+            )
+            db.execute(
+                "INSERT INTO video_showcase_migration VALUES(?,?,?)",
+                (source, "showcase-a", json.dumps({})),
+            )
+        for raw in (
+            deep_json,
+            malformed,
+            "[]",
+            json.dumps({"videos": "not-a-list"}),
+            json.dumps({"videos": [{"bad": 1}]}),
+        ):
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("UPDATE video_showcase SET settings=? WHERE id='showcase-a'", (raw,))
+            response = client.get("/api/migration", headers=auth)
+            assert response.status_code == 200, response.get_data(as_text=True)
+            payload = response.get_json()
+            assert payload["state"] == "transferred"
+            showcase = payload["showcases"][0]
+            assert showcase["target"] == "showcase-a"
+            assert showcase["destination_member_count"] == 0
+
+        snapshot.write_text(deep_json, encoding="utf-8")
+        failed = client.get("/api/migration", headers=auth)
+        assert failed.status_code == 200, failed.get_data(as_text=True)
+        assert failed.get_json()["state"] == "failed"
+
+        snapshot.write_text(json.dumps({"works": [], "showcases": [{
+            "uri": source, "title": "Legacy showcase", "description": "",
+            "members": ["work-a"], "membership_complete": True,
+        }]}), encoding="utf-8")
+        with closing(sqlite3.connect(database)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("UPDATE video_showcase SET settings=? WHERE id='showcase-a'", (deep_json,))
+            db.execute(
+                "UPDATE video_showcase_migration SET inventory=? WHERE source=?",
+                (deep_json, source),
+            )
+            record = {
+                "id": "showcase-a", "uri": source, "title": "Legacy showcase",
+                "description": "", "members": ["work-b"], "membership_complete": True,
+            }
+            library_showcases.import_showcases(db, [record], tmp_path)
+            db.execute(
+                "UPDATE video_showcase_migration SET inventory=? WHERE source=?",
+                (json.dumps({"pending_members_revision": "showcase-rev"}), source),
+            )
+            library_showcases.import_showcases(db, [record], tmp_path)
+            assert db.execute(
+                "SELECT settings FROM video_showcase WHERE id='showcase-a'"
+            ).fetchone()["settings"] == deep_json
+
+
+def test_presentation_reads_and_public_watch_tolerate_corrupt_legacy_settings(workspace):
+    ws = workspace
+    work = upload_video(ws, "Corrupt presentation read work")
+    current = ws.client.get(f"/api/library/work/{work}/presentation", headers=ws.auth)
+    assert current.status_code == 200, current.get_data(as_text=True)
+    version = current.get_json()["version"]
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    for raw in (
+        deep_json,
+        malformed,
+        "[]",
+        json.dumps({"cards": [{"start": "bad"}], "ending": {"mode": "more"}}),
+        json.dumps({"cards": "not-a-list", "ending": {"mode": "default"}}),
+    ):
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute(
+                "INSERT OR REPLACE INTO video_presentation VALUES(?,?,?)", (work, version, raw)
+            )
+        presentation = ws.client.get(f"/api/library/work/{work}/presentation", headers=ws.auth)
+        assert presentation.status_code == 200, presentation.get_data(as_text=True)
+        assert presentation.get_json()["settings"] == {"cards": [], "ending": {"mode": "default"}}
+        watch = ws.client.get(f"/watch/work/{work}")
+        assert watch.status_code == 200, watch.get_data(as_text=True)
+
+
+def test_live_event_program_and_worker_reads_tolerate_corrupt_legacy_settings(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    now = datetime.now(timezone.utc) + timedelta(days=2)
+
+    def create_event(slug, title):
+        response = ws.client.post("/api/live-events", headers=ws.mut, json={
+            "title": title,
+            "schedule": {
+                "start": now.strftime("%Y-%m-%dT%H:%M"),
+                "end": (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
+                "repeat": "none", "timezone": "UTC",
+            },
+            "visibility": "public", "type": "live", "latency": "standard",
+            "save_replay": True, "slug": slug,
+        })
+        assert response.status_code == 201, response.get_data(as_text=True)
+        return response.get_json()
+
+    valid = create_event("program-valid-event", "Program valid event")
+    corrupt = create_event("program-corrupt-event", "Program corrupt event")
+    valid_id, corrupt_id = valid["id"], corrupt["id"]
+    opens = corrupt["occurrences"][0]["id"]
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        original_settings = db.execute(
+            "SELECT settings FROM live_event WHERE id=?", (corrupt_id,)
+        ).fetchone()[0]
+        db.execute(
+            "INSERT OR REPLACE INTO live_occurrence VALUES(?,?,?,?,?)",
+            (corrupt_id, 1700000000, "", "remote-marker", "ready"),
+        )
+
+    for index, raw in enumerate((deep_json, malformed, "{}", json.dumps([{"work": []}]))):
+        revision = uuid.uuid4().hex
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute(
+                "INSERT OR REPLACE INTO live_program VALUES(?,?,?,?,?,?)",
+                (corrupt_id, opens, revision, raw, "scheduled", None),
+            )
+        program = ws.client.get(f"/api/live-events/{corrupt_id}/{opens}/program", headers=ws.auth)
+        assert program.status_code == 200, program.get_data(as_text=True)
+        assert program.get_json()["sources"] == []
+
+    @contextmanager
+    def tx():
+        with closing(sqlite3.connect(ws.db)) as con, con:
+            con.row_factory = sqlite3.Row
+            con.execute("BEGIN IMMEDIATE")
+            yield con
+
+    (ws.tmp / "interpreted-replays").mkdir(exist_ok=True)
+    for raw in (
+        deep_json,
+        malformed,
+        "[]",
+        json.dumps({"visibility": ["public"]}),
+        json.dumps({"visibility": "public", "schedule": None, "embed_policy": None, "setup": None}),
+    ):
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute("UPDATE live_event SET settings=? WHERE id=?", (raw, corrupt_id))
+        listed = ws.client.get("/api/live-events", headers=ws.auth)
+        assert listed.status_code == 200, listed.get_data(as_text=True)
+        ids = {item["id"] for item in listed.get_json()["events"]}
+        assert valid_id in ids and corrupt_id not in ids
+        detail = ws.client.get(f"/api/live-events/{corrupt_id}", headers=ws.auth)
+        assert detail.status_code == 404, detail.get_data(as_text=True)
+        program = ws.client.get(f"/api/live-events/{corrupt_id}/{opens}/program", headers=ws.auth)
+        assert program.status_code == 404, program.get_data(as_text=True)
+        library_events.publish_replays(tx, ws.db, None, None, None)
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE live_event SET settings=? WHERE id=?", (original_settings, corrupt_id))
+
+    programs = event_program.Programs(ws.app, tx, ws.root, ws.db, lambda: [], SimpleNamespace())
+    revision = uuid.uuid4().hex
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT OR REPLACE INTO live_program VALUES(?,?,?,?,?,?)",
+            (corrupt_id, opens, revision, deep_json, "queued", None),
+        )
+    programs.prepare_one()
+    with closing(sqlite3.connect(ws.db)) as db:
+        state, error = db.execute(
+            "SELECT state,error FROM live_program WHERE event=? AND opens=?", (corrupt_id, opens)
+        ).fetchone()
+    assert state == "failed" and "sources are unavailable" in error
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE live_event SET settings=? WHERE id=?", (malformed, corrupt_id))
+        db.execute(
+            "INSERT OR REPLACE INTO live_program VALUES(?,?,?,?,?,?)",
+            (corrupt_id, opens, uuid.uuid4().hex, "[]", "queued", None),
+        )
+    programs.prepare_one()
+    with closing(sqlite3.connect(ws.db)) as db:
+        state, error = db.execute(
+            "SELECT state,error FROM live_program WHERE event=? AND opens=?", (corrupt_id, opens)
+        ).fetchone()
+    assert state == "failed" and "event settings are unavailable" in error
+
+    due_opens = int(time.time())
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT OR REPLACE INTO live_program VALUES(?,?,?,?,?,?)",
+            (corrupt_id, due_opens, uuid.uuid4().hex, "[]", "scheduled", None),
+        )
+    programs.run_due(lambda uid: nullcontext(), lambda *args: True, lambda *args: None, {})
+    with closing(sqlite3.connect(ws.db)) as db:
+        state, error = db.execute(
+            "SELECT state,error FROM live_program WHERE event=? AND opens=?", (corrupt_id, due_opens)
+        ).fetchone()
+    assert state == "failed" and "event settings are unavailable" in error
+
+
+def test_restrictive_policy_validates_legacy_actor_upload_defaults(workspace):
+    ws = workspace
+    admin, admin_headers = invite_admin(ws, "legacy-upload-defaults@example.test")
+    with closing(sqlite3.connect(ws.db)) as db:
+        member_id = db.execute(
+            "SELECT id FROM team_member WHERE email=?", ("legacy-upload-defaults@example.test",)
+        ).fetchone()[0]
+    policy = ws.client.get("/api/team/sharing-policy", headers=ws.auth)
+    assert policy.status_code == 200, policy.get_data(as_text=True)
+    policy = policy.get_json()
+    rules = policy["rules"]
+    rules["admin"]["domains"] = False
+    changed = ws.client.put("/api/team/sharing-policy", headers=ws.mut, json={
+        "revision": policy["revision"], "rules": rules,
+    })
+    assert changed.status_code == 200, changed.get_data(as_text=True)
+    actor = "team:" + member_id
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT OR REPLACE INTO library_upload_defaults VALUES(?,?,?)",
+            (actor, json.dumps({"visibility": "public"}), "stored-hash"),
+        )
+    defaults = admin.get("/api/library/upload-defaults", headers=admin_headers)
+    assert defaults.status_code == 200, defaults.get_data(as_text=True)
+    defaults = defaults.get_json()
+    assert defaults["visibility"] == "private"
+    assert defaults["embed"] == "disabled" and defaults["domains"] == [] and defaults["download"] is False
+    assert defaults["has_password"] is True and defaults["upload_metadata"] == {}
+    uploaded = admin.post("/api/library/uploads", headers=admin_headers, data={
+        "file": (io.BytesIO(ws.clip), "Partial actor default.mp4"),
+        "upload_id": str(uuid.uuid4()),
+    })
+    assert uploaded.status_code == 201, uploaded.get_data(as_text=True)
+    assert uploaded.get_json()["visibility"] == "private"
+
+    invalid = json.dumps({
+        "visibility": "public", "embed": "bogus", "domains": "not-a-list", "download": "yes",
+        "upload_metadata": {"license": "cc0"},
+    })
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE library_upload_defaults SET settings=? WHERE actor=?", (invalid, actor))
+    defaults = admin.get("/api/library/upload-defaults", headers=admin_headers)
+    assert defaults.status_code == 200, defaults.get_data(as_text=True)
+    defaults = defaults.get_json()
+    assert defaults["visibility"] == "private"
+    assert defaults["embed"] == "disabled" and defaults["domains"] == [] and defaults["download"] is False
+    assert defaults["has_password"] is True and defaults["upload_metadata"] == {"license": "cc0"}
+    uploaded = admin.post("/api/library/uploads", headers=admin_headers, data={
+        "file": (io.BytesIO(ws.clip), "Invalid actor default.mp4"),
+        "upload_id": str(uuid.uuid4()),
+    })
+    assert uploaded.status_code == 201, uploaded.get_data(as_text=True)
+    assert uploaded.get_json()["visibility"] == "private"
+
+
+def test_public_catalog_tolerates_corrupt_staff_picks(workspace):
+    ws = workspace
+    work = upload_video(ws, "Staff picks catalog work")
+    deep_json = "[" * 5000 + "]" * 5000
+    malformed = "{not-json"
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT OR REPLACE INTO public_staff_picks VALUES(1,?,?)",
+            ("valid-picks", json.dumps([["work", work]])),
+        )
+    picks = ws.client.get("/watch/picks")
+    assert picks.status_code == 200, picks.get_data(as_text=True)
+    assert f"/watch/work/{work}" in picks.get_data(as_text=True)
+
+    for index, raw in enumerate((
+        deep_json,
+        malformed,
+        "{}",
+        json.dumps([["work", work, "extra"]]),
+        json.dumps([["work", 1]]),
+    )):
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.execute(
+                "INSERT OR REPLACE INTO public_staff_picks VALUES(1,?,?)",
+                (f"corrupt-picks-{index}", raw),
+            )
+        catalog = ws.client.get("/")
+        assert catalog.status_code == 200, catalog.get_data(as_text=True)
+        assert f"/watch/work/{work}" in catalog.get_data(as_text=True)
+        picks = ws.client.get("/watch/picks")
+        assert picks.status_code == 200, picks.get_data(as_text=True)
+        editor = ws.client.get("/api/watch/staff-picks", headers=ws.auth)
+        assert editor.status_code == 200, editor.get_data(as_text=True)
+        assert editor.get_json()["revision"] == "" and editor.get_json()["items"] == []

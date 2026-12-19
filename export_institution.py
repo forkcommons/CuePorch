@@ -18,6 +18,20 @@ import library_privacy
 import safe_json
 
 
+def decoded_legacy(raw, label, expected):
+    value = safe_json.loads(raw)
+    if not isinstance(value, expected):
+        raise ValueError(f"Malformed legacy {label} JSON.")
+    return value
+
+
+def decoded_strings(raw, label):
+    value = decoded_legacy(raw, label, list)
+    if any(not isinstance(item, str) for item in value):
+        raise ValueError(f"Malformed legacy {label} JSON.")
+    return value
+
+
 def export_presets(db, root):
     queries = {
         "video_appearance_preset": "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name",
@@ -265,22 +279,28 @@ def export(collection, database, target):
                     )
                 ]
             for row in record.get("video_editor_project", []):
-                row["contents"] = json.loads(row["contents"])
+                row["contents"] = decoded_legacy(
+                    row["contents"], "video editor project contents", dict
+                )
             for row in record.get("library_embed_pages", []):
-                row["pages"] = json.loads(row["pages"])
+                row["pages"] = decoded_strings(row["pages"], "library embed pages")
             for row in record.get("library_video_details", []):
-                row["metadata"] = json.loads(row["metadata"])
+                row["metadata"] = decoded_legacy(
+                    row["metadata"], "library video details metadata", dict
+                )
             has_creator_display = has_table(db, "creator_profile_display")
             for row in record.get("creator_profile", []):
-                row["links"] = json.loads(row["links"])
-                row["featured"] = json.loads(row["featured"])
+                row["links"] = decoded_strings(row["links"], "creator profile links")
+                row["featured"] = decoded_strings(row["featured"], "creator profile featured")
                 display = (db.execute("""SELECT location,show_upload_dates,avatar,work_metadata
                     FROM creator_profile_display WHERE member=?""", (row["member"],)).fetchone()
                     if has_creator_display else None)
                 if display:
                     row.update(dict(display))
                     row["show_upload_dates"] = bool(row["show_upload_dates"])
-                    row["work_metadata"] = json.loads(row["work_metadata"])
+                    row["work_metadata"] = decoded_legacy(
+                        row["work_metadata"], "creator profile work metadata", dict
+                    )
                     if digest := row["avatar"]:
                         image = db.execute("SELECT mime,content FROM creator_avatar WHERE digest=?", (digest,)).fetchone()
                         if image is None or hashlib.sha256(image["content"]).hexdigest() != digest:
@@ -291,13 +311,31 @@ def export(collection, database, target):
                         file.write_bytes(image["content"])
                         row["avatar_asset"] = dict(path=file.relative_to(root).as_posix(), mime=image["mime"])
             for row in record.get("video_file_link", []):
-                row["renditions"] = json.loads(row["renditions"]) if row["renditions"] else None
+                raw = row["renditions"]
+                if raw in (None, ""):
+                    row["renditions"] = None
+                else:
+                    value = safe_json.loads(raw)
+                    if value is None and isinstance(raw, str) and raw.strip() == "null":
+                        row["renditions"] = None
+                    elif not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+                        raise ValueError("Malformed legacy video file link renditions JSON.")
+                    else:
+                        row["renditions"] = value
             for row in record.get("video_showcase", []):
-                row["settings"] = json.loads(row["settings"])
+                row["settings"] = decoded_legacy(row["settings"], "video showcase settings", dict)
             brands = list(record.get("team_branding", []))
             for row in record.get("team_brand_kit_revision", []):
-                row["settings"] = json.loads(row["settings"])
-                brands.append(row["settings"]["style"])
+                settings = decoded_legacy(
+                    row["settings"], "team brand kit revision settings", dict
+                )
+                style = settings.get("style")
+                if (not isinstance(style, dict)
+                        or any(style.get(key) is not None and not isinstance(style.get(key), str)
+                               for key in ("custom_font", "logo"))):
+                    raise ValueError("Malformed legacy team brand kit revision settings JSON.")
+                row["settings"] = settings
+                brands.append(style)
             for brand in brands:
                 if digest := brand.get("custom_font"):
                     font = db.execute("SELECT mime,content FROM team_brand_font WHERE digest=?", (digest,)).fetchone()
@@ -311,7 +349,7 @@ def export(collection, database, target):
                     if checksum(file) != digest:
                         raise ValueError("Workspace font export verification failed.")
                     brand["font_asset"] = dict(path=file.relative_to(root).as_posix(), mime=font["mime"])
-                if not (digest := brand["logo"]):
+                if not (digest := brand.get("logo")):
                     continue
                 image = db.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
                 if image is None:
@@ -357,10 +395,20 @@ def export(collection, database, target):
                     raise ValueError("Thumbnail verification failed for " + row["work"])
             images = {}
             for row in record.get("video_presentation", []):
-                values = json.loads(row["settings"])
+                values = decoded_legacy(
+                    row["settings"], "video presentation settings", dict
+                )
+                cards, ending = values.get("cards"), values.get("ending")
+                if (not isinstance(cards, list) or any(
+                        not isinstance(card, dict)
+                        or (card.get("image") is not None and not isinstance(card.get("image"), str))
+                        for card in cards)
+                        or not isinstance(ending, dict)
+                        or (ending.get("image") is not None and not isinstance(ending.get("image"), str))):
+                    raise ValueError("Malformed legacy video presentation settings JSON.")
                 row["settings"] = values
-                ids = {card["image"] for card in values["cards"]}
-                ids.add(values["ending"].get("image"))
+                ids = {card.get("image") for card in cards}
+                ids.add(ending.get("image"))
                 for digest in ids - {None} - images.keys():
                     item = db.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
                     if item is None:
@@ -374,12 +422,19 @@ def export(collection, database, target):
                     images[digest] = {"path": file.relative_to(root).as_posix(), "mime": item["mime"]}
             if images:
                 record["interactivity_artwork"] = images
+            live_scene_decks = None
+            if has_table(db, "live_scene_deck"):
+                live_scene_decks = [
+                    dict(event=event, settings=decoded_legacy(
+                        settings, "live scene deck settings", dict
+                    ))
+                    for event, settings in db.execute("SELECT event,settings FROM live_scene_deck")
+                ]
             presentations = copy_decks(db, database.parent, root)
             if presentations:
                 record["live_slide_decks"] = presentations
-                if has_table(db, "live_scene_deck"):
-                    record["live_scene_decks"] = [dict(event=event, settings=json.loads(settings))
-                                                  for event, settings in db.execute("SELECT event,settings FROM live_scene_deck")]
+                if live_scene_decks is not None:
+                    record["live_scene_decks"] = live_scene_decks
         dump(root / "rights-and-routes.json", record)
         dump(
             root / "SHA256.json",

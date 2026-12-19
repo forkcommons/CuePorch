@@ -501,10 +501,10 @@ def actor_upload_defaults(con, actor):
         metadata = settings.pop(library_upload_metadata.FIELD, {})
         if not isinstance(metadata, dict):
             metadata = {}
-        visibility = settings.get("visibility")
-        if not isinstance(visibility, str) or visibility not in MODES:
+        validated = decode_settings(json.dumps(settings))
+        if validated is None:
             return DEFAULTS.copy(), row["password_hash"], metadata
-        return settings, row["password_hash"], metadata
+        return validated, row["password_hash"], metadata
     try:
         import unified_presets
         fallback = unified_presets.upload_workspace_default(con)
