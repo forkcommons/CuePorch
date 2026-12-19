@@ -230,7 +230,11 @@ def register_folder(
             if request.method == "PUT":
                 if not saved:
                     abort(409)
-                enforce_sharing(con, feature="outbound")
+                folder = body.get("folder")
+                if isinstance(folder, str) and folder:
+                    enforce_sharing(con, feature="outbound", folder=folder)
+                else:
+                    enforce_sharing(con, feature="outbound")
                 arm(con, body.get("folder"), saved["revision"], media_type, time())
             else:
                 if p:

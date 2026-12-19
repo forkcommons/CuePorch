@@ -30,6 +30,7 @@ import local_model
 from media_tools import video_properties
 import subtitles
 import team_ai_policy
+from governance_errors import PolicyIntegrityError
 
 
 FEATURES = ("ai_details", "ai_chapters", library_ai_highlights.STEP, library_ai_dubbing.STEP)
@@ -191,7 +192,10 @@ def report(con, work, member):
             job["result"] = json.loads(job["result"]) if job["result"] else None
             suggestions[step] = job
     tracks = [library_languages.track_language(track) for track in library_languages.viewer_tracks(work)]
-    settings = team_ai_policy.load(con)[1]
+    try:
+        settings = team_ai_policy.load(con)[1]
+    except PolicyIntegrityError:
+        abort(503, "The workspace AI settings are unreadable. Restore valid settings before continuing.")
     limits = ai_usage.soft_limit_status(con, settings)
     return dict(version=video_version_key(work), tracks=tracks, original_language=library_languages.original_language(work),
                 jobs=suggestions, configured=bool(local_model.runtime()), dubbing_voices=library_ai_dubbing.voices(),

@@ -1262,7 +1262,8 @@ def _apply_upload_folder(con, action, read_works, folder, row, body, enforce_sha
         prior=prior if isinstance(prior, dict) else None,
     )
     con.execute(
-        """INSERT INTO library_folder_privacy VALUES(?,?,?) ON CONFLICT(folder) DO UPDATE SET
+        """INSERT INTO library_folder_privacy(folder,settings,password_hash) VALUES(?,?,?)
+           ON CONFLICT(folder) DO UPDATE SET
            settings=excluded.settings,password_hash=excluded.password_hash""",
         (folder, json.dumps(normalized), password_hash),
     )

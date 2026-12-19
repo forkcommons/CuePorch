@@ -100,7 +100,7 @@ def catalog_restore_revision(con, uid):
 def register(app, tx, staff, action, read_works, enforce_sharing):
     @app.route("/api/library/work/<uid>/source-privacy", methods=["GET", "PUT"])
     def restore_source_privacy(uid):
-        staff()
+        actor = staff()
         work = next((item for item in read_works() if item["id"] == uid), None)
         with tx() as con:
             if not work or work["provider"] != "vimeo" or hidden(con, "work", uid):
@@ -125,11 +125,11 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
                     dict(settings, password=body.get("password", "")),
                     current["password_hash"] if current_settings and current_settings["visibility"] == "password" else None,
                 )
-                enforce_sharing(con, settings=settings, prior=current_settings)
+                enforce_sharing(con, settings=settings, prior=current_settings, work=uid)
                 if managed_video:
                     handoff.request_handoff(con, uid, managed_video)
                     recent_handoff = handoff.get(con, uid)
-                sharing.apply_settings(con, action, work, settings, password)
+                sharing.apply_settings(con, action, work, settings, password, actor=actor)
                 sharing.apply_pending(con)
                 current = sharing.get_privacy(con, uid)
                 current_settings = sharing.decode_settings(current["settings"]) if current else None

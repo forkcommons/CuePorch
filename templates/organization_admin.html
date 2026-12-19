@@ -33,7 +33,11 @@
     <h2>Roster</h2>
     <p>For an active member who already has organization sign-in, the Owner can issue one single-use reset link or cancel the pending link. Issuing a reset does not end current organization sessions. Saving a new sign-in through the link ends every organization session for that member. Suspending or removing the member invalidates a pending reset. A reset does not change a workspace account, role, session, file or access.</p>
     <p>A suspended member cannot use organization sign-in or keep an organization session. Reactivating restores only the roster state; previously issued invitations, reset links, sessions, access requests and account links stay ended. Removing a member keeps the roster record for history but hides it from this list. Neither action changes an independent workspace account, role, session, file or access.</p>
+    <label><input type="checkbox" id="organizationPropagateWorkspace"> Apply to linked workspace accounts</label>
     <ul id="organizationRoster"></ul>
+    <h2>Workspace accounts</h2>
+    <p>Linked workspace accounts can hold a different role in each workspace. Organization policy caps apply consistently to every enrolled workspace that accepts the current revision.</p>
+    <ul id="organizationWorkspaceAccounts"></ul>
   </section>
 </main>
 <script type="module" src="/static/ui/organization_admin.js"></script>

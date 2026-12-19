@@ -838,14 +838,6 @@ def register(app, tx, staff, credential_owner, action, database, public_url, sig
             reuse_outputs = body.get("reuse_destinations", False)
             if type(reuse_outputs) is not bool or (reuse_outputs and reference is None):
                 abort(422, "Choose an earlier event to copy its saved destinations.")
-            if reuse_outputs:
-                enforce_sharing(con, feature="outbound")
-                credential = g.get("event_api_credential")
-                if credential and not con.execute(
-                    "SELECT 1 FROM live_api_credential c,json_each(c.scopes) s WHERE c.id=? AND s.value='produce'",
-                    (credential,),
-                ).fetchone():
-                    abort(403, "Copying destinations also requires the produce scope.")
             if reference is not None:
                 if vimeo_id is not None:
                     abort(422, "Save the Vimeo event using its imported schedule.")
@@ -862,7 +854,15 @@ def register(app, tx, staff, credential_owner, action, database, public_url, sig
                     event.setdefault("content_rating", previous["content_rating"])
             previous_folder = event_library_recordings.archive_folder(con, reference) if reference else None
             archive_folder = selected_archive_folder(con, body, previous_folder, reuse=True)
-            enforce_sharing(con, settings=sharing_settings(event))
+            if reuse_outputs:
+                enforce_sharing(con, feature="outbound", folder=archive_folder)
+                credential = g.get("event_api_credential")
+                if credential and not con.execute(
+                    "SELECT 1 FROM live_api_credential c,json_each(c.scopes) s WHERE c.id=? AND s.value='produce'",
+                    (credential,),
+                ).fetchone():
+                    abort(403, "Copying destinations also requires the produce scope.")
+            enforce_sharing(con, settings=sharing_settings(event), folder=archive_folder)
             check_territories(event)
             access = requested_access(event, body)
             event.setdefault("archive_replay", True)
@@ -993,13 +993,14 @@ def register(app, tx, staff, credential_owner, action, database, public_url, sig
                     if body["preferred_method"] not in ("browser", "encoder"):
                         abort(422, "Choose a preferred method for the event.")
                     changed["setup"] = prior.get("setup", {}) | {"method": body["preferred_method"]}
-                enforce_sharing(con, settings=sharing_settings(changed), prior=sharing_settings(prior))
+                prior_folder = event_library_recordings.archive_folder(con, uid)
+                archive_folder = selected_archive_folder(con, body, prior_folder)
+                enforce_sharing(con, settings=sharing_settings(changed), prior=sharing_settings(prior),
+                                folder=archive_folder)
                 if territories(changed) != territories(prior):
                     check_territories(changed)
                 previous_access = access_settings(con, uid)
                 access = requested_access(changed, body, previous_access)
-                prior_folder = event_library_recordings.archive_folder(con, uid)
-                archive_folder = selected_archive_folder(con, body, prior_folder)
                 content_unchanged = changed == prior and access == previous_access
                 if content_unchanged and archive_folder == prior_folder:
                     return summary(con, row, prior, first, last)

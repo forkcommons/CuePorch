@@ -18,6 +18,7 @@ import requests
 import ai_usage
 from browser_account_security import TOKEN, private, same_origin, secure_site, token_hash
 import event_peer
+from governance_errors import PolicyIntegrityError
 from event_audio import LiveAudio, SEGMENT_MAX, caption_pcm
 from event_interpreter_timing import read_timeline
 import subtitles
@@ -305,7 +306,10 @@ class LiveCaptionJobs:
                 except BAD_TIMES:
                     continue
                 with self.tx() as con:
-                    policy = team_ai_policy.load(con)[1]
+                    try:
+                        policy = team_ai_policy.load(con)[1]
+                    except PolicyIntegrityError:
+                        return
                     configured = settings(con, *scope)
                     if (configured["enabled"] and self.access(con, *scope)
                             and not generation_restriction(con, *scope, policy, job=approval_key(*scope))):
@@ -554,7 +558,10 @@ def register(app, tx, staff, operator_access, audience_access, ai_actor, action,
                 abort(422, "Choose a listed caption language.")
             configured = body.get("vocabulary", prior.get("vocabulary", []))
             vocabulary = validate_vocabulary(configured, language)
-            policy = team_ai_policy.load(con)[1]
+            try:
+                policy = team_ai_policy.load(con)[1]
+            except PolicyIntegrityError:
+                abort(503, "The workspace AI settings are unreadable. Restore valid settings before continuing.")
             return preview_vocabulary(text, language, policy, vocabulary)
 
     @app.route("/api/live-events/<event>/<int:opens>/caption-contributor", methods=["GET", "POST", "DELETE"])

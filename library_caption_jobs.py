@@ -14,6 +14,7 @@ from library_trash import hidden
 import local_model
 import subtitles
 import team_ai_policy
+from governance_errors import PolicyIntegrityError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS caption_job(
@@ -291,7 +292,12 @@ def start(app, root, tx, remember_work):
                 requeue()
                 return
             with tx() as con:
-                _, settings = team_ai_policy.load(con)
+                try:
+                    _, settings = team_ai_policy.load(con)
+                except PolicyIntegrityError as error:
+                    con.execute("UPDATE caption_job SET state='blocked',error=? WHERE id=?",
+                                (str(error), job["id"]))
+                    return
                 restricted = team_ai_policy.restriction(con, job["step"], job["requested_member"], settings)
                 if restricted:
                     con.execute("UPDATE caption_job SET state='blocked',error=? WHERE id=?", (restricted, job["id"]))

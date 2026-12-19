@@ -29,7 +29,7 @@ PREFIX = "/api/integrations/premiere"
 
 def register(app, tx, origin, staff, team_member, sharing_access, operator_keys, root,
              read_works, title_for, replace_video):
-    def use(con, *, write=False):
+    def use(con, *, write=False, work=None, check_outbound=True):
         secure_site(origin)
         match = CREDENTIAL.fullmatch(request.headers.get("Authorization", ""))
         if not match:
@@ -47,9 +47,13 @@ def register(app, tx, origin, staff, team_member, sharing_access, operator_keys,
             operator_key = operator_keys.get(link["actor"])
             if not operator_key or not hmac.compare_digest(link["operator_digest"], sha256(operator_key.encode()).hexdigest()):
                 abort(403)
-        if not sharing_access(con, member)["outbound"] or write and not link["replace_allowed"]:
+        if check_outbound:
+            rules = sharing_access(con, member, work=work) if work is not None else sharing_access(con, member)
+            if not rules["outbound"] or write and not link["replace_allowed"]:
+                abort(403)
+        elif write and not link["replace_allowed"]:
             abort(403)
-        return link
+        return link, member
 
     def media(con, work):
         uid = work["id"]
@@ -105,7 +109,7 @@ def register(app, tx, origin, staff, team_member, sharing_access, operator_keys,
     @app.delete(PREFIX + "/link")
     def premiere_unlink():
         with tx() as con:
-            link = use(con)
+            link, _ = use(con)
             con.execute("DELETE FROM premiere_link WHERE digest=?", (link["digest"],))
         return private("", 204)
 
@@ -113,10 +117,12 @@ def register(app, tx, origin, staff, team_member, sharing_access, operator_keys,
     def premiere_videos():
         query = request.args.get("q", "").strip().casefold()[:128]
         with tx() as con:
-            link = use(con)
+            link, member = use(con, check_outbound=False)
             entries = []
             for work in read_works():
                 if not media(con, work):
+                    continue
+                if not sharing_access(con, member, work=work["id"])["outbound"]:
                     continue
                 title = title_for(con, work)
                 if query in title.casefold():
@@ -130,7 +136,7 @@ def register(app, tx, origin, staff, team_member, sharing_access, operator_keys,
     @app.get(PREFIX + "/videos/<uid>/media")
     def premiere_media(uid):
         with tx() as con:
-            use(con)
+            use(con, work=uid)
             work, asset = selected(con, uid)
             if request.args.get("current") != video_version_key(work):
                 abort(409)
@@ -141,7 +147,7 @@ def register(app, tx, origin, staff, team_member, sharing_access, operator_keys,
     @app.post(PREFIX + "/videos/<uid>/replace")
     def premiere_replace(uid):
         def guard(con):
-            use(con, write=True)
+            use(con, write=True, work=uid)
             selected(con, uid)
             if library_privacy.protected_route(con, uid):
                 abort(403)

@@ -71,7 +71,10 @@ def ensure_revision(existing, expected):
         abort(409, "This audio track changed. Open Languages again.")
 
 
-def register(app, tx, staff, get_work, root, remember_work, playback):
+def register(app, tx, staff, get_work, root, remember_work, playback, authorize=None):
+    def actor_for(con, uid, capability="media"):
+        return authorize(con, uid, capability) if authorize is not None else staff()
+
     def video_work(con, uid):
         work = get_work(con, uid)
         if work.get("asset_type", "video") != "video" or not playback(work):
@@ -80,9 +83,9 @@ def register(app, tx, staff, get_work, root, remember_work, playback):
 
     @app.route("/api/library/work/<uid>/audio-tracks", methods=("GET", "POST"))
     def work_audio(uid):
-        staff()
         if request.method in ("GET", "HEAD"):
             with tx() as con:
+                actor_for(con, uid, "details")
                 work = get_work(con, uid)
                 return summary(work) | {"available": work.get("asset_type", "video") == "video" and bool(playback(work))}
         request.max_content_length = int(os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3)))
@@ -99,6 +102,7 @@ def register(app, tx, staff, get_work, root, remember_work, playback):
             if not source_info["bytes"]:
                 abort(422, "The audio file is empty.")
             with tx() as con:
+                actor_for(con, uid, "media")
                 work = video_work(con, uid)
                 if video_version_key(work) != version:
                     abort(409, "The current cut has changed. Open Languages again.")
@@ -124,15 +128,16 @@ def register(app, tx, staff, get_work, root, remember_work, playback):
                 edit["audio"] = tracks + [dict(language=language, kind=kind, source=source_info, rendition=rendition)]
 
             with tx() as con:
+                actor_for(con, uid, "media")
                 video_work(con, uid)
                 work = update(root, uid, version, add, on_publish=remember_work)
         return summary(work)
 
     @app.route("/api/library/work/<uid>/audio-tracks/<kind>/<language>", methods=("GET", "DELETE"))
     def work_audio_track(uid, kind, language):
-        staff()
         kind, language = track_kind(kind), language_tag(language)
         with tx() as con:
+            actor_for(con, uid, "details" if request.method in ("GET", "HEAD") else "media")
             work = video_work(con, uid)
             track = get_track(tracks_for(work), language, kind)
             if track is None:

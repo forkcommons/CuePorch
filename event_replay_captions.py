@@ -18,6 +18,7 @@ import caption_adapter
 import event_captions
 import event_peer
 import event_replay_spool
+from governance_errors import PolicyIntegrityError
 from event_media import root_path
 from media_tools import run_media
 import subtitles
@@ -210,8 +211,15 @@ class ReplayCaptionJobs:
                         duration_seconds=prior_duration + max(0.0, ended - started), metadata=metadata,
                     )
                 return
-            policy = team_ai_policy.load(con)[1]
-            restriction = event_captions.generation_restriction(con, job["event"], job["opens"], policy)
+            try:
+                policy = team_ai_policy.load(con)[1]
+            except PolicyIntegrityError:
+                policy = None
+            restriction = (
+                "The workspace AI settings are unreadable. Restore valid settings before continuing."
+                if policy is None
+                else event_captions.generation_restriction(con, job["event"], job["opens"], policy)
+            )
             generated_cues = cues
             if restriction:
                 state, cues = "blocked", None

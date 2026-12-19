@@ -17,8 +17,38 @@ interface Snapshot {
   can_create: boolean;
   organization: {id: string; name: string; revision: string; created: number} | null;
   members: RosterMember[];
+  workspace_accounts?: WorkspaceAccount[];
   mismatch?: boolean;
 }
+
+interface WorkspaceAccount {
+  member: string;
+  member_name: string;
+  workspace: string;
+  workspace_name: string;
+  account: string;
+  account_name: string;
+  account_email: string;
+  role: string | null;
+  suspended: boolean;
+  available: boolean;
+  state: string;
+}
+
+interface PropagationResult {
+  workspace: string;
+  workspace_name: string;
+  account: string;
+  status: string;
+  reason: string;
+}
+
+const workspaceRoleLabels: Record<string, string> = {
+  admin: "Administrator",
+  contributor_plus: "Contributor Plus",
+  contributor: "Contributor",
+  viewer: "Viewer",
+};
 
 const status = document.querySelector<HTMLParagraphElement>("#organizationAdminStatus")!;
 const create = document.querySelector<HTMLElement>("#organizationCreate")!;
@@ -35,6 +65,8 @@ const invitationHelp = document.querySelector<HTMLParagraphElement>("#organizati
 const copyLink = document.querySelector<HTMLButtonElement>("#organizationCopyLink")!;
 const message = document.querySelector<HTMLParagraphElement>("#organizationAdminMessage")!;
 const roster = document.querySelector<HTMLUListElement>("#organizationRoster")!;
+const propagateWorkspace = document.querySelector<HTMLInputElement>("#organizationPropagateWorkspace")!;
+const workspaceAccounts = document.querySelector<HTMLUListElement>("#organizationWorkspaceAccounts")!;
 
 function call(path = "", method = "GET", body: object = {}) {
   const address = path ? "organization/" + path : "organization";
@@ -43,6 +75,13 @@ function call(path = "", method = "GET", body: object = {}) {
 
 function label(value: string) {
   return value.replaceAll("_", " ");
+}
+
+function propagationNote(results?: PropagationResult[]) {
+  if (!results) return "";
+  const updated = results.filter(item => item.status === "updated").length;
+  const skipped = results.length - updated;
+  return ` Linked workspace accounts updated: ${updated}${skipped ? `; skipped: ${skipped}` : ""}.`;
 }
 
 function failure(text: string) {
@@ -157,6 +196,41 @@ function draw(snapshot: Snapshot) {
     }
     roster.append(item);
   }
+  workspaceAccounts.replaceChildren();
+  for (const account of snapshot.workspace_accounts ?? []) {
+    const item = document.createElement("li");
+    const name = account.account_name || account.account_email || account.account;
+    const role = account.role === "owner" ? "Owner" : account.role ? workspaceRoleLabels[account.role] || account.role : label(account.state);
+    item.append(`${name} · ${account.member_name} · ${account.workspace_name} · ${role}`);
+    if (account.suspended) item.append(" · Suspended");
+    if (account.available && account.role && account.role !== "owner") {
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", `Workspace role for ${name} in ${account.workspace_name}`);
+      for (const [value, text] of Object.entries(workspaceRoleLabels)) select.add(new Option(text, value));
+      select.value = account.role;
+      const save = document.createElement("button");
+      save.type = "button";
+      save.textContent = "Save workspace role";
+      save.onclick = () => void saveWorkspaceRole(account, select.value);
+      item.append(" ", select, " ", save);
+    }
+    workspaceAccounts.append(item);
+  }
+}
+
+async function saveWorkspaceRole(account: WorkspaceAccount, role: string) {
+  message.textContent = "Saving the workspace role…";
+  try {
+    const response = await call(`members/${account.member}/workspace-role`, "POST", {
+      workspace: account.workspace, role,
+    });
+    if (signedOut(response)) return;
+    await checked(response);
+    await load();
+    message.textContent = "Workspace role saved.";
+  } catch (error) {
+    message.textContent = error instanceof Error ? error.message : "Could not save this workspace role.";
+  }
 }
 
 async function load() {
@@ -200,16 +274,23 @@ async function cancelInvitation(member: RosterMember) {
 
 async function setMemberState(member: RosterMember, action: "suspend" | "reactivate") {
   const verb = action === "suspend" ? "Suspend" : "Reactivate";
-  if (!confirm(`${verb} ${member.name}? ${action === "suspend"
-    ? "Their organization sessions, pending invitations and reset links, access requests and account links will end. Their workspace account and work stay unchanged."
-    : "They can sign in to the organization again with their existing organization credential."}`)) return;
+  const propagate = propagateWorkspace.checked;
+  const detail = action === "suspend"
+    ? propagate
+      ? "Their organization sessions, pending invitations and reset links, access requests and account links will end. Their linked workspace accounts will also be suspended."
+      : "Their organization sessions, pending invitations and reset links, access requests and account links will end. Their workspace account and work stay unchanged."
+    : propagate
+      ? "They can sign in to the organization again, and their linked workspace suspensions will be lifted."
+      : "They can sign in to the organization again with their existing organization credential.";
+  if (!confirm(`${verb} ${member.name}? ${detail}`)) return;
   message.textContent = action === "suspend" ? "Suspending the member…" : "Reactivating the member…";
   try {
-    const response = await call("members/" + member.id + "/" + action, "POST", {});
+    const response = await call("members/" + member.id + "/" + action, "POST", propagate ? {propagate: true} : {});
     if (signedOut(response)) return;
-    await checked(response);
+    const payload = await (await checked(response)).json() as Snapshot & {propagation?: PropagationResult[]};
     await load();
-    message.textContent = action === "suspend" ? "Member suspended." : "Member reactivated.";
+    const base = action === "suspend" ? "Member suspended." : "Member reactivated.";
+    message.textContent = base + propagationNote(payload.propagation);
   } catch (error) {
     message.textContent = error instanceof Error
       ? error.message
@@ -218,15 +299,20 @@ async function setMemberState(member: RosterMember, action: "suspend" | "reactiv
 }
 
 async function removeMember(member: RosterMember) {
-  if (!confirm(`Remove ${member.name} from the organization roster? Their organization sessions, invitations, access requests and account links will end. Their workspace account, role, sessions, files and access stay unchanged.`)) return;
+  const propagate = propagateWorkspace.checked;
+  if (!confirm(`Remove ${member.name} from the organization roster? Their organization sessions, invitations, access requests and account links will end. ${propagate
+    ? "Their linked workspace accounts will also be removed."
+    : "Their workspace account, role, sessions, files and access stay unchanged."}`)) return;
   message.textContent = "Removing the member…";
   try {
-    const response = await call("members/" + member.id + "/remove", "POST", {});
+    const response = await call("members/" + member.id + "/remove", "POST", propagate ? {propagate: true} : {});
     if (signedOut(response)) return;
-    await checked(response);
+    const payload = await (await checked(response)).json() as Snapshot & {propagation?: PropagationResult[]};
     invitation.hidden = true;
     await load();
-    message.textContent = "Member removed from the roster. Their workspace accounts and work are unchanged.";
+    message.textContent = payload.propagation
+      ? `Member removed from the roster.${propagationNote(payload.propagation)}`
+      : "Member removed from the roster. Their workspace accounts and work are unchanged.";
   } catch (error) {
     message.textContent = error instanceof Error ? error.message : "Could not remove this member.";
   }

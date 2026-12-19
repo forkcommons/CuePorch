@@ -578,7 +578,7 @@ def register(
             if request.method == "PUT":
                 if not (saved and eligible):
                     abort(409)
-                enforce_sharing(con, feature="outbound")
+                enforce_sharing(con, feature="outbound", work=uid)
                 if is_managed and not active:
                     if row is None or row["state"] != "archived":
                         abort(409)

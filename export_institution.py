@@ -12,6 +12,7 @@ from pathlib import Path
 from cueporch import checksum, dump, verify
 from live_slide_recovery import copy_decks, has_table
 from portable_live_bindings import export_bindings
+from portable_governance import export_governance
 from subtitle_translation_batches import export_history
 from protected_dash_recovery import FOLDER as PROTECTED_DASH
 import library_privacy
@@ -220,6 +221,7 @@ def export(collection, database, target):
                 record["subtitle_translation_batches"] = export_history(db)
             record.update(export_presets(db, root))
             record.update(export_bindings(db))
+            record.update(export_governance(db))
             if has_table(db, "library_protected_media"):
                 protected = {}
                 rows = db.execute("""SELECT media.work,media.state,coalesce(media.active_source,media.source) AS retained,

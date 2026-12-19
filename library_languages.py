@@ -141,7 +141,10 @@ def store_track(root, work, edit, language, cues, provenance, expected_digest=No
     edit["tracks"] = [item for item in available if track_language(item) != language] + [updated]
 
 
-def register(app, tx, staff, get_work, root, remember_work, title_for, request_caption):
+def register(app, tx, staff, get_work, root, remember_work, title_for, request_caption, authorize=None):
+    def actor_for(con, uid, capability="media"):
+        return authorize(con, uid, capability) if authorize is not None else staff()
+
     def video(con, uid):
         work = get_work(con, uid)
         if work.get("asset_type", "video") != "video":
@@ -150,8 +153,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, request_c
 
     @app.route("/api/library/work/<uid>/languages", methods=["GET", "PUT", "POST"])
     def work_languages(uid):
-        staff()
         with tx() as con:
+            actor_for(con, uid, "details" if request.method == "GET" else "media")
             work = video(con, uid)
             if request.method == "PUT":
                 body = editable_body()
@@ -186,9 +189,9 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, request_c
 
     @app.route("/api/library/work/<uid>/languages/<language>", methods=["GET", "PUT", "DELETE"])
     def subtitle_track(uid, language):
-        staff()
         language = language_tag(language)
         with tx() as con:
+            actor_for(con, uid, "details" if request.method == "GET" else "media")
             work = video(con, uid)
             if request.method == "GET":
                 track = next((item for item in tracks_for(work) if track_language(item) == language), None)

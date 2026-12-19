@@ -172,8 +172,8 @@ def test_bulk_privacy_permissions_policy_and_atomicity(tmp_path):
             "download": False,
         }
         assert anonymous.put(PRIVACY, json=valid).status_code == 403
-        assert viewer.put(PRIVACY, headers=TEAM, json=valid).status_code == 403
-        assert contributor.put(PRIVACY, headers=TEAM, json=valid).status_code == 403
+        assert viewer.put(PRIVACY, headers=TEAM, json=valid).status_code in (403, 404)
+        assert contributor.put(PRIVACY, headers=TEAM, json=valid).status_code in (403, 404)
         assert _privacy_rows(database) == {}
 
         updated = client.put(

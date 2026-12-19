@@ -31,7 +31,8 @@ def exact_origin(value):
     return None
 
 
-def register(app, tx, origin, staff, operator_name, read_works, root, import_video, enforce_sharing):
+def register(app, tx, origin, staff, operator_name, read_works, root, import_video, enforce_sharing,
+             sharing_access):
     allowed = {exact_origin(item.strip()) for item in os.environ.get("CUEPORCH_ADOBE_EXPRESS_ADDON_ORIGINS", "").split(",")}
     allowed.discard(None)
 
@@ -89,15 +90,15 @@ def register(app, tx, origin, staff, operator_name, read_works, root, import_vid
     def adobe_express_videos():
         access()
         with tx() as con:
-            enforce_sharing(con, feature="outbound")
             return protect([dict(id=work["id"], title=library_actions.title_for(con, work))
-                            for work in read_works() if select_media(con, work)])
+                            for work in read_works()
+                            if select_media(con, work) and sharing_access(con, work=work["id"])["outbound"]])
 
     @app.get("/api/integrations/adobe-express/videos/<uuid:uid>")
     def adobe_express_media(uid):
         access()
         with tx() as con:
-            enforce_sharing(con, feature="outbound")
+            enforce_sharing(con, feature="outbound", work=str(uid))
             work = next((work for work in read_works() if work["id"] == str(uid)), None)
             media = select_media(con, work) if work else None
             if not media:

@@ -39,6 +39,7 @@ from installed_discovery import check_discovery, check_empty_operator_home
 from installed_audience_accounts import check_audience_accounts
 from installed_audience_collections import check_audience_collections
 from installed_audience_comments import check_audience_comments
+from installed_governance_matrix import check_governance_matrix
 from installed_team_accounts import PASSWORD as TEAM_PASSWORD, TEAM, check_team_accounts
 from installed_workspaces import check_workspaces
 from installed_regions import PROXY_ADDRESS
@@ -1054,6 +1055,9 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     section2_navigation_help_activity = check_section2_navigation_activity(
                         pw, browser, base, home, auth, root,
                     )
+                    governance = check_governance_matrix(
+                        page, browser, base, auth, replacement, home=home, desktop=desktop,
+                    )
                     from installed_unified_presets import check_unified_presets
 
                     unified_presets = check_unified_presets(browser, base, auth)
@@ -1109,6 +1113,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             event_regions=event_regions,
                             installed_four_role_journey=installed_four_role_journey,
                             section2_navigation_help_activity=section2_navigation_help_activity,
+                            governance=governance,
                             unified_presets=unified_presets,
                             workspace_tours=workspace_tours,
                         )

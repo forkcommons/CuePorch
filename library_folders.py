@@ -99,7 +99,7 @@ def save(con, body, folder=None, *, actor=None, moved=None):
         (uid, parent, name, color),
     )
     if moved and previous and previous["parent"] != parent:
-        moved(con, uid)
+        moved(con, uid, actor)
     if actor and (not previous or (previous["parent"], previous["name"], previous["color"]) != (parent, name, color)):
         note(con, actor, "folder_changed" if previous else "folder_created", uid)
     return dict(
@@ -145,7 +145,7 @@ def move(con, body, read_works, action, enforce_sharing, *, actor=None, authoriz
         [(work, folder) for work in works],
     )
     library_folder_privacy.place_under_rule(con, action, (available[uid] for uid in set(works)), folder,
-                                                enforce_sharing)
+                                                enforce_sharing, actor=actor)
 
 
 def register(app, tx, staff, action, read_works, enforce_sharing):
@@ -194,10 +194,10 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
                 )
             ]
 
-    def sync_moved_folder(con, uid):
+    def sync_moved_folder(con, uid, actor=None):
         if library_folder_privacy.closest(con, uid):
             library_folder_privacy.sync_branch(con, action, uid, {work["id"]: work for work in read_works()},
-                                               enforce_sharing)
+                                               enforce_sharing, actor=actor)
             library_privacy.apply_pending(con)
 
     @app.post("/api/library/folders")

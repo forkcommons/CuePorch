@@ -113,9 +113,9 @@ def register(app, tx, root, get_work, permits, operator_name, authorize_editor, 
     def video_file_links(work):
         uid = str(work)
         with tx() as con:
-            if not operator_name(con) and not authorize_editor(con, uid):
+            if not operator_name(con) and not authorize_editor(con, uid, capability="publish"):
                 abort(403)
-            enforce_sharing(con, feature="file_links")
+            enforce_sharing(con, feature="file_links", work=uid)
             item = get_work(con, uid)
             if item.get("asset_type", "video") != "video":
                 abort(404)

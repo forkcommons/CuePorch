@@ -11,6 +11,7 @@ import ai_usage
 from browser_account_security import private, same_origin, secure_site
 from library_upload import max_upload_bytes
 from library_privacy import decode_settings, playback, unrestricted_for_search
+from governance_errors import PolicyIntegrityError
 import creator_private_mode
 import media_bandwidth
 import team_ai_policy
@@ -92,14 +93,17 @@ def register(app, tx, root, origin, operator_name, team_member, read_works):
 
     @app.get("/api/workspace/capacity")
     def workspace_capacity():
-        with tx() as con:
-            require_owner(con)
-            team = team_counts(con)
-            last = datetime.now(timezone.utc).date()
-            first = last - timedelta(days=29)
-            bandwidth = media_bandwidth.report(con, first, last, (), "month", {}, {})["totals"]
-            ai = ai_usage.summary(con, team_ai_policy.load(con)[1]["result_limit"])
-            exempt = storage_exempt_objects(con, read_works())
+        try:
+            with tx() as con:
+                require_owner(con)
+                team = team_counts(con)
+                last = datetime.now(timezone.utc).date()
+                first = last - timedelta(days=29)
+                bandwidth = media_bandwidth.report(con, first, last, (), "month", {}, {})["totals"]
+                ai = ai_usage.summary(con, team_ai_policy.load(con)[1]["result_limit"])
+                exempt = storage_exempt_objects(con, read_works())
+        except PolicyIntegrityError:
+            abort(503, "The workspace AI settings are unreadable. Restore valid settings before continuing.")
         return private(dict(storage=archive_storage(root, exempt), max_upload_bytes=max_upload_bytes(),
                             team=team, bandwidth=bandwidth,
                             ai=dict(completed=ai["completed"], limit=ai["limit"])))

@@ -11,6 +11,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.exceptions import HTTPException
 
 import ai_usage
+from governance_errors import PolicyIntegrityError
 from browser_account_security import json_mutation, private, secure_site
 from catalog import video_version_key
 import library_appearance
@@ -131,7 +132,10 @@ def register(app, tx, root, secret, origin, enabled, authorized_work, *, resourc
         def check_capacity(con):
             from team_ai_policy import load
 
-            reason = ai_usage.limit_reason(con, load(con)[1]["result_limit"])
+            try:
+                reason = ai_usage.limit_reason(con, load(con)[1]["result_limit"])
+            except PolicyIntegrityError:
+                abort(503, "The workspace AI settings are unreadable. Restore valid settings before continuing.")
             if reason:
                 abort(429, reason)
 

@@ -38,11 +38,14 @@ def thumbnail_type(path):
     return next(("image/" + kind for kind, prefix in kinds.items() if header.startswith(prefix)), None)
 
 
-def register(app, tx, staff, get_work, root):
+def register(app, tx, staff, get_work, root, authorize=None):
+    def actor_for(con, uid, capability):
+        return authorize(con, uid, capability) if authorize is not None else staff()
+
     @app.get("/api/library/work/<uid>/thumbnail")
     def show_thumbnail(uid):
-        staff()
         with tx() as con:
+            actor_for(con, uid, "details")
             work = get_work(con, uid)
             digest = selected_thumbnail(con, work)
         if not digest:
@@ -60,7 +63,8 @@ def register(app, tx, staff, get_work, root):
 
     @app.post("/api/library/work/<uid>/thumbnail")
     def set_thumbnail(uid):
-        staff()
+        with tx() as con:
+            actor_for(con, uid, "media")
         request.max_content_length = 20 * 1024**2
         upload = request.files.get("image")
         body = request.get_json(silent=True) if upload is None else None
@@ -151,6 +155,7 @@ def register(app, tx, staff, get_work, root):
                 abort(422, "Unable to extract a thumbnail from the selected media.")
             digest = checksum(output)
             with tx() as con:
+                actor_for(con, uid, "media")
                 work = get_work(con, uid)
                 if source is not None and source not in work["files"]:
                     abort(409, "The current video changed. Choose the frame again.")
