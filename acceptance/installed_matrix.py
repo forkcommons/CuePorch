@@ -20,6 +20,7 @@ CASES = {
     'organization-flows': ['--organization-flows-only'],
     'visual-highlights': ['--visual-highlights-only'],
     'portable-presets': ['--portable-presets-only'],
+    'unified-presets': ['--unified-presets-only'],
 }
 
 

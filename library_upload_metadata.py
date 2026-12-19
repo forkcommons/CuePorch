@@ -1,6 +1,7 @@
 """Metadata inherited at ingest by new direct Library videos."""
 
 import json
+import sqlite3
 
 from flask import abort
 
@@ -43,7 +44,10 @@ def validate(body, con=None):
             continue
         if not isinstance(name, str) or not 1 <= len(name) <= 80:
             abort(400, "Choose an available appearance preset.")
-        if con is not None and not preset(con, surface, name):
+        found = None
+        if con is not None:
+            found = theme_preset(con, name) if field == "theme_preset" else preset(con, surface, name)
+        if con is not None and not found:
             abort(400, "Choose an available appearance preset.")
     return body
 
@@ -51,6 +55,20 @@ def validate(body, con=None):
 def preset(con, surface, name):
     return con.execute("SELECT settings FROM video_appearance_preset WHERE surface=? AND name=?",
                        (surface, name)).fetchone()
+
+
+def theme_preset(con, name):
+    if name is None:
+        return None
+    row = preset(con, "watch", name)
+    if row is not None:
+        return row
+    try:
+        import unified_presets
+        values = unified_presets.theme_settings(con, name)
+    except sqlite3.OperationalError:
+        values = None
+    return {"settings": json.dumps(values)} if values is not None else None
 
 
 def appearance_presets(con):
@@ -67,7 +85,7 @@ def apply_appearance(con, uid, metadata):
     if embed:
         appearance.store(con, uid, "embed", json.loads(embed["settings"]))
     page = preset(con, "watch", metadata.get("page_preset"))
-    theme = preset(con, "watch", metadata.get("theme_preset"))
+    theme = theme_preset(con, metadata.get("theme_preset"))
     if page or theme:
         values = appearance.surface_defaults("watch")
         if page:

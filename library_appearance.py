@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import re
+import sqlite3
 
 from flask import abort, request
 
@@ -84,7 +85,14 @@ def resolve_settings(con, work, surface):
     existing = read_settings(con, work["id"], surface)
     if existing is not None:
         return existing
-    return imported_settings(work, surface)
+    imported = imported_settings(work, surface)
+    if imported is not None:
+        return imported
+    try:
+        import unified_presets
+        return unified_presets.appearance_for_work(con, work["id"], surface)
+    except sqlite3.OperationalError:
+        return None
 
 
 def source_logo_blob(root, work, surface, digest):
@@ -233,6 +241,11 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                 name = body.get("preset_name")
                 if name is not None:
                     save_preset(con, surface, name, values)
+                    try:
+                        import unified_presets
+                        unified_presets.sync_from_legacy(con, None)
+                    except sqlite3.OperationalError:
+                        pass
                 store(con, uid, surface, values)
                 if target_all:
                     theme = {field: values[field] for field in PAGE_FIELDS}
@@ -252,7 +265,7 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                     (surface,),
                 )
             }
-            settings = current or imported_settings(work, surface) or surface_defaults(surface)
+            settings = resolve_settings(con, work, surface) or surface_defaults(surface)
             logos = {values["logo"] for values in [settings, *presets.values()] if values["logo"]}
             images = {digest: brand_image(con, digest, root=root, work=work, surface=surface) for digest in logos}
             title = title_for(con, work)
@@ -267,4 +280,9 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
             abort(404)
         with tx() as con:
             con.execute("DELETE FROM video_appearance_preset WHERE surface=? AND name=?", (surface, name))
+            try:
+                import unified_presets
+                unified_presets.delete_legacy_appearance(con, surface, name)
+            except sqlite3.OperationalError:
+                pass
         return "", 204

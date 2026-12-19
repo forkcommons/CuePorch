@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+<title>Presets · CuePorch</title>
+<body>
+{% include "team_navigation.html" %}
+<main>
+  <h1>Presets</h1>
+  <p>Save, reuse and apply workspace presets across embed, watch page, page theme, registration, review and upload defaults.</p>
+  <form id="presetAccess" hidden>
+    <label>Operator credential <input type="password" required autocomplete="current-password"></label>
+    <button>Open presets</button>
+  </form>
+  <p id="presetStatus" role="status"></p>
+  <section id="presetManager" hidden aria-labelledby="presetManagerHeading">
+    <h2 id="presetManagerHeading">Workspace presets</h2>
+    <form id="presetFilterForm">
+      <label for="presetKindFilter">Filter by kind</label>
+      <select id="presetKindFilter">
+        <option value="">All preset kinds</option>
+      </select>
+    </form>
+    <label>New password
+      <input id="presetNewPassword" type="password" maxlength="256" autocomplete="new-password">
+    </label>
+    <p>Use the new password field for protected review or upload presets when setting a default, applying, or updating one.</p>
+    <div id="presetList" role="list" aria-label="Saved presets"></div>
+    <form id="presetEditor">
+      <h3 id="presetEditorHeading">Create a preset</h3>
+      <label for="presetKind">Preset kind</label>
+      <select id="presetKind" required></select>
+      <label>Preset name <input id="presetName" maxlength="80" required></label>
+      <label>Preset settings (JSON)
+        <textarea id="presetSettings" rows="10" required spellcheck="false"></textarea>
+      </label>
+      <p id="presetSettingsHelp">Enter a JSON settings object for the selected preset kind.</p>
+      <label><input id="presetRequiresPassword" type="checkbox"> Require a new password when applied, imported, or set as default</label>
+      <button id="presetSaveButton">Create preset</button>
+      <button id="presetCancelEdit" type="button" hidden>Cancel edit</button>
+    </form>
+    <form id="presetApplyForm" hidden>
+      <h3 id="presetApplyHeading">Apply preset</h3>
+      <label for="presetApplyScope">Apply to</label>
+      <select id="presetApplyScope">
+        <option value="work">Video</option>
+        <option value="folder">Folder</option>
+      </select>
+      <label id="presetApplyWorkLabel" for="presetApplyWork">Video</label>
+      <select id="presetApplyWork"></select>
+      <label id="presetApplyFolderLabel" for="presetApplyFolder" hidden>Folder</label>
+      <select id="presetApplyFolder" hidden></select>
+      <p>Applying to a video saves item-level settings. Applying to a folder affects items in that folder that do not override the preset.</p>
+      <button>Apply preset</button>
+      <button id="presetCancelApply" type="button">Cancel</button>
+    </form>
+    <form id="presetImportForm">
+      <h3>Import a preset</h3>
+      <label>Preset file <input id="presetImportFile" type="file" accept=".json,application/json" required></label>
+      <label>Import password <input id="presetImportPassword" type="password" maxlength="256" autocomplete="new-password"></label>
+      <label><input id="presetImportReplace" type="checkbox"> Replace existing preset</label>
+      <button>Import preset</button>
+    </form>
+  </section>
+</main>
+<script type="module" src="{{ url_for('static', filename='ui/workspace_presets.js') }}"></script>
+</body>
+</html>

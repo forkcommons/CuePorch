@@ -17,12 +17,22 @@ from protected_dash_recovery import FOLDER as PROTECTED_DASH
 
 
 def export_presets(db, root):
+    def scrub(value):
+        if isinstance(value, dict):
+            return {key: scrub(item) for key, item in value.items()
+                    if key not in ("password", "password_hash")}
+        if isinstance(value, list):
+            return [scrub(item) for item in value]
+        return value
+
     queries = {
         "video_appearance_preset": "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name",
         "viewer_form_preset": "SELECT name,settings FROM viewer_form_preset ORDER BY name",
         "review_defaults": "SELECT settings, password_hash IS NOT NULL AS requires_new_password FROM review_defaults",
         "library_upload_defaults": """SELECT actor,settings,password_hash IS NOT NULL AS requires_new_password
                                       FROM library_upload_defaults ORDER BY actor""",
+        "workspace_preset": """SELECT id,kind,name,settings,revision,requires_password
+                               FROM workspace_preset ORDER BY kind,name""",
     }
     presets = {}
     for name, query in queries.items():
@@ -33,11 +43,19 @@ def export_presets(db, root):
             record = dict(row, settings=json.loads(row["settings"]))
             if "requires_new_password" in record:
                 record["requires_new_password"] = bool(record["requires_new_password"])
+            if "requires_password" in record:
+                record["requires_password"] = bool(record["requires_password"])
+            if name == "workspace_preset":
+                record["settings"] = scrub(record["settings"])
             records.append(record)
 
     artwork = {}
     styles = [row["settings"] for key in ("video_appearance_preset", "review_defaults") for row in presets.get(key, [])]
     styles.extend(row["settings"].get("appearance", {}) for row in presets.get("viewer_form_preset", []))
+    for row in presets.get("workspace_preset", []):
+        styles.append(row["settings"])
+        if isinstance(row["settings"].get("appearance"), dict):
+            styles.append(row["settings"]["appearance"])
     for style in styles:
         for digest in (style.get("logo"), style.get("background_image")):
             if digest is None:

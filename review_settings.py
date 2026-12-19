@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import secrets
+import sqlite3
 import time
 
 from flask import abort, request
@@ -90,6 +91,14 @@ def new_upload(con, work):
     """Apply the current defaults once for each newly received work."""
     stamp = con.execute("INSERT OR IGNORE INTO review_upload VALUES(?)", (work["id"],))
     defaults, password_hash = read_defaults(con)
+    try:
+        import unified_presets
+        assigned, assigned_hash = unified_presets.review_defaults_for_work(con, work["id"])
+    except sqlite3.OperationalError:
+        assigned, assigned_hash = None, None
+    if assigned is not None:
+        defaults = DEFAULTS | assigned
+        password_hash = assigned_hash
     if not stamp.rowcount or not defaults["auto_create"]:
         return
     insert_link(
@@ -146,13 +155,19 @@ def register(app, tx, staff):
 
     @app.put("/api/review-defaults")
     def save_review_defaults():
-        staff()
+        actor = staff()
         request.max_content_length = 16384
         body = request.get_json()
         if not isinstance(body, dict):
             abort(400)
         with tx() as con:
-            return save_defaults(con, body)
+            saved = save_defaults(con, body)
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, actor)
+            except sqlite3.OperationalError:
+                pass
+            return saved
 
     @app.post("/api/review-logos")
     def upload_review_logo():

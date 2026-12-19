@@ -5,6 +5,7 @@ import binascii
 import hashlib
 import json
 import re
+import sqlite3
 
 from flask import abort, render_template, request
 from werkzeug.exceptions import Forbidden
@@ -202,7 +203,7 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
 
     @app.post("/api/team/presets/appearance")
     def import_appearance_preset():
-        credential_owner()
+        actor = credential_owner()
         request.max_content_length = PRESET_BYTES
         body = json_mutation(secure_site(origin), "X-CuePorch-Team")
         record, replace = body.get("record"), body.get("replace", False)
@@ -210,6 +211,11 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
             abort(400, "Choose a CuePorch appearance preset file.")
         with tx() as con:
             appearance_settings(con, record, replace, package=body)
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, actor)
+            except sqlite3.OperationalError:
+                pass
             surface = record["surface"]
             name = con.execute("SELECT name FROM video_appearance_preset WHERE surface=? AND name=?",
                                (surface, record["name"].strip())).fetchone()["name"]
@@ -251,4 +257,9 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                 import_defaults(con, actor, kind, record, settings, body, replace, enforce_sharing)
             else:
                 abort(400, "Choose an appearance, registration, review or upload preset.")
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, actor)
+            except sqlite3.OperationalError:
+                pass
         return private({"imported": kind})

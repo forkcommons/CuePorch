@@ -150,6 +150,7 @@ import team_workspaces
 import timeline_jobs
 import vimeo_analytics_history
 import vimeo_privacy
+import unified_presets
 import workspace_preset_import
 import workspace_activity
 import workspace_help
@@ -224,6 +225,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             + library_upload.SCHEMA
             + library_peer_handoff.SCHEMA
             + library_privacy.SCHEMA
+            + unified_presets.SCHEMA
             + library_protected_media.SCHEMA
             + library_share.SCHEMA
             + library_trash.SCHEMA
@@ -2734,6 +2736,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
         hubspot_origins=hubspot_origins,
         current_viewer=current_viewer, protected_owner=protected_playback_owner, protection=protection,
         editor_actor=lambda con: team_accounts.actor_id(team_member(con)),
+    )
+    unified_presets.register(
+        app, tx, staff, credential_owner, team_origin, enforce_sharing,
+        read_library_works, action,
     )
 
     @app.get("/api/library/header")

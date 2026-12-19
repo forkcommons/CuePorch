@@ -6,6 +6,7 @@ import hashlib
 from io import StringIO
 import json
 import re
+import sqlite3
 import time
 import uuid
 
@@ -70,7 +71,18 @@ def configured(settings):
 def read_form(con, kind, subject):
     row = con.execute("SELECT revision,settings FROM viewer_form WHERE kind=? AND subject=?",
                       (kind, subject)).fetchone()
-    return (row["revision"], configured(json.loads(row["settings"]))) if row else (None, configured({}))
+    if row:
+        return row["revision"], configured(json.loads(row["settings"]))
+    if kind == "video":
+        try:
+            import unified_presets
+            found = unified_presets.registration_for_work(con, subject)
+        except sqlite3.OperationalError:
+            found = None
+        if found is not None:
+            settings, revision = found
+            return revision, configured(settings)
+    return None, configured({})
 
 
 def active(con, kind, subject):
@@ -548,6 +560,11 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
         name = text_field(body.get("preset_name", ""), "a registration preset name", 80)
         if name:
             save_preset(con, name, updated)
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, None)
+            except sqlite3.OperationalError:
+                pass
         if config != updated:
             if kind == "showcase" and (not updated["enabled"] or not updated["attendance_analytics"]):
                 clear_showcase_watch_permissions(con, uid)

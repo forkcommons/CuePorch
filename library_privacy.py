@@ -8,6 +8,7 @@ import ipaddress
 import json
 import re
 import secrets
+import sqlite3
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -455,9 +456,23 @@ def actor_upload_defaults(con, actor):
     row = con.execute(
         "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
     ).fetchone()
-    settings = json.loads(row["settings"]) if row else DEFAULTS.copy()
-    metadata = settings.pop(library_upload_metadata.FIELD, {})
-    return settings, row["password_hash"] if row else None, metadata
+    if row:
+        settings = json.loads(row["settings"])
+        metadata = settings.pop(library_upload_metadata.FIELD, {})
+        return settings, row["password_hash"], metadata
+    try:
+        import unified_presets
+        fallback = unified_presets.upload_workspace_default(con)
+        password_hash = unified_presets.upload_workspace_password_hash(con)
+    except sqlite3.OperationalError:
+        fallback, password_hash = None, None
+    if fallback is not None:
+        settings = DEFAULTS | {
+            key: fallback.get(key, default) for key, default in DEFAULTS.items()
+        }
+        metadata = fallback.get(library_upload_metadata.FIELD, {})
+        return settings, password_hash, metadata if isinstance(metadata, dict) else {}
+    return DEFAULTS.copy(), None, {}
 
 
 def save_upload_defaults(con, actor, body, enforce_sharing):
@@ -550,6 +565,11 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         with tx() as con:
             if request.method == "PUT":
                 settings, password, metadata = save_upload_defaults(con, actor, request.get_json(), enforce_sharing)
+                try:
+                    import unified_presets
+                    unified_presets.sync_from_legacy(con, actor)
+                except sqlite3.OperationalError:
+                    pass
             else:
                 settings, password, metadata = actor_upload_defaults(con, actor)
             allowed = sharing_access(con)

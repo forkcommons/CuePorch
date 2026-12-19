@@ -6,6 +6,7 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import time
 from team_audit import note
 
@@ -118,8 +119,26 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 abort(400, "Use a valid review permission.")
         return name.strip(), expires, password
 
-    def new_review_link(con, uid, work, body):
+    def new_review_link(con, uid, work, body, folder=None):
         defaults, default_hash = review_settings.read_defaults(con)
+        if work:
+            try:
+                import unified_presets
+                assigned, assigned_hash = unified_presets.review_defaults_for_work(con, work)
+            except sqlite3.OperationalError:
+                assigned, assigned_hash = None, None
+            if assigned is not None:
+                defaults = review_settings.DEFAULTS | assigned
+                default_hash = assigned_hash
+        elif folder:
+            try:
+                import unified_presets
+                assigned, assigned_hash = unified_presets.review_defaults_for_folder(con, folder)
+            except sqlite3.OperationalError:
+                assigned, assigned_hash = None, None
+            if assigned is not None:
+                defaults = review_settings.DEFAULTS | assigned
+                default_hash = assigned_hash
         choices = (
             defaults
             | {"expires": time.time() + defaults["lifetime_seconds"]}
@@ -165,7 +184,7 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
         uid = secrets.token_urlsafe(32)
         with tx() as con:
             visible_folder(con, folder)
-            new_review_link(con, uid, "", body)
+            new_review_link(con, uid, "", body, folder=folder)
             con.execute("INSERT INTO review_folder VALUES(?,?)", (uid, folder))
             return project(con, locate(con, "", uid)), 201
 
