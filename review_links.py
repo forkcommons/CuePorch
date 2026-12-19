@@ -324,7 +324,6 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
             if not enabled or "password" in body:
                 con.execute("DELETE FROM review_session WHERE link=?", (uid,))
                 con.execute("DELETE FROM review_preview WHERE link=?", (uid,))
-            if not enabled:
                 review_push.forget(con, uid)
             return project(con, locate(con, work, uid))
 

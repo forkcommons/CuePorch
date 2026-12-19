@@ -314,6 +314,36 @@ def test_live_push_subscription_delivery_and_expiry_cleanup(site):
     assert rows(site, "SELECT * FROM review_push_job WHERE link=?", (uid,)) == []
 
 
+def test_push_expired_endpoint_keeps_resubscribed_endpoint(site, monkeypatch):
+    work = upload_work(site)
+    link, recipient, sender, feedback, _ = open_review(site, work)
+    uid = link["id"]
+    subscribe(site, recipient, feedback)
+    actor = rows(
+        site, "SELECT actor FROM review_push_subscription WHERE link=?", (uid,)
+    )[0]["actor"]
+    old_endpoint = site["subscription"]["endpoint"]
+    new_endpoint = site["origin"] + "/resubscribed"
+    post_comment(site, sender, feedback, "Resubscribed during delivery")
+
+    def expires_after_resubscribe(item, *args, **kwargs):
+        assert item["endpoint"] == old_endpoint
+        with transaction(site["database"]) as con:
+            con.execute(
+                "UPDATE review_push_subscription SET endpoint=? WHERE link=? AND actor=?",
+                (new_endpoint, uid, actor),
+            )
+        return 410
+
+    monkeypatch.setattr(review_push, "deliver", expires_after_resubscribe)
+    assert review_push.process_job(tx_for(site), now=time.time() + 1) is True
+    assert rows(
+        site, "SELECT endpoint FROM review_push_subscription WHERE link=?", (uid,)
+    ) == [{"endpoint": new_endpoint}]
+    assert rows(site, "SELECT * FROM review_push_job WHERE link=?", (uid,)) == []
+    assert recipient.get(f"{feedback}/push").json["subscribed"] is True
+
+
 def test_push_retry_backoff_network_and_crypto_failures(site, monkeypatch):
     work = upload_work(site)
     link, recipient, sender, feedback, _ = open_review(site, work)
@@ -514,6 +544,43 @@ def test_push_prune_and_revocation(site):
     assert rows(site, "SELECT * FROM review_push_job WHERE link=?", (third["id"],)) == []
 
 
+def test_password_rotation_forgets_push_subscription(site):
+    work = upload_work(site)
+    link, recipient, sender, feedback, _ = open_review(site, work)
+    uid = link["id"]
+    subscribe(site, recipient, feedback)
+    post_comment(site, sender, feedback, "Queued before password rotation")
+    assert len(rows(site, "SELECT * FROM review_push_subscription WHERE link=?", (uid,))) == 1
+    assert len(rows(site, "SELECT * FROM review_push_job WHERE link=?", (uid,))) == 1
+    client = site["app"].test_client()
+    current = next(
+        item for item in client.get(
+            f"/api/library/work/{work}/review-links", headers=staff_headers(site)
+        ).json if item["id"] == uid
+    )
+    updated = client.put(
+        f"/api/library/work/{work}/review-links/{uid}",
+        headers=staff_headers(site),
+        json={
+            "name": current["name"],
+            "expires": current["expires"],
+            "allow_download": bool(current["allow_download"]),
+            "allow_versions": bool(current["allow_versions"]),
+            "allow_comment": current["allow_comment"],
+            "allow_status": current["allow_status"],
+            "allow_resolved": current["allow_resolved"],
+            "dark": current["dark"],
+            "show_other_videos": current["show_other_videos"],
+            "logo": current["logo"],
+            "password": "rotated-review-passphrase",
+        },
+    )
+    assert updated.status_code == 200, updated.get_data(as_text=True)
+    assert updated.json["password"] is True
+    assert rows(site, "SELECT * FROM review_push_subscription WHERE link=?", (uid,)) == []
+    assert rows(site, "SELECT * FROM review_push_job WHERE link=?", (uid,)) == []
+
+
 def test_folder_review_disable_forgets_parent_and_child_push(site):
     client = site["app"].test_client()
     folder = client.post(
@@ -608,6 +675,16 @@ def test_endpoint_origin_policy(monkeypatch):
         "http://[::1]:9000/send/1",
         "http://127.0.0.1.evil.example:9000/send/1",
         "https://fcm.googleapis.com./send/1",
+        "https://evil.com\\.push.apple.com/x",
+        "https://evil.com\\.notify.windows.com/x",
+        "https://evil.com%5c.push.apple.com/x",
+        "https://evil.com%2f.push.apple.com/x",
+        "https://bad_host.push.apple.com/send/1",
+        "https://-bad.push.apple.com/send/1",
+        "https://bad-.push.apple.com/send/1",
+        "https://bad..push.apple.com/send/1",
+        "https://p\u00fcsh.push.apple.com/send/1",
+        "https://fcm.googleapis.com/send/caf\u00e9",
         "ftp://fcm.googleapis.com/send/1",
         "https://user:pass@fcm.googleapis.com/send/1",
         "https://fcm.googleapis.com/send/1#frag",
@@ -622,3 +699,33 @@ def test_endpoint_origin_policy(monkeypatch):
     ):
         with pytest.raises(ValueError):
             review_push.endpoint_origin(bad)
+
+
+def test_configured_origin_rejects_backslash_and_invalid_hosts(monkeypatch):
+    assert review_push.configured_origin("https://push.example/") == "https://push.example"
+    assert review_push.configured_origin("http://localhost:9000") == "http://localhost:9000"
+    assert (
+        review_push.configured_origin("https://[2001:db8::1]:8443")
+        == "https://[2001:db8::1]:8443"
+    )
+    for bad in (
+        "https://evil.com\\.push.apple.com",
+        "https://evil.com\\.notify.windows.com",
+        "https://evil.com%5c.push.apple.com",
+        "https://push_bad.example",
+        "https://-push.example",
+        "https://push-.example",
+        "https://push..example",
+        "https://push.example./",
+        "https://p\u00fcsh.example",
+        "https://push.example/send",
+        "https://push.example?query=1",
+        "https://push.example#fragment",
+        "https://user:pass@push.example",
+    ):
+        assert review_push.configured_origin(bad) is None
+    monkeypatch.setenv(
+        "CUEPORCH_PUSH_SERVICE_ORIGINS", "https://evil.com\\.push.apple.com"
+    )
+    with pytest.raises(ValueError):
+        review_push.endpoint_origin("https://evil.com\\.push.apple.com/send/1")

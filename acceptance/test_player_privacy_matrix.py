@@ -490,6 +490,10 @@ def test_combined_player_controls_and_interactivity(site):
     for candidate in (a_public, b_mature, c_publisher):
         assert f'href="/watch/work/{candidate}"' in more
     assert f'href="/watch/work/{d_unlisted}"' not in html
+    embedded_more = anon.get(f"/embed/work/{main}", headers=IFRAME)
+    assert embedded_more.status_code == 200, embedded_more.get_data(as_text=True)
+    assert 'data-ending="more"' in embedded_more.get_data(as_text=True)
+    assert embedded_more.headers["Cache-Control"] == "private, no-store"
 
     assert viewer.put("/api/viewer/preferences", json={"mode": "hide_mature"}).status_code == 200
     html = viewer.get(watch).get_data(as_text=True)

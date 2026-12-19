@@ -62,11 +62,30 @@ def key(con):
     return vapid
 
 
+def _valid_host(host):
+    if not host or not host.isascii() or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return "%" not in host
+    if all(char in "0123456789." for char in host):
+        return False
+    return all(
+        label
+        and len(label) <= 63
+        and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+        for label in host.split(".")
+    )
+
+
 def endpoint_origin(endpoint):
     if (
         not isinstance(endpoint, str)
         or not 12 <= len(endpoint) <= 2048
-        or any(ord(char) <= 32 for char in endpoint)
+        or any(char == "\\" or ord(char) <= 32 or ord(char) >= 127 for char in endpoint)
     ):
         raise ValueError("Use a browser-generated push endpoint.")
     parts = urlsplit(endpoint)
@@ -78,7 +97,7 @@ def endpoint_origin(endpoint):
     host = (parts.hostname or "").lower()
     if (
         scheme not in ("https", "http")
-        or not host
+        or not _valid_host(host)
         or parts.username is not None
         or parts.password is not None
         or parts.fragment
@@ -116,6 +135,11 @@ def endpoint_origin(endpoint):
 
 
 def configured_origin(value):
+    if (
+        not isinstance(value, str)
+        or any(char == "\\" or ord(char) <= 32 or ord(char) >= 127 for char in value)
+    ):
+        return None
     try:
         parts = urlsplit(value)
         port = parts.port
@@ -125,7 +149,7 @@ def configured_origin(value):
     host = (parts.hostname or "").lower()
     if (
         scheme not in ("https", "http")
-        or not host
+        or not _valid_host(host)
         or parts.username is not None
         or parts.password is not None
         or parts.path not in ("", "/")
@@ -311,7 +335,14 @@ def process_job(tx, sender=None, now=None):
         code = 400
     with tx() as con:
         if code in (404, 410):
-            unsubscribe(con, job["link"], job["actor"])
+            current = con.execute(
+                "SELECT endpoint FROM review_push_subscription WHERE link=? AND actor=?",
+                (job["link"], job["actor"]),
+            ).fetchone()
+            if current is not None and current["endpoint"] != job["endpoint"]:
+                con.execute(f"DELETE FROM review_push_job WHERE {target}", identity)
+            else:
+                unsubscribe(con, job["link"], job["actor"])
         elif (code == 429 or code >= 500) and job["attempts"] < 4:
             con.execute(
                 f"UPDATE review_push_job SET attempts=attempts+1,due=? WHERE {target}",

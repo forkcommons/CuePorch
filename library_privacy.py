@@ -1254,7 +1254,9 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         if not indexable:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         if (analytics or form or questions or not embed or mode != "public"
-                or group_scope is not None or alias_slug is not None):
+                or group_scope is not None or alias_slug is not None
+                or (presentation
+                    and presentation.get("ending", {}).get("mode") == "more")):
             response.cache_control.private = True
             response.cache_control.no_store = True
         response.vary.add("Accept-Language")
