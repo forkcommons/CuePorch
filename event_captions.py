@@ -2,12 +2,14 @@
 
 from contextlib import suppress
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
 import subprocess
-from threading import Event, Thread, current_thread
+from threading import Event, Lock, Thread, current_thread
 from time import monotonic, time
+from uuid import uuid4
 
 from filelock import FileLock, Timeout
 from flask import abort, make_response, request, url_for
@@ -228,7 +230,66 @@ class LiveCaptionJobs:
                            ON CONFLICT(event,opens) DO UPDATE SET state=excluded.state""", (*scope, language, state))
             return con.execute("SELECT processed FROM live_caption_job WHERE event=? AND opens=?", scope).fetchone()["processed"]
 
-    def ingest(self, stream, scope, first, language, clock=None):
+    def ledger_failure(self, scope, language, error, *, attempt=None, started_at=None, ended_at=None,
+                       audio_seconds=0.0, metadata=None, backend=None, backend_kind=None):
+        if backend is None:
+            backend = ai_usage.live_backend(FEATURE)
+        if backend_kind is None:
+            backend_kind = ai_usage.backend_kind(
+                *ai_usage.normalize_backend(backend), feature=FEATURE)
+        with self.tx() as con:
+            row = con.execute("SELECT member FROM live_caption_requester WHERE event=? AND occurrence=?",
+                              (scope[0], str(scope[1]))).fetchone()
+            member = row["member"] if row else None
+            now = time() if ended_at is None else ended_at
+            started = now if started_at is None else started_at
+            job_id = attempt or f"{approval_key(*scope)}-attempt-{uuid4().hex}"
+            meta = {"occurrence": str(scope[1]), "attempt": job_id}
+            if metadata:
+                meta.update(metadata)
+            ai_usage.record_failure(con, job_id, FEATURE, backend,
+                                    status="failed", error=error, event=scope[0], language=language,
+                                    started_at=started, ended_at=now, duration_seconds=max(0.0, now - started),
+                                    audio_seconds=audio_seconds,
+                                    actor=("team:" + member) if member else "operator", member_id=member,
+                                    metadata=meta, backend_kind=backend_kind)
+
+    def ledger_success(self, scope, language, *, started_at, ended_at, duration_seconds=0.0,
+                       audio_seconds=0.0, cues=0, tokens=0, attempt=None,
+                       backend=None, backend_kind=None):
+        if backend is None:
+            backend = ai_usage.live_backend(FEATURE)
+        if backend_kind is None:
+            backend_kind = ai_usage.backend_kind(
+                *ai_usage.normalize_backend(backend), feature=FEATURE)
+        with self.tx() as con:
+            row = con.execute("SELECT member FROM live_caption_requester WHERE event=? AND occurrence=?",
+                              (scope[0], str(scope[1]))).fetchone()
+            member = row["member"] if row else None
+            meta = {"occurrence": str(scope[1])}
+            if attempt:
+                meta["attempt"] = attempt
+            ai_usage.record(con, approval_key(*scope), FEATURE, backend,
+                            event=scope[0], language=language, cues=cues, status="completed",
+                            started_at=started_at, ended_at=ended_at, duration_seconds=duration_seconds,
+                            audio_seconds=audio_seconds, tokens=tokens,
+                            actor=("team:" + member) if member else "operator", member_id=member,
+                            metadata=meta, aggregate=True, backend_kind=backend_kind)
+
+    def ingest(self, stream, scope, first, language, clock=None, stats=None, stats_lock=None):
+        owned = stats is None
+        if owned:
+            stats = {"audio_seconds": 0.0, "cues": 0, "tokens": 0}
+            stats_lock = Lock()
+        elif stats_lock is None:
+            stats_lock = Lock()
+        backend = stats.get("_backend")
+        backend_kind = stats.get("_backend_kind")
+        if backend is None:
+            backend = ai_usage.live_backend(FEATURE)
+        if backend_kind is None:
+            backend_kind = ai_usage.backend_kind(
+                *ai_usage.normalize_backend(backend), feature=FEATURE)
         with stream:
             for line in stream:
                 try:
@@ -251,13 +312,33 @@ class LiveCaptionJobs:
                         revised, = correct([{"text": text}], language, policy, configured)
                         self.action(con, approval_key(*scope), "caption", dict(event=scope[0], occurrence=scope[1]))
                         if clock is None:
-                            con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
-                                        (*scope, start, end, revised["text"][:400]))
+                            inserted = con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
+                                                   (*scope, start, end, revised["text"][:400])).rowcount
                         else:
-                            con.execute("INSERT OR IGNORE INTO live_caption_station_cue VALUES(?,?,?,?,?,?)",
-                                        (*scope, clock, start, end, revised["text"][:400]))
-                        ai_usage.record(con, approval_key(*scope), FEATURE, ai_usage.LIVE_BACKEND,
-                                        event=scope[0], language=language)
+                            inserted = con.execute("INSERT OR IGNORE INTO live_caption_station_cue VALUES(?,?,?,?,?,?)",
+                                                   (*scope, clock, start, end, revised["text"][:400])).rowcount
+                        if inserted:
+                            now = time()
+                            estimate = ai_usage.estimate_tokens(revised["text"])
+                            with stats_lock:
+                                stats["cues"] += 1
+                                stats["tokens"] += estimate
+                            ai_usage.record(con, approval_key(*scope), FEATURE, backend,
+                                            event=scope[0], language=language, cues=1, status="completed",
+                                            started_at=now, ended_at=now, duration_seconds=0,
+                                            audio_seconds=0, tokens=estimate, aggregate=True,
+                                            metadata={"occurrence": str(scope[1])},
+                                            backend_kind=backend_kind)
+        if owned:
+            now = time()
+            with stats_lock:
+                audio = stats["audio_seconds"]
+                cues = stats["cues"]
+                tokens = stats["tokens"]
+            if cues or audio > 0:
+                self.ledger_success(scope, language, started_at=now, ended_at=now,
+                                    audio_seconds=audio, cues=0, tokens=0,
+                                    backend=backend, backend_kind=backend_kind)
 
     def process(self, row):
         scope = (row["event"], row["opens"])
@@ -270,11 +351,26 @@ class LiveCaptionJobs:
 
     def run(self, row, scope):
         language = row["language"]
-        runtime = live_runtime(language)
-        if not runtime:
-            self.update(scope, language, "engine_unavailable")
-            return
+        backend = ai_usage.live_backend(FEATURE)
+        backend_kind = ai_usage.backend_kind(
+            *ai_usage.normalize_backend(backend), feature=FEATURE)
+        started = time()
+        attempt = f"{approval_key(*scope)}-attempt-{uuid4().hex}"
+        stats = {"audio_seconds": 0.0, "cues": 0, "tokens": 0,
+                 "_backend": backend, "_backend_kind": backend_kind}
+        stats_lock = Lock()
+        stopped = False
+        failed = False
+        listening = False
         try:
+            runtime = live_runtime(language)
+            if not runtime:
+                failed = True
+                self.update(scope, language, "engine_unavailable")
+                self.ledger_failure(scope, language, "The local live caption runtime is unavailable.",
+                                    attempt=attempt, started_at=started, ended_at=time(),
+                                    backend=backend, backend_kind=backend_kind)
+                return
             program = self.station_program(*scope)
             if program is not None:
                 if not program.live():
@@ -287,19 +383,52 @@ class LiveCaptionJobs:
                 playlist = next(entry["playlistUrl"] for entry in raw["streamingPlaylists"] if entry["type"] == 1)
                 audio = LiveAudio(self.media, row["origin"], row["remote"], playlist)
             watermark = self.update(scope, language, "listening")
+            listening = True
             if program is not None:
                 with self.tx() as con:
                     last = con.execute("SELECT processed FROM live_caption_station_progress WHERE event=? AND opens=? AND clock=?",
                                        (*scope, program.identity)).fetchone()
                 watermark = last["processed"] if last else 0
-            self.read_program(scope, audio, runtime, watermark, language, program)
+            self.read_program(scope, audio, runtime, watermark, language, program, stats, stats_lock)
             if not self.stopping.is_set():
                 self.update(scope, language, "stopped")
+                stopped = True
         except (StopIteration, OSError, ValueError, KeyError, subprocess.TimeoutExpired, requests.RequestException):
             if not self.stopping.is_set():
+                failed = True
                 self.update(scope, language, "media_or_engine_unavailable")
+                with stats_lock:
+                    audio = stats["audio_seconds"]
+                self.ledger_failure(scope, language, "The live caption media or local engine was unavailable.",
+                                    attempt=attempt, started_at=started, ended_at=time(), audio_seconds=audio,
+                                    backend=backend, backend_kind=backend_kind)
+        except Exception:
+            if not self.stopping.is_set():
+                failed = True
+                logging.getLogger(__name__).exception("Live caption generation failed for %s", scope[0])
+                self.update(scope, language, "media_or_engine_unavailable")
+                with stats_lock:
+                    audio = stats["audio_seconds"]
+                self.ledger_failure(scope, language, "The live caption worker could not continue.",
+                                    attempt=attempt, started_at=started, ended_at=time(), audio_seconds=audio,
+                                    backend=backend, backend_kind=backend_kind)
+        finally:
+            if not failed:
+                with stats_lock:
+                    audio = stats["audio_seconds"]
+                    cues = stats["cues"]
+                if self.stopping.is_set() and listening and not stopped:
+                    self.update(scope, language, "stopped")
+                    stopped = True
+                if cues > 0 or stopped:
+                    ended = time()
+                    self.ledger_success(scope, language, started_at=started, ended_at=ended,
+                                        duration_seconds=max(0.0, ended - started),
+                                        audio_seconds=audio, cues=0, tokens=0, attempt=attempt,
+                                        backend=backend, backend_kind=backend_kind)
 
-    def read_program(self, scope, audio, runtime, watermark, language, program=None):
+    def read_program(self, scope, audio, runtime, watermark, language, program=None, stats=None,
+                     stats_lock=None):
         worker = reader = None
         clock = program.identity if program is not None else None
         last_end = None
@@ -318,11 +447,16 @@ class LiveCaptionJobs:
                     pcm = audio.pcm(chunk)
                     if not pcm:
                         continue
+                    if stats is not None:
+                        with stats_lock:
+                            stats["audio_seconds"] += float(chunk.duration or 0)
                     if worker is None:
                         args, env = runtime
                         worker = subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                   stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                        reader = Thread(target=self.ingest, args=(worker.stdout, scope, chunk.start, language, clock), daemon=True)
+                        reader = Thread(target=self.ingest,
+                                        args=(worker.stdout, scope, chunk.start, language, clock, stats, stats_lock),
+                                        daemon=True)
                         reader.start()
                     worker.stdin.write(pcm)
                     worker.stdin.flush()

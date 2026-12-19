@@ -21,7 +21,8 @@ def test_workspace_capacity_and_member_access(tmp_path, monkeypatch):
     monkeypatch.setenv("CUEPORCH_PEERTUBE_ORIGIN", "")
     monkeypatch.setenv("CUEPORCH_MAX_UPLOAD_BYTES", str(2 * 1024**3))
     monkeypatch.setenv("CUEPORCH_OLLAMA_MODEL", "capacity-fixture")
-    monkeypatch.setattr(local_model, "generate", lambda prompt, schema: {"script": "Welcome to our studio."})
+    monkeypatch.setattr(local_model, "generate",
+                        lambda prompt, schema, stopping=None: {"script": "Welcome to our studio."})
     root = tmp_path / "collection"
     objects = root / "objects"
     objects.mkdir(parents=True)

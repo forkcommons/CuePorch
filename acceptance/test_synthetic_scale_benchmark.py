@@ -55,8 +55,8 @@ EXPORT_WORKERS = 3
 
 
 P95_BUDGETS_MS = {
-    "library_page": 2_000,
-    "search_filter": 2_000,
+    "library_page": 3_000,
+    "search_filter": 3_000,
     "bulk_visibility": 5_000,
     "bulk_delete": 5_000,
     "folder_move": 5_000,

@@ -8,17 +8,20 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 import requests
-from filelock import FileLock
+from filelock import FileLock, Timeout as LockTimeout
 from flask import Flask, request
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 import desktop_service
 import desktop_workspaces
+import local_model
 import team_branding
 from browser import chromium
 from test_transfer_restart import wait_for
@@ -215,6 +218,108 @@ def test_setup_stop_error_does_not_orphan_old_app(tmp_path, monkeypatch):
     assert len(old_calls) == len(KNOWN) + 1
     assert not (home / 'desktop-session.json').exists()
 
+    lock = FileLock(home / desktop_service.LOCK_FILE)
+    lock.acquire(timeout=0)
+    lock.release()
+
+
+def test_setup_fails_closed_while_worker_abandoned_then_recovers(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    home.mkdir()
+    _owner(home)
+    calls = []
+    old = _make_app(calls, 'old')
+    new = _make_app(calls, 'new')
+    apps = [old, new]
+    entered, release = Event(), Event()
+    errors = []
+
+    class Logger:
+        def error(self, message, *args):
+            errors.append(message % args if args else message)
+
+        def exception(self, message, *args):
+            errors.append(message % args if args else message)
+
+    monkeypatch.setattr(local_model, 'WORKER_STOP_TIMEOUT', 0.1)
+
+    def unresponsive(stopping):
+        entered.set()
+        release.wait(10)
+
+    stop_worker = local_model.start_worker(
+        SimpleNamespace(logger=Logger()), home / '.ai-draft-run.lock',
+        'CuePorch lifecycle fixture worker', unresponsive, ready=lambda: True,
+    )
+
+    def stop_old_ai():
+        calls.append(('old', 'stop_ai_drafts'))
+        stop_worker()
+
+    old.extensions['stop_ai_drafts'] = stop_old_ai
+    assert entered.wait(5)
+    with pytest.raises(LockTimeout):
+        with FileLock(home / '.ai-draft-run.lock', timeout=0):
+            pass
+
+    state = {'phase': 0}
+
+    def loop(shell, home):
+        if state['phase'] == 0:
+            token = _token(home)
+            resp = _post(
+                shell.test_client(), token, '/desktop/api/setup',
+                {'institution': 'Inst', 'origin': ''},
+            )
+            assert resp.status_code == 503, resp.data
+            assert b'could not switch workspaces' in resp.data
+            assert b'lifecycle fixture worker' in resp.data
+            assert apps == [new]
+            state['phase'] = 1
+        elif state['phase'] == 1:
+            ready = shell.test_client().get('/ready', base_url='http://127.0.0.1:19001')
+            assert ready.status_code == 503
+            unhealthy = ready.json['unhealthy_workers']
+            assert [item['label'] for item in unhealthy] == ['CuePorch lifecycle fixture worker']
+            assert set(unhealthy[0]) == {'label', 'state', 'stopped', 'lock_held'}
+            assert unhealthy[0]['state'] == 'abandoned' and unhealthy[0]['lock_held'] is True
+            assert unhealthy[0]['stopped'] is False
+            body = ready.get_data(as_text=True)
+            for secret in (
+                str(home), json.dumps(str(home))[1:-1], str(tmp_path),
+                json.dumps(str(tmp_path))[1:-1], '.ai-draft-run.lock',
+                'lock_path', 'detail', 'did not stop',
+            ):
+                assert secret not in body
+            release.set()
+            deadline = time.monotonic() + 5
+            while local_model.active_workers() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert local_model.active_workers() == []
+            token = _token(home)
+            resp = _post(
+                shell.test_client(), token, '/desktop/api/setup',
+                {'institution': 'Inst', 'origin': ''},
+            )
+            assert resp.status_code == 200, resp.data
+            assert apps == []
+            state['phase'] = 2
+        elif state['phase'] == 2:
+            token = _token(home)
+            resp = _post(shell.test_client(), token, '/desktop/api/quit')
+            assert resp.status_code == 200, resp.data
+            state['phase'] = 3
+        else:
+            time.sleep(0.05)
+
+    _install_main(monkeypatch, home, apps, loop)
+    try:
+        desktop_service.main()
+    finally:
+        release.set()
+    assert stop_worker().stopped
+    assert state['phase'] == 3
+    assert len(errors) == 1 and 'lifecycle fixture worker' in errors[0]
     lock = FileLock(home / desktop_service.LOCK_FILE)
     lock.acquire(timeout=0)
     lock.release()

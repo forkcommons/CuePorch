@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from flask import abort, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from werkzeug.exceptions import HTTPException
 
 import ai_usage
 from browser_account_security import json_mutation, private, secure_site
@@ -141,18 +142,65 @@ def register(app, tx, root, secret, origin, enabled, authorized_work, *, resourc
         if not slots.acquire(blocking=False):
             abort(503, "The local model is busy. Try your question again shortly.")
         try:
+            started = time.time()
+            job_id = "video-answer-" + uuid4().hex
+            backend = ai_usage.generation_backend("video_question")
+            backend_kind = ai_usage.backend_kind(
+                *ai_usage.normalize_backend(backend), feature="video_question")
+            audio_seconds = 0.0
+            source_text = ""
             try:
-                backend = ai_usage.generation_backend()
+                source_cues = subtitles.parse((root / "objects" / track["sha256"]).read_bytes(), "vtt")
+                audio_seconds = ai_usage.cue_seconds(source_cues)
+                source_text = " ".join(cue["text"] for cue in source_cues)
+            except (OSError, ValueError):
+                pass
+            try:
                 result = answer(root, track, question.strip(), language)
             except local_model.ModelError as error:
+                with tx() as con:
+                    ai_usage.record(con, job_id, "video_question", backend, status="failed", error=str(error),
+                                    started_at=started, ended_at=time.time(), audio_seconds=audio_seconds,
+                                    tokens=ai_usage.estimate_tokens(question, source_text), work=work_id,
+                                    language=language, actor="viewer", backend_kind=backend_kind)
                 abort(503, str(error))
+            except Exception:
+                app.logger.exception("Video question generation failed")
+                with tx() as con:
+                    ai_usage.record(con, job_id, "video_question", backend, status="failed",
+                                    error="The video question could not be answered right now.",
+                                    started_at=started, ended_at=time.time(), audio_seconds=audio_seconds,
+                                    tokens=ai_usage.estimate_tokens(question, source_text), work=work_id,
+                                    language=language, actor="viewer", backend_kind=backend_kind)
+                abort(503, "The video question could not be answered right now.")
+            error_code = error_message = None
+            seek = None
             with tx() as con:
-                current, seek, _ = check(con)
-                if current["key"] != track["key"]:
-                    abort(404)
-                check_capacity(con)
-                ai_usage.record(con, "video-answer-" + uuid4().hex, "video_question", backend, work=work_id,
-                                language=language)
+                try:
+                    current, seek, _ = check(con)
+                    if current["key"] != track["key"]:
+                        error_code = 404
+                    else:
+                        check_capacity(con)
+                except HTTPException as error:
+                    error_code, error_message = error.code, error.description
+                if error_code is None:
+                    ended = time.time()
+                    ai_usage.record(con, job_id, "video_question", backend, work=work_id, language=language,
+                                    status="completed", started_at=started, ended_at=ended,
+                                    duration_seconds=ended - started, audio_seconds=audio_seconds,
+                                    tokens=ai_usage.estimate_tokens(question, source_text, result),
+                                    actor="viewer", backend_kind=backend_kind)
+            if error_code is not None:
+                with tx() as con:
+                    ai_usage.record(con, job_id, "video_question", backend, status="failed",
+                                    error=error_message or "The video changed before the answer was ready.",
+                                    started_at=started, ended_at=time.time(), audio_seconds=audio_seconds,
+                                    tokens=ai_usage.estimate_tokens(question, source_text), work=work_id,
+                                    language=language, actor="viewer", backend_kind=backend_kind)
+                if error_message is None:
+                    abort(error_code)
+                abort(error_code, error_message)
             return private(result | {"seek": seek})
         finally:
             slots.release()

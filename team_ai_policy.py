@@ -4,9 +4,11 @@ import csv
 from datetime import datetime, timezone
 import io
 import json
+import math
 import re
 import secrets
 import time
+import unicodedata
 
 from flask import abort, render_template, request
 
@@ -32,22 +34,29 @@ DEFAULTS = {
     "viewer_questions": False,
     "result_limit": None,
     "member_restrictions": {},
+    "soft_limits": {"jobs": None, "audio_seconds": None, "tokens": None},
 }
 MAX_TERMS = 200
+USAGE_RANGES = {"7d": 7, "30d": 30, "90d": 90}
 
 
 def load(con):
     row = con.execute("SELECT revision,settings FROM team_ai_policy WHERE singleton=1").fetchone()
     if not row:
-        return "", DEFAULTS
+        return "", DEFAULTS | {"soft_limits": dict(DEFAULTS["soft_limits"])}
     settings = DEFAULTS | json.loads(row["settings"])
     settings["features"] = DEFAULTS["features"] | settings["features"]
+    soft_limits = dict(DEFAULTS["soft_limits"])
+    if isinstance(settings.get("soft_limits"), dict):
+        soft_limits.update({key: settings["soft_limits"][key]
+                            for key in ai_usage.SOFT_LIMIT_KEYS if key in settings["soft_limits"]})
+    settings["soft_limits"] = soft_limits
     return row["revision"], settings
 
 
 def validate(settings, previous, member_ids):
     if isinstance(settings, dict):
-        settings = {key: previous[key] for key in ("result_limit", "member_restrictions")} | settings
+        settings = {key: previous[key] for key in ("result_limit", "member_restrictions", "soft_limits")} | settings
     if not isinstance(settings, dict) or settings.keys() != DEFAULTS.keys():
         abort(400, "Supply generation settings and the subtitle dictionary.")
     limit = settings["result_limit"]
@@ -73,8 +82,18 @@ def validate(settings, previous, member_ids):
                    or len(blocked) != len(set(blocked)) for blocked in restrictions.values())):
         abort(400, "Choose an active workspace member and listed AI workflows.")
     terms = validate_dictionary(settings["dictionary"])
+    soft = settings["soft_limits"]
+    if not isinstance(soft, dict) or soft.keys() != set(ai_usage.SOFT_LIMIT_KEYS):
+        abort(400, "Choose optional soft usage limits for jobs, audio seconds and tokens, or leave them blank.")
+    soft_limits = {}
+    for key in ai_usage.SOFT_LIMIT_KEYS:
+        value = soft[key]
+        if value is not None and (type(value) is not int or not 0 <= value <= ai_usage.SOFT_LIMIT_MAX[key]):
+            abort(400, "Enter soft AI usage limits as whole numbers of zero or more, or leave them blank.")
+        soft_limits[key] = value
     return dict(features=features, dictionary=terms, viewer_questions=settings["viewer_questions"], result_limit=limit,
-                member_restrictions={member: sorted(blocked) for member, blocked in restrictions.items() if blocked})
+                member_restrictions={member: sorted(blocked) for member, blocked in restrictions.items() if blocked},
+                soft_limits=soft_limits)
 
 
 def validate_dictionary(dictionary, *, limit=MAX_TERMS, status=400):
@@ -180,13 +199,109 @@ def usage_report(con):
 
 
 def utc_timestamp(value):
-    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else ""
+    if value is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return ""
 
 
 def spreadsheet_text(value):
-    if value and (value.lstrip()[:1] in ("=", "+", "-", "@") or value.startswith(("\t", "\r", "\n"))):
+    if not isinstance(value, str) or not value:
+        return value
+    index = 0
+    while index < len(value):
+        code = ord(value[index])
+        if not (value[index].isspace() or code < 0x20 or 0x7f <= code <= 0x9f
+                or unicodedata.category(value[index]) == "Cf"):
+            break
+        index += 1
+    if index < len(value) and value[index] in ("=", "+", "-", "@"):
         return "'" + value
     return value
+
+
+def usage_timestamp(value, *, end_of_day=False):
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed_epoch = float(text)
+    except ValueError:
+        parsed_epoch = None
+    if parsed_epoch is not None:
+        if (not math.isfinite(parsed_epoch)
+                or not ai_usage.MIN_USAGE_EPOCH <= parsed_epoch <= ai_usage.MAX_USAGE_EPOCH):
+            abort(400, "Enter a valid usage date or timestamp.")
+        return parsed_epoch
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        abort(400, "Enter a valid usage date such as 2026-12-18 or an ISO timestamp.")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        if end_of_day:
+            parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=999999)
+        else:
+            parsed = parsed.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        epoch = parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        abort(400, "Enter a valid usage date such as 2026-12-18 or an ISO timestamp.")
+    if not math.isfinite(epoch) or not ai_usage.MIN_USAGE_EPOCH <= epoch <= ai_usage.MAX_USAGE_EPOCH:
+        abort(400, "Enter a valid usage date such as 2026-12-18 or an ISO timestamp.")
+    return epoch
+
+
+def usage_filters(args, *, now=None):
+    current = time.time() if now is None else float(now)
+    raw_range = (args.get("range") or "").strip().lower()
+    if raw_range and raw_range not in (*USAGE_RANGES, "all", "custom"):
+        abort(400, "Choose a usage range of 7d, 30d, 90d or all.")
+    since = usage_timestamp(args.get("since", "")) if args.get("since") else None
+    until = usage_timestamp(args.get("until", ""), end_of_day=True) if args.get("until") else None
+    if raw_range in USAGE_RANGES:
+        days = USAGE_RANGES[raw_range]
+        since = current - days * 86400 if since is None else since
+        until = current if until is None else until
+        key = raw_range
+    elif raw_range in ("all", "custom"):
+        key = raw_range
+    elif since is not None or until is not None:
+        key = "custom"
+    else:
+        key = "30d"
+        since, until = current - 30 * 86400, current
+    if since is not None and until is not None and since > until:
+        abort(400, "The usage start must be before the end.")
+    filters = dict(feature=(args.get("feature") or "").strip() or None,
+                   backend=(args.get("backend") or "").strip() or None,
+                   workspace=(args.get("workspace") or "").strip() or None)
+    return filters, dict(key=key, since=since, until=until)
+
+
+def ai_usage_csv(rows):
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(("started_at_utc", "ended_at_utc", "job_id", "feature", "workspace", "actor", "member_id",
+                     "backend", "backend_provider", "backend_model", "status", "error", "duration_seconds",
+                     "audio_seconds", "tokens", "cues", "work_id", "event_id", "language", "metadata"))
+    for row in rows:
+        writer.writerow((utc_timestamp(row["started_at"]), utc_timestamp(row["ended_at"]),
+                         spreadsheet_text(row["job_id"]), spreadsheet_text(row["feature"]),
+                         spreadsheet_text(row["workspace"]), spreadsheet_text(row["actor"]),
+                         spreadsheet_text(row["member_id"]), spreadsheet_text(row["backend_kind"]),
+                         spreadsheet_text(row["backend_provider"]), spreadsheet_text(row["backend_model"]),
+                         spreadsheet_text(row["status"]), spreadsheet_text(row["error"]),
+                         round(float(row["duration_seconds"] or 0), 3),
+                         round(float(row["audio_seconds"] or 0), 3), int(row["tokens"] or 0),
+                         "" if row["cues"] is None else row["cues"],
+                         spreadsheet_text(row["work_id"]), spreadsheet_text(row["event_id"]),
+                         spreadsheet_text(row["language"]), spreadsheet_text(row["metadata"])))
+    return output.getvalue()
 
 
 def register(app, tx, origin, operator_name, team_member):
@@ -207,7 +322,8 @@ def register(app, tx, origin, operator_name, team_member):
     @app.get("/team/ai")
     def team_ai_page():
         secure_site(origin)
-        return private(render_template("team_ai_policy.html", features=FEATURES, max_terms=MAX_TERMS))
+        return private(render_template("team_ai_policy.html", features=FEATURES, max_terms=MAX_TERMS,
+                                       usage_features=ai_usage.FEATURE_LABELS))
 
     @app.route("/api/team/ai", methods=("GET", "PUT"))
     def team_ai_settings():
@@ -232,8 +348,10 @@ def register(app, tx, origin, operator_name, team_member):
                     DO UPDATE SET revision=excluded.revision,settings=excluded.settings""",
                     (revision, json.dumps(settings)))
                 note(con, name, "ai_policy_changed", "workspace")
+            limits = ai_usage.soft_limit_status(con, settings)
             return private(dict(revision=revision, settings=settings, members=members,
-                                usage=ai_usage.summary(con, settings["result_limit"])))
+                                usage=ai_usage.summary(con, settings["result_limit"]),
+                                soft_limits=limits, warnings=limits["warnings"]))
 
     @app.get("/api/team/ai/usage")
     def team_ai_usage():
@@ -242,5 +360,44 @@ def register(app, tx, origin, operator_name, team_member):
         with tx() as con:
             owner(con)
             return usage_report(con)
+
+    @app.route("/api/ai/usage", methods=("GET",))
+    @app.route("/api/ai/usage.csv", methods=("GET",))
+    def ai_usage_report():
+        secure = secure_site(origin)
+        same_origin(secure)
+        with tx() as con:
+            owner(con)
+            _, settings = load(con)
+            filters, window = usage_filters(request.args)
+            output_format = (request.args.get("format") or "").strip().lower()
+            if request.path.endswith(".csv") or output_format == "csv":
+                if output_format not in ("", "csv"):
+                    abort(400, "Choose JSON or CSV usage output.")
+                rows = ai_usage.ledger_rows(con, since=window["since"], until=window["until"],
+                                            feature=filters["feature"], backend=filters["backend"],
+                                            workspace=filters["workspace"], limit=ai_usage.EXPORT_LIMIT + 1)
+                truncated = len(rows) > ai_usage.EXPORT_LIMIT
+                if truncated:
+                    rows = rows[:ai_usage.EXPORT_LIMIT]
+                response = private(ai_usage_csv(rows))
+                response.mimetype = "text/csv"
+                response.headers["Content-Disposition"] = 'attachment; filename="cueporch-ai-usage-ledger.csv"'
+                if truncated:
+                    response.headers["X-CuePorch-Usage-Truncated"] = "1"
+                return response
+            if output_format not in ("", "json"):
+                abort(400, "Choose JSON or CSV usage output.")
+            report = ai_usage.ledger_report(con, since=window["since"], until=window["until"],
+                                            feature=filters["feature"], backend=filters["backend"],
+                                            workspace=filters["workspace"])
+            limits = ai_usage.soft_limit_status(con, settings)
+            return private(dict(
+                generated_at=ai_usage.iso_utc(time.time()),
+                range=dict(key=window["key"], since=ai_usage.iso_utc(window["since"]),
+                           until=ai_usage.iso_utc(window["until"]),
+                           since_epoch=window["since"], until_epoch=window["until"]),
+                filters=filters, **report, soft_limits=limits, warnings=limits["warnings"],
+            ))
 
     return actor

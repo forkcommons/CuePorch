@@ -89,7 +89,7 @@ def test_translation_timeout_explains_retry(monkeypatch):
     monkeypatch.setattr(caption_adapter, "translation_runtime", lambda: (
         ["python"], {"TEXTFLOWKIT_TRANSLATE_MODEL": "fixture", "CUEPORCH_CAPTION_TIMEOUT": "1"},
     ))
-    monkeypatch.setattr(caption_adapter, "require_local_model", lambda *args: None)
+    monkeypatch.setattr(caption_adapter, "require_local_model", lambda *args, **kwargs: None)
 
     def expired(*args, **kwargs):
         raise subprocess.TimeoutExpired("TextFlowKit", 1)

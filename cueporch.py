@@ -235,7 +235,11 @@ def main():
     discover.add_argument("institution")
     discover.add_argument("output", type=Path)
     transfer = commands.add_parser(
-        "vimeo-transfer", help="Inventory or migrate a Vimeo library privately"
+        "vimeo-transfer", help="Inventory or migrate a Vimeo library privately",
+        description="Inventory or migrate a Vimeo library privately. The standalone CLI "
+                    "does not generate automatic captions because it has no workspace AI "
+                    "policy or usage ledger; caption any transferred video in CuePorch so "
+                    "the operation is accounted for.",
     )
     transfer.add_argument("institution")
     transfer.add_argument("destination", type=Path)

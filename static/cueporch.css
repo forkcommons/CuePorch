@@ -49,6 +49,26 @@ main { max-width: 65rem; }
 .workspace-activity li { padding-block: .45rem; border-block-end: 1px solid var(--interface-line, #d2ded7); overflow-wrap: anywhere; }
 .workspace-activity li a, .workspace-activity time { display: block; }
 .workspace-activity button { margin-block-start: .25rem; }
+.ai-usage-card { margin-block: .65rem; }
+.ai-usage-card summary { cursor: pointer; font-weight: 650; }
+.ai-usage-card section { padding: .55rem .65rem; border: 1px solid var(--interface-line, #becac7); border-radius: .5rem; background: var(--interface-panel, #fcfcf8); font-size: .86rem; }
+.ai-usage-card p { margin-block: .35rem; }
+.ai-usage-card p:empty { display: none; }
+.ai-usage-card ul { list-style: none; margin: 0; padding: 0; max-block-size: 16rem; overflow: auto; }
+.ai-usage-card li { padding-block: .3rem; border-block-end: 1px solid var(--interface-line, #d2ded7); overflow-wrap: anywhere; }
+.ai-usage-card a { display: inline-block; margin-block-start: .35rem; }
+.ai-usage-card select { max-inline-size: 100%; }
+.ai-usage-controls { display: grid; gap: .35rem; margin-block-end: .5rem; }
+.ai-usage-controls label { display: grid; gap: .15rem; }
+.ai-usage-panel { margin-block: 1.2rem; padding: .85rem 1rem; border: 1px solid var(--interface-line, #a9bfba); border-radius: .55rem; background: var(--interface-panel, #fcfcf8); }
+.ai-usage-panel[hidden], .ai-usage-card[hidden], .ai-usage-warnings[hidden] { display: none; }
+.ai-usage-panel .ai-usage-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem 1rem; }
+.ai-usage-panel .ai-usage-controls label { display: grid; gap: .15rem; }
+.ai-usage-panel ul { margin: 0; padding-inline-start: 1.2rem; }
+.ai-usage-panel li { margin-block: .3rem; overflow-wrap: anywhere; }
+.ai-usage-warnings { padding: .45rem .6rem; border-inline-start: .3rem solid #b65a1f; background: #fff3e5; color: #522708; border-radius: .25rem; overflow-wrap: anywhere; }
+:root[data-interface-theme="dark"] .ai-usage-warnings { background: #402a16; color: #ffd8b3; border-inline-start-color: #ffc589; }
+.ai-usage-status { color: var(--interface-muted, #37585a); }
 .workspace-tour { margin-block: .8rem; }
 .workspace-tour-mark {
   display: block; inline-size: min(100%, 32rem); margin-block: .75rem; padding: .7rem 1rem;

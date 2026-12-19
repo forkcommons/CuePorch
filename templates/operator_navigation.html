@@ -43,5 +43,27 @@
   </nav>
   {% include "interface_theme.html" %}
   {% with activity_team=false %}{% include "workspace_activity.html" %}{% endwith %}
+  <details class="ai-usage-card" id="operatorAiUsage" hidden>
+    <summary>AI Usage</summary>
+    <section aria-label="AI usage summary">
+      <div class="ai-usage-controls">
+        <label for="operatorAiUsageRange">Usage range</label>
+        <select id="operatorAiUsageRange">
+          <option value="7d">Last 7 days</option>
+          <option value="30d" selected>Last 30 days</option>
+          <option value="90d">Last 90 days</option>
+          <option value="all">All time</option>
+        </select>
+        <button type="button" id="operatorAiUsageRefresh">Refresh AI usage</button>
+      </div>
+      <p class="ai-usage-warnings" id="operatorAiUsageWarnings" role="alert" hidden></p>
+      <p id="operatorAiUsageTotal"></p>
+      <p id="operatorAiUsageLimits" hidden></p>
+      <ul id="operatorAiUsageFeatures" aria-label="AI usage by feature" hidden></ul>
+      <ul id="operatorAiUsageBackends" aria-label="AI usage by backend" hidden></ul>
+      <a id="operatorAiUsageCsv" href="/api/ai/usage.csv?range=30d" download>Download AI usage CSV</a>
+      <p class="ai-usage-status" id="operatorAiUsageStatus" aria-live="polite"></p>
+    </section>
+  </details>
 </details>
 <script type="module" src="{{ url_for('static', filename='ui/operator_navigation.js') }}"></script>

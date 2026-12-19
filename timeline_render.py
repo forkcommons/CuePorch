@@ -146,7 +146,7 @@ def render(target, clips, size, color, music=None, stopping=None, *, credit_meta
         ],
         timeout=max(180, 12 * total / 1000), stopping=stopping,
     )
-    measurement = video_properties(str(target)) if result.returncode == 0 else {}
+    measurement = video_properties(str(target), stopping=stopping) if result.returncode == 0 else {}
     length = measurement.get("duration")
     if not length or abs(length - total / 1000) > .1 + len(clips) / 30:
         raise ValueError("The selected clips could not be combined into a complete video.")
