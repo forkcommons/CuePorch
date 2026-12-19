@@ -6,9 +6,14 @@ import time
 import uuid
 from contextlib import ExitStack
 
+from playwright.sync_api import expect, sync_playwright
+from werkzeug.serving import make_server
+
 import installed_editing
+from browser import chromium
 from installed_audio_tracks import make_media
 from institution import create_app
+from test_drive_import import QuietHandler, service_worker
 
 
 def test_direct_links_deliver_alternate_audio(tmp_path, monkeypatch):
@@ -135,3 +140,121 @@ def test_direct_links_deliver_alternate_audio(tmp_path, monkeypatch):
                                 data=json.dumps({"id": refreshed["id"]}), content_type="application/json")
         assert revoked.status_code == 204, revoked.data
         assert client.get(refreshed["audio"][0]["play"]).status_code == 404
+
+
+def test_rebuilt_file_links_page_offers_prepared_alternate_audio(tmp_path):
+    """The page built from the TypeScript source shows and serves a prepared track.
+
+    The API-level test above proves the track URLs. This one proves the visible
+    panel comes from `ui/video_file_links.ts`, so a normal `tsc` build keeps it:
+    the prepared track is listed, its Play link loads media in the browser, and
+    the Download link the policy permits saves the same MP4.
+    """
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    (root / "manifest.json").write_text(
+        json.dumps({"institution": "station", "schema": 1, "works": []}),
+        encoding="utf-8",
+    )
+    db = tmp_path / "workspace.sqlite"
+    operator = secrets.token_urlsafe(32)
+    app = create_app(root, db, operator, "station")
+    master = tmp_path / "fixture.mp4"
+    installed_editing.fixture(master)
+    dubbed = make_media(tmp_path / "dubbed.wav", 880)
+    auth = {"Authorization": "Bearer " + operator}
+    privacy = {"visibility": "public", "embed": "anywhere", "domains": [], "download": True}
+
+    with ExitStack() as stack:
+        for name, callback in list(app.extensions.items()):
+            if name.startswith("stop_"):
+                stack.callback(callback)
+        client = app.test_client()
+
+        with master.open("rb") as stream:
+            upload = client.post(
+                "/api/library/uploads",
+                headers=auth,
+                data={
+                    "file": (stream, "Accessible.mp4", "video/mp4"),
+                    "upload_id": uuid.uuid4().hex,
+                    "privacy": json.dumps(privacy),
+                },
+                content_type="multipart/form-data",
+            )
+        assert upload.status_code in (200, 201, 202), upload.data
+        uid = upload.get_json()["id"]
+        put = client.put(f"/api/library/work/{uid}/privacy", headers=auth,
+                         data=json.dumps(privacy), content_type="application/json")
+        assert put.status_code == 200, put.data
+
+        version = client.get(f"/api/library/work/{uid}/audio-tracks", headers=auth).get_json()["version"]
+        with dubbed.open("rb") as stream:
+            added = client.post(
+                f"/api/library/work/{uid}/audio-tracks",
+                headers=auth,
+                data={"track": (stream, "dubbed.wav", "audio/wav"), "language": "es",
+                      "kind": "dubbed", "version": version},
+                content_type="multipart/form-data",
+            )
+        assert added.status_code == 200, added.data
+
+        state = client.get(f"/api/library/work/{uid}/file-links", headers=auth).get_json()
+        assert state.get("state") == "available", state
+        posted = client.post(f"/api/library/work/{uid}/file-links", headers=auth,
+                             data=json.dumps({"version": state["version"]}),
+                             content_type="application/json")
+        assert posted.status_code in (200, 202), posted.data
+
+        ready = None
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            current = client.get(f"/api/library/work/{uid}/file-links", headers=auth).get_json()
+            assert current.get("state") != "failed", current
+            if current.get("state") == "ready":
+                ready = current
+                break
+            time.sleep(0.5)
+        assert ready is not None, current
+        track = ready["audio"][0]
+        assert track["label"] == "es · Dubbed audio"
+
+        service = make_server("127.0.0.1", 0, app, threaded=True, request_handler=QuietHandler)
+        stack.enter_context(service_worker(service))
+        base = f"http://127.0.0.1:{service.server_port}"
+
+        with sync_playwright() as playwright:
+            browser = chromium(playwright)
+            page = browser.new_page()
+            page.goto(f"{base}/operator/videos/{uid}/file-links")
+            page.get_by_label("Operator credential").fill(operator)
+            page.get_by_role("button", name="Open video file links").click()
+
+            panel = page.locator("#fileLinkAudio")
+            expect(panel).to_be_visible()
+            expect(panel).to_contain_text("Each track is delivered as its own MP4")
+
+            play = panel.get_by_role("link", name="Play es · Dubbed audio MP4")
+            expect(play).to_be_visible()
+            href = play.get_attribute("href")
+            assert href and href.endswith(f"/file-links/{ready['id']}/audio/dubbed/es"), href
+
+            duration = page.evaluate("""async src => {
+                const video = document.createElement('video');
+                video.muted = true;
+                const loaded = new Promise((resolve, reject) => {
+                    video.addEventListener('loadedmetadata', resolve, {once: true});
+                    video.addEventListener('error', reject, {once: true});
+                });
+                video.src = src;
+                await loaded;
+                return video.duration;
+            }""", href)
+            assert duration > 0, duration
+
+            download = panel.get_by_role("link", name="Download es · Dubbed audio MP4")
+            expect(download).to_be_visible()
+            saved = page.request.get(download.get_attribute("href"))
+            assert saved.status == 200, saved.status
+            assert "video-es-dubbed.mp4" in saved.headers["content-disposition"]
+            assert saved.headers["content-type"].startswith("video/mp4")
