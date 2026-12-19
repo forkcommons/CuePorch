@@ -198,13 +198,24 @@ def usage_report(con):
 
 
 def utc_timestamp(value):
-    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else ""
+    if value is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return ""
 
 
 def spreadsheet_text(value):
     if not isinstance(value, str) or not value:
         return value
-    if value.lstrip()[:1] in ("=", "+", "-", "@") or value.startswith(("\t", "\r", "\n")):
+    index = 0
+    while index < len(value):
+        code = ord(value[index])
+        if not (value[index].isspace() or code < 0x20 or 0x7f <= code <= 0x9f):
+            break
+        index += 1
+    if index < len(value) and value[index] in ("=", "+", "-", "@"):
         return "'" + value
     return value
 
@@ -218,7 +229,8 @@ def usage_timestamp(value, *, end_of_day=False):
     except ValueError:
         parsed_epoch = None
     if parsed_epoch is not None:
-        if not math.isfinite(parsed_epoch):
+        if (not math.isfinite(parsed_epoch)
+                or not ai_usage.MIN_USAGE_EPOCH <= parsed_epoch <= ai_usage.MAX_USAGE_EPOCH):
             abort(400, "Enter a valid usage date or timestamp.")
         return parsed_epoch
     normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
@@ -233,7 +245,13 @@ def usage_timestamp(value, *, end_of_day=False):
             parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=999999)
         else:
             parsed = parsed.replace(hour=0, minute=0, second=0, microsecond=0)
-    return parsed.timestamp()
+    try:
+        epoch = parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        abort(400, "Enter a valid usage date such as 2026-12-18 or an ISO timestamp.")
+    if not math.isfinite(epoch) or not ai_usage.MIN_USAGE_EPOCH <= epoch <= ai_usage.MAX_USAGE_EPOCH:
+        abort(400, "Enter a valid usage date such as 2026-12-18 or an ISO timestamp.")
+    return epoch
 
 
 def usage_filters(args, *, now=None):
@@ -268,7 +286,7 @@ def ai_usage_csv(rows):
     writer = csv.writer(output)
     writer.writerow(("started_at_utc", "ended_at_utc", "job_id", "feature", "workspace", "actor", "member_id",
                      "backend", "backend_provider", "backend_model", "status", "error", "duration_seconds",
-                     "audio_seconds", "tokens", "cues", "work_id", "event_id", "language"))
+                     "audio_seconds", "tokens", "cues", "work_id", "event_id", "language", "metadata"))
     for row in rows:
         writer.writerow((utc_timestamp(row["started_at"]), utc_timestamp(row["ended_at"]),
                          spreadsheet_text(row["job_id"]), spreadsheet_text(row["feature"]),
@@ -280,7 +298,7 @@ def ai_usage_csv(rows):
                          round(float(row["audio_seconds"] or 0), 3), int(row["tokens"] or 0),
                          "" if row["cues"] is None else row["cues"],
                          spreadsheet_text(row["work_id"]), spreadsheet_text(row["event_id"]),
-                         spreadsheet_text(row["language"])))
+                         spreadsheet_text(row["language"]), spreadsheet_text(row["metadata"])))
     return output.getvalue()
 
 
@@ -356,10 +374,15 @@ def register(app, tx, origin, operator_name, team_member):
                     abort(400, "Choose JSON or CSV usage output.")
                 rows = ai_usage.ledger_rows(con, since=window["since"], until=window["until"],
                                             feature=filters["feature"], backend=filters["backend"],
-                                            workspace=filters["workspace"])
+                                            workspace=filters["workspace"], limit=ai_usage.EXPORT_LIMIT + 1)
+                truncated = len(rows) > ai_usage.EXPORT_LIMIT
+                if truncated:
+                    rows = rows[:ai_usage.EXPORT_LIMIT]
                 response = private(ai_usage_csv(rows))
                 response.mimetype = "text/csv"
                 response.headers["Content-Disposition"] = 'attachment; filename="cueporch-ai-usage-ledger.csv"'
+                if truncated:
+                    response.headers["X-CuePorch-Usage-Truncated"] = "1"
                 return response
             if output_format not in ("", "json"):
                 abort(400, "Choose JSON or CSV usage output.")

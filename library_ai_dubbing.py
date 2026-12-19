@@ -253,9 +253,10 @@ def synthesize(engine, voice, texts, scratch, stopping):
 
 def render(root, work, job, scratch, stopping):
     media = playback(work)
-    if not media:
+    digest = media.get("sha256") if media else None
+    if not isinstance(digest, str) or not digest:
         raise ValueError("This cut has no local playback copy.")
-    video = root / "objects" / media["sha256"]
+    video = root / "objects" / digest
     duration = video_properties(video).get("duration")
     if not duration or duration > 7200:
         raise ValueError("Dubbing needs a retained playback copy of up to two hours.")

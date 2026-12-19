@@ -167,10 +167,14 @@ def transcribe_path(source, output, language=None, stopping=None):
 
 
 def transcribe_caption(collection, media, language=None, stopping=None):
+    fmt = media.get("format") if isinstance(media, dict) else None
+    digest = media.get("sha256") if isinstance(media, dict) else None
+    if not isinstance(fmt, str) or not fmt or not isinstance(digest, str) or not digest:
+        raise CaptionError("The source media is unavailable for captions.")
     with tempfile.TemporaryDirectory(dir=collection.parent) as temp:
         folder = Path(temp)
-        src = folder / ("source." + media["format"])
-        original = collection / "objects" / media["sha256"]
+        src = folder / ("source." + fmt)
+        original = collection / "objects" / digest
         try:
             os.link(original, src)
         except OSError:
@@ -179,10 +183,12 @@ def transcribe_caption(collection, media, language=None, stopping=None):
 
 
 def caption_work(work, collection, restriction=None):
-    if any(f["role"] == "caption" for f in work["files"]):
+    files = work.get("files") or []
+    work["files"] = files
+    if any(f.get("role") == "caption" for f in files):
         return
     media = next(
-        (f for f in work["files"] if f["role"] in ("playback", "original")), None
+        (f for f in files if f.get("role") in ("playback", "original")), None
     )
     if not media:
         return
@@ -207,7 +213,7 @@ def caption_work(work, collection, restriction=None):
             staged.replace(dest)
         finally:
             staged.unlink(missing_ok=True)
-        work["files"].append(
+        files.append(
             dict(role=role, format=suffix, sha256=key, bytes=len(data),
                  language=record.get("language") or "und", provenance="TextFlowKit machine-generated")
         )

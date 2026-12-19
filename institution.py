@@ -197,6 +197,104 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def auto_caption_work(tx, work, collection, *, actor=None, member=None):
+    """Generate captions once through workspace policy and record each attempt."""
+    from caption_adapter import caption_work
+    import subtitles
+
+    files = work.get("files") or []
+    media = next((item for item in files if item.get("role") in ("playback", "original")), None)
+    media_key = (media.get("sha256") or media.get("path")) if media else None
+    work_id = work.get("id") or "unknown"
+    stable_id = f"auto-caption-{work_id}" + (f"-{media_key}" if media_key else "")
+    usage_id = f"{stable_id}-{uuid.uuid4().hex}"
+    had_caption = any(item.get("role") == "caption" for item in files)
+
+    def media_language(transcript=None):
+        if media and media.get("language"):
+            return media["language"]
+        if transcript is not None:
+            try:
+                payload = transcript if isinstance(transcript, dict) else json.loads(
+                    transcript.decode("utf-8-sig") if isinstance(transcript, (bytes, bytearray))
+                    else transcript
+                )
+            except (TypeError, ValueError, UnicodeError):
+                payload = None
+            if isinstance(payload, dict) and isinstance(payload.get("language"), str) and payload["language"]:
+                return payload["language"]
+        return work.get("source_language") or work.get("language")
+
+    def restriction():
+        with tx() as con:
+            return team_ai_policy.restriction(con, "caption", member, job=stable_id)
+
+    original_length = len(files)
+    started = time.time()
+    try:
+        transcript = caption_work(work, collection, restriction=restriction)
+    except Exception as error:
+        ended = time.time()
+        with tx() as con:
+            ai_usage.record_failure(con, usage_id, "auto_caption",
+                                    ai_usage.caption_backend(None, "auto_caption"),
+                                    status="failed", error=str(error) or type(error).__name__,
+                                    work=work_id, language=media_language(),
+                                    started_at=started, ended_at=ended,
+                                    duration_seconds=ended - started, audio_seconds=0, tokens=0,
+                                    actor=actor, member_id=member)
+        raise
+    ended = time.time()
+    if transcript is not None:
+        with tx() as con:
+            reason = team_ai_policy.restriction(con, "caption", member, job=stable_id)
+            if reason:
+                del work.setdefault("files", [])[original_length:]
+                work["caption_status"] = reason
+                ai_usage.record_failure(con, usage_id, "auto_caption",
+                                        ai_usage.caption_backend(transcript, "auto_caption"),
+                                        status="blocked", error=reason, work=work_id,
+                                        language=media_language(transcript),
+                                        started_at=started, ended_at=ended,
+                                        duration_seconds=ended - started,
+                                        audio_seconds=work.get("duration_seconds") or 0,
+                                        tokens=ai_usage.estimate_tokens(transcript),
+                                        actor=actor, member_id=member)
+            else:
+                added = work.setdefault("files", [])[original_length:]
+                language = (next((item.get("language") for item in added
+                                  if item.get("role") == "caption"), None)
+                            or media_language(transcript))
+                audio_seconds, tokens = work.get("duration_seconds") or 0, ai_usage.estimate_tokens(transcript)
+                try:
+                    caption_file = next(item for item in added if item.get("role") == "caption")
+                    digest = caption_file.get("sha256")
+                    if not isinstance(digest, str) or not digest:
+                        raise ValueError("The generated caption track is unavailable.")
+                    cues = subtitles.parse((collection / "objects" / digest).read_bytes(), "vtt")
+                    audio_seconds = ai_usage.cue_seconds(cues)
+                    tokens = ai_usage.estimate_tokens(transcript, cues)
+                except (OSError, ValueError, StopIteration):
+                    pass
+                ai_usage.record(con, usage_id, "auto_caption",
+                                ai_usage.caption_backend(transcript, "auto_caption"),
+                                work=work_id, language=language, status="completed",
+                                started_at=started, ended_at=ended, duration_seconds=ended - started,
+                                audio_seconds=audio_seconds, tokens=tokens,
+                                actor=actor, member_id=member, result_id=stable_id)
+    elif media and not had_caption and work.get("caption_status"):
+        error = work["caption_status"]
+        with tx() as con:
+            reason = team_ai_policy.restriction(con, "caption", member, job=stable_id)
+            ai_usage.record_failure(con, usage_id, "auto_caption",
+                                    ai_usage.caption_backend(None, "auto_caption"),
+                                    status="blocked" if reason and reason == error else "failed",
+                                    error=error, work=work_id, language=media_language(),
+                                    started_at=started, ended_at=ended,
+                                    duration_seconds=ended - started, audio_seconds=0, tokens=0,
+                                    actor=actor, member_id=member)
+
+
 def create_app(root, database, operator, institution, simulation=None, *,
                initial_branding=None, organization_policy=None, server=True):
     if len(operator) < 24:
@@ -1540,78 +1638,16 @@ def create_app(root, database, operator, institution, simulation=None, *,
         finally:
             transfer_lock.release()
 
-    def caption_work_with_policy(work, collection):
-        from caption_adapter import caption_work
-        import subtitles
-
-        media = next((item for item in work["files"] if item["role"] in ("playback", "original")), None)
-        usage_id = f'auto-caption-{work["id"]}-{media["sha256"]}' if media else None
-        had_caption = any(item["role"] == "caption" for item in work["files"])
-
-        def restriction():
-            with tx() as con:
-                return team_ai_policy.restriction(con, "caption", None, job=usage_id)
-
-        original_length = len(work["files"])
-        started = time.time()
-        try:
-            transcript = caption_work(work, collection, restriction=restriction)
-        except Exception as error:
-            ended = time.time()
-            with tx() as con:
-                ai_usage.record_failure(con, usage_id or f'auto-caption-{work.get("id", "unknown")}',
-                                        "auto_caption", ai_usage.caption_backend(None, "auto_caption"),
-                                        status="failed", error=str(error) or type(error).__name__,
-                                        work=work.get("id"), language=media["language"] if media else None,
-                                        started_at=started, ended_at=ended,
-                                        duration_seconds=ended - started, audio_seconds=0, tokens=0)
-            raise
-        ended = time.time()
-        if transcript is not None:
-            with tx() as con:
-                reason = team_ai_policy.restriction(con, "caption", None, job=usage_id)
-                if reason:
-                    del work["files"][original_length:]
-                    work["caption_status"] = reason
-                    ai_usage.record_failure(con, usage_id, "auto_caption",
-                                            ai_usage.caption_backend(transcript, "auto_caption"),
-                                            status="blocked", error=reason, work=work["id"],
-                                            language=media["language"] if media else None,
-                                            started_at=started, ended_at=ended,
-                                            duration_seconds=ended - started,
-                                            audio_seconds=work.get("duration_seconds") or 0,
-                                            tokens=ai_usage.estimate_tokens(transcript))
-                else:
-                    added = work["files"][original_length:]
-                    language = next((item.get("language") for item in added if item.get("role") == "caption"), None)
-                    audio_seconds, tokens = work.get("duration_seconds") or 0, ai_usage.estimate_tokens(transcript)
-                    try:
-                        caption_file = next(item for item in added if item.get("role") == "caption")
-                        cues = subtitles.parse((collection / "objects" / caption_file["sha256"]).read_bytes(), "vtt")
-                        audio_seconds = ai_usage.cue_seconds(cues)
-                        tokens = ai_usage.estimate_tokens(transcript, cues)
-                    except (OSError, ValueError, StopIteration):
-                        pass
-                    ai_usage.record(con, usage_id, "auto_caption",
-                                    ai_usage.caption_backend(transcript, "auto_caption"),
-                                    work=work["id"], language=language, status="completed",
-                                    started_at=started, ended_at=ended, duration_seconds=ended - started,
-                                    audio_seconds=audio_seconds, tokens=tokens)
-        elif media and not had_caption and work.get("caption_status"):
-            error = work["caption_status"]
-            with tx() as con:
-                reason = team_ai_policy.restriction(con, "caption", None, job=usage_id)
-                ai_usage.record_failure(con, usage_id, "auto_caption",
-                                        ai_usage.caption_backend(None, "auto_caption"),
-                                        status="blocked" if reason and reason == error else "failed",
-                                        error=error, work=work["id"], started_at=started, ended_at=ended,
-                                        duration_seconds=ended - started, audio_seconds=0, tokens=0)
+    def caption_work_with_policy(work, collection, *, actor=None, member=None):
+        return auto_caption_work(tx, work, collection, actor=actor, member=member)
 
     @app.post("/api/migration")
     def begin_transfer():
         from vimeo_transfer import InsufficientSpace, Source, SourceFailure, migrate
 
-        staff()
+        caption_actor = staff()
+        member_row = team_member()
+        caption_member = member_row["id"] if member_row else None
         body = request.get_json()
         if not isinstance(body, dict):
             abort(400, "Provide a migration request.")
@@ -1663,7 +1699,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
                         source,
                         dry,
                         progress=track,
-                        captioner=caption_work_with_policy,
+                        captioner=lambda item, folder: caption_work_with_policy(
+                            item, folder, actor=caption_actor, member=caption_member
+                        ),
                     )
                     filename = "inventory.json" if dry else "manifest.json"
                     data = json.loads(
@@ -1900,7 +1938,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                         )
                     )["works"]
                 )
-            caption_work_with_policy(incoming, staged)
+            caption_work_with_policy(incoming, staged, actor="creator", member=None)
             dump(
                 staged / "manifest.json",
                 dict(schema=1, institution=institution, works=submitted),

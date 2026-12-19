@@ -3,6 +3,7 @@
 from collections import deque
 from contextlib import suppress
 import json
+import logging
 from queue import Empty, Full, Queue
 import subprocess
 from threading import Event, Lock, Thread
@@ -36,6 +37,9 @@ class Recognition:
         self.lock = Lock()
         self.done = Event()
         self.ending = Event()
+        self.user_cancelled = False
+        self.cancel_requested = False
+        self.returncode = None
         self.state = "starting"
         self.last_activity = monotonic()
         args, env = runtime
@@ -79,14 +83,25 @@ class Recognition:
             pass
         finally:
             if self.process.poll() is None:
-                self.cancel()
+                self.ending.set()
+                with suppress(OSError):
+                    self.process.terminate()
             with suppress(OSError):
                 self.process.stdin.close()
+            timed_out = False
+            returncode = None
             try:
-                self.process.wait(timeout=3)
+                returncode = self.process.wait(timeout=3)
             except subprocess.TimeoutExpired:
+                timed_out = True
                 self.process.kill()
-                self.process.wait()
+                returncode = self.process.wait()
+            self.returncode = returncode
+            if not self.cancel_requested:
+                if timed_out:
+                    self.error = self.error or "The local speech worker did not stop in time."
+                elif returncode not in (0, None):
+                    self.error = self.error or "The local speech worker exited unexpectedly."
             self.reader.join(timeout=2)
             self.finish()
 
@@ -98,12 +113,14 @@ class Recognition:
             cues = self.cues
             spoken = " ".join(self.spoken)
             received = self.bytes_received
+            user_cancelled = self.user_cancelled
         if self.error:
             status, error = "failed", self.error
         elif cues or received:
             status, error = "completed", None
         else:
             status, error = "cancelled", "The microphone session ended before audio was processed."
+        metadata = {"cancelled_by_user": True} if user_cancelled else None
         try:
             if self.ledger is not None and self.job_id is not None:
                 ended = time()
@@ -111,11 +128,14 @@ class Recognition:
                             started_at=self.started_at, ended_at=ended,
                             duration_seconds=max(0.0, ended - self.started_at),
                             audio_seconds=round(received / 32000.0, 3),
-                            tokens=ai_usage.estimate_tokens(spoken), cues=cues)
+                            tokens=ai_usage.estimate_tokens(spoken), cues=cues, metadata=metadata)
         finally:
             self.done.set()
 
-    def cancel(self):
+    def cancel(self, *, user=True):
+        self.cancel_requested = True
+        if user:
+            self.user_cancelled = True
         self.ending.set()
         if self.process.poll() is None:
             with suppress(OSError):
@@ -149,7 +169,7 @@ def register(app, staff, tx=None):
         return actor, None
 
     def write_ledger(job_id, actor, *, status, error=None, started_at, ended_at=None,
-                     duration_seconds=None, audio_seconds=0.0, tokens=0, cues=None):
+                     duration_seconds=None, audio_seconds=0.0, tokens=0, cues=None, metadata=None):
         if tx is None:
             return
         actor_value, member = ledger_actor(actor)
@@ -158,9 +178,10 @@ def register(app, staff, tx=None):
                 ai_usage.record(con, job_id, "studio_voice", ai_usage.live_backend("studio_voice"),
                                 status=status, error=error, started_at=started_at, ended_at=ended_at,
                                 duration_seconds=duration_seconds, audio_seconds=audio_seconds,
-                                tokens=tokens, cues=cues, actor=actor_value, member_id=member)
+                                tokens=tokens, cues=cues, actor=actor_value, member_id=member,
+                                metadata=metadata)
         except Exception:
-            pass
+            logging.getLogger(__name__).exception("Could not record studio voice session %s", job_id)
 
     def reap():
         while not closed.wait(1):
@@ -169,7 +190,7 @@ def register(app, staff, tx=None):
                     if session.done.is_set():
                         sessions.pop(key)
                     elif monotonic() - session.last_activity >= IDLE_SECONDS:
-                        session.cancel()
+                        session.cancel(user=False)
 
     def start_for(actor):
         nonlocal keeper

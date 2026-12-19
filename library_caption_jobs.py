@@ -72,7 +72,7 @@ def queue(con, action, work, actor, require_missing=False, source_language=None,
         if require_missing:
             return None
         abort(409, "Set up the local TextFlowKit runtime to generate subtitles.")
-    if not source_language and not any(item["role"] in ("original", "playback") for item in work["files"]):
+    if not source_language and not any(item.get("role") in ("original", "playback") for item in work["files"]):
         if require_missing:
             return None
         abort(409, "A retained media file is required to generate subtitles.")
@@ -148,11 +148,17 @@ def start(app, root, tx, remember_work):
         if backend is None:
             backend = (ai_usage.translation_backend(job["step"]) if job["source_language"]
                        else ai_usage.caption_backend(None, job["step"]))
+        now = ended if ended is not None else time.time()
+        if started is None:
+            started_at, duration = now, 0.0
+        else:
+            started_at, duration = started, max(0.0, now - started)
+        metadata = {"queued_at": job["created"]} if job["created"] is not None else None
         ai_usage.record(con, job["id"], job["step"], backend, work=job["work"], language=job["language"],
                         cues=cues, status=state, error=error,
-                        started_at=started if started is not None else job["created"], ended_at=ended,
+                        started_at=started_at, ended_at=now, duration_seconds=duration,
                         audio_seconds=audio_seconds, tokens=tokens, actor=job["requested_by"],
-                        member_id=job["requested_member"])
+                        member_id=job["requested_member"], metadata=metadata)
 
     def process():
         with tx() as con:
@@ -210,7 +216,7 @@ def start(app, root, tx, remember_work):
                 tokens = ai_usage.estimate_tokens(source, cues)
                 provenance, kind = "TextFlowKit machine-translated", "subtitles"
             else:
-                media = next(item for item in work["files"] if item["role"] in ("original", "playback"))
+                media = next(item for item in work["files"] if item.get("role") in ("original", "playback"))
                 vtt, transcript = caption_adapter.transcribe_caption(root, media, language=job["language"], stopping=stopping)
                 backend = ai_usage.caption_backend(transcript, job["step"])
                 cues = subtitles.parse(vtt, "vtt")
@@ -242,11 +248,8 @@ def start(app, root, tx, remember_work):
                 con.execute("UPDATE caption_job SET state='complete',error=NULL,cue_count=? WHERE id=?",
                             (len(cues), job["id"]))
                 ended = time.time()
-                ai_usage.record(con, job["id"], job["step"], backend, work=job["work"],
-                                language=job["language"], cues=len(cues), status="complete",
-                                started_at=started, ended_at=ended, duration_seconds=ended - started,
-                                audio_seconds=audio_seconds, tokens=tokens, actor=job["requested_by"],
-                                member_id=job["requested_member"])
+                ledger(con, job, "complete", backend=backend, started=started, ended=ended,
+                       audio_seconds=audio_seconds, tokens=tokens, cues=len(cues))
             return
         except Superseded as exc:
             state, error = "superseded", str(exc)

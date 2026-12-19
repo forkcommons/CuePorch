@@ -43,8 +43,15 @@ CREATE INDEX IF NOT EXISTS ai_usage_ledger_started ON ai_usage_ledger(started_at
 CREATE INDEX IF NOT EXISTS ai_usage_ledger_feature ON ai_usage_ledger(feature);
 CREATE INDEX IF NOT EXISTS ai_usage_ledger_backend ON ai_usage_ledger(backend_kind);
 CREATE INDEX IF NOT EXISTS ai_usage_ledger_workspace ON ai_usage_ledger(workspace);
+CREATE INDEX IF NOT EXISTS ai_usage_ledger_feature_started ON ai_usage_ledger(feature,started_at);
+CREATE INDEX IF NOT EXISTS ai_usage_ledger_backend_started ON ai_usage_ledger(backend_kind,started_at);
+CREATE INDEX IF NOT EXISTS ai_usage_ledger_workspace_started ON ai_usage_ledger(workspace,started_at);
+CREATE INDEX IF NOT EXISTS ai_usage_ledger_started_id ON ai_usage_ledger(started_at,id);
 """
 WINDOW = 30 * 86400
+MIN_USAGE_EPOCH = 0.0
+MAX_USAGE_EPOCH = 32535215999.0
+EXPORT_LIMIT = 10_000
 LIMIT_REACHED = "The workspace's 30-day AI result limit has been reached. Ask the Owner to review AI settings."
 LIVE_BACKEND = ("TextFlowKit", "")
 SOFT_LIMIT_KEYS = ("jobs", "audio_seconds", "tokens")
@@ -192,7 +199,10 @@ def cue_seconds(cues):
 def iso_utc(value):
     if value is None:
         return None
-    return datetime.fromtimestamp(float(value), timezone.utc).isoformat().replace("+00:00", "Z")
+    try:
+        return datetime.fromtimestamp(float(value), timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def normalize_backend(backend):
@@ -253,6 +263,20 @@ def _derive_actor(con, job, workflow):
             member = row["member"]
             return (("team:" + member) if member else "operator"), member
         return None, None
+    elif workflow == "auto_caption":
+        if not job.startswith("auto-caption-"):
+            return None, None
+        try:
+            row = con.execute("""SELECT member FROM team_owned_work
+                WHERE instr(?, 'auto-caption-' || work || '-')=1
+                   OR ? = 'auto-caption-' || work
+                ORDER BY length(work) DESC LIMIT 1""", (job, job)).fetchone()
+        except sqlite3.OperationalError:
+            return "operator", None
+        if row:
+            member = row["member"]
+            return ("team:" + member), member
+        return "operator", None
     else:
         return None, None
     try:
@@ -281,7 +305,7 @@ def _upsert_ledger(con, job, workflow, provider, model, *, work=None, event=None
     kind = backend_kind(provider, model, workflow)
     workspace_value = workspace if workspace is not None else workspace_identity(con)
     derived_actor, derived_member = (None, None)
-    if actor is None or member_id is None:
+    if actor is None:
         derived_actor, derived_member = _derive_actor(con, job, workflow)
     actor_value = actor if actor is not None else (derived_actor or "")
     member_value = member_id if member_id is not None else derived_member
@@ -337,12 +361,13 @@ def _upsert_ledger(con, job, workflow, provider, model, *, work=None, event=None
 def record(con, job, workflow, backend, *, work=None, event=None, language=None, cues=None,
            status="completed", error=None, started_at=None, ended_at=None, duration_seconds=None,
            audio_seconds=0.0, tokens=0, actor=None, member_id=None, workspace=None, metadata=None,
-           aggregate=False):
+           aggregate=False, result_id=None):
     provider, model = normalize_backend(backend)
     ended = float(ended_at) if ended_at is not None else time.time()
     if status in SUCCESS_STATUSES:
         con.execute("""INSERT INTO team_ai_result VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
-                    (job, workflow, provider, model, ended, work, event, language, cues))
+                    (result_id if result_id is not None else job, workflow, provider, model, ended, work, event,
+                     language, cues))
     _upsert_ledger(con, job, workflow, provider, model, work=work, event=event, language=language,
                    cues=cues, status=status, error=error, started_at=started_at, ended_at=ended,
                    duration_seconds=duration_seconds, audio_seconds=audio_seconds, tokens=tokens,
@@ -465,11 +490,14 @@ def _ledger_filter(*, since=None, until=None, feature=None, backend=None, worksp
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
-def ledger_rows(con, *, since=None, until=None, feature=None, backend=None, workspace=None):
+def ledger_rows(con, *, since=None, until=None, feature=None, backend=None, workspace=None, limit=None):
     where, params = _ledger_filter(since=since, until=until, feature=feature, backend=backend,
                                    workspace=workspace)
-    return con.execute("SELECT * FROM ai_usage_ledger" + where + " ORDER BY started_at DESC,id DESC",
-                       params).fetchall()
+    query = "SELECT * FROM ai_usage_ledger" + where + " ORDER BY started_at DESC,id DESC"
+    if limit is not None:
+        query += " LIMIT ?"
+        params = [*params, max(0, int(limit))]
+    return con.execute(query, params).fetchall()
 
 
 def _aggregate():

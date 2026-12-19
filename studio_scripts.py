@@ -119,11 +119,17 @@ def register(app, tx, database, action, actor, occurrence_access):
         con.execute("UPDATE studio_script_job SET state=?,error=?,result=? WHERE id=?",
                     (state, error, script, job["id"]))
 
-    def ledger_entry(con, job, state, error=None, *, tokens=0, started=None):
+    def ledger_entry(con, job, state, error=None, *, tokens=0, started=None, ended=None):
+        now = ended if ended is not None else time.time()
+        if started is None:
+            started_at, duration = now, 0.0
+        else:
+            started_at, duration = started, max(0.0, now - started)
+        metadata = {"queued_at": job["created"]} if job["created"] is not None else None
         ai_usage.record(con, job["id"], STEP, ai_usage.generation_backend(STEP), status=state, error=error,
-                        started_at=started if started is not None else job["created"],
+                        started_at=started_at, ended_at=now, duration_seconds=duration,
                         audio_seconds=0, tokens=tokens, actor=job["requested_by"],
-                        member_id=job["requested_member"], event=job["event"])
+                        member_id=job["requested_member"], event=job["event"], metadata=metadata)
 
     def permitted(con, job, *, tokens=0, started=None):
         restriction = team_ai_policy.restriction(con, STEP, job["requested_member"])
@@ -180,10 +186,7 @@ def register(app, tx, database, action, actor, occurrence_access):
                 if permitted(con, job, tokens=tokens, started=started):
                     update(con, job, "ready", script=script)
                     ended = time.time()
-                    ai_usage.record(con, job["id"], STEP, backend, event=job["event"], status="ready",
-                                    started_at=started, ended_at=ended, duration_seconds=ended - started,
-                                    audio_seconds=0, tokens=tokens, actor=job["requested_by"],
-                                    member_id=job["requested_member"])
+                    ledger_entry(con, job, "ready", tokens=tokens, started=started, ended=ended)
 
     return local_model.start_worker(app, database.parent / f".{database.name}-studio-script.lock",
                                     "CuePorch studio script worker", process)
