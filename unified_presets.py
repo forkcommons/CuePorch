@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS workspace_preset_default(
  kind TEXT PRIMARY KEY CHECK(kind IN ('embed','watch','theme','registration','review','upload')),
  preset_id TEXT NOT NULL REFERENCES workspace_preset(id) ON DELETE CASCADE,
  password_hash TEXT,
- updated REAL NOT NULL);
+ updated REAL NOT NULL,
+ workspace_scope INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS workspace_preset_apply(
  kind TEXT NOT NULL,
  scope TEXT NOT NULL CHECK(scope IN ('work','folder')),
@@ -299,17 +300,22 @@ def _normalize(con, kind, settings):
     abort(400, "Choose a supported preset kind.")
 
 
-def _set_default_row(con, kind, preset_id, password_hash):
+def _set_default_row(con, kind, preset_id, password_hash, workspace_scope=1):
+    scope = 1 if workspace_scope else 0
     row = con.execute(
-        "SELECT preset_id,password_hash FROM workspace_preset_default WHERE kind=?", (kind,)
+        "SELECT preset_id,password_hash,workspace_scope FROM workspace_preset_default WHERE kind=?",
+        (kind,),
     ).fetchone()
-    if row and row["preset_id"] == preset_id and row["password_hash"] == password_hash:
+    if (row and row["preset_id"] == preset_id and row["password_hash"] == password_hash
+            and row["workspace_scope"] == scope):
         return
     con.execute(
-        """INSERT INTO workspace_preset_default VALUES(?,?,?,?)
+        """INSERT INTO workspace_preset_default(kind,preset_id,password_hash,updated,workspace_scope)
+           VALUES(?,?,?,?,?)
            ON CONFLICT(kind) DO UPDATE SET preset_id=excluded.preset_id,
-           password_hash=excluded.password_hash,updated=excluded.updated""",
-        (kind, preset_id, password_hash, time.time()),
+           password_hash=excluded.password_hash,updated=excluded.updated,
+           workspace_scope=excluded.workspace_scope""",
+        (kind, preset_id, password_hash, time.time(), scope),
     )
 
 
@@ -575,7 +581,8 @@ def _sync_upload_legacy(con, actor):
             "SELECT * FROM workspace_preset WHERE kind='upload' AND legacy_key=?", (key,)
         ).fetchone()
         default = con.execute(
-            """SELECT p.* FROM workspace_preset_default d JOIN workspace_preset p
+            """SELECT p.*, d.workspace_scope AS default_workspace_scope
+               FROM workspace_preset_default d JOIN workspace_preset p
                ON p.id=d.preset_id WHERE d.kind='upload'"""
         ).fetchone()
         target = linked
@@ -597,7 +604,8 @@ def _sync_upload_legacy(con, actor):
             _clear_legacy_key(con, "upload", key, target["id"])
             uid = _update_row(con, target, settings, legacy_key=key, requires=requires)
         if uid is not None and (default is None or default["id"] == uid):
-            _set_default_row(con, "upload", uid, upload["password_hash"])
+            scope = 0 if default is None else default["default_workspace_scope"]
+            _set_default_row(con, "upload", uid, upload["password_hash"], workspace_scope=scope)
 
 
 def reconcile_withdrawn_upload_modes(con, removed):
@@ -699,7 +707,8 @@ def _assignment(con, kind, scope, target):
 
 def _default_preset(con, kind):
     return con.execute(
-        """SELECT p.*, d.password_hash AS default_password_hash
+        """SELECT p.*, d.password_hash AS default_password_hash,
+                  d.workspace_scope AS default_workspace_scope
            FROM workspace_preset_default d JOIN workspace_preset p ON p.id=d.preset_id
            WHERE d.kind=?""",
         (kind,),
@@ -825,13 +834,23 @@ def review_defaults_for_folder(con, folder):
     )
 
 
-def upload_workspace_default(con):
+def _upload_default_for_actor(con, actor=None):
     row = _default_preset(con, "upload")
+    if row is None:
+        return None
+    if (actor is not None and not row["default_workspace_scope"]
+            and row["legacy_key"] != f"upload:{actor}"):
+        return None
+    return row
+
+
+def upload_workspace_default(con, actor=None):
+    row = _upload_default_for_actor(con, actor)
     return _settings(row) if row is not None else None
 
 
-def upload_workspace_password_hash(con):
-    row = _default_preset(con, "upload")
+def upload_workspace_password_hash(con, actor=None):
+    row = _upload_default_for_actor(con, actor)
     return row["default_password_hash"] if row is not None else None
 
 
