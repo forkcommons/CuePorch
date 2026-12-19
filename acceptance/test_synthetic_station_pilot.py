@@ -1,4 +1,4 @@
-"""Full-stack synthetic station pilot verification for CuePorch 0.6.1."""
+"""Full-stack synthetic station pilot verification for CuePorch 0.7.0."""
 
 from contextlib import ExitStack, closing
 import json
@@ -29,7 +29,7 @@ def _stop_app(stack, app):
 
 
 def test_synthetic_station_pilot_end_to_end(tmp_path, monkeypatch, caplog):
-    """Exercise 0.6.1 server onboarding, proxy isolation, WAL, media-key custody, and STARTTLS."""
+    """Exercise 0.7.0 server onboarding, proxy isolation, WAL, media-key custody, and STARTTLS."""
     monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
     root = tmp_path / "pilot-station"
     db_path = tmp_path / "institution.sqlite"
@@ -42,7 +42,7 @@ def test_synthetic_station_pilot_end_to_end(tmp_path, monkeypatch, caplog):
         "--name", "Pilot Station Owner",
     ]) == 0
 
-    # 2. Boot institutional server mode with 0.6.1 production settings
+    # 2. Boot institutional server mode with 0.7.0 production settings
     operator_1 = token_urlsafe(32)
     operator_2 = token_urlsafe(32)
     media_key = token_urlsafe(32)
@@ -58,7 +58,7 @@ def test_synthetic_station_pilot_end_to_end(tmp_path, monkeypatch, caplog):
         # Health & readiness probes
         hz = client.get("/healthz")
         assert hz.status_code == 200
-        assert hz.json["version"] == "0.6.1"
+        assert hz.json["version"] == "0.7.0"
         assert "no-store" in hz.headers["Cache-Control"]
 
         rd = client.get("/ready")
@@ -157,4 +157,4 @@ def test_synthetic_station_pilot_end_to_end(tmp_path, monkeypatch, caplog):
         "docs/quickstart-desktop.md",
         "docs/quickstart-server.md",
     ):
-        assert (ROOT / rel).is_file(), f"Missing expected 0.6.1 artifact: {rel}"
+        assert (ROOT / rel).is_file(), f"Missing expected 0.7.0 artifact: {rel}"
