@@ -52,7 +52,7 @@ def read_options(body):
                 prior=prior.strip() if mode != "fresh" else None)
 
 
-def generate(options):
+def generate(options, stopping=None):
     mode = options["mode"]
     revision = "Write a new script." if mode == "fresh" else (
         "Make the supplied script longer while retaining its purpose and facts." if mode == "longer"
@@ -62,7 +62,7 @@ def generate(options):
               "Avoid inventing factual details; use placeholders where information is missing. " + revision
               + f" Use a {options['tone'].lower()} tone and a target length of {LENGTHS[options['length']]}."
               + "\nScript instructions and source text:\n" + json.dumps(options, ensure_ascii=False))
-    result = local_model.generate(prompt, OUTPUT)
+    result = local_model.generate(prompt, OUTPUT, stopping=stopping)
     text = result.get("script") if isinstance(result, dict) else None
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 30000 or "\x00" in text:
         raise local_model.ModelError("The local model did not return a usable script.")
@@ -212,7 +212,7 @@ def register(app, tx, database, action, actor, occurrence_access):
             requeue()
             return
         try:
-            script = generate(json.loads(job["options"]))
+            script = generate(json.loads(job["options"]), stopping)
         except local_model.ModelError as error:
             if stopping.is_set():
                 requeue()

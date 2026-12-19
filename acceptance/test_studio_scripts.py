@@ -43,7 +43,7 @@ class StudioScripts(unittest.TestCase):
             calls = []
             started, release = Event(), Event()
 
-            def generate(prompt, _output):
+            def generate(prompt, _output, stopping=None):
                 brief = json.loads(prompt.split("\nScript instructions and source text:\n", 1)[1])["brief"]
                 calls.append(brief)
                 if brief == "In flight":

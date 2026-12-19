@@ -154,7 +154,7 @@ def test_ai_usage_ledger_records_jobs_backends_and_filters(tmp_path, monkeypatch
         ))
         wait_caption(client, work, translation_job, "complete")
 
-        def script_ok(prompt, schema, images=None):
+        def script_ok(prompt, schema, images=None, stopping=None):
             return {"script": "Join us at the festival on Saturday."}
 
         monkeypatch.setattr(local_model, "generate", script_ok)
@@ -167,7 +167,7 @@ def test_ai_usage_ledger_records_jobs_backends_and_filters(tmp_path, monkeypatch
         cloud_script = queue_script(client)
         wait_script(client, cloud_script, "ready")
 
-        def script_fail(prompt, schema, images=None):
+        def script_fail(prompt, schema, images=None, stopping=None):
             raise local_model.ModelError("Fixture cloud failure.")
 
         monkeypatch.setattr(local_model, "generate", script_fail)
@@ -329,7 +329,7 @@ def test_soft_usage_limits_warn_without_blocking_and_override_env(tmp_path, monk
     app, root, database = make_workspace(tmp_path, monkeypatch)
     try:
         client = app.test_client()
-        monkeypatch.setattr(local_model, "generate", lambda prompt, schema, images=None: dict(
+        monkeypatch.setattr(local_model, "generate", lambda prompt, schema, images=None, stopping=None: dict(
             script="Join us at the festival on Saturday."
         ))
         first = queue_script(client)

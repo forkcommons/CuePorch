@@ -74,7 +74,7 @@ def selection(ranges, duration):
     return dict(clips=[dict(start=start, end=end) for start, end in ranges], duration=duration)
 
 
-def generate(root, work, job, cues, transcript):
+def generate(root, work, job, cues, transcript, stopping=None):
     media, info = video_source(root, work)
     prompt = (
         "Select up to twelve non-overlapping highlights totaling at most 180 seconds from this timed transcript. "
@@ -99,9 +99,9 @@ def generate(root, work, job, cues, transcript):
                 raise local_model.ModelError("Could not sample a frame at the caption timestamp.")
             images.append(base64.b64encode(result.stdout).decode("ascii"))
         prompt = "The still frames correspond in order to these cue numbers: " + json.dumps([i + 1 for i in indexes]) + "\n" + prompt
-        outcome = local_model.generate(prompt, OUTPUT, images=images)
+        outcome = local_model.generate(prompt, OUTPUT, images=images, stopping=stopping)
     else:
-        outcome = local_model.generate(prompt, OUTPUT)
+        outcome = local_model.generate(prompt, OUTPUT, stopping=stopping)
     duration = round(info["duration"] * 1000)
     return selection(intervals(outcome, cues, duration), duration)
 

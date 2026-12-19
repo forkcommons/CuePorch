@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time
 from types import SimpleNamespace
@@ -2249,7 +2251,7 @@ def test_studio_script_records_backend_captured_before_generation(tmp_path, monk
 
         monkeypatch.setattr(team_ai_policy, "restriction", restriction)
 
-        def generate(prompt, schema):
+        def generate(prompt, schema, stopping=None):
             nonlocal calls, restrict_next
             calls += 1
             assert ai_usage.generation_backend(studio_scripts.STEP) == ("Ollama", "fixture-local:latest")
@@ -3225,7 +3227,7 @@ def test_studio_script_graceful_shutdown_excludes_downtime_and_resumes_cleanly(t
         brief = dict(brief="Explain the graceful fixture.", template="", tone="Direct",
                      length="Short", mode="fresh")
 
-        def generate(prompt, schema):
+        def generate(prompt, schema, stopping=None):
             nonlocal calls
             calls += 1
             if calls == 1:
@@ -3318,3 +3320,284 @@ def test_studio_script_graceful_shutdown_excludes_downtime_and_resumes_cleanly(t
         for worker_thread in workers:
             worker_thread.join(timeout=10)
         stop_app(app)
+
+
+class _BlockingModelHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _write_json(self, payload, *, chunked=False):
+        data = json.dumps(payload).encode("utf8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(f"{len(data):X}\r\n".encode("ascii") + data + b"\r\n0\r\n\r\n")
+        else:
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        self.wfile.flush()
+
+    def _envelope(self, payload):
+        required = set((payload.get("format") or {}).get("required") or [])
+        if "script" in required:
+            result = {"script": "Resumed script."}
+        elif "title" in required:
+            result = {"title": "Resumed title", "description": "Resumed description.", "tags": ["fixture"]}
+        elif "clips" in required:
+            result = {"clips": [{"first": 1, "last": 1}]}
+        else:
+            raise ValueError("Unexpected model schema in shutdown fixture.")
+        return {"done": True, "done_reason": "stop", "response": json.dumps(result)}
+
+    def do_GET(self):
+        if self.path != "/api/tags":
+            self.send_error(404)
+            return
+        try:
+            self._write_json({"models": [{"name": self.server.model}]})
+        except OSError:
+            pass
+
+    def do_POST(self):
+        if self.path != "/api/generate":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length))
+        self.server.requests.append(payload)
+        block = self.server.block
+        if block:
+            self.server.block = False
+        try:
+            if block and self.server.block_stage == "body":
+                data = json.dumps(self._envelope(payload)).encode("utf8")
+                split = len(data) // 2
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(f"{split:X}\r\n".encode("ascii") + data[:split] + b"\r\n")
+                self.wfile.flush()
+                self.server.entered.set()
+                self.server.release.wait(20)
+                self.wfile.write(f"{len(data) - split:X}\r\n".encode("ascii")
+                                 + data[split:] + b"\r\n0\r\n\r\n")
+                self.wfile.flush()
+                return
+            if block:
+                self.server.entered.set()
+                self.server.release.wait(20)
+            if self.server.delay:
+                sleep(self.server.delay)
+            self._write_json(self._envelope(payload), chunked=True)
+        except OSError:
+            pass
+        finally:
+            self.server.done.set()
+
+
+@contextmanager
+def blocking_model_server(monkeypatch, *, block_stage="headers"):
+    model = "fixture-local:latest"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _BlockingModelHandler)
+    server.daemon_threads = True
+    server.model = model
+    server.block = True
+    server.block_stage = block_stage
+    server.delay = 0.0
+    server.requests = []
+    server.entered = Event()
+    server.release = Event()
+    server.done = Event()
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setenv("CUEPORCH_OLLAMA_HOST", origin)
+    monkeypatch.setenv("CUEPORCH_OLLAMA_MODEL", model)
+    try:
+        yield server, origin
+    finally:
+        server.release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def workspace_with_real_model_workers(tmp_path, monkeypatch, origin, model="fixture-local:latest"):
+    clean_environment(monkeypatch)
+    monkeypatch.setenv("CUEPORCH_OLLAMA_HOST", origin)
+    monkeypatch.setenv("CUEPORCH_OLLAMA_MODEL", model)
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True, exist_ok=True)
+    (root / "manifest.json").write_text(
+        json.dumps(dict(schema=1, institution="station", works=[])), encoding="utf8")
+    database = tmp_path / "workspace.sqlite"
+    stops = {}
+    real_start_worker = local_model.start_worker
+
+    def start_worker(app, lock_path, label, process, *, ready=None):
+        stop = real_start_worker(app, lock_path, label, process, ready=ready)
+        stops[label] = stop
+        return stop
+
+    monkeypatch.setattr(local_model, "start_worker", start_worker)
+    monkeypatch.setattr(institution.library_caption_jobs, "start", lambda *args, **kwargs: (lambda: None))
+    monkeypatch.setattr(institution.library_worker, "start", lambda *args, **kwargs: (lambda: None))
+    monkeypatch.setattr(event_replay_captions.ReplayCaptionJobs, "scan", lambda self: None)
+    monkeypatch.setattr(event_captions.LiveCaptionJobs, "scan", lambda self: None)
+    app = create_app(root, database, OPERATOR, "station")
+    return app, root, database, stops
+
+
+def test_studio_script_real_worker_stop_cancels_blocked_ollama_and_resumes(tmp_path, monkeypatch):
+    with blocking_model_server(monkeypatch, block_stage="headers") as (server, origin):
+        prior_threads = {thread.ident for thread in threading.enumerate()}
+        app, root, database, stops = workspace_with_real_model_workers(tmp_path, monkeypatch, origin)
+        active_app = app
+        try:
+            client = app.test_client()
+            brief = dict(brief="Explain the real shutdown fixture.", template="", tone="Direct",
+                         length="Short", mode="fresh")
+            queued = client.post("/api/studio/scripts", headers=AUTH, json=brief)
+            assert queued.status_code == 200, queued.get_data(as_text=True)
+            job_id = queued.json["job"]["id"]
+            assert server.entered.wait(10), "Studio script worker never reached the blocked model request."
+            running = wait_ledger_row(database, job_id, "running")
+            assert running["backend_kind"] == "local"
+            assert running["backend_provider"] == "Ollama"
+            assert running["backend_model"] == "fixture-local:latest"
+            worker = next(thread for thread in threading.enumerate()
+                          if thread.name == "CuePorch studio script worker"
+                          and thread.ident not in prior_threads)
+            assert worker.is_alive()
+
+            stop_scripts = stops["CuePorch studio script worker"]
+            stop_started = time()
+            stop_scripts()
+            stop_finished = time()
+            assert stop_finished - stop_started < 2.0
+            assert not worker.is_alive()
+            assert not server.release.is_set()
+
+            paused = wait_ledger_row(database, job_id, "queued")
+            with sqlite3.connect(database) as con:
+                con.row_factory = sqlite3.Row
+                paused_job = dict(con.execute(
+                    "SELECT * FROM studio_script_job WHERE id=?", (job_id,)
+                ).fetchone())
+                results = con.execute(
+                    "SELECT count(*) FROM team_ai_result WHERE id=?", (job_id,)
+                ).fetchone()[0]
+            assert paused_job["state"] == "queued" and paused_job["error"] is None and paused_job["result"] is None
+            assert paused["status"] == "queued" and paused["error"] is None
+            assert paused["started_at"] == pytest.approx(running["started_at"])
+            assert stop_started - 0.05 <= paused["ended_at"] <= stop_finished + 0.05
+            assert paused["duration_seconds"] == pytest.approx(paused["ended_at"] - paused["started_at"], abs=0.05)
+            assert results == 0
+
+            sleep(0.35)
+            still_paused = wait_ledger_row(database, job_id, "queued")
+            assert still_paused["duration_seconds"] == pytest.approx(paused["duration_seconds"], abs=1e-6)
+            assert still_paused["duration_seconds"] < time() - still_paused["started_at"] - 0.2
+            assert not worker.is_alive()
+
+            server.release.set()
+            assert server.done.wait(5)
+            stop_app(app)
+            active_app = None
+
+            server.delay = 0.2
+            active_app = create_app(root, database, OPERATOR, "station")
+            finished = wait_ledger_row(database, job_id, "ready", timeout=12)
+            with sqlite3.connect(database) as con:
+                con.row_factory = sqlite3.Row
+                finished_job = dict(con.execute(
+                    "SELECT * FROM studio_script_job WHERE id=?", (job_id,)
+                ).fetchone())
+                result = dict(con.execute(
+                    "SELECT * FROM team_ai_result WHERE id=?", (job_id,)
+                ).fetchone())
+            assert finished_job["state"] == "ready" and finished_job["error"] is None
+            assert finished_job["result"] == "Resumed script."
+            assert finished["status"] == "ready" and finished["error"] is None
+            assert finished["started_at"] == pytest.approx(running["started_at"])
+            resumed_duration = finished["duration_seconds"] - paused["duration_seconds"]
+            assert 0.15 <= resumed_duration < 1.0
+            assert (finished["ended_at"] - finished["started_at"]) - finished["duration_seconds"] > 0.3
+            assert result["backend"] == "Ollama" and result["model"] == "fixture-local:latest"
+        finally:
+            server.release.set()
+            if active_app is not None:
+                stop_app(active_app)
+
+
+@pytest.mark.parametrize("step", ["ai_details", library_ai_highlights.STEP])
+def test_video_draft_real_worker_stop_cancels_blocked_ollama_and_requeues(tmp_path, monkeypatch, step):
+    with blocking_model_server(monkeypatch, block_stage="body") as (server, origin):
+        prior_threads = {thread.ident for thread in threading.enumerate()}
+        app, root, database, stops = workspace_with_real_model_workers(tmp_path, monkeypatch, origin)
+        try:
+            work = media_work(root, f"{step}-shutdown-work")
+            write_manifest(root, [work])
+            version = video_version_key(work)
+            if step == library_ai_highlights.STEP:
+                media = root / "objects" / next(
+                    item["sha256"] for item in work["files"] if item["role"] == "playback")
+                monkeypatch.setattr(library_ai_highlights, "video_source", lambda root, cut: (
+                    media, {"duration": 2.0, "width": 1280, "height": 720, "audio": True}))
+            body = dict(version=version, step=step, source_language="en", apply=False)
+            if step == library_ai_highlights.STEP:
+                body.update(prompt="Best moment", sample_frames=False)
+            response = app.test_client().post(
+                f"/api/library/work/{work['id']}/ai-drafts", headers=AUTH, json=body)
+            assert response.status_code == 200, response.get_data(as_text=True)
+            job_id = response.json["jobs"][step]["id"]
+            assert server.entered.wait(10), "Draft worker never reached the blocked model response."
+            running = wait_ledger_row(database, job_id, "running")
+            assert running["backend_kind"] == "local"
+            assert running["backend_provider"] == "Ollama"
+            assert running["backend_model"] == "fixture-local:latest"
+            worker = next(thread for thread in threading.enumerate()
+                          if thread.name == "CuePorch video draft worker"
+                          and thread.ident not in prior_threads)
+            assert worker.is_alive()
+
+            stop_drafts = stops["CuePorch video draft worker"]
+            stop_started = time()
+            stop_drafts()
+            stop_finished = time()
+            assert stop_finished - stop_started < 2.0
+            assert not worker.is_alive()
+            assert not server.release.is_set()
+
+            paused = wait_ledger_row(database, job_id, "queued")
+            with sqlite3.connect(database) as con:
+                con.row_factory = sqlite3.Row
+                paused_job = dict(con.execute(
+                    "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)
+                ).fetchone())
+                results = con.execute(
+                    "SELECT count(*) FROM team_ai_result WHERE id=?", (job_id,)
+                ).fetchone()[0]
+            assert paused_job["state"] == "queued" and paused_job["error"] is None and paused_job["result"] is None
+            assert paused["status"] == "queued" and paused["error"] is None
+            assert paused["started_at"] == pytest.approx(running["started_at"])
+            assert stop_started - 0.05 <= paused["ended_at"] <= stop_finished + 0.05
+            assert paused["duration_seconds"] == pytest.approx(paused["ended_at"] - paused["started_at"], abs=0.05)
+            assert results == 0
+
+            sleep(0.3)
+            still_paused = wait_ledger_row(database, job_id, "queued")
+            assert still_paused["duration_seconds"] == pytest.approx(paused["duration_seconds"], abs=1e-6)
+            assert still_paused["duration_seconds"] < time() - still_paused["started_at"] - 0.15
+            assert not worker.is_alive()
+            server.release.set()
+            assert server.done.wait(5)
+        finally:
+            server.release.set()
+            stop_app(app)
