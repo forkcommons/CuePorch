@@ -21,7 +21,7 @@
   ('Showcases', '/operator/showcases', false, 'manager'),
   ('Manage team members', '/team/members', active == '/team/members', 'manager'),
   ('Team settings', '/team/settings', active == '/team/settings', 'manager'),
-  ('Presets', '/team/presets', active == '/team/presets', 'owner'),
+  ('Presets', '/team/presets?team=1', active == '/team/presets', 'owner'),
   ('Preset transfer', '/operator/presets?team=1', active == '/operator/presets', 'manager'),
   ('Session controls', '/team/session-policy', active == '/team/session-policy', 'manager'),
   ('Organization identity', '/team/organization-link', active == '/team/organization-link', none),

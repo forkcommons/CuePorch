@@ -31,6 +31,68 @@ ASSET_KINDS = {
     "upload": workspace_preset_import.UPLOAD,
 }
 SECRET_KEYS = {"password", "password_hash"}
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _password_value(body):
+    if "password" not in body:
+        return None
+    value = body["password"]
+    if not isinstance(value, str) or len(value) > 256:
+        abort(400, "Enter a password of up to 256 characters.")
+    return value or None
+
+
+def _check_protected_password(body, password, protected):
+    if "password" in body and password is None and protected:
+        abort(400, "Enter a new password for this protected preset.")
+
+
+def _appearance_legacy_key(surface, name):
+    return f"appearance:{surface}:{name}"
+
+
+def _registration_legacy_key(name):
+    return f"registration:{name}"
+
+
+def _ascii_fold(value):
+    return value.translate(_ASCII_LOWER)
+
+
+def _legacy_keys_match(existing_key, legacy_key, existing_name, name):
+    if not isinstance(existing_key, str) or not isinstance(legacy_key, str):
+        return False
+    if _ascii_fold(existing_key) == _ascii_fold(legacy_key):
+        return True
+    return existing_name == name and existing_key.casefold() == legacy_key.casefold()
+
+
+def _workspace_owner(con, actor):
+    if not isinstance(actor, str) or not actor:
+        return False
+    if not actor.startswith("team:"):
+        return True
+    member = con.execute(
+        "SELECT role FROM team_member WHERE id=? AND removed IS NULL", (actor[5:],)
+    ).fetchone()
+    return member is not None and member["role"] == "owner"
+
+
+def _set_apply_password_hash(con, preset_id, password_hash):
+    changed = con.execute(
+        """SELECT 1 FROM workspace_preset_apply
+           WHERE preset_id=? AND password_hash IS NOT ? LIMIT 1""",
+        (preset_id, password_hash),
+    ).fetchone()
+    if changed is None:
+        return
+    con.execute(
+        "UPDATE workspace_preset_apply SET password_hash=? WHERE preset_id=?",
+        (password_hash, preset_id),
+    )
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspace_preset(
  id TEXT PRIMARY KEY,
@@ -173,6 +235,13 @@ def _set_default_row(con, kind, preset_id, password_hash):
 
 
 def _clear_legacy_key(con, kind, legacy_key, except_id=None):
+    duplicate = con.execute(
+        """SELECT 1 FROM workspace_preset
+           WHERE kind=? AND legacy_key=? AND id<>? LIMIT 1""",
+        (kind, legacy_key, except_id or ""),
+    ).fetchone()
+    if duplicate is None:
+        return
     con.execute(
         "UPDATE workspace_preset SET legacy_key=NULL WHERE kind=? AND legacy_key=? AND id<>?",
         (kind, legacy_key, except_id or ""),
@@ -204,12 +273,15 @@ def _sync_legacy_record(con, kind, name, settings, legacy_key, requires):
         "SELECT * FROM workspace_preset WHERE kind=? AND name=?", (kind, name)
     ).fetchone()
     target = linked or named
-    if linked is None and named is not None and named["legacy_key"] not in (None, legacy_key):
-        target = None
+    if (linked is None and named is not None and named["legacy_key"]
+            and not _legacy_keys_match(named["legacy_key"], legacy_key, named["name"], name)):
+        return None
     if target is not None:
         _clear_legacy_key(con, kind, legacy_key, target["id"])
         return _update_row(con, target, settings, name=name, legacy_key=legacy_key,
                            requires=requires)
+    if named is not None:
+        return None
     uid = uuid.uuid4().hex
     now = time.time()
     con.execute(
@@ -226,17 +298,20 @@ def _legacy_present(con, kind, legacy_key):
         parts = legacy_key.split(":", 2)
         if len(parts) != 3:
             return False
-        return con.execute(
-            "SELECT 1 FROM video_appearance_preset WHERE surface=? AND name=?",
-            (parts[1], parts[2]),
-        ).fetchone() is not None
+        return any(
+            row["name"].strip() == parts[2]
+            for row in con.execute(
+                "SELECT name FROM video_appearance_preset WHERE surface=?", (parts[1],)
+            )
+        )
     if kind == "registration":
         parts = legacy_key.split(":", 1)
         if len(parts) != 2:
             return False
-        return con.execute(
-            "SELECT 1 FROM viewer_form_preset WHERE name=?", (parts[1],)
-        ).fetchone() is not None
+        return any(
+            row["name"].strip() == parts[1]
+            for row in con.execute("SELECT name FROM viewer_form_preset")
+        )
     return True
 
 
@@ -248,6 +323,8 @@ def _remove_preset_row(con, uid):
 
 def sync_from_legacy(con, actor):
     """Make legacy per-feature presets visible in the unified store without losing edits."""
+    if not _workspace_owner(con, actor):
+        return
     for row in con.execute(
             "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name"):
         surface = row["surface"]
@@ -264,7 +341,7 @@ def sync_from_legacy(con, actor):
             continue
         values = library_appearance.expanded_settings(surface, raw)
         _sync_legacy_record(con, surface, name, values,
-                            f"appearance:{surface}:{name.casefold()}", 0)
+                            _appearance_legacy_key(surface, name), 0)
     for row in con.execute("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
         try:
             raw = json.loads(row["settings"])
@@ -277,7 +354,7 @@ def sync_from_legacy(con, actor):
             continue
         values = library_registration.configured(raw)
         _sync_legacy_record(con, "registration", name, values,
-                            f"registration:{name.casefold()}", 0)
+                            _registration_legacy_key(name), 0)
     for row in con.execute(
             """SELECT id,kind,legacy_key FROM workspace_preset
                WHERE kind IN ('embed','watch','registration') AND legacy_key IS NOT NULL"""):
@@ -296,10 +373,7 @@ def sync_from_legacy(con, actor):
             raw = {}
         settings = {key: raw.get(key, default) for key, default in review_settings.DEFAULTS.items()}
         requires = bool(review["password_hash"])
-        default = con.execute(
-            """SELECT p.* FROM workspace_preset_default d JOIN workspace_preset p
-               ON p.id=d.preset_id WHERE d.kind='review'"""
-        ).fetchone()
+        default = _default_preset(con, "review")
         linked = con.execute(
             "SELECT * FROM workspace_preset WHERE kind='review' AND legacy_key='review:default'"
         ).fetchone()
@@ -311,7 +385,12 @@ def sync_from_legacy(con, actor):
             _clear_legacy_key(con, "review", "review:default", target["id"])
             uid = _update_row(con, target, settings, legacy_key="review:default",
                               requires=requires)
-        _set_default_row(con, "review", uid, review["password_hash"])
+        if uid is not None:
+            _set_default_row(con, "review", uid, review["password_hash"])
+            if (review["password_hash"] is None or default is None
+                    or default["id"] != uid
+                    or default["default_password_hash"] != review["password_hash"]):
+                _set_apply_password_hash(con, uid, review["password_hash"])
 
     upload = con.execute(
         "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
@@ -419,20 +498,6 @@ def _folder_assignment(con, uid, kind):
 def appearance_for_work(con, uid, surface):
     if surface not in library_appearance.SURFACES:
         return None
-    work = _assignment(con, surface, "work", uid)
-    if work is not None:
-        return _settings(work)
-    if surface == "watch":
-        theme = _assignment(con, "theme", "work", uid)
-        if theme is not None:
-            folder = _folder_assignment(con, uid, "watch")
-            base = _settings(folder) if folder is not None else None
-            if base is None:
-                default = _default_preset(con, "watch")
-                base = _settings(default) if default is not None else None
-            if base is None:
-                base = library_appearance.surface_defaults("watch")
-            return _apply_theme(base, _settings(theme))
     ancestors = _ancestors(con, _placement_folder(con, uid))
     if surface == "embed":
         for folder in ancestors:
@@ -473,6 +538,20 @@ def appearance_for_work(con, uid, surface):
     return None
 
 
+def clear_work_appearance(con, uid, surface):
+    if surface == "embed":
+        con.execute(
+            "DELETE FROM workspace_preset_apply WHERE kind='embed' AND scope='work' AND target=?",
+            (uid,),
+        )
+    elif surface == "watch":
+        con.execute(
+            """DELETE FROM workspace_preset_apply WHERE kind IN ('watch','theme')
+               AND scope='work' AND target=?""",
+            (uid,),
+        )
+
+
 def registration_for_work(con, uid):
     row = _assignment(con, "registration", "work", uid)
     if row is None:
@@ -484,30 +563,31 @@ def registration_for_work(con, uid):
     return _settings(row), row["revision"]
 
 
+def _review_password_hash(con, row, stored_hash):
+    if not row["requires_password"]:
+        return None
+    if stored_hash:
+        return stored_hash
+    if row["legacy_key"] != "review:default":
+        return None
+    legacy = con.execute(
+        "SELECT password_hash FROM review_defaults WHERE id=1"
+    ).fetchone()
+    return legacy["password_hash"] if legacy is not None else None
+
+
 def review_defaults_for_work(con, uid):
     row = _assignment(con, "review", "work", uid)
     if row is None:
         row = _folder_assignment(con, uid, "review")
     if row is not None:
-        password_hash = row["apply_password_hash"]
-        if password_hash is None and row["requires_password"]:
-            legacy = con.execute(
-                "SELECT password_hash FROM review_defaults WHERE id=1"
-            ).fetchone()
-            if legacy is not None:
-                password_hash = legacy["password_hash"]
-        return _settings(row), password_hash
+        return _settings(row), _review_password_hash(con, row, row["apply_password_hash"])
     default = _default_preset(con, "review")
     if default is None:
         return None, None
-    password_hash = default["default_password_hash"]
-    if password_hash is None:
-        legacy = con.execute(
-            "SELECT password_hash FROM review_defaults WHERE id=1"
-        ).fetchone()
-        if legacy is not None:
-            password_hash = legacy["password_hash"]
-    return _settings(default), password_hash
+    return _settings(default), _review_password_hash(
+        con, default, default["default_password_hash"]
+    )
 
 
 def review_defaults_for_folder(con, folder):
@@ -515,25 +595,13 @@ def review_defaults_for_folder(con, folder):
         row = _assignment(con, "review", "folder", ancestor)
         if row is None:
             continue
-        password_hash = row["apply_password_hash"]
-        if password_hash is None and row["requires_password"]:
-            legacy = con.execute(
-                "SELECT password_hash FROM review_defaults WHERE id=1"
-            ).fetchone()
-            if legacy is not None:
-                password_hash = legacy["password_hash"]
-        return _settings(row), password_hash
+        return _settings(row), _review_password_hash(con, row, row["apply_password_hash"])
     default = _default_preset(con, "review")
     if default is None:
         return None, None
-    password_hash = default["default_password_hash"]
-    if password_hash is None:
-        legacy = con.execute(
-            "SELECT password_hash FROM review_defaults WHERE id=1"
-        ).fetchone()
-        if legacy is not None:
-            password_hash = legacy["password_hash"]
-    return _settings(default), password_hash
+    return _settings(default), _review_password_hash(
+        con, default, default["default_password_hash"]
+    )
 
 
 def upload_workspace_default(con):
@@ -612,7 +680,8 @@ def _mirror_registration(con, name, settings, old_name=None):
 
 
 def _save_review_default(con, settings, password_supplied, password_value, clear_hash):
-    if password_supplied and (not isinstance(password_value, str) or len(password_value) > 256):
+    if password_supplied and (
+            not isinstance(password_value, str) or not password_value or len(password_value) > 256):
         abort(400, "Enter a password of up to 256 characters.")
     body = dict(settings)
     if password_supplied:
@@ -630,8 +699,9 @@ def _save_upload_default(con, actor, settings, body, enforce_sharing):
         key: settings.get(key, default) for key, default in library_privacy.DEFAULTS.items()
     }
     payload[library_upload_metadata.FIELD] = settings.get(library_upload_metadata.FIELD, {})
-    if "password" in body:
-        payload["password"] = body["password"]
+    password = _password_value(body)
+    if password is not None:
+        payload["password"] = password
     saved, password_hash, metadata = library_privacy.save_upload_defaults(
         con, actor, payload, enforce_sharing
     )
@@ -642,14 +712,14 @@ def _save_upload_default(con, actor, settings, body, enforce_sharing):
 
 
 def _update_metadata_refs(con, fields, name, replacement=None):
-    target = name.casefold()
+    target = _ascii_fold(name)
 
     def changed(metadata):
         result = dict(metadata)
         dirty = False
         for field in fields:
             value = result.get(field)
-            if isinstance(value, str) and value.casefold() == target:
+            if isinstance(value, str) and _ascii_fold(value) == target:
                 if replacement is None:
                     result.pop(field)
                 else:
@@ -711,20 +781,47 @@ def _update_metadata_refs(con, fields, name, replacement=None):
         )
 
 
+def _preset_name_exists(con, kind, name):
+    target = _ascii_fold(name)
+    return any(
+        _ascii_fold(row["name"]) == target
+        for row in con.execute("SELECT name FROM workspace_preset WHERE kind=?", (kind,))
+    )
+
+
+def _legacy_watch_exists(con, name):
+    target = _ascii_fold(name)
+    return any(
+        _ascii_fold(row["name"]) == target
+        for row in con.execute(
+            "SELECT name FROM video_appearance_preset WHERE surface='watch'"
+        )
+    )
+
+
+def _metadata_ref_fields(con, kind, name):
+    if kind == "embed":
+        return {"embed_preset"}
+    if kind == "watch":
+        fields = {"page_preset"}
+        if not _preset_name_exists(con, "theme", name):
+            fields.add("theme_preset")
+        return fields
+    if kind == "theme":
+        return set() if _legacy_watch_exists(con, name) else {"theme_preset"}
+    return set()
+
+
 def _cleanup_metadata_refs(con, kind, name):
-    fields = {
-        "embed": {"embed_preset"},
-        "watch": {"page_preset", "theme_preset"},
-        "theme": {"theme_preset"},
-    }.get(kind)
+    fields = _metadata_ref_fields(con, kind, name)
     if fields:
         _update_metadata_refs(con, fields, name)
 
 
 def delete_legacy_appearance(con, surface, name):
     row = con.execute(
-        "SELECT id FROM workspace_preset WHERE kind=? AND legacy_key=?",
-        (surface, f"appearance:{surface}:{name.casefold()}"),
+        "SELECT id FROM workspace_preset WHERE kind=? AND (legacy_key=? OR name=?)",
+        (surface, _appearance_legacy_key(surface, name), name),
     ).fetchone()
     if row is not None:
         _remove_preset_row(con, row["id"])
@@ -732,32 +829,27 @@ def delete_legacy_appearance(con, surface, name):
 
 
 def _rename_metadata_refs(con, kind, old_name, new_name):
-    fields = {
-        "embed": {"embed_preset"},
-        "watch": {"page_preset", "theme_preset"},
-        "theme": {"theme_preset"},
-    }.get(kind)
+    fields = _metadata_ref_fields(con, kind, old_name)
     if fields:
         _update_metadata_refs(con, fields, old_name, new_name)
 
 
 def _set_default(con, row, body, actor, enforce_sharing):
     _check_revision(row, body)
-    if "password" in body and (
-            not isinstance(body["password"], str) or len(body["password"]) > 256):
-        abort(400, "Enter a password of up to 256 characters.")
+    password = _password_value(body)
+    password_supplied = password is not None
     kind = row["kind"]
     settings = _settings(row)
     requires = bool(row["requires_password"])
     if kind == "review":
-        password_supplied = "password" in body
+        _check_protected_password(body, password, requires)
         previous = _default_preset(con, "review")
         if requires and not password_supplied:
             if not (previous is not None and previous["id"] == row["id"]
                     and previous["default_password_hash"]):
                 abort(400, "Enter a new password to save this protected preset as the default.")
         saved, password_hash = _save_review_default(
-            con, settings, password_supplied, body.get("password"),
+            con, settings, password_supplied, password,
             not requires and not password_supplied,
         )
         settings = _review_settings(con, saved)
@@ -765,10 +857,14 @@ def _set_default(con, row, body, actor, enforce_sharing):
         uid = _update_row(con, row, settings, legacy_key="review:default",
                           requires=bool(password_hash))
         _set_default_row(con, "review", uid, password_hash)
+        if (password_hash is None or previous is None or previous["id"] != uid
+                or previous["default_password_hash"] != password_hash):
+            _set_apply_password_hash(con, uid, password_hash)
     elif kind == "upload":
-        password_supplied = "password" in body
+        protected = requires or settings.get("visibility") == "password"
+        _check_protected_password(body, password, protected)
         previous = _default_preset(con, "upload")
-        if requires and not password_supplied and not (
+        if protected and not password_supplied and not (
                 previous is not None and previous["id"] == row["id"]
                 and previous["default_password_hash"]):
             abort(400, "Enter a new password to save this protected preset as the default.")
@@ -821,11 +917,11 @@ def _record_apply(con, kind, scope, target, preset_id, password_hash):
 
 
 def _apply_review_links(con, work_ids, row, body, folder=None):
-    if "password" in body and (
-            not isinstance(body["password"], str) or len(body["password"]) > 256):
-        abort(400, "Enter a password of up to 256 characters.")
+    password = _password_value(body)
+    password_supplied = password is not None
     settings = _settings(row)
-    password_supplied = "password" in body
+    protected = bool(row["requires_password"])
+    _check_protected_password(body, password, protected)
     links = []
     if work_ids:
         placeholders = ",".join("?" for _ in work_ids)
@@ -858,22 +954,24 @@ def _apply_review_links(con, work_ids, row, body, folder=None):
             (folder,),
         ).fetchall()
     fallback_hash = None
-    for link in links:
-        if link["password_hash"]:
-            fallback_hash = link["password_hash"]
-            break
-    if fallback_hash is None:
-        legacy = con.execute(
-            "SELECT password_hash FROM review_defaults WHERE id=1"
-        ).fetchone()
-        fallback_hash = legacy["password_hash"] if legacy is not None else None
-    if row["requires_password"] and not password_supplied and fallback_hash is None:
-        abort(400, "Enter a password for this protected review preset.")
+    if protected:
+        for link in links:
+            if link["password_hash"]:
+                fallback_hash = link["password_hash"]
+                break
+        if fallback_hash is None and row["legacy_key"] == "review:default":
+            legacy = con.execute(
+                "SELECT password_hash FROM review_defaults WHERE id=1"
+            ).fetchone()
+            fallback_hash = legacy["password_hash"] if legacy is not None else None
+        if not password_supplied and fallback_hash is None:
+            abort(400, "Enter a password for this protected review preset.")
     if password_supplied:
-        password_hash = (generate_password_hash(body["password"])
-                         if body["password"] else None)
-    else:
+        password_hash = generate_password_hash(password)
+    elif protected:
         password_hash = fallback_hash
+    else:
+        password_hash = None
     for link in links:
         if password_supplied:
             con.execute(
@@ -889,7 +987,7 @@ def _apply_review_links(con, work_ids, row, body, folder=None):
             )
         review_feedback.save_settings(con, link["id"], settings)
         review_settings.write_appearance(con, link["id"], settings)
-    return password_hash
+    return password_hash if protected else None
 
 
 def _apply_upload_work(con, action, work, row, body, enforce_sharing):
@@ -898,8 +996,11 @@ def _apply_upload_work(con, action, work, row, body, enforce_sharing):
     privacy = library_privacy.DEFAULTS | {
         key: settings.get(key, default) for key, default in library_privacy.DEFAULTS.items()
     }
-    if "password" in body:
-        privacy["password"] = body["password"]
+    password = _password_value(body)
+    protected = bool(row["requires_password"]) or settings.get("visibility") == "password"
+    _check_protected_password(body, password, protected)
+    if password is not None:
+        privacy["password"] = password
     existing = library_privacy.get_privacy(con, uid)
     normalized, password_hash = library_privacy.requested_settings(
         privacy, existing["password_hash"] if existing is not None else None
@@ -926,8 +1027,11 @@ def _apply_upload_folder(con, action, read_works, folder, row, body, enforce_sha
     privacy = library_privacy.DEFAULTS | {
         key: settings.get(key, default) for key, default in library_privacy.DEFAULTS.items()
     }
-    if "password" in body:
-        privacy["password"] = body["password"]
+    password = _password_value(body)
+    protected = bool(row["requires_password"]) or settings.get("visibility") == "password"
+    _check_protected_password(body, password, protected)
+    if password is not None:
+        privacy["password"] = password
     direct = con.execute(
         "SELECT * FROM library_folder_privacy WHERE folder=?", (folder,)
     ).fetchone()
@@ -982,9 +1086,15 @@ def _apply_preset(con, read_works, action, enforce_sharing, row, body):
     if scope == "work":
         work = _work(con, read_works, target)
         uid = work["id"]
-        if kind in ("embed", "watch"):
-            library_appearance.store(con, uid, kind, settings)
-            _record_apply(con, kind, "work", uid, row["id"], None)
+        if kind == "embed":
+            library_appearance.store(con, uid, "embed", settings)
+            _record_apply(con, "embed", "work", uid, row["id"], None)
+        elif kind == "watch":
+            theme = _assignment(con, "theme", "work", uid)
+            snapshot = (_apply_theme(settings, _settings(theme))
+                        if theme is not None else settings)
+            library_appearance.store(con, uid, "watch", snapshot)
+            _record_apply(con, "watch", "work", uid, row["id"], None)
         elif kind == "theme":
             base = library_appearance.read_settings(con, uid, "watch")
             if base is None:
@@ -1043,14 +1153,12 @@ def _create_preset(con, body, actor, enforce_sharing):
     default = body.get("default", body.get("set_default", False))
     if type(default) is not bool:
         abort(400, "Choose whether this preset is the workspace default.")
-    if "password" in body and (
-            not isinstance(body["password"], str) or len(body["password"]) > 256):
-        abort(400, "Enter a password of up to 256 characters.")
+    password = _password_value(body)
     requires = bool(body.get("requires_new_password", False))
     if kind == "review":
-        requires = requires or bool(body.get("password"))
+        requires = requires or password is not None
     elif kind == "upload":
-        requires = requires or settings.get("visibility") == "password" or bool(body.get("password"))
+        requires = requires or settings.get("visibility") == "password" or password is not None
     else:
         requires = False
     uid = uuid.uuid4().hex
@@ -1058,10 +1166,10 @@ def _create_preset(con, body, actor, enforce_sharing):
     legacy_key = None
     if kind in ("embed", "watch"):
         _mirror_appearance(con, kind, name, settings)
-        legacy_key = f"appearance:{kind}:{name.casefold()}"
+        legacy_key = _appearance_legacy_key(kind, name)
     elif kind == "registration":
         _mirror_registration(con, name, settings)
-        legacy_key = f"registration:{name.casefold()}"
+        legacy_key = _registration_legacy_key(name)
     con.execute(
         """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
            requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -1090,9 +1198,8 @@ def _update_preset(con, row, body, actor, enforce_sharing):
         settings = _settings(row)
     if "requires_new_password" in body and type(body["requires_new_password"]) is not bool:
         abort(400, "Choose whether this preset requires a new password.")
-    if "password" in body and (
-            not isinstance(body["password"], str) or len(body["password"]) > 256):
-        abort(400, "Enter a password of up to 256 characters.")
+    password = _password_value(body)
+    password_supplied = password is not None
     if name != old_name and con.execute(
             "SELECT 1 FROM workspace_preset WHERE kind=? AND name=? AND id<>?",
             (kind, name, row["id"]),
@@ -1105,39 +1212,56 @@ def _update_preset(con, row, body, actor, enforce_sharing):
     elif kind == "review":
         if "requires_new_password" in body:
             requires = body["requires_new_password"]
-        if "password" in body:
-            requires = bool(body["password"])
+        if password_supplied:
+            requires = True
+        _check_protected_password(
+            body, password, bool(row["requires_password"]) or requires
+        )
     elif kind == "upload":
+        old_settings = _settings(row)
         requires = settings.get("visibility") == "password"
         if "requires_new_password" in body:
             requires = body["requires_new_password"]
-        elif row["requires_password"] and settings.get("visibility") == _settings(row).get("visibility"):
+        elif row["requires_password"] and settings.get("visibility") == old_settings.get("visibility"):
             requires = True
+        _check_protected_password(
+            body, password,
+            bool(row["requires_password"]) or requires
+            or settings.get("visibility") == "password",
+        )
 
     if kind in ("embed", "watch"):
         _mirror_appearance(con, kind, name, settings, old_name=old_name)
         if name != old_name:
             _rename_metadata_refs(con, kind, old_name, name)
         _update_row(con, row, settings, name=name,
-                    legacy_key=f"appearance:{kind}:{name.casefold()}", requires=False)
+                    legacy_key=_appearance_legacy_key(kind, name), requires=False)
     elif kind == "registration":
         _mirror_registration(con, name, settings, old_name=old_name)
         _update_row(con, row, settings, name=name,
-                    legacy_key=f"registration:{name.casefold()}", requires=False)
+                    legacy_key=_registration_legacy_key(name), requires=False)
     elif kind == "theme":
         if name != old_name:
             _rename_metadata_refs(con, "theme", old_name, name)
         _update_row(con, row, settings, name=name, requires=False)
     elif kind == "review" and is_default:
+        previous = _default_preset(con, "review")
+        if requires and not password_supplied:
+            if not (previous is not None and previous["id"] == row["id"]
+                    and previous["default_password_hash"]):
+                abort(400, "Enter a new password for this protected review preset.")
         saved, password_hash = _save_review_default(
-            con, settings, "password" in body, body.get("password"),
-            body.get("requires_new_password") is False and "password" not in body,
+            con, settings, password_supplied, password,
+            body.get("requires_new_password") is False and not password_supplied,
         )
         saved = _review_settings(con, saved)
         _clear_legacy_key(con, "review", "review:default", row["id"])
         uid = _update_row(con, row, saved, name=name, legacy_key="review:default",
                           requires=bool(password_hash))
         _set_default_row(con, "review", uid, password_hash)
+        if (password_hash is None or previous is None or previous["id"] != uid
+                or previous["default_password_hash"] != password_hash):
+            _set_apply_password_hash(con, uid, password_hash)
     elif kind == "upload" and is_default:
         canonical, password_hash = _save_upload_default(
             con, actor, settings, body, enforce_sharing
@@ -1146,6 +1270,12 @@ def _update_preset(con, row, body, actor, enforce_sharing):
         uid = _update_row(con, row, canonical, name=name,
                           legacy_key=f"upload:{actor}", requires=bool(password_hash))
         _set_default_row(con, "upload", uid, password_hash)
+    elif kind == "review":
+        _update_row(con, row, settings, name=name, requires=requires)
+        if not requires:
+            _set_apply_password_hash(con, row["id"], None)
+        elif password_supplied:
+            _set_apply_password_hash(con, row["id"], generate_password_hash(password))
     else:
         _update_row(con, row, settings, name=name, requires=requires)
     return _preset_row(con, row["id"])
@@ -1165,10 +1295,10 @@ def _duplicate_preset(con, row, body):
     legacy_key = None
     if kind in ("embed", "watch"):
         _mirror_appearance(con, kind, name, settings)
-        legacy_key = f"appearance:{kind}:{name.casefold()}"
+        legacy_key = _appearance_legacy_key(kind, name)
     elif kind == "registration":
         _mirror_registration(con, name, settings)
-        legacy_key = f"registration:{name.casefold()}"
+        legacy_key = _registration_legacy_key(name)
     uid = uuid.uuid4().hex
     now = time.time()
     con.execute(
@@ -1258,19 +1388,11 @@ def _import_preset(con, body, actor, enforce_sharing):
     requires_record = record.get("requires_new_password")
     if kind in ("review", "upload") and type(requires_record) is not bool:
         abort(400, "Include the preset's password requirement.")
-    if "password" in body and (
-            not isinstance(body["password"], str) or len(body["password"]) > 256):
-        abort(400, "Enter a password of up to 256 characters.")
+    password = _password_value(body)
+    password_supplied = password is not None
     if package is not None:
         workspace_preset_import.restore_assets(con, ASSET_KINDS[kind], raw, package)
     settings = _normalize(con, kind, raw)
-    password = body.get("password")
-    if kind in ("review", "upload"):
-        protected = bool(requires_record) or (
-            kind == "upload" and settings.get("visibility") == "password"
-        )
-        if protected and not password:
-            abort(400, "Enter a new password to import this protected preset.")
 
     existing = con.execute(
         "SELECT * FROM workspace_preset WHERE kind=? AND name=?", (kind, name)
@@ -1290,6 +1412,12 @@ def _import_preset(con, body, actor, enforce_sharing):
     else:
         make_default = False
     make_default = make_default or existing_is_default
+    if kind in ("review", "upload"):
+        protected = bool(requires_record) or (
+            kind == "upload" and settings.get("visibility") == "password"
+        )
+        if protected and make_default and not password_supplied:
+            abort(400, "Enter a new password to import this protected preset.")
     if existing is not None and not replace:
         if kind in ("review", "upload") and make_default and default is not None:
             abort(409, "Defaults are already saved here. Approve replacing them before importing.")
@@ -1304,11 +1432,11 @@ def _import_preset(con, body, actor, enforce_sharing):
     if kind in ("embed", "watch", "theme", "registration"):
         legacy_key = None
         if kind in ("embed", "watch"):
-            legacy_key = f"appearance:{kind}:{name.casefold()}"
+            legacy_key = _appearance_legacy_key(kind, name)
             _mirror_appearance(con, kind, name, settings,
                                old_name=existing["name"] if existing is not None else None)
         elif kind == "registration":
-            legacy_key = f"registration:{name.casefold()}"
+            legacy_key = _registration_legacy_key(name)
             _mirror_registration(con, name, settings,
                                  old_name=existing["name"] if existing is not None else None)
         if existing is None:
@@ -1321,13 +1449,12 @@ def _import_preset(con, body, actor, enforce_sharing):
             con.execute(
                 """UPDATE workspace_preset SET name=?,settings=?,revision=?,legacy_key=?,
                    requires_password=0,updated=? WHERE id=?""",
-                (existing["name"], _encoded(settings), _revision(), legacy_key, now, uid),
+                (name, _encoded(settings), _revision(), legacy_key, now, uid),
             )
         if make_default:
             _set_default_row(con, kind, uid, None)
     elif kind == "review":
         if make_default:
-            password_supplied = "password" in body
             saved, password_hash = _save_review_default(
                 con, settings, password_supplied, password,
                 not requires_record and not password_supplied,
@@ -1343,12 +1470,15 @@ def _import_preset(con, body, actor, enforce_sharing):
                 )
             else:
                 con.execute(
-                    """UPDATE workspace_preset SET settings=?,revision=?,legacy_key=?,
+                    """UPDATE workspace_preset SET name=?,settings=?,revision=?,legacy_key=?,
                        requires_password=?,updated=? WHERE id=?""",
-                    (_encoded(saved), _revision(), "review:default",
+                    (name, _encoded(saved), _revision(), "review:default",
                      int(bool(password_hash)), now, uid),
                 )
             _set_default_row(con, "review", uid, password_hash)
+            if (password_hash is None or default is None or default["id"] != uid
+                    or default["default_password_hash"] != password_hash):
+                _set_apply_password_hash(con, uid, password_hash)
         else:
             requires = int(bool(requires_record))
             if existing is None:
@@ -1359,10 +1489,12 @@ def _import_preset(con, body, actor, enforce_sharing):
                 )
             else:
                 con.execute(
-                    """UPDATE workspace_preset SET settings=?,revision=?,requires_password=?,
+                    """UPDATE workspace_preset SET name=?,settings=?,revision=?,requires_password=?,
                        updated=? WHERE id=?""",
-                    (_encoded(settings), _revision(), requires, now, uid),
+                    (name, _encoded(settings), _revision(), requires, now, uid),
                 )
+                if not requires:
+                    _set_apply_password_hash(con, uid, None)
     else:
         if make_default:
             canonical, password_hash = _save_upload_default(
@@ -1380,9 +1512,9 @@ def _import_preset(con, body, actor, enforce_sharing):
                 )
             else:
                 con.execute(
-                    """UPDATE workspace_preset SET settings=?,revision=?,legacy_key=?,
+                    """UPDATE workspace_preset SET name=?,settings=?,revision=?,legacy_key=?,
                        requires_password=?,updated=? WHERE id=?""",
-                    (_encoded(canonical), _revision(), legacy_key, requires, now, uid),
+                    (name, _encoded(canonical), _revision(), legacy_key, requires, now, uid),
                 )
             _set_default_row(con, "upload", uid, password_hash)
         else:
@@ -1395,9 +1527,9 @@ def _import_preset(con, body, actor, enforce_sharing):
                 )
             else:
                 con.execute(
-                    """UPDATE workspace_preset SET settings=?,revision=?,requires_password=?,
+                    """UPDATE workspace_preset SET name=?,settings=?,revision=?,requires_password=?,
                        updated=? WHERE id=?""",
-                    (_encoded(settings), _revision(), requires, now, uid),
+                    (name, _encoded(settings), _revision(), requires, now, uid),
                 )
     row = _preset_row(con, uid)
     serialized = _serialize(con, row)
@@ -1421,7 +1553,8 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing,
              read_library_works, action):
     @app.get("/team/presets")
     def workspace_presets_page():
-        return private(render_template("workspace_presets.html"))
+        return private(render_template("workspace_presets.html",
+                                       team=request.args.get("team") == "1"))
 
     @app.get("/api/presets")
     def list_workspace_presets():

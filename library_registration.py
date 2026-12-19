@@ -541,7 +541,8 @@ def check_timing(settings, duration):
         abort(422, "Choose a registration time before the end of the video.")
 
 
-def operator_form(con, kind, uid, protected_public=False, *, duration=None, vimeo_source=None):
+def operator_form(con, kind, uid, protected_public=False, *, duration=None, vimeo_source=None,
+                  actor=None):
     if request.method == "POST":
         return vimeo_definition(kind, vimeo_source, duration)
     revision, config = read_form(con, kind, uid)
@@ -562,7 +563,7 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
             save_preset(con, name, updated)
             try:
                 import unified_presets
-                unified_presets.sync_from_legacy(con, None)
+                unified_presets.sync_from_legacy(con, actor)
             except sqlite3.OperationalError:
                 pass
         if config != updated:
@@ -641,7 +642,7 @@ def register(app, tx, staff, get_work, protected_public):
 
     @app.route("/api/library/work/<uid>/registration", methods=["GET", "PUT", "POST"])
     def video_registration(uid):
-        staff()
+        actor = staff()
         with tx() as con:
             work = get_work(con, uid)
             if work.get("asset_type", "video") != "video":
@@ -650,7 +651,8 @@ def register(app, tx, staff, get_work, protected_public):
             source_id = work.get("source_id")
             payload = operator_form(con, "video", uid, protected_public(con, uid),
                                     duration=work.get("duration_seconds"),
-                                    vimeo_source=f"/videos/{source_id}" if vimeo_history and source_id else None)
+                                    vimeo_source=f"/videos/{source_id}" if vimeo_history and source_id else None,
+                                    actor=actor)
             if request.method != "POST":
                 payload["vimeo_history"] = vimeo_history
             return payload

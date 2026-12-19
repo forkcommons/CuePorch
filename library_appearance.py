@@ -219,7 +219,7 @@ def save_preset(con, surface, name, values, *, replace=True):
 def register(app, tx, staff, get_work, read_works, title_for, root):
     @app.route("/api/library/work/<uid>/appearance/<surface>", methods=["GET", "PUT", "DELETE"])
     def video_appearance(uid, surface):
-        staff()
+        actor = staff()
         if surface not in SURFACES:
             abort(404)
         with tx() as con:
@@ -228,6 +228,11 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                 abort(404)
             if request.method == "DELETE":
                 con.execute("DELETE FROM video_appearance WHERE work=? AND surface=?", (uid, surface))
+                try:
+                    import unified_presets
+                    unified_presets.clear_work_appearance(con, uid, surface)
+                except sqlite3.OperationalError:
+                    pass
             if request.method == "PUT":
                 body = request.get_json()
                 if isinstance(body, dict) and body.get("logo"):
@@ -243,7 +248,7 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                     save_preset(con, surface, name, values)
                     try:
                         import unified_presets
-                        unified_presets.sync_from_legacy(con, None)
+                        unified_presets.sync_from_legacy(con, actor)
                     except sqlite3.OperationalError:
                         pass
                 store(con, uid, surface, values)

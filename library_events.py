@@ -1021,7 +1021,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
 
     @app.route("/api/live-events/<uid>/registration", methods=["GET", "PUT", "POST"])
     def event_registration(uid):
-        staff()
+        actor = staff()
         try:
             with locked(uid), tx() as con:
                 read(con, uid)
@@ -1035,7 +1035,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                         abort(409, "Set whether viewers register before preparing the encoder.")
                 source = con.execute("SELECT source_id FROM vimeo_live_event_cutover WHERE event=?", (uid,)).fetchone()
                 return library_registration.operator_form(con, "event", uid,
-                                                          vimeo_source=f"/live_events/{source['source_id']}" if source else None)
+                                                          vimeo_source=f"/live_events/{source['source_id']}" if source else None,
+                                                          actor=actor)
         except Timeout:
             abort(409, "Another operation is preparing this event.")
 

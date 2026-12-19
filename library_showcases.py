@@ -673,12 +673,13 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
 
     @app.route("/api/showcases/<uid>/registration", methods=["GET", "PUT", "POST"])
     def showcase_registration(uid):
-        staff()
+        actor = staff()
         with tx() as con:
             get_showcase(con, uid)
             source = con.execute("SELECT source FROM video_showcase_migration WHERE showcase=?", (uid,)).fetchone()
             return private(library_registration.operator_form(con, "showcase", uid,
-                                                              vimeo_source=source["source"] if source else None))
+                                                              vimeo_source=source["source"] if source else None,
+                                                              actor=actor))
 
     @app.post("/api/showcases/<uid>/registration/import")
     def import_showcase_registrants(uid):

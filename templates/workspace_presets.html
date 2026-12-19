@@ -4,7 +4,8 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
 <title>Presets · CuePorch</title>
 <body>
-{% include "team_navigation.html" %}
+{% if team %}{% include "team_navigation.html" %}
+{% else %}{% include "operator_navigation.html" %}{% endif %}
 <main>
   <h1>Presets</h1>
   <p>Save, reuse and apply workspace presets across embed, watch page, page theme, registration, review and upload defaults.</p>
