@@ -281,7 +281,16 @@ def test_setup_fails_closed_while_worker_abandoned_then_recovers(tmp_path, monke
             assert ready.status_code == 503
             unhealthy = ready.json['unhealthy_workers']
             assert [item['label'] for item in unhealthy] == ['CuePorch lifecycle fixture worker']
+            assert set(unhealthy[0]) == {'label', 'state', 'stopped', 'lock_held'}
             assert unhealthy[0]['state'] == 'abandoned' and unhealthy[0]['lock_held'] is True
+            assert unhealthy[0]['stopped'] is False
+            body = ready.get_data(as_text=True)
+            for secret in (
+                str(home), json.dumps(str(home))[1:-1], str(tmp_path),
+                json.dumps(str(tmp_path))[1:-1], '.ai-draft-run.lock',
+                'lock_path', 'detail', 'did not stop',
+            ):
+                assert secret not in body
             release.set()
             deadline = time.monotonic() + 5
             while local_model.active_workers() and time.monotonic() < deadline:

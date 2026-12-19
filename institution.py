@@ -456,16 +456,23 @@ def create_app(root, database, operator, institution, simulation=None, *,
             local_model.check_worker_write()
         con = sqlite3.connect(database, timeout=30)
         con.row_factory = sqlite3.Row
+        frame = local_model.begin_publications() if write else None
         try:
             con.execute("PRAGMA busy_timeout=30000")
             con.execute("PRAGMA foreign_keys=ON")
             con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield con
             if write:
-                local_model.check_worker_write()
-            con.commit()
+                with local_model.worker_publication():
+                    local_model.check_worker_write()
+                    con.commit()
+                    local_model.commit_publications(frame)
+            else:
+                con.commit()
         except BaseException:
             con.rollback()
+            if frame is not None:
+                local_model.abort_publications(frame)
             raise
         finally:
             con.close()

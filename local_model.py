@@ -9,8 +9,9 @@ import socket
 import ssl
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Event, Lock, RLock, Thread, local
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from filelock import FileLock, Timeout
@@ -51,11 +52,9 @@ class WorkerStatus:
     def as_dict(self):
         return dict(
             label=self.label,
-            lock_path=self.lock_path,
             state=self.state,
             stopped=self.stopped,
             lock_held=self.lock_held,
-            detail=self.detail,
         )
 
 
@@ -70,6 +69,7 @@ class _Worker:
         self.lock_key = os.path.normcase(os.path.abspath(self.lock_path))
         self.label = label
         self.stopping = stopping
+        self.gate = RLock()
         self.thread = None
         self.state = "starting"
         self.sealed = False
@@ -101,11 +101,28 @@ def _worker_status(handle):
 
 def _active_handles():
     with _WORKER_LOCK:
-        handles = list(_WORKER_REGISTRY.values())
+        handles = [
+            handle
+            for group in _WORKER_REGISTRY.values()
+            for handle in group
+        ]
     return [
         handle for handle in handles
         if handle.thread is not None and handle.thread.is_alive()
     ]
+
+
+def _discard_worker(handle):
+    with _WORKER_LOCK:
+        handles = _WORKER_REGISTRY.get(handle.lock_key)
+        if not handles:
+            return
+        try:
+            handles.remove(handle)
+        except ValueError:
+            return
+        if not handles:
+            del _WORKER_REGISTRY[handle.lock_key]
 
 
 def active_workers():
@@ -140,6 +157,119 @@ def worker_finalize():
         yield
     finally:
         _WORKER_CONTEXT.finalizing = previous
+
+
+class PreparedPublication:
+    """External side effects staged in memory until the owning transaction commits."""
+
+    def __init__(self, commit, abort=None):
+        self._commit = commit
+        self._abort = abort
+        self._finished = False
+
+    def commit(self):
+        if self._finished:
+            return
+        self._finished = True
+        self._commit()
+
+    def abort(self):
+        if self._finished:
+            return
+        self._finished = True
+        if self._abort is not None:
+            self._abort()
+
+
+_TX_PUBLICATIONS = local()
+
+
+def _as_publication(publication):
+    if hasattr(publication, "commit") and hasattr(publication, "abort"):
+        return publication
+    return PreparedPublication(publication)
+
+
+def begin_publications():
+    stack = getattr(_TX_PUBLICATIONS, "stack", None)
+    if stack is None:
+        stack = []
+        _TX_PUBLICATIONS.stack = stack
+    frame = []
+    stack.append(frame)
+    return frame
+
+
+def defer_publication(publication):
+    publication = _as_publication(publication)
+    stack = getattr(_TX_PUBLICATIONS, "stack", None)
+    if stack:
+        stack[-1].append(publication)
+        return
+    with worker_publication():
+        publication.commit()
+
+
+def commit_publications(frame):
+    stack = getattr(_TX_PUBLICATIONS, "stack", None)
+    if stack and stack[-1] is frame:
+        stack.pop()
+    if stack:
+        stack[-1].extend(frame)
+        return
+    index = 0
+    try:
+        for index, publication in enumerate(frame):
+            publication.commit()
+    except BaseException:
+        for pending in reversed(frame[index + 1:]):
+            pending.abort()
+        raise
+
+
+def abort_publications(frame):
+    stack = getattr(_TX_PUBLICATIONS, "stack", None)
+    if stack and stack[-1] is frame:
+        stack.pop()
+    for publication in reversed(frame):
+        publication.abort()
+
+
+@contextmanager
+def worker_publication():
+    """Serialize worker side effects with stop() closing the gate before returning."""
+    handle = getattr(_WORKER_CONTEXT, "handle", None)
+    if handle is None:
+        yield
+        return
+    with handle.gate:
+        with _WORKER_LOCK:
+            inactive = handle.sealed or handle.superseded
+        if inactive:
+            raise WorkerInactive(f"{handle.label} is no longer active for this workspace.")
+        check_worker_write()
+        yield
+
+
+def catalog_lock(root, timeout=30.0):
+    """Acquire the catalog lock while honoring worker ownership and stop requests."""
+    lock = FileLock(str(Path(root) / ".catalog.lock"), timeout=0)
+    deadline = monotonic() + timeout
+    while True:
+        check_worker_write()
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            if monotonic() >= deadline:
+                raise
+            sleep(0.05)
+            continue
+        try:
+            check_worker_write()
+        except BaseException:
+            lock.release()
+            raise
+        return lock
 
 
 def _cancelled(stopping):
@@ -401,21 +531,29 @@ def generate(prompt, schema, *, images=None, stopping=None):
         raise ModelError("The configured local model returned invalid JSON.") from exc
 
 
-def start_worker(app, lock_path, label, process, *, ready=None):
+def start_worker(app, lock_path, label, process, *, ready=None, stopping=None):
     if not (ready or runtime)():
         return lambda: WorkerStatus(label, str(lock_path), "stopped", True, False)
-    stopping = Event()
+    if stopping is None:
+        stopping = Event()
     handle = _Worker(lock_path, label, stopping)
     with _WORKER_LOCK:
-        existing = _WORKER_REGISTRY.get(handle.lock_key)
-        if existing is not None:
-            if existing.thread is not None and existing.thread.is_alive():
-                raise WorkerUnavailable(
-                    f"{label} cannot start because {existing.label} is still {existing.state} "
-                    "for this workspace. Wait for it to stop or restart CuePorch."
-                )
+        registered = _WORKER_REGISTRY.get(handle.lock_key, [])
+        alive = [
+            item for item in registered
+            if item.thread is not None and item.thread.is_alive()
+        ]
+        if alive:
+            _WORKER_REGISTRY[handle.lock_key] = alive
+        elif registered:
             del _WORKER_REGISTRY[handle.lock_key]
-        if _lock_is_held(handle.lock_path):
+        sealed = next((item for item in alive if item.sealed), None)
+        if sealed is not None:
+            raise WorkerUnavailable(
+                f"{label} cannot start because {sealed.label} is still {sealed.state} "
+                "for this workspace. Wait for it to stop or restart CuePorch."
+            )
+        if not alive and _lock_is_held(handle.lock_path):
             raise WorkerUnavailable(
                 f"{label} cannot start because another worker holds this workspace's lock."
             )
@@ -427,18 +565,20 @@ def start_worker(app, lock_path, label, process, *, ready=None):
         try:
             while not stopping.wait(1):
                 try:
-                    with lock:
-                        if stopping.is_set():
-                            return
-                        with _WORKER_LOCK:
-                            if handle.sealed:
-                                return
-                            if handle.state == "starting":
-                                handle.state = "running"
-                        process(stopping)
+                    lock.acquire(timeout=0)
                 except Timeout:
                     if stopping.is_set():
                         return
+                    with _WORKER_LOCK:
+                        siblings = [
+                            item for item in _WORKER_REGISTRY.get(handle.lock_key, ())
+                            if item is not handle
+                            and item.thread is not None
+                            and item.thread.is_alive()
+                            and not item.sealed
+                        ]
+                    if siblings:
+                        continue
                     with _WORKER_LOCK:
                         handle.state = "blocked"
                         handle.detail = f"{label} could not acquire {handle.lock_path}."
@@ -447,6 +587,22 @@ def start_worker(app, lock_path, label, process, *, ready=None):
                         label, handle.lock_path,
                     )
                     return
+                except Exception:
+                    with _WORKER_LOCK:
+                        sealed = handle.sealed
+                    if sealed or stopping.is_set():
+                        return
+                    app.logger.exception("%s could not acquire its workspace lock", label)
+                    continue
+                try:
+                    if stopping.is_set():
+                        return
+                    with _WORKER_LOCK:
+                        if handle.sealed:
+                            return
+                        if handle.state == "starting":
+                            handle.state = "running"
+                    process(stopping)
                 except (WorkerInactive, InterruptedError):
                     if stopping.is_set():
                         return
@@ -457,26 +613,25 @@ def start_worker(app, lock_path, label, process, *, ready=None):
                     if sealed:
                         return
                     app.logger.exception("%s could not process its queue", label)
+                finally:
+                    lock.release()
         finally:
             _WORKER_CONTEXT.handle = None
             _WORKER_CONTEXT.finalizing = False
             with _WORKER_LOCK:
                 handle.state = "stopped"
                 handle.detail = None
-                if _WORKER_REGISTRY.get(handle.lock_key) is handle:
-                    del _WORKER_REGISTRY[handle.lock_key]
+            _discard_worker(handle)
 
     worker = Thread(target=run, name=label, daemon=True)
     with _WORKER_LOCK:
         handle.thread = worker
         handle.state = "running"
-        _WORKER_REGISTRY[handle.lock_key] = handle
+        _WORKER_REGISTRY.setdefault(handle.lock_key, []).append(handle)
     try:
         worker.start()
     except BaseException:
-        with _WORKER_LOCK:
-            if _WORKER_REGISTRY.get(handle.lock_key) is handle:
-                del _WORKER_REGISTRY[handle.lock_key]
+        _discard_worker(handle)
         raise
     stop_lock = Lock()
 
@@ -488,25 +643,30 @@ def start_worker(app, lock_path, label, process, *, ready=None):
                     handle.state = "stopping"
             worker.join(timeout=WORKER_STOP_TIMEOUT)
             if worker.is_alive():
-                with _WORKER_LOCK:
-                    first_timeout = not handle.sealed
-                    handle.sealed = True
-                    handle.state = "abandoned"
-                    handle.detail = (
-                        f"{label} did not stop within {WORKER_STOP_TIMEOUT:.1f} seconds; "
-                        "its daemon thread may still hold the workspace lock."
-                    )
-                if first_timeout:
-                    app.logger.error(
-                        "%s did not stop within %.1f seconds; abandoning its daemon thread "
-                        "and blocking workspace restart until it exits.",
-                        label, WORKER_STOP_TIMEOUT,
-                    )
+                with handle.gate:
+                    if worker.is_alive():
+                        with _WORKER_LOCK:
+                            first_timeout = not handle.sealed
+                            handle.sealed = True
+                            handle.state = "abandoned"
+                            handle.detail = (
+                                f"{label} did not stop within {WORKER_STOP_TIMEOUT:.1f} seconds; "
+                                "its daemon thread may still hold the workspace lock."
+                            )
+                        if first_timeout:
+                            app.logger.error(
+                                "%s did not stop within %.1f seconds; abandoning its daemon thread "
+                                "and blocking workspace restart until it exits.",
+                                label, WORKER_STOP_TIMEOUT,
+                            )
+                    else:
+                        with _WORKER_LOCK:
+                            handle.state = "stopped"
+                        _discard_worker(handle)
             else:
                 with _WORKER_LOCK:
                     handle.state = "stopped"
-                    if _WORKER_REGISTRY.get(handle.lock_key) is handle:
-                        del _WORKER_REGISTRY[handle.lock_key]
+                _discard_worker(handle)
         return _worker_status(handle)
 
     return stop

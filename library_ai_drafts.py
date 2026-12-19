@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 import time
 import uuid
 
-from filelock import FileLock
 from flask import abort, request, send_file
 from werkzeug.exceptions import HTTPException
 
@@ -156,15 +155,26 @@ def save_result(con, root, work, job, result, title_for, save_title, remember_wo
         con.execute("""INSERT INTO library_video_details VALUES(?,?) ON CONFLICT(work) DO UPDATE SET
             metadata=excluded.metadata""", (work["id"], json.dumps(details)))
         return
-    with FileLock(str(root / ".catalog.lock"), timeout=30):
+    lock = local_model.catalog_lock(root)
+    try:
         path = root / "manifest.json"
         manifest = json.loads(path.read_text(encoding="utf8"))
         current = next((item for item in manifest["works"] if item["id"] == work["id"]), None)
         if not current or not source_matches(current, job) or baseline(con, current, step, title_for) != job["baseline"]:
             abort(409, "The cut, source track or chapters changed. Generate a new draft.")
         current.setdefault("chapter_edits", {})[job["version"]] = result["chapters"]
-        dump(path, manifest)
-    remember_work(current)
+    except BaseException:
+        lock.release()
+        raise
+
+    def commit():
+        try:
+            dump(path, manifest)
+            remember_work(current)
+        finally:
+            lock.release()
+
+    local_model.defer_publication(local_model.PreparedPublication(commit, lock.release))
 
 
 def report(con, work, member):
@@ -696,8 +706,10 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                             existing = library_audio.get_track(library_audio.tracks_for(current), job["source_language"], "dubbed")
                             if not (job["apply_now"] and library_ai_dubbing.matches_audio(existing, result)):
                                 library_audio.ensure_revision(existing, job["baseline"])
-                            library_audio.store(root, scratch / "dub.wav", result["source"])
-                            library_audio.store(root, scratch / "dub.mp4", result["rendition"])
+                            local_model.defer_publication(
+                                lambda: library_audio.store(root, scratch / "dub.wav", result["source"]))
+                            local_model.defer_publication(
+                                lambda: library_audio.store(root, scratch / "dub.mp4", result["rendition"]))
                             if job["apply_now"]:
                                 library_ai_dubbing.save(root, current, job, result, remember_work)
                             state = "saved" if job["apply_now"] else "draft"

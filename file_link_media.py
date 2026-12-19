@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import local_model
 from media_tools import LOCAL_FFMPEG, run_media, video_properties
 
 
@@ -12,11 +13,13 @@ LEVELS = ((2160, 16000), (1440, 9500), (1080, 5500), (720, 3000), (540, 1800), (
 
 
 def variants(source, destination, stopping):
+    local_model.check_worker_write()
     inventory = destination / "renditions.json"
     if inventory.is_file():
         return json.loads(inventory.read_text(encoding="utf8"))
 
     info = video_properties(source, stopping=stopping)
+    local_model.check_worker_write()
     if not info.get("height") or not info.get("width"):
         raise ValueError("CuePorch could not determine the stored video's resolution.")
     levels = [(height, rate) for height, rate in LEVELS if height <= info["height"]]
@@ -62,5 +65,7 @@ def variants(source, destination, stopping):
         if result.returncode or not (stage / "dash.mpd").is_file() or not (stage / "hls.m3u8").is_file():
             raise ValueError("Unable to prepare HLS and DASH manifests.")
         (stage / inventory.name).write_text(json.dumps(rendered), encoding="utf8")
-        stage.rename(destination)
+        with local_model.worker_publication():
+            local_model.check_worker_write()
+            stage.rename(destination)
         return rendered

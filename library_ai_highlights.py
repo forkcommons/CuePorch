@@ -122,14 +122,15 @@ def stage(root, work, job, selected, stopping, scratch, title):
     try:
         duration = render(original, clips, size, DEFAULT["color"], stopping=stopping)
         prepare_screening(original, screening, stopping=stopping)
-        captions, chapters = combined_attachments(root, segments)
+        caption_sources = {}
+        captions, chapters = combined_attachments(root, segments, scratch=scratch, staged=caption_sources)
     except TimeoutExpired as error:
         raise local_model.ModelError("The highlight video took too long to render.") from error
     files = [dict(role="original", path=original.name, format="mp4"),
              dict(role="playback", path=screening.name, format="mp4")]
     kinds = {track_language(track): track_kind(track) for track in tracks_for(work, vtt_only=False)}
     for caption in captions:
-        files.append(caption | {"path": str((root / "objects" / caption["sha256"]).resolve()),
+        files.append(caption | {"path": str(caption_sources[caption["sha256"]]),
                                 "text_kind": kinds[caption["language"]]})
     institution = json.loads((root / "manifest.json").read_text(encoding="utf8"))["institution"]
     provider = "cueporch-upload" if work["provider"] in ("cueporch-upload", "cueporch-live-recording") else "cueporch-copy"
@@ -142,9 +143,22 @@ def stage(root, work, job, selected, stopping, scratch, title):
 
 
 def save(con, root, source, uid, staged, remember_work):
-    current = json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
-    work = next((item for item in current if item["id"] == uid), None) or merge_collection(staged, root)[uid]
-    con.execute("INSERT OR IGNORE INTO library_placement(work,folder) VALUES(?,NULL)", (uid,))
-    details = library_details.details_for(con, source)
-    con.execute("INSERT OR IGNORE INTO library_video_details VALUES(?,?)", (uid, json.dumps(details)))
-    remember_work(work)
+    lock = local_model.catalog_lock(root)
+    try:
+        current = json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
+        existing = next((item for item in current if item["id"] == uid), None)
+        con.execute("INSERT OR IGNORE INTO library_placement(work,folder) VALUES(?,NULL)", (uid,))
+        details = library_details.details_for(con, source)
+        con.execute("INSERT OR IGNORE INTO library_video_details VALUES(?,?)", (uid, json.dumps(details)))
+    except BaseException:
+        lock.release()
+        raise
+
+    def commit():
+        try:
+            work = existing if existing is not None else merge_collection(staged, root, catalog_lock=lock)[uid]
+            remember_work(work)
+        finally:
+            lock.release()
+
+    local_model.defer_publication(local_model.PreparedPublication(commit, lock.release))

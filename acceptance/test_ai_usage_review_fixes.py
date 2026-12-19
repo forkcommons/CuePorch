@@ -18,6 +18,7 @@ import threading
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time
 from types import SimpleNamespace
+import uuid
 
 import pytest
 from filelock import FileLock, Timeout as LockTimeout
@@ -36,7 +37,10 @@ import institution
 import library_ai_drafts
 import library_ai_dubbing
 import library_ai_highlights
+import library_actions
+import library_audio
 import library_caption_jobs
+import library_file_links
 import library_registration
 import library_timeline
 import local_model
@@ -61,15 +65,26 @@ from vimeo_transfer import Source, migrate
 
 
 @contextmanager
-def db_tx(database):
+def db_tx(database, *, write=True):
+    if write:
+        local_model.check_worker_write()
     con = sqlite3.connect(database, timeout=30)
     con.row_factory = sqlite3.Row
+    frame = local_model.begin_publications() if write else None
     try:
-        con.execute("BEGIN IMMEDIATE")
+        con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield con
-        con.commit()
+        if write:
+            with local_model.worker_publication():
+                local_model.check_worker_write()
+                con.commit()
+                local_model.commit_publications(frame)
+        else:
+            con.commit()
     except BaseException:
         con.rollback()
+        if frame is not None:
+            local_model.abort_publications(frame)
         raise
     finally:
         con.close()
@@ -77,7 +92,7 @@ def db_tx(database):
 
 def tx_factory(database):
     def tx(*, write=True):
-        return db_tx(database)
+        return db_tx(database, write=write)
 
     return tx
 
@@ -92,7 +107,7 @@ def workspace_without_workers(tmp_path, monkeypatch, works=None):
     database = tmp_path / "workspace.sqlite"
     captured = {}
 
-    def start_worker(app, lock_path, label, process, *, ready=None):
+    def start_worker(app, lock_path, label, process, *, ready=None, stopping=None):
         captured[label] = process
         return lambda: None
 
@@ -125,6 +140,20 @@ def write_manifest(root, works):
     (root / "manifest.json").write_text(
         json.dumps(dict(schema=1, institution="station", works=works)), encoding="utf8"
     )
+
+
+def assert_sanitized_ready(response, *, label, forbidden=()):
+    assert response.status_code == 503
+    workers = response.json["unhealthy_workers"]
+    assert [item["label"] for item in workers] == [label]
+    worker = workers[0]
+    assert set(worker) == {"label", "state", "stopped", "lock_held"}
+    assert worker["state"] == "abandoned"
+    assert worker["stopped"] is False
+    assert worker["lock_held"] is True
+    body = response.get_data(as_text=True)
+    for text in ("lock_path", "detail", ".lock", "did not stop", *forbidden):
+        assert text not in body
 
 
 def insert_action(con, uid, step, payload=None, *, status="eligible", decision="automatic"):
@@ -2770,7 +2799,9 @@ def test_translation_cloud_switch_preserves_local_backend_for_all_job_types(
 
 def test_library_caption_cloud_switch_preserves_local_backend(tmp_path, monkeypatch):
     real_caption_start = library_caption_jobs.start
+    real_start_worker = local_model.start_worker
     app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    monkeypatch.setattr(local_model, "start_worker", real_start_worker)
     stop = None
     try:
         work = media_work(root, "caption-cloud-switch", add_caption=False)
@@ -3017,7 +3048,9 @@ def test_studio_voice_cloud_switch_preserves_local_backend(tmp_path, monkeypatch
 
 def test_library_caption_graceful_shutdown_excludes_downtime_and_resumes_cleanly(tmp_path, monkeypatch):
     real_caption_start = library_caption_jobs.start
+    real_start_worker = local_model.start_worker
     app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    monkeypatch.setattr(local_model, "start_worker", real_start_worker)
     clock = [100.0]
     monkeypatch.setattr(library_caption_jobs, "time", SimpleNamespace(time=lambda: clock[0]))
     first_entered = Event()
@@ -3461,8 +3494,8 @@ def workspace_with_real_model_workers(tmp_path, monkeypatch, origin, model="fixt
     stops = {}
     real_start_worker = local_model.start_worker
 
-    def start_worker(app, lock_path, label, process, *, ready=None):
-        stop = real_start_worker(app, lock_path, label, process, ready=ready)
+    def start_worker(app, lock_path, label, process, *, ready=None, stopping=None):
+        stop = real_start_worker(app, lock_path, label, process, ready=ready, stopping=stopping)
         stops[label] = stop
         return stop
 
@@ -3703,6 +3736,63 @@ def test_worker_stop_times_out_for_unresponsive_handler(tmp_path, monkeypatch):
         if worker is not None:
             worker.join(timeout=5)
             assert not worker.is_alive()
+
+
+def test_same_process_workers_share_workspace_lock_and_hand_off(tmp_path):
+    label = "CuePorch shared workspace fixture worker"
+    lock_path = tmp_path / "shared.lock"
+    errors = []
+
+    class Logger:
+        def error(self, message, *args):
+            errors.append(message % args if args else message)
+
+        def exception(self, message, *args):
+            errors.append(message % args if args else message)
+
+    entered = Event()
+    release = Event()
+    first_done = Event()
+    second_entered = Event()
+
+    def first(stopping):
+        entered.set()
+        assert release.wait(5)
+        first_done.set()
+
+    def second(stopping):
+        second_entered.set()
+        stopping.wait(5)
+
+    first_stop = local_model.start_worker(
+        SimpleNamespace(logger=Logger()), lock_path, label, first, ready=lambda: True,
+    )
+    second_stop = None
+    try:
+        assert entered.wait(5)
+        second_stop = local_model.start_worker(
+            SimpleNamespace(logger=Logger()), lock_path, label, second, ready=lambda: True,
+        )
+        sleep(1.3)
+        workers = [thread for thread in threading.enumerate() if thread.name == label]
+        assert len(workers) == 2 and all(thread.is_alive() for thread in workers)
+        assert [item.label for item in local_model.active_workers()] == [label, label]
+        assert local_model.unhealthy_workers() == []
+        assert errors == []
+
+        release.set()
+        assert first_done.wait(5)
+        first_status = first_stop()
+        assert first_status.stopped and first_status.state == "stopped" and not first_status.lock_held
+        assert second_entered.wait(5)
+        second_status = second_stop()
+        assert second_status.stopped and second_status.state == "stopped" and not second_status.lock_held
+        assert label not in {item.label for item in local_model.active_workers()}
+    finally:
+        release.set()
+        first_stop()
+        if second_stop is not None:
+            second_stop()
 
 
 def test_highlight_frame_sampling_cancels_between_frames(tmp_path, monkeypatch):
@@ -3948,11 +4038,13 @@ def test_abandoned_worker_cannot_write_after_stop_returns(tmp_path, monkeypatch)
         stop_drafts = stops["CuePorch video draft worker"]
         status = stop_drafts()
         assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert set(status.as_dict()) == {"label", "state", "stopped", "lock_held"}
         ready = app.test_client().get("/ready")
-        assert ready.status_code == 503
-        assert [item["label"] for item in ready.json["unhealthy_workers"]] == [
-            "CuePorch video draft worker"
-        ]
+        assert_sanitized_ready(
+            ready, label="CuePorch video draft worker",
+            forbidden=(str(root), json.dumps(str(root))[1:-1],
+                       str(tmp_path), json.dumps(str(tmp_path))[1:-1]),
+        )
         with sqlite3.connect(database) as con:
             con.row_factory = sqlite3.Row
             draft_before = dict(con.execute(
@@ -3985,6 +4077,505 @@ def test_abandoned_worker_cannot_write_after_stop_returns(tmp_path, monkeypatch)
     finally:
         release.set()
         stop_app(app)
+
+
+def test_sealed_highlight_worker_discards_staged_collection(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    release = Event()
+    staged = Event()
+    real_save = library_ai_highlights.save
+    try:
+        work = media_work(root, "sealed-highlight")
+        work["provider"] = "cueporch-upload"
+        work["source_url"] = ""
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        caption_digest = next(
+            item["sha256"] for item in work["files"] if item["role"] == "caption")
+        media = root / "objects" / next(
+            item["sha256"] for item in work["files"] if item["role"] == "playback")
+        job_id = "highlight-sealed"
+        with db_tx(database) as con:
+            insert_action(con, job_id, "ai_highlights", {"work": work["id"]})
+            con.execute(
+                """INSERT INTO library_ai_draft(id,work,version,step,source_language,source_digest,
+                    baseline,apply_now,requested_by,requested_member,created,state,result,error,prompt,
+                    highlight_context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (job_id, work["id"], version, "ai_highlights", "en", caption_digest, "", 1,
+                 "operator", None, 100.0, "rendering",
+                 json.dumps({"clips": [{"start": 0, "end": 2000}], "duration": 2000}),
+                 None, "Best moment", json.dumps({"sample_frames": False})),
+            )
+            ai_usage.record(con, job_id, "ai_highlights", ("Ollama", "fixture-local:latest"),
+                            status="rendering", work=work["id"], language="en", cues=2,
+                            started_at=100.0, ended_at=105.0, duration_seconds=5.0,
+                            audio_seconds=2.0, tokens=20, actor="operator",
+                            metadata={"queued_at": 100.0, "captured": "generation"})
+        monkeypatch.setattr(
+            library_ai_highlights, "video_source",
+            lambda root_arg, work_arg, *, stopping=None: (
+                media, {"duration": 2.0, "width": 1280, "height": 720, "audio": True}),
+        )
+
+        def fake_render(target, clips, size, color, music=None, stopping=None, *, credit_metadata=None):
+            Path(target).write_bytes(b"highlight video")
+            return 2.0
+
+        def fake_screening(original, screening, stopping=None, *, credit_metadata=None):
+            Path(screening).write_bytes(b"highlight screening")
+
+        monkeypatch.setattr(library_ai_highlights, "render", fake_render)
+        monkeypatch.setattr(library_ai_highlights, "prepare_screening", fake_screening)
+
+        def stalled_save(*args, **kwargs):
+            outcome = real_save(*args, **kwargs)
+            staged.set()
+            assert release.wait(10)
+            return outcome
+
+        monkeypatch.setattr(library_ai_highlights, "save", stalled_save)
+        manifest_before = (root / "manifest.json").read_bytes()
+        objects_before = {path.name for path in (root / "objects").iterdir() if path.is_file()}
+        assert staged.wait(10), "Highlight worker never staged its collection publication."
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch video draft worker"
+                      and thread.ident not in prior_threads)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_before = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_before = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_highlights'",
+                (job_id,)).fetchone())
+        stop_drafts = stops["CuePorch video draft worker"]
+        status = stop_drafts()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert_sanitized_ready(
+            app.test_client().get("/ready"), label="CuePorch video draft worker",
+            forbidden=(str(root), json.dumps(str(root))[1:-1],
+                       str(tmp_path), json.dumps(str(tmp_path))[1:-1]),
+        )
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert (root / "manifest.json").read_bytes() == manifest_before
+        assert {path.name for path in (root / "objects").iterdir() if path.is_file()} == objects_before
+        assert not [path for path in (root / "objects").iterdir() if path.is_dir()]
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_after = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_after = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_highlights'",
+                (job_id,)).fetchone())
+            placement = con.execute(
+                "SELECT 1 FROM library_placement WHERE work=?",
+                (library_ai_highlights.work_id("station", "cueporch-upload", job_id),)
+            ).fetchone()
+            details = con.execute(
+                "SELECT 1 FROM library_video_details WHERE work=?",
+                (library_ai_highlights.work_id("station", "cueporch-upload", job_id),)
+            ).fetchone()
+        assert draft_after == draft_before and draft_after["state"] == "rendering"
+        assert ledger_after == ledger_before and ledger_after["status"] == "rendering"
+        assert placement is None and details is None
+        new_uid = library_ai_highlights.work_id("station", "cueporch-upload", job_id)
+        assert app.test_client().get(f"/api/library/work/{new_uid}", headers=AUTH).status_code == 404
+        probe = FileLock(root / ".catalog.lock")
+        probe.acquire(timeout=0)
+        probe.release()
+        final = stop_drafts()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+    finally:
+        release.set()
+        stop_app(app)
+
+
+def test_timeline_worker_timeout_blocks_post_stop_job_update(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    work = media_work(root, "timeline-timeout")
+    write_manifest(root, [work])
+    version = video_version_key(work)
+    media = root / "objects" / next(
+        item["sha256"] for item in work["files"] if item["role"] == "playback")
+    database = tmp_path / "timeline.sqlite"
+    with sqlite3.connect(database) as con:
+        con.executescript(
+            timeline_jobs.SCHEMA
+            + "CREATE TABLE timeline_project(id TEXT PRIMARY KEY, actor TEXT, title TEXT,"
+              " added TEXT, published INTEGER);"
+        )
+
+    def tx(*, write=True):
+        return db_tx(database, write=write)
+
+    contents = json.dumps({
+        "ratio": "16:9", "color": "182629", "music": None, "brand": None,
+        "clips": [{"work": work["id"], "cut": version, "start": 0, "end": 1000}],
+    })
+    with tx() as con:
+        con.execute(
+            "INSERT INTO video_editor_job VALUES(?,?,?,?,?,?,'queued',NULL,NULL)",
+            ("job-1", work["id"], "operator", "revision-1", version, contents),
+        )
+    entered = Event()
+    release = Event()
+    manifest_before = (root / "manifest.json").read_bytes()
+    objects_before = {path.name for path in (root / "objects").iterdir() if path.is_file()}
+
+    def video_source(root_arg, cut, *, stopping=None):
+        return media, {"duration": 1.0, "width": 1280, "height": 720, "audio": False}
+
+    def blocked_render(target, clips, size, color, music=None, stopping=None, *, credit_metadata=None):
+        assert stopping is not None
+        entered.set()
+        assert release.wait(10)
+        Path(target).write_bytes(b"timeline render")
+        return 1.0
+
+    def fake_screening(original, screening, stopping=None, *, credit_metadata=None):
+        Path(screening).write_bytes(b"timeline screening")
+
+    monkeypatch.setattr(timeline_jobs, "video_source", video_source)
+    monkeypatch.setattr(timeline_jobs, "render", blocked_render)
+    monkeypatch.setattr(timeline_jobs, "prepare_screening", fake_screening)
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    start = timeline_jobs.register(
+        Flask("timeline-timeout"), tx, lambda: "operator", lambda con, uid: work,
+        root, lambda updated: None,
+    )
+    stop = start()
+    try:
+        assert entered.wait(10)
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch editor" and thread.ident not in prior_threads)
+        status = stop()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert worker.is_alive()
+        assert "CuePorch editor" in {item.label for item in local_model.active_workers()}
+        assert [item.label for item in local_model.unhealthy_workers()] == ["CuePorch editor"]
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        with tx(write=False) as con:
+            row = con.execute(
+                "SELECT state,result,error FROM video_editor_job WHERE id='job-1'").fetchone()
+        assert dict(row) == {"state": "rendering", "result": None, "error": None}
+        assert (root / "manifest.json").read_bytes() == manifest_before
+        assert {path.name for path in (root / "objects").iterdir() if path.is_file()} == objects_before
+        assert "CuePorch editor" not in {item.label for item in local_model.unhealthy_workers()}
+        final = stop()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+    finally:
+        release.set()
+        stop()
+
+
+def test_file_link_worker_timeout_blocks_post_stop_rendition_and_state(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    release = Event()
+    entered = Event()
+    first_probe = [True]
+    try:
+        work = media_work(root, str(uuid.uuid4()), add_caption=False)
+        work["provider"] = "cueporch-upload"
+        work["source_url"] = ""
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        source_digest = next(
+            item["sha256"] for item in work["files"] if item["role"] == "playback")
+        client = app.test_client()
+        privacy = {"visibility": "public", "embed": "anywhere", "domains": [], "download": True}
+        updated = client.put(
+            f"/api/library/work/{work['id']}/privacy", headers=AUTH, json=privacy)
+        assert updated.status_code == 200, updated.get_data(as_text=True)
+        probe_output = (
+            b"Duration: 00:00:02.000, start: 0.000000, bitrate: 1 kb/s\n"
+            b"Stream #0:0: Video: h264 (High), yuv420p, 1280x720, 30 fps, 30 tbr\n"
+            b"Stream #0:1: Audio: aac, 48000 Hz, stereo, fltp\n"
+        )
+
+        def run_media(args, timeout=None, stopping=None):
+            if "-hide_banner" in args:
+                if first_probe[0]:
+                    first_probe[0] = False
+                    entered.set()
+                    assert release.wait(10)
+                return subprocess.CompletedProcess(args, 0, b"", probe_output)
+            if "-c:v" in args:
+                Path(args[-1]).write_bytes(b"rendition")
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+            output = Path(args[-1])
+            output.parent.joinpath("dash.mpd").write_bytes(b"dash")
+            output.parent.joinpath("hls.m3u8").write_bytes(b"hls")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
+        monkeypatch.setattr(media_tools, "run_media", run_media)
+        monkeypatch.setattr(file_link_media, "run_media", run_media)
+        media_tools._video_properties.cache_clear()
+        manifest_before = (root / "manifest.json").read_bytes()
+        posted = client.post(
+            f"/api/library/work/{work['id']}/file-links", headers=AUTH,
+            json={"version": version},
+        )
+        assert posted.status_code == 202, posted.get_data(as_text=True)
+        assert entered.wait(10), "File link worker never reached the media probe."
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch file links"
+                      and thread.ident not in prior_threads)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            row_before = dict(con.execute(
+                "SELECT * FROM video_file_link WHERE work=?", (work["id"],)).fetchone())
+        assert row_before["state"] == "rendering"
+        stop_links = stops["CuePorch file links"]
+        status = stop_links()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert worker.is_alive()
+        assert "CuePorch file links" in {item.label for item in local_model.active_workers()}
+        assert [item.label for item in local_model.unhealthy_workers()] == ["CuePorch file links"]
+        assert_sanitized_ready(
+            client.get("/ready"), label="CuePorch file links",
+            forbidden=(str(root), json.dumps(str(root))[1:-1],
+                       str(tmp_path), json.dumps(str(tmp_path))[1:-1]),
+        )
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        destination = root / "renditions" / f"{file_link_media.RECIPE}-{source_digest}"
+        assert not destination.exists()
+        renditions = root / "renditions"
+        assert not list(renditions.glob(".render-*")) if renditions.exists() else True
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            row_after = dict(con.execute(
+                "SELECT * FROM video_file_link WHERE work=?", (work["id"],)).fetchone())
+        assert row_after == row_before
+        assert row_after["state"] == "rendering"
+        assert row_after["renditions"] is None and row_after["error"] is None
+        assert (root / "manifest.json").read_bytes() == manifest_before
+        final = stop_links()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+        assert "CuePorch file links" not in {item.label for item in local_model.active_workers()}
+        assert client.get("/ready").status_code == 200
+    finally:
+        release.set()
+        media_tools._video_properties.cache_clear()
+        stop_app(app)
+
+
+def test_caption_worker_timeout_blocks_post_stop_requeue_and_caption(tmp_path, monkeypatch):
+    real_caption_start = library_caption_jobs.start
+    real_start_worker = local_model.start_worker
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    monkeypatch.setattr(local_model, "start_worker", real_start_worker)
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    release = Event()
+    entered = Event()
+    stop = None
+    try:
+        work = media_work(root, "caption-timeout", add_caption=False)
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        monkeypatch.setattr(caption_adapter, "command", lambda: ("fixture-textflowkit", {}))
+
+        def blocked_transcribe(collection, media, language=None, stopping=None):
+            entered.set()
+            assert release.wait(10)
+            return VTT, TRANSCRIPT
+
+        monkeypatch.setattr(caption_adapter, "transcribe_caption", blocked_transcribe)
+        client = app.test_client()
+        queued = client.post(
+            f"/api/library/work/{work['id']}/caption-jobs", headers=AUTH,
+            json={"version": version},
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"][0]["id"]
+        stop = real_caption_start(app, root, tx, lambda work: None)
+        assert entered.wait(10), "Caption worker never reached transcription."
+        wait_ledger_row(database, job_id, "running")
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch caption worker"
+                      and thread.ident not in prior_threads)
+        manifest_before = (root / "manifest.json").read_bytes()
+        objects_before = {path.name for path in (root / "objects").iterdir() if path.is_file()}
+        tracks_before = client.get(
+            f"/api/library/work/{work['id']}/audio-tracks", headers=AUTH).json
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            job_before = dict(con.execute(
+                "SELECT * FROM caption_job WHERE id=?", (job_id,)).fetchone())
+            ledger_before = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=?", (job_id,)).fetchone())
+        assert job_before["state"] == "running" and job_before["error"] is None
+        assert ledger_before["status"] == "running"
+        status = stop()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert worker.is_alive()
+        assert "CuePorch caption worker" in {item.label for item in local_model.active_workers()}
+        assert [item.label for item in local_model.unhealthy_workers()] == ["CuePorch caption worker"]
+        assert_sanitized_ready(
+            client.get("/ready"), label="CuePorch caption worker",
+            forbidden=(str(root), json.dumps(str(root))[1:-1],
+                       str(tmp_path), json.dumps(str(tmp_path))[1:-1]),
+        )
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            job_after = dict(con.execute(
+                "SELECT * FROM caption_job WHERE id=?", (job_id,)).fetchone())
+            ledger_after = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=?", (job_id,)).fetchone())
+        assert job_after == job_before
+        assert ledger_after == ledger_before
+        assert job_after["state"] == "running" and job_after["error"] is None
+        assert ledger_after["status"] == "running"
+        assert (root / "manifest.json").read_bytes() == manifest_before
+        assert {path.name for path in (root / "objects").iterdir() if path.is_file()} == objects_before
+        assert client.get(
+            f"/api/library/work/{work['id']}/audio-tracks", headers=AUTH).json == tracks_before
+        final = stop()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+        assert client.get("/ready").status_code == 200
+    finally:
+        release.set()
+        if stop is not None:
+            stop()
+        stop_app(app)
+
+
+def test_event_program_worker_timeout_blocks_post_stop_output_and_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    work = media_work(root, "program-timeout")
+    write_manifest(root, [work])
+    version = video_version_key(work)
+    media = root / "objects" / next(
+        item["sha256"] for item in work["files"] if item["role"] == "playback")
+    database = tmp_path / "program-timeout.sqlite"
+    with sqlite3.connect(database) as con:
+        con.executescript(
+            event_program.SCHEMA
+            + "CREATE TABLE live_event(id TEXT PRIMARY KEY, settings TEXT);"
+        )
+
+    def tx(*, write=True):
+        return db_tx(database, write=write)
+
+    revision = secrets.token_hex(16)
+    opens = int(time()) + 3600
+    with tx() as con:
+        con.execute(
+            "INSERT INTO live_event VALUES('event-1',?)",
+            (json.dumps({"visibility": "private"}),),
+        )
+        con.execute(
+            "INSERT INTO live_program VALUES('event-1',?,?,?,'queued',NULL)",
+            (opens, revision, json.dumps([{"work": work["id"], "cut": version}])),
+        )
+    programs = event_program.Programs(
+        Flask("program-timeout"), tx, root, database, lambda: [work], SimpleNamespace())
+    monkeypatch.setattr(programs, "load", lambda con, sources, visibility: [work])
+    entered = Event()
+    release = Event()
+
+    def video_source(root_arg, cut, *, stopping=None):
+        assert stopping is programs.stopping
+        return media, {"duration": 2.0, "audio": False}
+
+    def blocked_render(output, clips, size, color, stopping):
+        assert stopping is programs.stopping
+        entered.set()
+        assert release.wait(10)
+        Path(output).write_bytes(b"program output")
+
+    monkeypatch.setattr(event_program, "video_source", video_source)
+    monkeypatch.setattr(event_program, "render", blocked_render)
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    programs.start(lambda uid: nullcontext(), lambda *args: False, lambda *args, **kwargs: None)
+    try:
+        assert entered.wait(10)
+        workers = {thread.name: thread for thread in threading.enumerate()
+                   if thread.name.startswith("CuePorch program ")
+                   and thread.ident not in prior_threads}
+        assert "CuePorch program render" in workers
+        statuses = programs.close()
+        renderer = next(item for item in statuses if item.label == "CuePorch program render")
+        assert not renderer.stopped and renderer.state == "abandoned" and renderer.lock_held
+        assert "CuePorch program render" in {item.label for item in local_model.active_workers()}
+        assert [item.label for item in local_model.unhealthy_workers()] == ["CuePorch program render"]
+        release.set()
+        workers["CuePorch program render"].join(timeout=5)
+        assert not workers["CuePorch program render"].is_alive()
+        assert not programs.path({"revision": revision}).exists()
+        assert not [path for path in programs.directory.iterdir() if path.name.startswith("prepare-")]
+        with tx(write=False) as con:
+            row = con.execute(
+                "SELECT state,error FROM live_program WHERE revision=?", (revision,)).fetchone()
+        assert dict(row) == {"state": "preparing", "error": None}
+        final = programs.close()
+        assert all(item.stopped and item.state == "stopped" for item in final)
+    finally:
+        release.set()
+        programs.close()
+
+
+def test_nested_lock_timeout_keeps_worker_registered_and_retrying(tmp_path, monkeypatch):
+    label = "CuePorch nested timeout fixture worker"
+    errors = []
+
+    class Logger:
+        def error(self, message, *args):
+            errors.append(message % args if args else message)
+
+        def exception(self, message, *args):
+            errors.append(message % args if args else message)
+
+    attempted = Event()
+    processed = Event()
+    calls = []
+
+    def process(stopping):
+        calls.append(stopping)
+        if len(calls) == 1:
+            attempted.set()
+            raise LockTimeout(str(tmp_path / "nested.lock"))
+        processed.set()
+        stopping.wait(5)
+
+    stop = local_model.start_worker(
+        SimpleNamespace(logger=Logger()), tmp_path / "worker.lock", label, process,
+        ready=lambda: True,
+    )
+    try:
+        assert attempted.wait(5)
+        assert processed.wait(5), "Worker exited after a nested lock timeout instead of retrying."
+        assert len(calls) == 2
+        worker = next(thread for thread in threading.enumerate() if thread.name == label)
+        assert worker.is_alive()
+        assert label in {item.label for item in local_model.active_workers()}
+        assert local_model.unhealthy_workers() == []
+        assert any(label in item and "could not process its queue" in item for item in errors), errors
+        status = stop()
+        assert status.stopped and status.state == "stopped" and not status.lock_held
+        assert label not in {item.label for item in local_model.active_workers()}
+    finally:
+        stop()
 
 
 def test_ai_draft_chapter_probe_passes_stopping_without_caching(tmp_path, monkeypatch):
@@ -4122,19 +4713,8 @@ def test_timeline_worker_passes_stopping_to_source_probe(tmp_path, monkeypatch):
               " added TEXT, published INTEGER);"
         )
 
-    @contextmanager
     def tx(*, write=True):
-        con = sqlite3.connect(database, timeout=30)
-        con.row_factory = sqlite3.Row
-        try:
-            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield con
-            con.commit()
-        except BaseException:
-            con.rollback()
-            raise
-        finally:
-            con.close()
+        return db_tx(database, write=write)
 
     contents = json.dumps({
         "ratio": "16:9", "color": "182629", "music": None, "brand": None,
@@ -4193,19 +4773,8 @@ def test_event_program_worker_passes_stopping_to_source_probe(tmp_path, monkeypa
             + "CREATE TABLE live_event(id TEXT PRIMARY KEY, settings TEXT);"
         )
 
-    @contextmanager
     def tx(*, write=True):
-        con = sqlite3.connect(database, timeout=30)
-        con.row_factory = sqlite3.Row
-        try:
-            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield con
-            con.commit()
-        except BaseException:
-            con.rollback()
-            raise
-        finally:
-            con.close()
+        return db_tx(database, write=write)
 
     revision = secrets.token_hex(16)
     opens = int(time()) + 3600
@@ -4249,3 +4818,337 @@ def test_event_program_worker_passes_stopping_to_source_probe(tmp_path, monkeypa
         assert dict(row) == {"state": "preparing", "error": None}
     finally:
         programs.close()
+
+
+def test_sealed_chapter_worker_discards_staged_manifest_and_cache(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    release = Event()
+    staged = Event()
+    remembered = []
+    real_save_result = library_ai_drafts.save_result
+    try:
+        work = media_work(root, "sealed-chapters")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        client = app.test_client()
+        chapters_before = client.get(
+            f"/api/library/work/{work['id']}/chapters", headers=AUTH).json
+        manifest_before = (root / "manifest.json").read_bytes()
+        objects_before = {path.name for path in (root / "objects").iterdir()}
+        monkeypatch.setattr(
+            library_ai_drafts, "draft_from_track",
+            lambda *args, **kwargs: {"chapters": [{"title": "Staged chapter", "timecode": 0}]},
+        )
+
+        def stalled_save_result(*args, **kwargs):
+            remember = args[-1]
+
+            def spy(work):
+                remembered.append(work["id"])
+                remember(work)
+
+            outcome = real_save_result(*args[:-1], spy)
+            staged.set()
+            assert release.wait(10)
+            return outcome
+
+        monkeypatch.setattr(library_ai_drafts, "save_result", stalled_save_result)
+        queued = client.post(
+            f"/api/library/work/{work['id']}/ai-drafts", headers=AUTH,
+            json=dict(version=version, step="ai_chapters", source_language="en", apply=True),
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"]["ai_chapters"]["id"]
+        assert staged.wait(10), "Worker never staged the chapter manifest update."
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch video draft worker"
+                      and thread.ident not in prior_threads)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_before = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_before = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_chapters'",
+                (job_id,)).fetchone())
+        assert draft_before["state"] == "running" and draft_before["result"] is None
+        assert ledger_before["status"] == "running"
+
+        stop_drafts = stops["CuePorch video draft worker"]
+        status = stop_drafts()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert worker.is_alive()
+        assert "CuePorch video draft worker" in {item.label for item in local_model.active_workers()}
+        assert_sanitized_ready(
+            client.get("/ready"), label="CuePorch video draft worker",
+            forbidden=(str(root), json.dumps(str(root))[1:-1],
+                       str(tmp_path), json.dumps(str(tmp_path))[1:-1]),
+        )
+        assert (root / "manifest.json").read_bytes() == manifest_before
+
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert (root / "manifest.json").read_bytes() == manifest_before
+        assert client.get(
+            f"/api/library/work/{work['id']}/chapters", headers=AUTH).json == chapters_before
+        assert {path.name for path in (root / "objects").iterdir()} == objects_before
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_after = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_after = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_chapters'",
+                (job_id,)).fetchone())
+        assert draft_after == draft_before
+        assert ledger_after == ledger_before
+        assert remembered == []
+        probe = FileLock(root / ".catalog.lock")
+        probe.acquire(timeout=0)
+        probe.release()
+        final = stop_drafts()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+        assert client.get("/ready").status_code == 200
+    finally:
+        release.set()
+        stop_app(app)
+
+
+def test_chapter_worker_aborts_catalog_lock_wait_on_stop_and_requeues(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 1.0)
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    held = FileLock(root / ".catalog.lock")
+    held.acquire(timeout=0)
+    held_released = False
+    real_catalog_lock = local_model.catalog_lock
+    waiting = Event()
+    try:
+        work = media_work(root, "chapters-lock-wait")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        manifest_before = (root / "manifest.json").read_bytes()
+        monkeypatch.setattr(
+            library_ai_drafts, "draft_from_track",
+            lambda *args, **kwargs: {"chapters": [{"title": "Blocked chapter", "timecode": 0}]},
+        )
+
+        def signaling_catalog_lock(root_arg, timeout=30.0):
+            waiting.set()
+            return real_catalog_lock(root_arg, timeout=timeout)
+
+        monkeypatch.setattr(local_model, "catalog_lock", signaling_catalog_lock)
+        queued = app.test_client().post(
+            f"/api/library/work/{work['id']}/ai-drafts", headers=AUTH,
+            json=dict(version=version, step="ai_chapters", source_language="en", apply=True),
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"]["ai_chapters"]["id"]
+        assert waiting.wait(10), "Chapter worker never attempted the catalog lock."
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch video draft worker"
+                      and thread.ident not in prior_threads)
+        status = stops["CuePorch video draft worker"]()
+        assert status.stopped and status.state == "stopped" and not status.lock_held
+        assert not worker.is_alive()
+        held.release()
+        held_released = True
+        probe = FileLock(root / ".catalog.lock")
+        probe.acquire(timeout=0)
+        probe.release()
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            job = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_chapters'",
+                (job_id,)).fetchone())
+        assert job["state"] == "queued" and job["error"] is None and job["result"] is None
+        assert ledger["status"] == "queued" and ledger["error"] is None
+        assert (root / "manifest.json").read_bytes() == manifest_before
+    finally:
+        if not held_released:
+            held.release()
+        stop_app(app)
+
+
+def test_sealed_chapter_worker_discards_staged_manifest_before_publication(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    release = Event()
+    locked = Event()
+    real_catalog_lock = local_model.catalog_lock
+    try:
+        work = media_work(root, "chapters-before-publish")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        client = app.test_client()
+        chapters_before = client.get(
+            f"/api/library/work/{work['id']}/chapters", headers=AUTH).json
+        manifest_before = (root / "manifest.json").read_bytes()
+        objects_before = {path.name for path in (root / "objects").iterdir()}
+        monkeypatch.setattr(
+            library_ai_drafts, "draft_from_track",
+            lambda *args, **kwargs: {"chapters": [{"title": "Unpublished chapter", "timecode": 0}]},
+        )
+
+        def paused_catalog_lock(root_arg, timeout=30.0):
+            lock = real_catalog_lock(root_arg, timeout=timeout)
+            locked.set()
+            assert release.wait(10)
+            return lock
+
+        monkeypatch.setattr(local_model, "catalog_lock", paused_catalog_lock)
+        queued = client.post(
+            f"/api/library/work/{work['id']}/ai-drafts", headers=AUTH,
+            json=dict(version=version, step="ai_chapters", source_language="en", apply=True),
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"]["ai_chapters"]["id"]
+        assert locked.wait(10), "Chapter worker never acquired the catalog lock."
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch video draft worker"
+                      and thread.ident not in prior_threads)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_before = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_before = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_chapters'",
+                (job_id,)).fetchone())
+        stop_drafts = stops["CuePorch video draft worker"]
+        status = stop_drafts()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert_sanitized_ready(
+            client.get("/ready"), label="CuePorch video draft worker",
+            forbidden=(str(root), json.dumps(str(root))[1:-1],
+                       str(tmp_path), json.dumps(str(tmp_path))[1:-1]),
+        )
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert (root / "manifest.json").read_bytes() == manifest_before
+        assert client.get(
+            f"/api/library/work/{work['id']}/chapters", headers=AUTH).json == chapters_before
+        assert {path.name for path in (root / "objects").iterdir()} == objects_before
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_after = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_after = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_chapters'",
+                (job_id,)).fetchone())
+        assert draft_after == draft_before and draft_after["state"] == "running"
+        assert ledger_after == ledger_before and ledger_after["status"] == "running"
+        probe = FileLock(root / ".catalog.lock")
+        probe.acquire(timeout=0)
+        probe.release()
+        final = stop_drafts()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+    finally:
+        release.set()
+        stop_app(app)
+
+
+def test_sealed_dubbing_worker_discards_staged_objects_and_manifest(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    release = Event()
+    staged = Event()
+    real_save = library_ai_dubbing.save
+    try:
+        work = media_work(root, "sealed-dubbing")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        client = app.test_client()
+        monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [
+            dict(id="fixture-voice", label="Fixture Voice", language="en")
+        ])
+        wav_data, mp4_data = b"sealed dub wav", b"sealed dub mp4"
+
+        def fake_render(root_arg, work_arg, job, scratch, stopping):
+            (scratch / "dub.wav").write_bytes(wav_data)
+            (scratch / "dub.mp4").write_bytes(mp4_data)
+            return dict(
+                source=dict(sha256=hashlib.sha256(wav_data).hexdigest(), bytes=len(wav_data), format="wav"),
+                rendition=dict(sha256=hashlib.sha256(mp4_data).hexdigest(), bytes=len(mp4_data), format="mp4"),
+                voice="Fixture Voice", backend="Windows Speech", cues=1,
+            )
+
+        monkeypatch.setattr(library_ai_dubbing, "render", fake_render)
+
+        def stalled_save(*args, **kwargs):
+            outcome = real_save(*args, **kwargs)
+            staged.set()
+            assert release.wait(10)
+            return outcome
+
+        monkeypatch.setattr(library_ai_dubbing, "save", stalled_save)
+        manifest_before = (root / "manifest.json").read_bytes()
+        objects_before = {path.name for path in (root / "objects").iterdir()}
+        tracks_before = client.get(
+            f"/api/library/work/{work['id']}/audio-tracks", headers=AUTH).json
+        queued = client.post(
+            f"/api/library/work/{work['id']}/ai-drafts", headers=AUTH,
+            json=dict(version=version, step=library_ai_dubbing.STEP, source_language="en",
+                      voice="fixture-voice", apply=True, revision=""),
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"][library_ai_dubbing.STEP]["id"]
+        assert staged.wait(10), "Dubbing worker never staged its object and manifest publications."
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch video draft worker"
+                      and thread.ident not in prior_threads)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_before = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_before = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature=?",
+                (job_id, library_ai_dubbing.STEP)).fetchone())
+        stop_drafts = stops["CuePorch video draft worker"]
+        status = stop_drafts()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        assert_sanitized_ready(
+            client.get("/ready"), label="CuePorch video draft worker",
+            forbidden=(str(root), json.dumps(str(root))[1:-1],
+                       str(tmp_path), json.dumps(str(tmp_path))[1:-1]),
+        )
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert (root / "manifest.json").read_bytes() == manifest_before
+        assert {path.name for path in (root / "objects").iterdir()} == objects_before
+        assert not (root / "objects" / hashlib.sha256(wav_data).hexdigest()).exists()
+        assert not (root / "objects" / hashlib.sha256(mp4_data).hexdigest()).exists()
+        assert client.get(
+            f"/api/library/work/{work['id']}/audio-tracks", headers=AUTH).json == tracks_before
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_after = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_after = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature=?",
+                (job_id, library_ai_dubbing.STEP)).fetchone())
+        assert draft_after == draft_before and draft_after["state"] == "running"
+        assert ledger_after == ledger_before and ledger_after["status"] == "running"
+        probe = FileLock(root / ".catalog.lock")
+        probe.acquire(timeout=0)
+        probe.release()
+        final = stop_drafts()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+    finally:
+        release.set()
+        stop_app(app)

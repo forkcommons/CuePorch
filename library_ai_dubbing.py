@@ -18,6 +18,7 @@ import library_audio
 import library_caption_jobs
 import library_languages
 from library_privacy import playback
+import local_model
 from media_tools import LOCAL_FFMPEG, run_media, video_properties
 import subtitles
 
@@ -307,4 +308,7 @@ def save(root, work, job, result, remember_work):
             dict(language=language, kind="dubbed", source=result["source"], rendition=result["rendition"])
         ]
 
-    remember_work(library_languages.update(root, work["id"], job["version"], add))
+    prepared, _ = library_languages.stage_update(
+        root, work["id"], job["version"], add, on_publish=remember_work,
+    )
+    local_model.defer_publication(prepared)

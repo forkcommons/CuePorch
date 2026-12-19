@@ -1,12 +1,9 @@
 """Generate captions with the installed local TextFlowKit and the institution's caption gate."""
 
 import json
-import sqlite3
-from threading import Event, Thread
 import time
 import uuid
 
-from filelock import FileLock, Timeout
 from flask import abort, request
 
 import ai_usage
@@ -14,6 +11,7 @@ import caption_adapter
 from catalog import video_version_key
 import library_languages
 from library_trash import hidden
+import local_model
 import subtitles
 import team_ai_policy
 
@@ -141,8 +139,6 @@ def register(app, tx, get_work, action, request_actor):
 
 
 def start(app, root, tx, remember_work):
-    stopping = Event()
-
     def ledger(con, job, state, error=None, *, backend=None, backend_kind=None, started=None,
                prior_duration=0.0, duration_seconds=None, audio_seconds=0.0, tokens=0,
                cues=None, ended=None):
@@ -184,7 +180,7 @@ def start(app, root, tx, remember_work):
                         audio_seconds=audio_seconds, tokens=tokens, actor=job["requested_by"],
                         member_id=job["requested_member"], metadata=metadata)
 
-    def process():
+    def process(stopping):
         started = None
         audio_seconds = 0.0
         tokens = 0
@@ -253,7 +249,7 @@ def start(app, root, tx, remember_work):
             )
 
         def requeue():
-            with tx() as con:
+            with local_model.worker_finalize(), tx() as con:
                 changed = con.execute(
                     "UPDATE caption_job SET state='queued',error=NULL WHERE id=? AND state='running'",
                     (job["id"],)).rowcount
@@ -312,7 +308,9 @@ def start(app, root, tx, remember_work):
                 if current is None or video_version_key(current) != job["version"]:
                     raise Superseded("The cut changed before captions were ready.")
                 cues = team_ai_policy.apply_dictionary(cues, job["language"], settings["dictionary"])
-                remember_work(library_languages.update(root, job["work"], job["version"], apply))
+                prepared, _ = library_languages.stage_update(
+                    root, job["work"], job["version"], apply, on_publish=remember_work)
+                local_model.defer_publication(prepared)
                 con.execute("UPDATE caption_job SET state='complete',error=NULL,cue_count=? WHERE id=?",
                             (len(cues), job["id"]))
                 ended = time.time()
@@ -325,6 +323,8 @@ def start(app, root, tx, remember_work):
         except (OSError, ValueError) as exc:
             state = "failed"
             error = str(exc) if isinstance(exc, ValueError) else "Could not read the local caption runtime or media."
+        except local_model.WorkerInactive:
+            raise
         except Exception:
             app.logger.exception("Local caption job failed")
             state, error = "failed", "Could not generate subtitles with the local caption runtime."
@@ -337,23 +337,6 @@ def start(app, root, tx, remember_work):
                    started=started, prior_duration=prior_duration, audio_seconds=audio_seconds,
                    tokens=tokens, ended=time.time())
 
-    def run():
-        lock = FileLock(str(root / ".caption-run.lock"), timeout=0)
-        while not stopping.is_set():
-            try:
-                with lock:
-                    process()
-            except (Timeout, sqlite3.OperationalError):
-                pass
-            except Exception:
-                app.logger.exception("Caption worker could not process its queue")
-            stopping.wait(1)
-
-    worker = Thread(target=run, name="CuePorch caption worker", daemon=True)
-    worker.start()
-
-    def stop():
-        stopping.set()
-        worker.join(timeout=6)
-
-    return stop
+    return local_model.start_worker(
+        app, root / ".caption-run.lock", "CuePorch caption worker", process, ready=lambda: True,
+    )
