@@ -543,8 +543,8 @@ def actor_upload_defaults(con, actor):
         return validated, row["password_hash"], metadata
     try:
         import unified_presets
-        fallback = unified_presets.upload_workspace_default(con)
-        password_hash = unified_presets.upload_workspace_password_hash(con)
+        fallback = unified_presets.upload_workspace_default(con, actor)
+        password_hash = unified_presets.upload_workspace_password_hash(con, actor)
     except sqlite3.OperationalError:
         fallback, password_hash = None, None
     if fallback is not None:

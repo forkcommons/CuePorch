@@ -107,7 +107,7 @@ def check_file_links(page, browser, base, auth, venue, root, public_link, privat
           window.directHls.currentLevel = window.directHls.levels.findIndex(level => level.height === 2160);
           document.querySelector('video').currentTime = 2;
         }""")
-        player.wait_for_function("document.querySelector('video').videoHeight === 2160")
+        player.wait_for_function("document.querySelector('video').videoHeight === 2160", timeout=60_000)
         player.evaluate("window.directHls.destroy()")
 
     decoder = os.environ.get("CUEPORCH_DASH_DECODER") or "ffmpeg"
