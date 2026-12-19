@@ -103,7 +103,15 @@ def _upload_operator(ctx, title):
             headers=ctx["auth"],
             timeout=60,
             files={"file": (title + ".mp4", stream, "video/mp4")},
-            data={"upload_id": uuid4().hex},
+            data={
+                "upload_id": uuid4().hex,
+                "privacy": json.dumps({
+                    "visibility": "private",
+                    "embed": "disabled",
+                    "domains": [],
+                    "download": False,
+                }),
+            },
         )
     return _json(response, 201, "operator upload " + title)["id"]
 
