@@ -92,6 +92,8 @@ focused.add_argument("--webinar-mail-only", action="store_true",
                      help="Check localized webinar mail and sign-in fallback through a local TLS relay")
 focused.add_argument("--organization-analytics-only", action="store_true",
                      help="Check aggregate reporting from an enrolled HTTPS workspace")
+focused.add_argument("--portable-presets-only", action="store_true",
+                     help="Move appearance, registration and defaults between installed workspaces")
 focused.add_argument("--visual-highlights-only", action="store_true",
                      help="Generate and render a private reel through a controlled visual model")
 p.add_argument("--analytics-region-proxy", action="store_true",
@@ -116,6 +118,8 @@ if args.webinar_mail_only and args.only != "fresh":
     p.error("--webinar-mail-only requires --only fresh")
 if args.organization_analytics_only and args.only != "fresh":
     p.error("--organization-analytics-only requires --only fresh")
+if args.portable_presets_only and args.only != "fresh":
+    p.error("--portable-presets-only requires --only fresh")
 if args.visual_highlights_only and args.only != "fresh":
     p.error("--visual-highlights-only requires --only fresh")
 results = []
@@ -324,6 +328,28 @@ def rehearse_workspace_switch(page, browser, base, home, env, auth, email, priva
         stop_candidate(proc)
 
 
+def rehearse_portable_presets(browser, base, home, env, source_key):
+    from installed_portable_presets import check_portable_presets
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    second = f"http://127.0.0.1:{port}"
+    directory = home.with_name(home.name + "-preset-destination")
+    proc = start_candidate(directory, env | {"CUEPORCH_DESKTOP_PORT": str(port)})
+    try:
+        desktop = wait_for_desktop(proc, directory)
+        shell = {"Authorization": "Bearer " + desktop.split("#", 1)[1]}
+        requests.post(second + "/desktop/api/setup", headers=shell, timeout=15,
+                      json={"institution": "Portable preset destination"}).raise_for_status()
+        keys = json.loads((directory / "operator.json").read_text(encoding="utf8"))
+        result = check_portable_presets(browser, base, source_key, second, keys["operator"])
+        shut_down(proc, second, desktop, directory)
+        return result
+    finally:
+        stop_candidate(proc)
+
+
 def rehearse_account_restore(browser, base, home, env, auth, email, private_work, recovery, museum, venue):
     group, public_link, restricted_embed, work_ids, rendition_link = recovery
     snapshot = home.with_name(home.name + "-recovered")
@@ -513,7 +539,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
     if not (args.analytics_only or args.discovery_only or args.audience_accounts_only or args.audio_tracks_only
             or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
             or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only
-            or args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only):
+            or args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only
+            or args.portable_presets_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
@@ -584,7 +611,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     else:
                         page.get_by_role("link", name="Open operator console").click()
                         page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
-                    if args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only:
+                    if (args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only
+                            or args.portable_presets_only):
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         if args.webinar_mail_only:
                             results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
@@ -596,6 +624,9 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         elif args.organization_analytics_only:
                             results.append(dict(organization_analytics=check_organization_analytics(
                                 browser, base, keys["operator"], remote)))
+                        elif args.portable_presets_only:
+                            results.append(dict(portable_presets=rehearse_portable_presets(
+                                browser, base, home, candidate_env, keys["operator"])))
                         else:
                             results.append(dict(visual_highlights=check_visual_highlights(
                                 browser, base, keys["operator"], root, model)))

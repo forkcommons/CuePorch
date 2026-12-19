@@ -5,7 +5,7 @@ param(
     [string]$Commit,
     [string]$SetupName,
     [string]$ProfilePath,
-    [ValidateSet('cutover', 'full')][string]$Suite = 'cutover'
+    [ValidateSet('cutover', 'full', 'visual-presets-retest')][string]$Suite = 'cutover'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -131,6 +131,14 @@ try {
     $proof.signatures += Assert-ReleaseSignature $setup
     $base = @('acceptance/installed_package.py', $launcher, '.')
     $common = @('--only', 'fresh', '--windows-setup', $setup)
+    if ($Suite -eq 'visual-presets-retest') {
+        Run-QuietSetup $setup
+        & $Python acceptance/installed_matrix.py $launcher $setup (Join-Path $evidence 'installed-workflows') `
+            --case visual-highlights --case portable-presets
+        if ($LASTEXITCODE -ne 0) { throw 'The focused installed Windows workflows failed.' }
+        & acceptance/run_installed_lan_edge.ps1 -Launcher $launcher -Python $Python -Report (Join-Path $evidence 'installed-lan-edge.xml')
+        return
+    }
     & $Python @base (Join-Path $evidence 'cutover.json') @common --cutover-only
     if ($LASTEXITCODE -ne 0) { throw 'Signed package cutover and recovery acceptance failed.' }
 

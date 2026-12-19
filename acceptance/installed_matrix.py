@@ -18,6 +18,7 @@ CASES = {
     'webinar-mail': ['--webinar-mail-only'],
     'organization-analytics': ['--organization-analytics-only'],
     'visual-highlights': ['--visual-highlights-only'],
+    'portable-presets': ['--portable-presets-only'],
 }
 
 
