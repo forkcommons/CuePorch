@@ -6,6 +6,7 @@ import time
 import uuid
 
 from flask import abort, render_template, request
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import generate_password_hash
 
 from browser_account_security import json_mutation, private, same_origin, secure_site
@@ -217,6 +218,8 @@ def _normalize(con, kind, settings):
     if kind == "registration":
         if not isinstance(settings, dict):
             abort(400, "Choose valid registration settings.")
+        if not isinstance(settings.get("appearance", {}), dict):
+            abort(400, "Choose valid registration settings.")
         source = "event" if settings.get("attendance_analytics") else "video"
         values = library_registration.validation(library_registration.configured(settings), source)
         library_registration.check_images(con, values)
@@ -320,9 +323,12 @@ def _remove_preset_row(con, uid):
 def _cleanup_stale_shared_legacy(con):
     appearance = {}
     for row in con.execute("SELECT surface,name FROM video_appearance_preset"):
+        if not isinstance(row["name"], str):
+            continue
         appearance.setdefault(row["surface"], set()).add(row["name"].strip())
     registrations = {
         row["name"].strip() for row in con.execute("SELECT name FROM viewer_form_preset")
+        if isinstance(row["name"], str)
     }
     last_id = ""
     while True:
@@ -341,75 +347,121 @@ def _cleanup_stale_shared_legacy(con):
         last_id = batch[-1]["id"]
 
 
+def _sync_appearance_legacy_row(con, row):
+    try:
+        surface = row["surface"]
+        raw = json.loads(row["settings"])
+        if (surface not in library_appearance.SURFACES or not isinstance(raw, dict)
+                or not isinstance(row["name"], str)):
+            return False
+        name = row["name"].strip()
+        if not 1 <= len(name) <= 80:
+            return False
+        values = library_appearance.expanded_settings(surface, raw)
+        return _sync_legacy_record(con, surface, name, values,
+                                   _appearance_legacy_key(surface, name), 0) is not None
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _sync_registration_legacy_row(con, row):
+    try:
+        raw = json.loads(row["settings"])
+        if not isinstance(raw, dict) or not isinstance(row["name"], str):
+            return False
+        if not isinstance(raw.get("appearance", {}), dict):
+            return False
+        if "fields" in raw and not isinstance(raw["fields"], list):
+            return False
+        if "translations" in raw and not isinstance(raw["translations"], dict):
+            return False
+        name = row["name"].strip()
+        if not 1 <= len(name) <= 80:
+            return False
+        configured = library_registration.configured(raw)
+        source = "event" if configured.get("attendance_analytics") else "video"
+        values = library_registration.validation(configured, source)
+        return _sync_legacy_record(con, "registration", name, values,
+                                   _registration_legacy_key(name), 0) is not None
+    except (TypeError, ValueError, AttributeError, LookupError, HTTPException):
+        return False
+
+
 def _sync_shared_legacy(con, limit=None):
     if limit is None:
-        appearance_rows = con.execute(
-            """SELECT surface,name,settings FROM video_appearance_preset
-               ORDER BY surface,name"""
-        )
+        for row in con.execute(
+                "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name"):
+            _sync_appearance_legacy_row(con, row)
+        for row in con.execute("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
+            _sync_registration_legacy_row(con, row)
     else:
-        appearance_rows = con.execute(
-            """SELECT v.surface,v.name,v.settings FROM video_appearance_preset v
-               WHERE v.surface IN ('watch','embed')
-                 AND CASE WHEN json_valid(v.settings) THEN json_type(v.settings) END='object'
-                 AND length(trim(v.name,?)) BETWEEN 1 AND 80
-                 AND NOT EXISTS (
-                     SELECT 1 FROM workspace_preset w
-                     WHERE w.kind=v.surface
-                       AND (w.legacy_key COLLATE NOCASE =
-                            ('appearance:' || v.surface || ':' || trim(v.name,?))
-                            OR (w.name=trim(v.name,?) AND w.legacy_key IS NOT NULL))
-                 )
-               ORDER BY v.surface,v.name LIMIT ?""",
-            (LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, limit),
-        )
-    for row in appearance_rows:
-        surface = row["surface"]
-        if surface not in library_appearance.SURFACES:
-            continue
-        try:
-            raw = json.loads(row["settings"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(raw, dict):
-            continue
-        name = row["name"].strip()
-        if not 1 <= len(name) <= 80:
-            continue
-        values = library_appearance.expanded_settings(surface, raw)
-        _sync_legacy_record(con, surface, name, values,
-                            _appearance_legacy_key(surface, name), 0)
-    if limit is None:
-        registration_rows = con.execute(
-            "SELECT name,settings FROM viewer_form_preset ORDER BY name"
-        )
-    else:
-        registration_rows = con.execute(
-            """SELECT v.name,v.settings FROM viewer_form_preset v
-               WHERE CASE WHEN json_valid(v.settings) THEN json_type(v.settings) END='object'
-                 AND length(trim(v.name,?)) BETWEEN 1 AND 80
-                 AND NOT EXISTS (
-                     SELECT 1 FROM workspace_preset w
-                     WHERE w.kind='registration'
-                       AND (w.legacy_key COLLATE NOCASE = ('registration:' || trim(v.name,?))
-                            OR (w.name=trim(v.name,?) AND w.legacy_key IS NOT NULL))
-                 )
-               ORDER BY v.name LIMIT ?""",
-            (LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, limit),
-        )
-    for row in registration_rows:
-        try:
-            raw = json.loads(row["settings"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(raw, dict):
-            continue
-        name = row["name"].strip()
-        if not 1 <= len(name) <= 80:
-            continue
-        values = library_registration.configured(raw)
-        _sync_legacy_record(con, "registration", name, values,
-                            _registration_legacy_key(name), 0)
+        remaining, cursor = limit, None
+        while remaining:
+            cursor_sql, cursor_params = "", ()
+            if cursor is not None:
+                cursor_sql = " AND (v.surface>? OR (v.surface=? AND v.name>?))"
+                cursor_params = (cursor[0], cursor[0], cursor[1])
+            batch = con.execute(
+                """SELECT v.surface,v.name,v.settings FROM video_appearance_preset v
+                   WHERE v.surface IN ('watch','embed')
+                     AND typeof(v.name)='text'
+                     AND typeof(v.settings)='text'
+                     AND CASE WHEN json_valid(v.settings) THEN json_type(v.settings) END='object'
+                     AND length(trim(v.name,?)) BETWEEN 1 AND 80
+                     AND NOT EXISTS (
+                         SELECT 1 FROM workspace_preset w
+                         WHERE w.kind=v.surface
+                           AND (w.legacy_key COLLATE NOCASE =
+                                ('appearance:' || v.surface || ':' || trim(v.name,?))
+                                OR (w.name=trim(v.name,?) AND w.legacy_key IS NOT NULL))
+                     )""" + cursor_sql + """
+                   ORDER BY v.surface,v.name LIMIT ?""",
+                (LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS,
+                 *cursor_params, remaining),
+            ).fetchall()
+            if not batch:
+                break
+            for row in batch:
+                if _sync_appearance_legacy_row(con, row):
+                    remaining -= 1
+                    if remaining == 0:
+                        break
+            cursor = (batch[-1]["surface"], batch[-1]["name"])
+
+        remaining, cursor = limit, None
+        while remaining:
+            cursor_sql = " AND v.name>?" if cursor is not None else ""
+            cursor_params = (cursor,) if cursor is not None else ()
+            batch = con.execute(
+                """SELECT v.name,v.settings FROM viewer_form_preset v
+                   WHERE typeof(v.name)='text'
+                     AND typeof(v.settings)='text'
+                     AND CASE WHEN json_valid(v.settings) THEN json_type(v.settings) END='object'
+                     AND COALESCE(CASE WHEN json_valid(v.settings)
+                                       THEN json_type(v.settings,'$.appearance') END,'object')='object'
+                     AND COALESCE(CASE WHEN json_valid(v.settings)
+                                       THEN json_type(v.settings,'$.fields') END,'array')='array'
+                     AND COALESCE(CASE WHEN json_valid(v.settings)
+                                       THEN json_type(v.settings,'$.translations') END,'object')='object'
+                     AND length(trim(v.name,?)) BETWEEN 1 AND 80
+                     AND NOT EXISTS (
+                         SELECT 1 FROM workspace_preset w
+                         WHERE w.kind='registration'
+                           AND (w.legacy_key COLLATE NOCASE = ('registration:' || trim(v.name,?))
+                                OR (w.name=trim(v.name,?) AND w.legacy_key IS NOT NULL))
+                     )""" + cursor_sql + """
+                   ORDER BY v.name LIMIT ?""",
+                (LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS,
+                 *cursor_params, remaining),
+            ).fetchall()
+            if not batch:
+                break
+            for row in batch:
+                if _sync_registration_legacy_row(con, row):
+                    remaining -= 1
+                    if remaining == 0:
+                        break
+            cursor = batch[-1]["name"]
     _cleanup_stale_shared_legacy(con)
 
     review = con.execute(

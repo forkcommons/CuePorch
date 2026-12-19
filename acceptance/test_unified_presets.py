@@ -2953,6 +2953,69 @@ def test_unified_presets_startup_backfill_advances_and_cleans_stale(workspace):
         ).fetchone()[0] == 1
 
 
+def test_unified_presets_startup_backfill_skips_malformed_registration_objects(workspace):
+    ws = workspace
+    valid_settings = json.dumps({"enabled": True, "heading": "Valid registration"})
+    malformed = [
+        ("000 Broken appearance number", {"enabled": True, "appearance": 5}),
+        ("001 Broken appearance null", {"enabled": True, "appearance": None}),
+        ("002 Broken appearance list", {"enabled": True, "appearance": []}),
+        ("003 Broken fields", {"enabled": True, "fields": {"type": "text"}}),
+        ("004 Broken translations", {"enabled": True, "translations": ["fr"]}),
+        ("005 Broken heading", {"enabled": True, "heading": 5}),
+        ("006 Broken field entry", {"enabled": True, "fields": [
+            {"id": "field_bad", "type": "text", "label": 5, "required": False},
+        ]}),
+    ]
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.executemany(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            [(name, json.dumps(settings)) for name, settings in malformed],
+        )
+        db.executemany(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            [(f"Registration {index:04d}", valid_settings) for index in range(2001)],
+        )
+
+    def restart():
+        with ExitStack() as cleanup:
+            second = institution.create_app(
+                ws.root, ws.db, secrets.token_urlsafe(32), "Station"
+            )
+            for name, stop in second.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+
+    restart()
+    with closing(sqlite3.connect(ws.db)) as db:
+        names = {row[0] for row in db.execute(
+            "SELECT name FROM workspace_preset WHERE kind='registration'"
+        )}
+    assert names == {f"Registration {index:04d}" for index in range(2000)}
+
+    restart()
+    with closing(sqlite3.connect(ws.db)) as db:
+        names = {row[0] for row in db.execute(
+            "SELECT name FROM workspace_preset WHERE kind='registration'"
+        )}
+        stored = db.execute(
+            """SELECT settings FROM workspace_preset
+               WHERE kind='registration' AND name='Registration 2000'"""
+        ).fetchone()
+    assert names == {f"Registration {index:04d}" for index in range(2001)}
+    assert stored is not None
+    normalized = json.loads(stored[0])
+    assert normalized["enabled"] is True
+    assert normalized["heading"] == "Valid registration"
+
+    rejected = ws.client.post("/api/presets", headers=ws.mut, json={
+        "kind": "registration",
+        "name": "Rejected malformed appearance",
+        "settings": {"enabled": True, "heading": "Invalid", "appearance": 5},
+    })
+    assert rejected.status_code == 400, rejected.get_data(as_text=True)
+
+
 def test_unified_presets_sharing_policy_withdrawal_resets_upload_presets(workspace):
     ws = workspace
     admin, admin_headers = invite_admin(ws, "withdrawal-admin@example.test")

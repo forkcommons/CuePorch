@@ -65,7 +65,12 @@ def import_digest(value):
 
 
 def configured(settings):
-    return DEFAULT | settings | {"appearance": DEFAULT_APPEARANCE | settings.get("appearance", {})}
+    if not isinstance(settings, dict):
+        settings = {}
+    appearance = settings.get("appearance")
+    if not isinstance(appearance, dict):
+        appearance = {}
+    return DEFAULT | settings | {"appearance": DEFAULT_APPEARANCE | appearance}
 
 
 def read_form(con, kind, subject):
