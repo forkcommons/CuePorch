@@ -4,6 +4,7 @@ import argparse, csv, hashlib, io, json, os, platform, shutil, socket, subproces
 from contextlib import ExitStack
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
 import requests
 from playwright.sync_api import expect, sync_playwright
 from demo_source import build_server
@@ -51,6 +52,7 @@ from installed_showcases import check_showcases, check_transferred_showcase
 from installed_timeline import check_timeline, timeline_fixtures
 from installed_brand_kits import check_brand_kits, check_studio_brand_kits
 from installed_parity_journey import check_four_role_journey, check_section2_navigation_activity
+from installed_workspace_tour import check_workspace_tour
 
 p = argparse.ArgumentParser()
 p.add_argument("launcher", type=Path)
@@ -1034,6 +1036,18 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     governance = check_governance_matrix(
                         page, browser, base, auth, replacement, home=home, desktop=desktop,
                     )
+                    with replacement.open("rb") as stream:
+                        tour_upload = requests.post(
+                            base + "/api/library/uploads",
+                            headers=auth,
+                            timeout=30,
+                            data={"upload_id": uuid4().hex},
+                            files={"file": ("Workspace tour.mp4", stream, "video/mp4")},
+                        )
+                    tour_upload.raise_for_status()
+                    workspace_tours = check_workspace_tour(
+                        browser, base, auth, tour_upload.json()["id"],
+                    )
                     browser.close()
                     results.append(
                         dict(
@@ -1075,6 +1089,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             installed_four_role_journey=installed_four_role_journey,
                             section2_navigation_help_activity=section2_navigation_help_activity,
                             governance=governance,
+                            workspace_tours=workspace_tours,
                         )
                     )
                 shut_down(proc, base, desktop, home)
