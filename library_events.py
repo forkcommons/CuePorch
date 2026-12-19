@@ -663,7 +663,7 @@ def register(app, tx, staff, credential_owner, action, database, public_url, sig
     recordings = event_library_recordings.Recordings(
         app, tx, media, database, root, institution, remember_work, publish_local_replays,
     )
-    stop_voice, start_voice, voice_audio = studio_voice.register(app, staff)
+    stop_voice, start_voice, voice_audio = studio_voice.register(app, staff, tx)
 
     def stop():
         first_error = None

@@ -74,8 +74,8 @@ def selection(ranges, duration):
     return dict(clips=[dict(start=start, end=end) for start, end in ranges], duration=duration)
 
 
-def generate(root, work, job, cues, transcript):
-    media, info = video_source(root, work)
+def generate(root, work, job, cues, transcript, stopping=None):
+    media, info = video_source(root, work, stopping=stopping)
     prompt = (
         "Select up to twelve non-overlapping highlights totaling at most 180 seconds from this timed transcript. "
         "Return only the first and last cue number for each clip in the order for the reel. "
@@ -91,23 +91,28 @@ def generate(root, work, job, cues, transcript):
         indexes = [round(i * (len(cues) - 1) / max(1, count - 1)) for i in range(count)]
         images = []
         for index in indexes:
+            if stopping is not None and stopping.is_set():
+                raise InterruptedError("The highlight frame sampling was interrupted.")
             result = run_media([*LOCAL_FFMPEG, "-v", "error", "-ss", str(cues[index]["start"] / 1000),
                                 "-i", str(media), "-map", "0:V:0", "-frames:v", "1", "-vf",
                                 "scale=384:384:force_original_aspect_ratio=decrease", "-threads", "1",
-                                "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], timeout=15)
+                                "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], timeout=15,
+                               stopping=stopping)
+            if stopping is not None and stopping.is_set():
+                raise InterruptedError("The highlight frame sampling was interrupted.")
             if result.returncode or not result.stdout or len(result.stdout) > 500000:
                 raise local_model.ModelError("Could not sample a frame at the caption timestamp.")
             images.append(base64.b64encode(result.stdout).decode("ascii"))
         prompt = "The still frames correspond in order to these cue numbers: " + json.dumps([i + 1 for i in indexes]) + "\n" + prompt
-        outcome = local_model.generate(prompt, OUTPUT, images=images)
+        outcome = local_model.generate(prompt, OUTPUT, images=images, stopping=stopping)
     else:
-        outcome = local_model.generate(prompt, OUTPUT)
+        outcome = local_model.generate(prompt, OUTPUT, stopping=stopping)
     duration = round(info["duration"] * 1000)
     return selection(intervals(outcome, cues, duration), duration)
 
 
 def stage(root, work, job, selected, stopping, scratch, title):
-    media, info = video_source(root, work)
+    media, info = video_source(root, work, stopping=stopping)
     ratio = info["width"] / info["height"]
     size = min(SIZES.values(), key=lambda dimensions: abs(ratio - dimensions[0] / dimensions[1]))
     picks = [(clip["start"], clip["end"]) for clip in selected["clips"]]
@@ -117,14 +122,15 @@ def stage(root, work, job, selected, stopping, scratch, title):
     try:
         duration = render(original, clips, size, DEFAULT["color"], stopping=stopping)
         prepare_screening(original, screening, stopping=stopping)
-        captions, chapters = combined_attachments(root, segments)
+        caption_sources = {}
+        captions, chapters = combined_attachments(root, segments, scratch=scratch, staged=caption_sources)
     except TimeoutExpired as error:
         raise local_model.ModelError("The highlight video took too long to render.") from error
     files = [dict(role="original", path=original.name, format="mp4"),
              dict(role="playback", path=screening.name, format="mp4")]
     kinds = {track_language(track): track_kind(track) for track in tracks_for(work, vtt_only=False)}
     for caption in captions:
-        files.append(caption | {"path": str((root / "objects" / caption["sha256"]).resolve()),
+        files.append(caption | {"path": str(caption_sources[caption["sha256"]]),
                                 "text_kind": kinds[caption["language"]]})
     institution = json.loads((root / "manifest.json").read_text(encoding="utf8"))["institution"]
     provider = "cueporch-upload" if work["provider"] in ("cueporch-upload", "cueporch-live-recording") else "cueporch-copy"
@@ -137,9 +143,22 @@ def stage(root, work, job, selected, stopping, scratch, title):
 
 
 def save(con, root, source, uid, staged, remember_work):
-    current = json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
-    work = next((item for item in current if item["id"] == uid), None) or merge_collection(staged, root)[uid]
-    con.execute("INSERT OR IGNORE INTO library_placement(work,folder) VALUES(?,NULL)", (uid,))
-    details = library_details.details_for(con, source)
-    con.execute("INSERT OR IGNORE INTO library_video_details VALUES(?,?)", (uid, json.dumps(details)))
-    remember_work(work)
+    lock = local_model.catalog_lock(root)
+    try:
+        current = json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
+        existing = next((item for item in current if item["id"] == uid), None)
+        con.execute("INSERT OR IGNORE INTO library_placement(work,folder) VALUES(?,NULL)", (uid,))
+        details = library_details.details_for(con, source)
+        con.execute("INSERT OR IGNORE INTO library_video_details VALUES(?,?)", (uid, json.dumps(details)))
+    except BaseException:
+        lock.release()
+        raise
+
+    def commit():
+        try:
+            work = existing if existing is not None else merge_collection(staged, root, catalog_lock=lock)[uid]
+            remember_work(work)
+        finally:
+            lock.release()
+
+    local_model.defer_publication(local_model.PreparedPublication(commit, lock.release))

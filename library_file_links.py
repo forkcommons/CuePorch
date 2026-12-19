@@ -2,12 +2,9 @@
 
 import json
 import re
-import sqlite3
 import uuid
 from subprocess import TimeoutExpired
-from threading import Event, Thread
 
-from filelock import FileLock, Timeout as LockTimeout
 from flask import abort, render_template, request, send_file, url_for
 from werkzeug.exceptions import HTTPException
 
@@ -19,6 +16,7 @@ import library_peer_handoff
 import library_protected_media
 import library_privacy
 import library_registration
+import local_model
 import media_bandwidth
 from browser_account_security import private
 from catalog import video_version_key
@@ -103,7 +101,6 @@ def state_for(work, row, privacy, settings):
 def register(app, tx, root, get_work, permits, operator_name, authorize_editor, enforce_sharing):
     proxies = library_analytics.configured_proxies()
     destination = root / "renditions"
-    wake, stopping = Event(), Event()
 
     def cache(source):
         return destination / f"{file_link_media.RECIPE}-{source}"
@@ -147,7 +144,6 @@ def register(app, tx, root, get_work, permits, operator_name, authorize_editor, 
                 ON CONFLICT(work) DO UPDATE SET id=excluded.id,version=excluded.version,privacy=excluded.privacy,
                     source=excluded.source,state='queued',renditions=NULL,error=NULL""",
                 (link, uid, state["version"], privacy, source))
-        wake.set()
         return private(dict(version=state["version"], state="queued", id=link), 202)
 
     @app.route("/file-links/<uuid:link>/<filename>", methods=("GET", "OPTIONS"))
@@ -217,7 +213,7 @@ def register(app, tx, root, get_work, permits, operator_name, authorize_editor, 
             library_analytics.record_download_request(tx, row["work"], response, "file_link", proxies)
         return media_bandwidth.measure(response, tx, row["work"])
 
-    def render_next():
+    def render_next(stopping):
         with tx() as con:
             row = con.execute("SELECT * FROM video_file_link WHERE state IN ('queued','rendering') ORDER BY rowid LIMIT 1").fetchone()
             if row is None:
@@ -244,29 +240,12 @@ def register(app, tx, root, get_work, permits, operator_name, authorize_editor, 
                         ("failed" if error else "ready", json.dumps(rendered), error, row["id"]))
         return True
 
-    def render_jobs():
-        lock = FileLock(str(root / ".file-link-worker.lock"), timeout=0)
-        while not stopping.is_set():
-            try:
-                with lock:
-                    if render_next():
-                        continue
-            except LockTimeout:
-                pass
-            except sqlite3.OperationalError:
-                app.logger.exception("Direct video links could not read their rendition queue")
-            wake.wait(2)
-            wake.clear()
+    def process(stopping):
+        while not stopping.is_set() and render_next(stopping):
+            pass
 
     def start():
-        worker = Thread(target=render_jobs, name="CuePorch file links", daemon=True)
-        worker.start()
-
-        def stop():
-            stopping.set()
-            wake.set()
-            worker.join(timeout=6)
-
-        return stop
+        return local_model.start_worker(
+            app, root / ".file-link-worker.lock", "CuePorch file links", process, ready=lambda: True)
 
     return start

@@ -4,20 +4,19 @@ from collections import defaultdict
 from pathlib import Path
 from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+import hashlib
 import json
-import sqlite3
 import uuid
 
-from filelock import FileLock, Timeout
 from flask import abort, request
 from werkzeug.exceptions import HTTPException
 
-from catalog import VideoReplacement, update_video_version, video_version_key
+from catalog import VideoReplacement, stage_update_video_version, video_version_key
 from library_editing import clip_chapters
 from library_interactivity import readable_chapters
 from library_languages import save_blob, tracks_for, track_language
 from library_timeline import find_cut, SIZES, timeline_brand_font, video_source
+import local_model
 from media_tools import prepare_screening
 from stock_assets import stock_credit, write_credit_metadata
 import subtitles
@@ -41,7 +40,7 @@ def public_job(row):
     return {key: row[key] for key in ("id", "state", "result", "error")}
 
 
-def combined_attachments(root, sources):
+def combined_attachments(root, sources, *, scratch=None, staged=None):
     all_cues = defaultdict(list)
     chapters = {}
     offset = 0
@@ -62,18 +61,24 @@ def combined_attachments(root, sources):
                 second = chapter["timecode"] + (offset + 500) // 1000
                 chapters[second] = dict(chapter, timecode=second)
         offset += end - start
-    captions = tuple(
-        dict(role="caption", format="vtt", language=language, provenance="Timeline edit",
-             **save_blob(root, subtitles.serialize(cues)))
-        for language, cues in all_cues.items()
-    )
+    captions = []
+    for language, cues in all_cues.items():
+        data = subtitles.serialize(cues)
+        digest = hashlib.sha256(data).hexdigest()
+        if scratch is not None:
+            path = Path(scratch) / f"caption-{digest}.vtt"
+            path.write_bytes(data)
+            if staged is not None:
+                staged[digest] = path
+            entry = dict(sha256=digest, bytes=len(data))
+        else:
+            entry = save_blob(root, data)
+        captions.append(dict(role="caption", format="vtt", language=language, provenance="Timeline edit", **entry))
+    captions = tuple(captions)
     return captions, [entry for second, entry in chapters.items() if second * 1000 < offset]
 
 
 def register(app, tx, staff, get_work, root, remember_work):
-    wake = Event()
-    stopping = Event()
-
     @app.post("/api/library/work/<uid>/timeline/render")
     def queue_video_editor_job(uid):
         actor = staff()
@@ -98,7 +103,6 @@ def register(app, tx, staff, get_work, root, remember_work):
             job = uuid.uuid4().hex
             con.execute("INSERT INTO video_editor_job VALUES(?,?,?,?,?,?,'queued',NULL,NULL)",
                         (job, uid, actor, prior["revision"], prior["base"], prior["contents"]))
-        wake.set()
         return dict(id=job, state="queued", result=None, error=None), 202
 
     @app.get("/api/library/work/<uid>/timeline/render/<job>")
@@ -119,7 +123,7 @@ def register(app, tx, staff, get_work, root, remember_work):
         for cut in (work, *work.get("versions_history", [])):
             if cut.get("editor_job") == job["id"]:
                 if draft:
-                    remember_work(work)
+                    local_model.defer_publication(lambda: remember_work(work))
                     timeline_projects.mark_published(con, uid)
                 return video_version_key(cut)
         if video_version_key(work) != job["base"]:
@@ -165,7 +169,7 @@ def register(app, tx, staff, get_work, root, remember_work):
         font = timeline_brand_font(con, brand)
         return render_input, sources, stickers, music, (source_credits, music_credit), font
 
-    def process(job):
+    def process(job, stopping):
         with tx() as con:
             loaded = load_job(con, job)
         if isinstance(loaded, str):
@@ -195,7 +199,7 @@ def register(app, tx, staff, get_work, root, remember_work):
                                       graphic=str(graphic_path) if graphic_path else None,
                                       sticker=sticker, text=text_path))
                 else:
-                    file, info = video_source(root, cut)
+                    file, info = video_source(root, cut, stopping=stopping)
                     clips.append(Clip(file, item["start"], item["end"], bool(info["audio"]),
                                       graphic=str(graphic_path) if graphic_path else None,
                                       sticker=sticker, text=text_path))
@@ -226,19 +230,23 @@ def register(app, tx, staff, get_work, root, remember_work):
             duration = render(original_path, clips, SIZES[settings["ratio"]], settings["color"], music, stopping,
                               credit_metadata=metadata)
             prepare_screening(original_path, screening_path, stopping=stopping, credit_metadata=metadata)
-            captions, chapters = combined_attachments(root, sources)
+            caption_sources = {}
+            captions, chapters = combined_attachments(root, sources, scratch=scratch, staged=caption_sources)
             replacement = VideoReplacement(original_path, screening_path, duration, captions, chapters,
-                                           editor_job=job["id"], editor_assets=editor_assets or None)
+                                           editor_job=job["id"], editor_assets=editor_assets or None,
+                                           caption_sources=caption_sources)
             with tx() as con:
                 work, draft = timeline_projects.target(con, job["work"], job["actor"], get_work)
-                updated = update_video_version(root, job["work"], expected=job["base"], replacement=replacement,
-                                              new_work=work if draft and not work["files"] else None)
-                remember_work(updated)
+                prepared, updated = stage_update_video_version(
+                    root, job["work"], expected=job["base"], replacement=replacement,
+                    new_work=work if draft and not work["files"] else None,
+                    on_publish=remember_work)
+                local_model.defer_publication(prepared)
                 if draft:
                     timeline_projects.mark_published(con, job["work"])
                 return video_version_key(updated)
 
-    def render_next():
+    def render_next(stopping):
         with tx() as con:
             job = con.execute("""SELECT * FROM video_editor_job WHERE state IN ('queued','rendering')
                                  ORDER BY rowid LIMIT 1""").fetchone()
@@ -247,7 +255,7 @@ def register(app, tx, staff, get_work, root, remember_work):
             con.execute("UPDATE video_editor_job SET state='rendering' WHERE id=?", (job["id"],))
         error, cut = None, None
         try:
-            cut = process(job)
+            cut = process(job, stopping)
         except InterruptedError:
             return False
         except (HTTPException, ValueError) as issue:
@@ -259,29 +267,12 @@ def register(app, tx, staff, get_work, root, remember_work):
                         ("failed" if error else "saved", cut, error, job["id"]))
         return True
 
-    def render_jobs():
-        lock = FileLock(str(root / ".timeline-worker.lock"), timeout=0)
-        while not stopping.is_set():
-            try:
-                with lock:
-                    if render_next():
-                        continue
-            except Timeout:
-                pass
-            except sqlite3.OperationalError:
-                app.logger.exception("The editor could not read its queue")
-            wake.wait(2)
-            wake.clear()
+    def process_queue(stopping):
+        while not stopping.is_set() and render_next(stopping):
+            pass
 
     def start():
-        worker = Thread(target=render_jobs, name="CuePorch editor", daemon=True)
-        worker.start()
-
-        def stop():
-            stopping.set()
-            wake.set()
-            worker.join(timeout=6)
-
-        return stop
+        return local_model.start_worker(
+            app, root / ".timeline-worker.lock", "CuePorch editor", process_queue, ready=lambda: True)
 
     return start

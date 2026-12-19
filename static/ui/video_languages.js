@@ -190,7 +190,7 @@ async function dubRequest(method = "GET", data) {
         const statuses = {
             waiting: "Waiting for workspace approval.", queued: "Dubbing queued.", running: "Generating dubbed audio.",
             draft: "Listen to the generated dub and save it when ready.", saved: "Dubbed audio saved.",
-            cancelled: "Dubbing cancelled.", rejected: "Dubbing rejected.",
+            cancelled: "Dubbing cancelled.", discarded: "Dubbed audio discarded.", rejected: "Dubbing rejected.",
         };
         dubStatus.textContent = report.restrictions.ai_dubbing || job?.error || (job && statuses[job.state]) || report.capacity
             || (!report.dubbing_voices.length ? "Configure a supported offline speech engine to generate dubbed audio."
@@ -199,7 +199,7 @@ async function dubRequest(method = "GET", data) {
             return;
         const jobData = { step: "ai_dubbing", id: job.id, version: report.version };
         if (dubPending.includes(job.state) || job.state === "draft") {
-            const cancel = button("Cancel dubbing");
+            const cancel = button(job.state === "draft" ? "Discard dub" : "Cancel dubbing");
             cancel.onclick = () => { closeDubPreview(); void dubRequest("DELETE", jobData); };
             dubActions.append(cancel);
         }

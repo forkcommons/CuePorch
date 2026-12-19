@@ -6,11 +6,11 @@ import os
 from pathlib import Path
 from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event
 import time
 import uuid
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 import requests
 from werkzeug.exceptions import HTTPException
 
@@ -21,6 +21,7 @@ import event_settings
 from library_privacy import blocked, decode_settings, get_privacy, protected_route
 from library_protected_media import managed as protected_media_managed
 from library_timeline import find_cut, video_source
+import local_model
 import safe_json
 from timeline_render import Clip, render
 
@@ -88,14 +89,19 @@ class Programs:
         self.directory = database.parent / "event-programs"
         self.directory.mkdir(exist_ok=True)
         self.stopping = Event()
-        self.threads = []
+        self.stops = []
 
     def path(self, row):
         return self.directory / (uuid.UUID(row["revision"]).hex + ".mp4")
 
     def clean(self, row):
-        with suppress(FileNotFoundError, PermissionError):
-            self.path(row).unlink()
+        path = self.path(row)
+
+        def remove():
+            with suppress(FileNotFoundError, PermissionError):
+                path.unlink()
+
+        local_model.defer_publication(remove)
 
     def load(self, con, sources, visibility):
         works = {work["id"]: work for work in self.read_works()}
@@ -147,14 +153,22 @@ class Programs:
                 cuts = self.load(con, stored_sources(row), event["visibility"])
             clips = []
             for cut in cuts:
-                source, info = video_source(self.root, cut)
+                source, info = video_source(self.root, cut, stopping=self.stopping)
                 clips.append(Clip(source, 0, round(info["duration"] * 1000), bool(info["audio"])))
             with TemporaryDirectory(dir=self.directory, prefix="prepare-") as name:
                 output = Path(name) / "program.mp4"
                 render(output, clips, (1280, 720), "182629", stopping=self.stopping)
-                os.replace(output, self.path(row))
-                if not self.set_state(row, "scheduled", previous="preparing"):
-                    self.clean(row)
+                with local_model.worker_publication():
+                    local_model.check_worker_write()
+                    with local_model.worker_finalize():
+                        os.replace(output, self.path(row))
+                        try:
+                            scheduled = self.set_state(row, "scheduled", previous="preparing")
+                        except BaseException:
+                            self.clean(row)
+                            raise
+                        if not scheduled:
+                            self.clean(row)
         except InterruptedError:
             return
         except (ValueError, HTTPException) as error:
@@ -234,30 +248,23 @@ class Programs:
     def start(self, lock, qualify, prepare_host):
         running = {}
 
-        def loop(name, step):
-            lease = FileLock(self.directory / (name + ".lock"), timeout=0)
+        def render_process(stopping):
             with self.app.app_context():
-                while not self.stopping.is_set():
-                    try:
-                        with lease:
-                            if name == "render":
-                                step()
-                            else:
-                                while not self.stopping.is_set():
-                                    step()
-                                    self.stopping.wait(1)
-                    except Timeout:
-                        pass
-                    except Exception:
-                        self.app.logger.exception("The prerecorded event worker could not read its queue")
-                    self.stopping.wait(1)
+                self.prepare_one()
 
-        for name, step in (("render", self.prepare_one), ("broadcast", lambda: self.run_due(lock, qualify, prepare_host, running))):
-            thread = Thread(target=loop, args=(name, step), name=f"CuePorch program {name}", daemon=True)
-            self.threads.append(thread)
-            thread.start()
+        def broadcast_process(stopping):
+            with self.app.app_context():
+                self.run_due(lock, qualify, prepare_host, running)
+
+        self.stops = [
+            local_model.start_worker(
+                self.app, self.directory / "render.lock", "CuePorch program render",
+                render_process, ready=lambda: True, stopping=self.stopping),
+            local_model.start_worker(
+                self.app, self.directory / "broadcast.lock", "CuePorch program broadcast",
+                broadcast_process, ready=lambda: True, stopping=self.stopping),
+        ]
 
     def close(self):
         self.stopping.set()
-        for thread in self.threads:
-            thread.join(timeout=2)
+        return [stop() for stop in list(self.stops)]

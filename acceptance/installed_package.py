@@ -102,6 +102,8 @@ focused.add_argument("--unified-presets-only", action="store_true",
                      help="Exercise the six-kind unified preset lifecycle and management UI")
 focused.add_argument("--visual-highlights-only", action="store_true",
                      help="Generate and render a private reel through a controlled visual model")
+focused.add_argument("--ai-usage-only", action="store_true",
+                     help="Verify the AI usage ledger, exports, soft caps and UI summaries")
 p.add_argument("--analytics-region-proxy", action="store_true",
                help="Exercise the trusted region source and tracking opt-outs using a second loopback IP")
 p.add_argument("--analytics-bandwidth", action="store_true", help="Measure real ranged and full media responses")
@@ -132,6 +134,8 @@ if args.unified_presets_only and args.only != "fresh":
     p.error("--unified-presets-only requires --only fresh")
 if args.visual_highlights_only and args.only != "fresh":
     p.error("--visual-highlights-only requires --only fresh")
+if args.ai_usage_only and args.only != "fresh":
+    p.error("--ai-usage-only requires --only fresh")
 results = []
 first_use_accessibility = None
 
@@ -540,6 +544,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
         from installed_visual_highlights import check_visual_highlights, visual_model_fixture
 
         focused_env, model = setup.enter_context(visual_model_fixture())
+    if args.ai_usage_only:
+        from installed_ai_usage import ai_usage_model_fixture
+
+        focused_env, usage_model = setup.enter_context(ai_usage_model_fixture())
     if args.review_push:
         from installed_review_push import check_review_push, push_receiver
 
@@ -550,7 +558,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
             or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
             or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only
             or args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only
-            or args.portable_presets_only or args.unified_presets_only or args.organization_flows_only):
+            or args.portable_presets_only or args.unified_presets_only or args.organization_flows_only or args.ai_usage_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
@@ -622,7 +630,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         page.get_by_role("link", name="Open operator console").click()
                         page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
                     if (args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only
-                            or args.portable_presets_only or args.unified_presets_only or args.organization_flows_only):
+                            or args.portable_presets_only or args.unified_presets_only or args.organization_flows_only or args.ai_usage_only):
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         if args.webinar_mail_only:
                             results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
@@ -647,6 +655,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
 
                             results.append(dict(unified_presets=check_unified_presets(
                                 browser, base, {"Authorization": "Bearer " + keys["operator"]})))
+                        elif args.ai_usage_only:
+                            from installed_ai_usage import check_ai_usage
+
+                            results.append(dict(ai_usage=check_ai_usage(
+                                browser, base, keys["operator"], root, usage_model)))
                         else:
                             results.append(dict(visual_highlights=check_visual_highlights(
                                 browser, base, keys["operator"], root, model)))
