@@ -239,8 +239,7 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
                 get_work(con, uid)
                 try:
                     updated = update_video_version(root, uid, expected=version, replacement=replacement,
-                                                   guard=attachments_unchanged)
+                                                   guard=attachments_unchanged, on_publish=remember_work)
                 except ValueError as error:
                     abort(409, str(error))
-                remember_work(updated)
         return dict(current=video_version_key(updated), duration=round(length * 1000))

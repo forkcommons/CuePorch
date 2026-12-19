@@ -519,8 +519,8 @@ def _folder_matches(permission, capabilities):
     return False
 
 
-def current(con, secure):
-    return current_digest(con, workspace_session("team", secure))
+def current(con, secure, *, touch=True):
+    return current_digest(con, workspace_session("team", secure), touch=touch)
 
 
 def current_digest(con, digest, *, touch=True):

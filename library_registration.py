@@ -6,15 +6,18 @@ import hashlib
 from io import StringIO
 import json
 import re
+import sqlite3
 import time
 import uuid
 
 from flask import Response, abort, current_app, make_response, render_template, request
+from werkzeug.exceptions import HTTPException
 
 from library_appearance import brand_image
 from library_interactivity import image_id, text_field, web_link
 import registration_csv
 import registration_locale
+import safe_json
 import vimeo_registration_history
 
 
@@ -64,13 +67,29 @@ def import_digest(value):
 
 
 def configured(settings):
-    return DEFAULT | settings | {"appearance": DEFAULT_APPEARANCE | settings.get("appearance", {})}
+    if not isinstance(settings, dict):
+        settings = {}
+    appearance = settings.get("appearance")
+    if not isinstance(appearance, dict):
+        appearance = {}
+    return DEFAULT | settings | {"appearance": DEFAULT_APPEARANCE | appearance}
 
 
 def read_form(con, kind, subject):
     row = con.execute("SELECT revision,settings FROM viewer_form WHERE kind=? AND subject=?",
                       (kind, subject)).fetchone()
-    return (row["revision"], configured(json.loads(row["settings"]))) if row else (None, configured({}))
+    if row:
+        return row["revision"], configured(safe_json.loads(row["settings"]))
+    if kind == "video":
+        try:
+            import unified_presets
+            found = unified_presets.registration_for_work(con, subject)
+        except sqlite3.OperationalError:
+            found = None
+        if found is not None:
+            settings, revision = found
+            return revision, configured(settings)
+    return None, configured({})
 
 
 def active(con, kind, subject):
@@ -156,6 +175,23 @@ def validation(body, kind="video"):
             field["default_value"] = text_field(entry.get("default_value", ""), "a hidden field default", 250)
         fields.append(field)
     return dict(result, fields=fields, translations=registration_locale.validate(body.get("translations", {}), fields))
+
+
+def validate_preset(settings):
+    if not isinstance(settings, dict):
+        abort(422, "Choose valid registration settings.")
+    if not isinstance(settings.get("appearance", {}), dict):
+        abort(422, "Choose a registration appearance.")
+    configured_settings = configured(settings)
+    if configured_settings.get("attendance_analytics"):
+        return validation(configured_settings, "event")
+    try:
+        return validation(configured_settings, "video")
+    except HTTPException as video_error:
+        try:
+            return validation(configured_settings, "event")
+        except HTTPException:
+            raise video_error
 
 
 def check_images(con, settings):
@@ -423,7 +459,7 @@ def csv_cell(value):
 def save_preset(con, name, settings, *, replace=True):
     if not replace:
         row = con.execute("SELECT settings FROM viewer_form_preset WHERE name=?", (name,)).fetchone()
-        if row and configured(json.loads(row["settings"])) != settings:
+        if row and configured(safe_json.loads(row["settings"])) != settings:
             abort(409, "A registration preset already uses this name.")
     con.execute("""INSERT INTO viewer_form_preset VALUES(?,?) ON CONFLICT(name) DO UPDATE SET
                    settings=excluded.settings""", (name, json.dumps(settings)))
@@ -500,7 +536,7 @@ def vimeo_account_form(con, account):
     ).fetchone()
     if not row:
         return None
-    settings = configured(json.loads(row["settings"]))
+    settings = configured(safe_json.loads(row["settings"]))
     source_enabled = row["source_enabled"]
     return dict(account=row["account"], revision=row["revision"], source=row["source_uri"],
                 settings=settings, source_enabled=None if source_enabled is None else bool(source_enabled),
@@ -529,7 +565,8 @@ def check_timing(settings, duration):
         abort(422, "Choose a registration time before the end of the video.")
 
 
-def operator_form(con, kind, uid, protected_public=False, *, duration=None, vimeo_source=None):
+def operator_form(con, kind, uid, protected_public=False, *, duration=None, vimeo_source=None,
+                  credential_owner):
     if request.method == "POST":
         return vimeo_definition(kind, vimeo_source, duration)
     revision, config = read_form(con, kind, uid)
@@ -547,7 +584,13 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
             abort(409, "Registration cannot gate a designated public record.")
         name = text_field(body.get("preset_name", ""), "a registration preset name", 80)
         if name:
+            owner = credential_owner(con)
             save_preset(con, name, updated)
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, owner)
+            except sqlite3.OperationalError:
+                pass
         if config != updated:
             if kind == "showcase" and (not updated["enabled"] or not updated["attendance_analytics"]):
                 clear_showcase_watch_permissions(con, uid)
@@ -562,10 +605,13 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
             con.execute("""INSERT INTO viewer_form VALUES(?,?,?,?) ON CONFLICT(kind,subject) DO UPDATE SET
                            revision=excluded.revision,settings=excluded.settings""", (kind, uid, revision, json.dumps(config)))
     watch = showcase_watch_totals(con, uid) if kind == "showcase" else {}
+    presets = {}
+    for row in con.execute("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
+        raw = safe_json.loads(row["settings"])
+        if isinstance(raw, dict):
+            presets[row["name"]] = configured(raw)
     return dict(revision=revision, settings=config, protected_public=protected_public, vimeo_source=vimeo_source,
-                presets={row["name"]: configured(json.loads(row["settings"])) for row in con.execute(
-                    "SELECT name,settings FROM viewer_form_preset ORDER BY name"
-                )},
+                presets=presets,
                 registrants=[dict(email=row["email"], registered=row["registered"], answers=json.loads(row["answers"]),
                                   **({"watch_seconds": watch.get(row["email"])} if kind == "showcase" else {}))
                              for row in registrant_rows(con, kind, uid, limit=100)])
@@ -592,7 +638,7 @@ def export(con, kind, uid):
     })
 
 
-def register(app, tx, staff, get_work, protected_public):
+def register(app, tx, staff, credential_owner, get_work, protected_public):
     @app.context_processor
     def registration_language_names():
         return dict(registration_languages=registration_locale.LANGUAGES)
@@ -633,7 +679,8 @@ def register(app, tx, staff, get_work, protected_public):
             source_id = work.get("source_id")
             payload = operator_form(con, "video", uid, protected_public(con, uid),
                                     duration=work.get("duration_seconds"),
-                                    vimeo_source=f"/videos/{source_id}" if vimeo_history and source_id else None)
+                                    vimeo_source=f"/videos/{source_id}" if vimeo_history and source_id else None,
+                                    credential_owner=credential_owner)
             if request.method != "POST":
                 payload["vimeo_history"] = vimeo_history
             return payload

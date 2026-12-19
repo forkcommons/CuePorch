@@ -1728,6 +1728,13 @@ def resolve_archive_recordings(institution, source, account, events, videos, vid
 
 
 def migrate(institution, root, source, dry_run=False, *, progress=None, captioner=None):
+    """Transfer or inventory a Vimeo library.
+
+    Automatic caption generation is performed only through ``captioner``. A caller
+    that omits it (including the standalone CLI) retains source caption tracks and
+    does not generate unaccounted captions; workspace transfers pass the policy and
+    AI usage accounting callback here.
+    """
     from filelock import FileLock
 
     try:
@@ -1983,11 +1990,7 @@ def _migrate(institution, root, source, dry_run, refresh, progress, captioner):
                     status, renditions = prepare_retained_hdr(root, record, Path(temporary))
                     record["files"].extend(store_rendition(root, role, path) for role, path in renditions.items())
                     record["hdr_status"] = status
-            if captioner is None:
-                from caption_adapter import caption_work
-
-                caption_work(record, root)
-            else:
+            if captioner is not None:
                 captioner(record, root)
             if record.get("transfer_issues") or record.get("chapter_picture_issues"):
                 checkpoint.unlink(missing_ok=True)

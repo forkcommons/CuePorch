@@ -27,7 +27,7 @@ def get_track(tracks, language, kind):
 
 
 def render_audio(video, alternate, target, decoder, *, stopping=None):
-    duration = video_properties(video).get("duration")
+    duration = video_properties(video, stopping=stopping).get("duration")
     if not duration:
         raise ValueError("Unable to determine the playback duration.")
     audio = f"asetpts=N/SR/TB,apad=whole_dur={duration:.3f},atrim=duration={duration:.3f}"
@@ -130,8 +130,7 @@ def register(app, tx, staff, get_work, root, remember_work, playback, authorize=
             with tx() as con:
                 actor_for(con, uid, "media")
                 video_work(con, uid)
-                work = update(root, uid, version, add)
-                remember_work(work)
+                work = update(root, uid, version, add, on_publish=remember_work)
         return summary(work)
 
     @app.route("/api/library/work/<uid>/audio-tracks/<kind>/<language>", methods=("GET", "DELETE"))
@@ -161,6 +160,5 @@ def register(app, tx, staff, get_work, root, remember_work, playback, authorize=
                 ensure_revision(current_track, body.get("revision"))
                 edit["audio"] = [item for item in edit.get("audio", []) if item != current_track]
 
-            work = update(root, uid, body.get("version"), remove)
-            remember_work(work)
+            work = update(root, uid, body.get("version"), remove, on_publish=remember_work)
             return summary(work)

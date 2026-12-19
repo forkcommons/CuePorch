@@ -12,7 +12,7 @@ export function uploadMetadataFields(container) {
     const expiry = select("link_expiry_days");
     const caption = select("caption_mode");
     const language = container.querySelector("[name=auto_caption_language]");
-    const presetFields = { embed_preset: "embed", page_preset: "watch", theme_preset: "watch" };
+    const presetFields = { embed_preset: "embed", page_preset: "watch", theme_preset: "theme" };
     const inherit = "inherit";
     const presetValue = (name) => "preset:" + name;
     const presetEntries = () => Object.entries(presetFields);

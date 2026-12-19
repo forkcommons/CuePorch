@@ -94,7 +94,7 @@ def save_title(con, work, name):
         folder_slack_queue.enqueue(con, uid, "edit")
 
 
-def register(app, tx, staff, read_works, root, remember_work, permits, action, signing_key, authorize_editor,
+def register(app, tx, staff, credential_owner, read_works, root, remember_work, permits, action, signing_key, authorize_editor,
              operator_name, enforce_sharing, team_origin, ai_actor, protection, team_member, recommendation_viewer):
     def get_work(con, uid):
         work = next((item for item in read_works() if item["id"] == uid), None)
@@ -113,14 +113,14 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
         return "team:" + member["id"]
 
     library_thumbnail.register(app, tx, staff, get_work, root, authorize=work_actor)
-    library_appearance.register(app, tx, staff, get_work, read_works, title_for, root)
+    library_appearance.register(app, tx, staff, credential_owner, get_work, read_works, title_for, root)
     library_details.register(app, tx, authorize_editor, root, get_work, title_for, save_title)
     start_file_links = library_file_links.register(app, tx, root, get_work, permits, operator_name,
                                                    authorize_editor, enforce_sharing)
     library_interactivity.register(app, tx, authorize_editor, get_work, title_for, root, remember_work,
                                    read_works, permits, team_member, recommendation_viewer)
     library_ratings.register(app, tx, staff, get_work, read_works)
-    library_registration.register(app, tx, staff, get_work, library_privacy.protected_route)
+    library_registration.register(app, tx, staff, credential_owner, get_work, library_privacy.protected_route)
     library_analytics.register(app, tx, staff, get_work, title_for)
     library_editing.register(app, tx, staff, get_work, root, remember_work, title_for, VIDEO_MIME,
                              authorize=work_actor)
@@ -144,7 +144,7 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
     )
     replace_video = library_versions.register(app, tx, staff, get_work, root, remember_work,
                                               authorize=work_actor)
-    review_links.register(app, tx, staff, get_work, title_for, root, replace_video, read_works, protection)
+    review_links.register(app, tx, staff, credential_owner, get_work, title_for, root, replace_video, read_works, protection)
 
     @app.get("/api/library/work/<uid>")
     def work_info(uid):

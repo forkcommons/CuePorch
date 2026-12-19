@@ -10,6 +10,7 @@ from flask import abort, make_response, request
 from catalog import cut_chapters, video_version_key
 from cueporch import dump
 from creator_private_mode import restricted_works
+import safe_json
 
 
 SCHEMA = """
@@ -118,11 +119,43 @@ def image_id(con, value):
     return value
 
 
+def decode_presentation(raw):
+    saved = safe_json.loads(raw)
+    if not isinstance(saved, dict):
+        return None
+    cards, ending = saved.get("cards"), saved.get("ending")
+    if not isinstance(cards, list) or len(cards) > 100 or not isinstance(ending, dict):
+        return None
+    for card in cards:
+        if (not isinstance(card, dict)
+                or type(card.get("start")) is not int
+                or not 0 <= card["start"] < 1_000_000_000
+                or set(card) != {"start", "title", "text", "link", "image"}
+                or any(not isinstance(card[key], str) for key in ("title", "text", "link"))
+                or (card["image"] is not None and not isinstance(card["image"], str))):
+            return None
+    mode = ending.get("mode")
+    if not isinstance(mode, str) or mode not in END_MODES:
+        return None
+    for key in ("source", "showcase", "image", "link", "label", "title", "text"):
+        value = ending.get(key)
+        if value is not None and not isinstance(value, str):
+            return None
+    videos = ending.get("videos")
+    if videos is not None and (not isinstance(videos, list) or any(not isinstance(uid, str) for uid in videos)):
+        return None
+    if mode == "more" and not isinstance(videos, list):
+        return None
+    return saved
+
+
 def presentation(con, work, *, embed=False):
     row = con.execute("SELECT settings FROM video_presentation WHERE work=? AND version=?",
                       (work["id"], video_version_key(work))).fetchone()
     if row:
-        return json.loads(row[0])
+        saved = decode_presentation(row[0])
+        if saved is not None:
+            return saved
     ending = {"mode": "default"}
     if embed and work.get("provider") == "vimeo":
         mode = work.get("source_embed_ending")
@@ -132,6 +165,8 @@ def presentation(con, work, *, embed=False):
 
 
 def public_videos(con, read_works, title_for, eligible, except_id, eligible_candidate=None):
+    from library_privacy import decode_settings
+
     hosted = {
         row[0] for row in con.execute(
             """SELECT slug FROM route r WHERE kind='work'
@@ -153,7 +188,12 @@ def public_videos(con, read_works, title_for, eligible, except_id, eligible_cand
         uid = item["id"]
         if uid == except_id or uid in private or item.get("asset_type", "video") != "video":
             continue
-        access = json.loads(settings[uid]) if uid in settings else None
+        if uid in settings:
+            access = decode_settings(settings[uid])
+            if access is None:
+                continue
+        else:
+            access = None
         private_source = (
             isinstance(item.get("source_privacy"), str)
             and item["source_privacy"] not in ("public", "anybody")

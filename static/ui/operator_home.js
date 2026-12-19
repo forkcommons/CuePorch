@@ -1,4 +1,5 @@
 import { folderChoices, libraryUploader, readUploadPrivacy } from "./library_upload.js";
+import { refreshOperatorAiUsage } from "./operator_navigation.js";
 import { roleLabels } from "./team_api.js";
 const identity = document.querySelector("#workspaceHomeIdentity");
 const key = identity.querySelector("#key");
@@ -147,6 +148,7 @@ async function refresh() {
         }
         credential = access;
         sessionStorage.setItem("cueporchOperator", credential);
+        void refreshOperatorAiUsage();
         overview.hidden = false;
         status.textContent = "";
         void loadCapacity(access);

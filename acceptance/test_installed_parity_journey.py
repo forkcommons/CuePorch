@@ -73,11 +73,10 @@ def template_destinations(name):
 
 def expected_template_landing(href):
     parts = urlsplit(href)
-    if (
-        parts.path == "/team"
-        or parts.path.startswith("/team/")
-        or parse_qs(parts.query).get("team", [None])[0] == "1"
-    ):
+    team = parse_qs(parts.query).get("team", [None])[0] == "1"
+    if parts.path in ("/operator/presets", "/operator/brand-kits", "/team/presets"):
+        return "Team workspace navigation" if team else "Operator workspace"
+    if parts.path == "/team" or parts.path.startswith("/team/") or team:
         return "Team workspace navigation"
     if parts.path == "/operator" or parts.path.startswith("/operator/"):
         return "Operator workspace"
@@ -109,6 +108,7 @@ def test_team_navigation_template_destinations_match_landmarks():
         "/team/channels", "/team/profile", "/team/members", "/team/organization-link",
         "/team/account-link", "/team/organization", "/team/session-policy",
         "/team/sharing-policy", "/team/identity", "/team/security",
+        "/team/presets?team=1",
         "/operator/presets?team=1", "/operator/brand-kits?team=1",
         "/help?team=1", "/whats-new?team=1",
     }
@@ -122,7 +122,7 @@ def test_operator_navigation_template_destinations_match_landmarks():
     required = {
         "/operator", "/operator/live-events", "/operator/record", "/operator/analytics",
         "/operator/exhibitions", "/operator/integrations", "/operator/migration",
-        "/operator/staff-picks", "/operator/library?view=deleted", "/help", "/whats-new",
+        "/operator/staff-picks", "/operator/library?view=deleted", "/team/presets", "/help", "/whats-new",
     }
     assert required <= set(hrefs)
     for href in hrefs:
@@ -135,6 +135,7 @@ def test_operator_navigation_template_destinations_match_landmarks():
         ("brand_kits.html", "team_brand_kits.py"),
         ("help_center.html", "workspace_help.py"),
         ("workspace_preset_transfer.html", "workspace_preset_import.py"),
+        ("workspace_presets.html", "unified_presets.py"),
         ("workspace_updates.html", "workspace_updates.py"),
     ],
 )
@@ -173,6 +174,7 @@ def test_team_mode_pages_switch_to_team_navigation_on_first_team_value(template_
         ("/whats-new/release-notes?team=1", "Team workspace navigation"),
         ("/operator/presets?team=1", "Team workspace navigation"),
         ("/operator/brand-kits?team=1", "Team workspace navigation"),
+        ("/team/presets?team=1", "Team workspace navigation"),
         ("/operator", "Operator workspace"),
         ("/operator/staff-picks", "Operator workspace"),
         ("/operator/library?view=deleted", "Operator workspace"),
@@ -184,6 +186,7 @@ def test_team_mode_pages_switch_to_team_navigation_on_first_team_value(template_
         ("/operator/record", "Operator workspace"),
         ("/operator/brand-kits", "Operator workspace"),
         ("/operator/presets", "Operator workspace"),
+        ("/team/presets", "Operator workspace"),
         ("/operator/integrations", "Operator workspace"),
         ("/operator/migration", "Operator workspace"),
         ("/operator/videos/0123456789abcdef0123456789abcdef", "Operator workspace"),
@@ -208,6 +211,8 @@ def test_team_mode_pages_switch_to_team_navigation_on_first_team_value(template_
         ("/help?team=0&team=1", "Operator workspace"),
         ("/operator/presets?team=1&team=0", "Team workspace navigation"),
         ("/operator/brand-kits?team=0&team=1", "Operator workspace"),
+        ("/team/presets?team=1&team=0", "Team workspace navigation"),
+        ("/team/presets?team=0&team=1", "Operator workspace"),
         ("http://127.0.0.1:8000/team?team=1", "Team workspace navigation"),
     ],
 )

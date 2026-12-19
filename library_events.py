@@ -16,7 +16,7 @@ from filelock import FileLock, Timeout
 from flask import abort, g, make_response, render_template, request, send_file, url_for
 from itsdangerous import BadSignature, URLSafeSerializer, URLSafeTimedSerializer
 import requests
-from werkzeug.exceptions import Conflict, UnprocessableEntity
+from werkzeug.exceptions import Conflict, HTTPException, UnprocessableEntity
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from analytics_reports import csv_download
@@ -65,6 +65,7 @@ import event_registrants
 import vimeo_event_registrations
 import event_replay_captions
 import event_schedule
+import event_settings
 import event_scenes
 import event_simulcast
 import event_slide_decks
@@ -125,7 +126,10 @@ def read(con, value, by_slug=False):
     row = con.execute(f"SELECT * FROM live_event WHERE {field}=?", (value,)).fetchone()
     if not row:
         abort(404)
-    return row, json.loads(row["settings"])
+    event = event_settings.decode(row["settings"])
+    if event is None:
+        abort(404)
+    return row, event
 
 
 def publication(con, row, event):
@@ -140,6 +144,8 @@ def occurrence(con, uid, opens):
 
 
 def find_open(event, opens):
+    if not isinstance(event, dict) or not isinstance(event.get("schedule"), dict):
+        return None
     try:
         instant = datetime.fromtimestamp(opens, timezone.utc)
     except (ValueError, OverflowError, OSError):
@@ -195,7 +201,10 @@ def observe_delivery(tx, database, origin, connect):
                             (origin, now.timestamp(), hooks)).fetchall()
     for item in entries:
         uid, opens = item["event"], item["opens"]
-        slot = find_open(json.loads(item["settings"]), opens)
+        event = event_settings.decode(item["settings"])
+        if event is None:
+            continue
+        slot = find_open(event, opens)
         if not slot:
             continue
         try:
@@ -305,11 +314,14 @@ def publish_replays(tx, database, origin, connect, action):
         candidates = con.execute(
             """SELECT o.event,o.opens,o.remote FROM live_occurrence o JOIN live_event e ON e.id=o.event
                LEFT JOIN action a ON a.id=e.publication WHERE (? OR o.origin=?)
-               AND (a.status='eligible' OR (a.id IS NULL AND json_extract(e.settings,'$.visibility')='private'))
-               AND json_extract(e.settings,'$.save_replay')=1 AND o.opens<=? AND
+               AND (a.status='eligible' OR (a.id IS NULL AND
+                   CASE WHEN json_valid(e.settings) THEN json_extract(e.settings,'$.visibility') END='private'))
+               AND CASE WHEN json_valid(e.settings) THEN json_extract(e.settings,'$.save_replay') END=1
+               AND o.opens<=? AND
                (o.delivery='ready' OR (o.delivery='replay' AND COALESCE((
                    SELECT enabled FROM live_caption_setting s WHERE s.event=o.event AND s.opens=o.opens
-               ),json_extract(e.settings,'$.setup.captions.enabled'),0)=1 AND NOT EXISTS (
+               ),CASE WHEN json_valid(e.settings) THEN json_extract(e.settings,'$.setup.captions.enabled') END,0)=1
+               AND NOT EXISTS (
                    SELECT 1 FROM live_replay_captions c WHERE c.event=o.event AND c.opens=o.opens
                )))""",
             (local_only, origin, datetime.now(timezone.utc).timestamp()),
@@ -357,7 +369,7 @@ def publish_replays(tx, database, origin, connect, action):
                             WHERE event=? AND occurrence=? AND state='live'""", (uid, opens)).fetchone():
                             event_webhooks.observe(con, uid, opens, "ended")
                         event_webhooks.enqueue(con, "live-event-archive-available", uid, opens, data=dict(clip=remote))
-        except (Timeout, ValueError, requests.RequestException, KeyError):
+        except (Timeout, ValueError, requests.RequestException, KeyError, HTTPException):
             continue
 
 
@@ -494,6 +506,8 @@ def requested_access(event, body, previous=(None, None)):
     password = body.get("view_password", "")
     if not isinstance(password, str) or len(password) > 256:
         abort(422, "Enter a viewing password of up to 256 characters.")
+    if not password.strip():
+        password = ""
     if event["visibility"] == "unlisted":
         return key or secrets.token_urlsafe(21), None
     if event["visibility"] == "password":
@@ -540,7 +554,8 @@ def summary(con, row, event, first, last):
     can_embed = watchable and event.get("embed_policy", UNRESTRICTED_EMBED)["mode"] != "disabled"
     key, _ = access_settings(con, row["id"]) if event["visibility"] == "unlisted" else (None, None)
     sessions = []
-    for upcoming in event_schedule.occurrences(event["schedule"], first, last):
+    schedule = event.get("schedule")
+    for upcoming in (event_schedule.occurrences(schedule, first, last) if isinstance(schedule, dict) else []):
         target = occurrence(con, row["id"], upcoming["id"])
         program = event_program.program(con, row["id"], upcoming["id"])
         upcoming["delivery"] = target["delivery"] if target else "scheduled"
@@ -593,7 +608,7 @@ def overlapping(entries, capacity=None):
     return sorted(conflicts)
 
 
-def register(app, tx, staff, action, database, public_url, signing_key, root, read_works, institution, remember_work,
+def register(app, tx, staff, credential_owner, action, database, public_url, signing_key, root, read_works, institution, remember_work,
              sharing_access, enforce_sharing, ai_actor, hubspot, *, mailchimp, salesforce, youtube_live_connection,
              facebook_live_connection, facebook_profile_live_connection, linkedin_live_connection,
              linkedin_member_live_connection, vimeo_event_source, vimeo_series_ready, marketo=None):
@@ -648,7 +663,7 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
     recordings = event_library_recordings.Recordings(
         app, tx, media, database, root, institution, remember_work, publish_local_replays,
     )
-    stop_voice, start_voice, voice_audio = studio_voice.register(app, staff)
+    stop_voice, start_voice, voice_audio = studio_voice.register(app, staff, tx)
 
     def stop():
         first_error = None
@@ -791,9 +806,12 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         first, last = calendar_window()
         with tx() as con:
             if request.method == "GET":
-                entries = [summary(con, row, json.loads(row["settings"]), first, last) for row in con.execute(
-                    "SELECT * FROM live_event ORDER BY created DESC"
-                )]
+                entries = []
+                for row in con.execute("SELECT * FROM live_event ORDER BY created DESC"):
+                    event = event_settings.decode(row["settings"])
+                    if event is None:
+                        continue
+                    entries.append(summary(con, row, event, first, last))
                 result = dict(events=entries, overlaps=overlapping(entries, studio.capacity),
                               host_ready=event_peer.host_available(), direct_rtmp=bool(rtmp_config),
                               station_capacity=studio.capacity, station_session_seconds=studio.duration)
@@ -1036,7 +1054,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                         abort(409, "Set whether viewers register before preparing the encoder.")
                 source = con.execute("SELECT source_id FROM vimeo_live_event_cutover WHERE event=?", (uid,)).fetchone()
                 return library_registration.operator_form(con, "event", uid,
-                                                          vimeo_source=f"/live_events/{source['source_id']}" if source else None)
+                                                          vimeo_source=f"/live_events/{source['source_id']}" if source else None,
+                                                          credential_owner=credential_owner)
         except Timeout:
             abort(409, "Another operation is preparing this event.")
 
@@ -1363,7 +1382,10 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             closes = event_attendance.expires_at(current_slot)
             if now >= min(closes, opens + 7200):
                 abort(409)
-            zone = json.loads(current_row["settings"])["schedule"]["timezone"]
+            current_event = event_settings.decode(current_row["settings"])
+            if current_event is None or not isinstance(current_event.get("schedule"), dict):
+                abort(409, "The event settings are unavailable.")
+            zone = current_event["schedule"]["timezone"]
             first_due = max(now, event_hubspot_sync.local_midnight(opens, zone))
             return event_hubspot_sync.set_sync(con, uid, opens, segment=json.dumps({"list": list_id, "mapping": mapping}), connection=marketo_revision, actor=actor, event_revision=current_row["revision"], form_revision=current_form["revision"], closes=closes, zone=zone, now=now, first_due=first_due, provider="marketo")
 
@@ -1419,7 +1441,10 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             closes = event_attendance.expires_at(slot)
             if now >= min(closes, opens + 7200):
                 abort(409)
-            zone = json.loads(row["settings"])["schedule"]["timezone"]
+            event = event_settings.decode(row["settings"])
+            if event is None or not isinstance(event.get("schedule"), dict):
+                abort(409, "The event settings are unavailable.")
+            zone = event["schedule"]["timezone"]
             event_hubspot_sync.set_sync(con, uid, opens, segment=segment, connection=revision, actor=actor, event_revision=row["revision"], form_revision=form["revision"], closes=closes, zone=zone, now=now)
             return private(event_hubspot_sync.receipt(event_hubspot_sync.get(con, uid, opens)))
 
@@ -1741,7 +1766,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
         if not delivery or delivery["delivery"] != "ready":
             return None
         row = con.execute("SELECT settings FROM live_event WHERE id=?", (uid,)).fetchone()
-        slot = find_open(json.loads(row["settings"]), opens) if row else None
+        event = event_settings.decode(row["settings"]) if row else None
+        slot = find_open(event, opens) if event else None
         return datetime.fromisoformat(slot["end"]).timestamp() if slot else None
 
     def caption_access(con, uid, opens):
@@ -1914,7 +1940,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
             AND (d.opens IS NULL OR d.opens=o.opens))""", (int(now.timestamp()),))
         for row in rows:
             uid, opens = row["event"], row["opens"]
-            event = json.loads(row["settings"])
+            event = event_settings.decode(row["settings"])
+            if event is None:
+                continue
             slot = find_open(event, opens)
             if slot and datetime.fromisoformat(slot["end"]) > now and can_simulcast(con, uid, event):
                 targets = con.execute(
@@ -1945,7 +1973,8 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                 JOIN live_occurrence o ON o.event=p.event AND o.opens=p.opens JOIN live_event e ON e.id=p.event
                 WHERE o.delivery='ready' AND p.source IS NOT NULL"""):
             uid, opens = row["event"], row["opens"]
-            slot = find_open(json.loads(row["settings"]), opens)
+            event = event_settings.decode(row["settings"])
+            slot = find_open(event, opens) if event else None
             if slot and datetime.fromisoformat(slot["end"]) > now:
                 receiver = dict(id="audience", server=row["server"], secret=row["key"])
                 candidates[uid, opens] = (row["origin"], row["source"], [receiver], row["cutoff"])
@@ -3364,7 +3393,9 @@ def register(app, tx, staff, action, database, public_url, signing_key, root, re
                             or not delivery["origin"] or not delivery["remote"]
                             or delivery_scope(scope, delivery["origin"], delivery["remote"], gateway, filename) != expected):
                         abort(409)
-                    event = json.loads(row["settings"])
+                    event = event_settings.decode(row["settings"])
+                    if event is None:
+                        abort(409)
                     if not find_open(event, opens) or (event["visibility"] != "private"
                                                        and publication(con, row, event) != "eligible"):
                         abort(409)

@@ -5,11 +5,11 @@ import json
 from pathlib import Path
 import tempfile
 
-from filelock import FileLock
 from flask import abort, request, send_file
 
 from catalog import video_version_key
 from cueporch import checksum, dump
+import local_model
 import subtitles
 
 
@@ -57,21 +57,28 @@ def original_language(work):
 
 
 def save_blob(root, content):
+    local_model.check_worker_write()
     digest = hashlib.sha256(content).hexdigest()
     target = root / "objects" / digest
+    entry = dict(sha256=digest, bytes=len(content))
     if not target.is_file() or checksum(target) != digest:
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
-            staged = Path(stream.name)
-            stream.write(content)
-        try:
-            staged.replace(target)
-        finally:
-            staged.unlink(missing_ok=True)
-    return dict(sha256=digest, bytes=len(content))
+        def publish():
+            local_model.check_worker_write()
+            if not target.is_file() or checksum(target) != digest:
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+                    staged = Path(stream.name)
+                    stream.write(content)
+                try:
+                    staged.replace(target)
+                finally:
+                    staged.unlink(missing_ok=True)
+        local_model.defer_publication(publish)
+    return entry
 
 
-def update(root, uid, expected, mutate):
-    with FileLock(str(root / ".catalog.lock"), timeout=30):
+def stage_update(root, uid, expected, mutate, *, on_publish=None):
+    lock = local_model.catalog_lock(root)
+    try:
         path = root / "manifest.json"
         manifest = json.loads(path.read_text(encoding="utf8"))
         work = next((item for item in manifest["works"] if item["id"] == uid), None)
@@ -82,7 +89,24 @@ def update(root, uid, expected, mutate):
             abort(409, "The current cut has changed. Open Languages again.")
         changes = work.setdefault("language_edits", {}).setdefault(revision, {})
         mutate(work, changes)
-        dump(path, manifest)
+    except BaseException:
+        lock.release()
+        raise
+
+    def commit():
+        try:
+            dump(path, manifest)
+            if on_publish is not None:
+                on_publish(work)
+        finally:
+            lock.release()
+
+    return local_model.PreparedPublication(commit, lock.release), work
+
+
+def update(root, uid, expected, mutate, *, on_publish=None):
+    prepared, work = stage_update(root, uid, expected, mutate, on_publish=on_publish)
+    local_model.defer_publication(prepared)
     return work
 
 
@@ -139,8 +163,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, request_c
                 if type(generate) is not bool:
                     abort(400, "Choose whether to generate subtitles automatically.")
                 work = update(root, uid, body.get("version"),
-                              lambda _work, edit: edit.update(original_language=language))
-                remember_work(work)
+                              lambda _work, edit: edit.update(original_language=language),
+                              on_publish=remember_work)
                 if generate:
                     request_caption(con, work)
             elif request.method == "POST":
@@ -158,8 +182,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, request_c
                 except ValueError as error:
                     abort(422, str(error))
                 work = update(root, uid, request.form.get("version"),
-                              lambda current, edit: store_track(root, current, edit, language, cues, "Operator upload", kind=kind))
-                remember_work(work)
+                              lambda current, edit: store_track(root, current, edit, language, cues, "Operator upload", kind=kind),
+                              on_publish=remember_work)
             title = title_for(con, work)
         return summary(work) | {"title": title}
 
@@ -196,7 +220,6 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, request_c
                         abort(409, "Another edit changed this subtitle track. Open it again.")
                     edit["tracks"] = [item for item in available if track_language(item) != language]
 
-            work = update(root, uid, body.get("version"), mutate)
-            remember_work(work)
+            work = update(root, uid, body.get("version"), mutate, on_publish=remember_work)
             title = title_for(con, work)
         return summary(work) | {"title": title}

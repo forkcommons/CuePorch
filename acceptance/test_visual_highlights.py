@@ -27,7 +27,7 @@ def test_visual_request_selects_blue_shot_and_refines_previous_ranges(tmp_path, 
     context = {"sample_frames": True, "previous_clips": [{"start": 0, "end": 1800}]}
     job = {"prompt":"Replace the earlier selection with only the shot showing blue. Include no red.",
            "highlight_context":json.dumps(context)}
-    def inspect(prompt, schema, *, images):
+    def inspect(prompt, schema, *, images=None, stopping=None):
         assert schema == library_ai_highlights.OUTPUT and "previous clip ranges" in prompt
         colors = [Image.open(BytesIO(base64.b64decode(jpeg))).convert("RGB").getpixel((20, 20)) for jpeg in images]
         assert colors[0][0] > 200 and colors[1][2] > 200

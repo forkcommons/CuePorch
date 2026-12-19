@@ -4,12 +4,14 @@ import hashlib
 import json
 import math
 import secrets
+import sqlite3
 import time
 
 from flask import abort, request
 from werkzeug.security import generate_password_hash
 
 import review_feedback
+import safe_json
 
 LIFETIME = 30 * 86400
 SCHEMA = """
@@ -31,20 +33,54 @@ DEFAULTS = {
 }
 
 
+def normalize(settings):
+    if not isinstance(settings, dict):
+        settings = {}
+    updated = {key: settings.get(key, default) for key, default in DEFAULTS.items()}
+    for key, default in DEFAULTS.items():
+        if type(default) is bool and type(updated[key]) is not bool:
+            updated[key] = default
+    lifetime = updated["lifetime_seconds"]
+    if (type(lifetime) not in (int, float) or not 0 < lifetime < 253402300799 - time.time()
+            or not math.isfinite(lifetime)):
+        updated["lifetime_seconds"] = LIFETIME
+    if updated["logo"] is not None and not isinstance(updated["logo"], str):
+        updated["logo"] = None
+    return updated
+
+
 def read_defaults(con):
     row = con.execute(
         "SELECT settings,password_hash FROM review_defaults WHERE id=1"
     ).fetchone()
-    return DEFAULTS | json.loads(row["settings"]) if row else DEFAULTS.copy(), row[
-        "password_hash"
-    ] if row else None
+    if row:
+        return normalize(safe_json.loads(row["settings"], {})), row["password_hash"]
+    return DEFAULTS.copy(), None
+
+
+def requested_password(body):
+    """Return a nonblank replacement password and whether removal was explicit."""
+    remove = body.get("remove_password", False)
+    if type(remove) is not bool:
+        abort(400, "Choose whether to remove the saved password.")
+    password = body.get("password")
+    if password is None:
+        password = ""
+    if not isinstance(password, str) or len(password) > 256:
+        abort(400, "Enter a password of up to 256 characters.")
+    if not password.strip():
+        password = ""
+    if remove and password:
+        abort(400, "Enter a new password or remove the saved password, not both.")
+    return (password or None), remove
 
 
 def appearance(con, uid):
     row = con.execute(
         "SELECT settings FROM review_appearance WHERE link=?", (uid,)
     ).fetchone()
-    return APPEARANCE | json.loads(row[0]) if row else APPEARANCE.copy()
+    raw = safe_json.loads(row[0], {}) if row else {}
+    return APPEARANCE | (raw if isinstance(raw, dict) else {})
 
 
 def write_appearance(con, uid, body):
@@ -90,6 +126,14 @@ def new_upload(con, work):
     """Apply the current defaults once for each newly received work."""
     stamp = con.execute("INSERT OR IGNORE INTO review_upload VALUES(?)", (work["id"],))
     defaults, password_hash = read_defaults(con)
+    try:
+        import unified_presets
+        assigned, assigned_hash = unified_presets.review_defaults_for_work(con, work["id"])
+    except sqlite3.OperationalError:
+        assigned, assigned_hash = None, None
+    if assigned is not None:
+        defaults = DEFAULTS | assigned
+        password_hash = assigned_hash
     if not stamp.rowcount or not defaults["auto_create"]:
         return
     insert_link(
@@ -117,11 +161,11 @@ def save_defaults(con, body):
         "SELECT 1 FROM review_logo WHERE digest=?", (logo,)
     ).fetchone()):
         abort(400, "Choose an uploaded review logo.")
-    if "password" in body:
-        password = body["password"]
-        if not isinstance(password, str) or len(password) > 256:
-            abort(400, "Enter a password of up to 256 characters.")
-        password_hash = generate_password_hash(password) if password else None
+    password, remove_password = requested_password(body)
+    if remove_password:
+        password_hash = None
+    elif password is not None:
+        password_hash = generate_password_hash(password)
     con.execute("INSERT OR REPLACE INTO review_defaults VALUES(1,?,?)", (json.dumps(updated), password_hash))
     return updated | {"password": bool(password_hash)}
 
@@ -136,7 +180,7 @@ def logo_mime(content):
     abort(415, "Choose a JPEG, PNG or WebP logo.")
 
 
-def register(app, tx, staff):
+def register(app, tx, staff, credential_owner):
     @app.get("/api/review-defaults")
     def review_defaults():
         staff()
@@ -146,13 +190,19 @@ def register(app, tx, staff):
 
     @app.put("/api/review-defaults")
     def save_review_defaults():
-        staff()
+        actor = credential_owner()
         request.max_content_length = 16384
         body = request.get_json()
         if not isinstance(body, dict):
             abort(400)
         with tx() as con:
-            return save_defaults(con, body)
+            saved = save_defaults(con, body)
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, actor)
+            except sqlite3.OperationalError:
+                pass
+            return saved
 
     @app.post("/api/review-logos")
     def upload_review_logo():

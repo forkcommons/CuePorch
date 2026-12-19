@@ -24,7 +24,10 @@ import library_upload_metadata
 import projected_media
 from dolby_viewing import prepare_dolby_viewing
 from library_folder_privacy import closest as folder_privacy
-from library_privacy import DEFAULTS, actor_upload_defaults, apply_pending, apply_settings, get_privacy, requested_settings
+from library_privacy import (
+    DEFAULTS, actor_upload_defaults, apply_pending, apply_settings, decode_settings, get_privacy,
+    requested_settings,
+)
 from library_trash import hidden
 from media_tools import prepare_hdr_playback, prepare_screening
 from review_settings import new_upload
@@ -33,6 +36,7 @@ from stock_assets import normalize_upload
 import stock_catalog
 from team_accounts import actor_id
 from team_audit import note
+import safe_json
 
 IMAGE_INPUT = {"png": "png_pipe", "jpg": "jpeg_pipe", "jpeg": "jpeg_pipe", "webp": "webp_pipe", "gif": "gif"}
 AUDIO_INPUT = {"mp3": "mp3", "wav": "wav", "flac": "flac", "ogg": "ogg", "m4a": "mov"}
@@ -90,12 +94,13 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
 
     def upload_receipt(con, uid, kind):
         policy = get_privacy(con, uid) if kind == "video" else None
+        settings = decode_settings(policy["settings"]) if policy else None
         pending = kind == "video" and con.execute(
             "SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)
         ).fetchone() is not None
         held = con.execute("SELECT 1 FROM library_upload_prepared WHERE work=? AND released=0", (uid,)).fetchone()
         return dict(id=uid, asset_type=kind, pending=pending, **({"prepared": True} if held else {}),
-                    visibility=json.loads(policy["settings"])["visibility"] if policy else "private")
+                    visibility=settings["visibility"] if settings else "private")
 
     @app.get("/api/library/uploads/<uuid:upload>/preparation")
     def upload_preparation(upload):
@@ -229,13 +234,12 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             if stock_asset:
                 abort(400, "Upload metadata overrides are available for direct Library videos.")
             try:
-                metadata = library_upload_metadata.validate(json.loads(metadata_override))
+                metadata = library_upload_metadata.validate(safe_json.loads(metadata_override))
             except ValueError:
                 abort(400, "Use valid upload metadata.")
         if overrides is not None:
-            try:
-                overrides = json.loads(overrides)
-            except ValueError:
+            overrides = safe_json.loads(overrides)
+            if not isinstance(overrides, dict):
                 abort(400, "Use valid upload privacy settings.")
         provider = "cueporch-upload"
         uid = work_id(institution, provider, identity)
@@ -382,8 +386,9 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
     def upload_privacy(con, actor, folder, overrides):
         settings, password, metadata = actor_upload_defaults(con, actor)
         rule = folder_privacy(con, folder)
-        if rule:
-            settings, password = json.loads(rule["settings"]), rule["password_hash"]
+        rule_settings = decode_settings(rule["settings"]) if rule else None
+        if rule_settings is not None:
+            settings, password = rule_settings, rule["password_hash"]
         elif overrides is not None:
             settings, password = requested_settings(overrides, password)
         enforce_sharing(con, settings=settings, folder=folder)

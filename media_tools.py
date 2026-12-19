@@ -25,6 +25,8 @@ def run_media(args, timeout=None, stopping=None, *, cwd=None, input_bytes=None):
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     if stopping is None:
         return subprocess.run(args, capture_output=True, timeout=timeout, creationflags=flags, cwd=cwd, input=input_bytes)
+    if stopping.is_set():
+        raise InterruptedError("The service is closing.")
     deadline = time.monotonic() + timeout if timeout is not None else None
     stdin = subprocess.PIPE if input_bytes is not None else None
     with subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
@@ -278,9 +280,15 @@ def review_frame_step(path, position, direction, duration):
 
 
 @lru_cache(maxsize=256)
-def video_properties(path):
-    """Read the primary video stream's dimensions, frame rate and color tags."""
+def _video_properties(path):
     return probe_video(path)
+
+
+def video_properties(path, *, stopping=None):
+    """Read the primary video stream's dimensions, frame rate and color tags."""
+    if stopping is not None:
+        return probe_video(path, stopping=stopping)
+    return _video_properties(path)
 
 
 def probe_video(path, *, decoder=(), stopping=None):
@@ -296,6 +304,8 @@ def probe_video(path, *, decoder=(), stopping=None):
             timeout=10,
             stopping=stopping,
         )
+    except InterruptedError:
+        raise
     except (OSError, subprocess.TimeoutExpired):
         return {}
     description = result.stderr.decode("utf-8", errors="replace")

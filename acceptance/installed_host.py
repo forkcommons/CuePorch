@@ -136,7 +136,7 @@ def check_station_review(base, keys, package):
     }
     defaults = requests.put(
         base + "/api/review-defaults", headers=operator, timeout=10,
-        json={"auto_create": True, "dark": True, "password": ""},
+        json={"auto_create": True, "dark": True, "remove_password": True},
     )
     defaults.raise_for_status()
 

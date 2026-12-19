@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from flask import (
     Flask,
+    Request,
     Response,
     abort,
     g,
@@ -40,6 +41,7 @@ from flask import (
 from waitress import serve
 
 import network_runtime
+import safe_json
 
 from cueporch import dump, verify
 from catalog import video_version_key
@@ -79,6 +81,7 @@ import library_appearance
 import library_caption_jobs
 import library_ai_drafts
 import library_video_questions
+import local_model
 import studio_scripts
 import ai_usage
 import team_ai_policy
@@ -150,6 +153,7 @@ import team_workspaces
 import timeline_jobs
 import vimeo_analytics_history
 import vimeo_privacy
+import unified_presets
 import workspace_preset_import
 import workspace_activity
 import workspace_help
@@ -197,6 +201,133 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+class _JSONRequest(Request):
+    def get_json(self, force=False, silent=False, cache=True):
+        try:
+            value = super().get_json(force=force, silent=silent, cache=cache)
+        except RecursionError as error:
+            if silent:
+                return None
+            return self.on_json_loading_failed(error)
+        if not safe_json.within_depth(value):
+            if silent:
+                return None
+            return self.on_json_loading_failed(ValueError("JSON is nested too deeply."))
+        return value
+
+
+def auto_caption_work(tx, work, collection, *, actor=None, member=None):
+    """Generate captions once through workspace policy and record each attempt."""
+    from caption_adapter import caption_work
+    import subtitles
+
+    files = work.get("files") or []
+    media = next((item for item in files if item.get("role") in ("playback", "original")), None)
+    media_key = (media.get("sha256") or media.get("path")) if media else None
+    work_id = work.get("id") or "unknown"
+    stable_id = f"auto-caption-{work_id}" + (f"-{media_key}" if media_key else "")
+    usage_id = f"{stable_id}-{uuid.uuid4().hex}"
+    had_caption = any(item.get("role") == "caption" for item in files)
+
+    def media_language(transcript=None):
+        if media and media.get("language"):
+            return media["language"]
+        if transcript is not None:
+            try:
+                payload = transcript if isinstance(transcript, dict) else json.loads(
+                    transcript.decode("utf-8-sig") if isinstance(transcript, (bytes, bytearray))
+                    else transcript
+                )
+            except (TypeError, ValueError, UnicodeError):
+                payload = None
+            if isinstance(payload, dict) and isinstance(payload.get("language"), str) and payload["language"]:
+                return payload["language"]
+        return work.get("source_language") or work.get("language")
+
+    def restriction():
+        with tx() as con:
+            return team_ai_policy.restriction(con, "caption", member, job=stable_id)
+
+    original_length = len(files)
+    backend = ai_usage.caption_backend(None, "auto_caption")
+    backend_kind = ai_usage.backend_kind(
+        *ai_usage.normalize_backend(backend), feature="auto_caption")
+
+    def captured(transcript=None):
+        provider, model = ai_usage.normalize_backend(backend)
+        if (transcript is not None and not model and provider == "TextFlowKit"
+                and backend_kind != "cloud"):
+            model = ai_usage.transcript_engine(transcript) or model
+        return (provider, model), backend_kind
+
+    started = time.time()
+    try:
+        transcript = caption_work(work, collection, restriction=restriction)
+    except Exception as error:
+        ended = time.time()
+        backend_value, backend_kind_value = captured()
+        with tx() as con:
+            ai_usage.record_failure(con, usage_id, "auto_caption", backend_value,
+                                    status="failed", error=str(error) or type(error).__name__,
+                                    work=work_id, language=media_language(),
+                                    started_at=started, ended_at=ended,
+                                    duration_seconds=ended - started, audio_seconds=0, tokens=0,
+                                    actor=actor, member_id=member,
+                                    backend_kind=backend_kind_value)
+        raise
+    ended = time.time()
+    if transcript is not None:
+        backend_value, backend_kind_value = captured(transcript)
+        with tx() as con:
+            reason = team_ai_policy.restriction(con, "caption", member, job=stable_id)
+            if reason:
+                del work.setdefault("files", [])[original_length:]
+                work["caption_status"] = reason
+                ai_usage.record_failure(con, usage_id, "auto_caption", backend_value,
+                                        status="blocked", error=reason, work=work_id,
+                                        language=media_language(transcript),
+                                        started_at=started, ended_at=ended,
+                                        duration_seconds=ended - started,
+                                        audio_seconds=work.get("duration_seconds") or 0,
+                                        tokens=ai_usage.estimate_tokens(transcript),
+                                        actor=actor, member_id=member,
+                                        backend_kind=backend_kind_value)
+            else:
+                added = work.setdefault("files", [])[original_length:]
+                language = (next((item.get("language") for item in added
+                                  if item.get("role") == "caption"), None)
+                            or media_language(transcript))
+                audio_seconds, tokens = work.get("duration_seconds") or 0, ai_usage.estimate_tokens(transcript)
+                try:
+                    caption_file = next(item for item in added if item.get("role") == "caption")
+                    digest = caption_file.get("sha256")
+                    if not isinstance(digest, str) or not digest:
+                        raise ValueError("The generated caption track is unavailable.")
+                    cues = subtitles.parse((collection / "objects" / digest).read_bytes(), "vtt")
+                    audio_seconds = ai_usage.cue_seconds(cues)
+                    tokens = ai_usage.estimate_tokens(transcript, cues)
+                except (OSError, ValueError, StopIteration):
+                    pass
+                ai_usage.record(con, usage_id, "auto_caption", backend_value,
+                                work=work_id, language=language, status="completed",
+                                started_at=started, ended_at=ended, duration_seconds=ended - started,
+                                audio_seconds=audio_seconds, tokens=tokens,
+                                actor=actor, member_id=member, result_id=stable_id,
+                                backend_kind=backend_kind_value)
+    elif media and not had_caption and work.get("caption_status"):
+        error = work["caption_status"]
+        backend_value, backend_kind_value = captured()
+        with tx() as con:
+            reason = team_ai_policy.restriction(con, "caption", member, job=stable_id)
+            ai_usage.record_failure(con, usage_id, "auto_caption", backend_value,
+                                    status="blocked" if reason and reason == error else "failed",
+                                    error=error, work=work_id, language=media_language(),
+                                    started_at=started, ended_at=ended,
+                                    duration_seconds=ended - started, audio_seconds=0, tokens=0,
+                                    actor=actor, member_id=member,
+                                    backend_kind=backend_kind_value)
+
+
 def create_app(root, database, operator, institution, simulation=None, *,
                initial_branding=None, organization_policy=None, server=True):
     if len(operator) < 24:
@@ -224,6 +355,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             + library_upload.SCHEMA
             + library_peer_handoff.SCHEMA
             + library_privacy.SCHEMA
+            + unified_presets.SCHEMA
             + library_protected_media.SCHEMA
             + library_share.SCHEMA
             + library_trash.SCHEMA
@@ -316,11 +448,14 @@ def create_app(root, database, operator, institution, simulation=None, *,
         intake_watch.migrate(db)
         folder_slack.migrate(db)
         vimeo_analytics_history.initialize(db)
+        db.row_factory = sqlite3.Row
+        unified_presets.backfill_legacy(db)
         SCHEMA_VERSION = 1
         current_schema = db.execute("PRAGMA user_version").fetchone()[0]
         if current_schema < SCHEMA_VERSION:
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     app = Flask(__name__)
+    app.request_class = _JSONRequest
     app.extensions["account_reset_delivery"] = account_recovery.ResetDelivery()
     app.config["MAX_CONTENT_LENGTH"] = 65536
     app.config["WORKSPACE_COOKIE_SCOPE"] = hmac.digest(
@@ -341,16 +476,27 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @contextmanager
     def tx(*, write=True):
+        if write:
+            local_model.check_worker_write()
         con = sqlite3.connect(database, timeout=30)
         con.row_factory = sqlite3.Row
+        frame = local_model.begin_publications() if write else None
         try:
             con.execute("PRAGMA busy_timeout=30000")
             con.execute("PRAGMA foreign_keys=ON")
             con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield con
-            con.commit()
+            if write:
+                with local_model.worker_publication():
+                    local_model.check_worker_write()
+                    con.commit()
+                    local_model.commit_publications(frame)
+            else:
+                con.commit()
         except BaseException:
             con.rollback()
+            if frame is not None:
+                local_model.abort_publications(frame)
             raise
         finally:
             con.close()
@@ -374,20 +520,20 @@ def create_app(root, database, operator, institution, simulation=None, *,
         tx, operator, team_origin, app.extensions["account_reset_delivery"],
     )
 
-    def team_member(con=None):
+    def team_member(con=None, *, touch=True):
         if not has_request_context() or request.headers.get("Authorization") != "Bearer " + team_accounts.SESSION_MARKER:
             return None
         secure = secure_site(team_origin)
         same_origin(secure)
         if con is not None:
-            return team_accounts.current(con, secure)
+            return team_accounts.current(con, secure, touch=touch)
         with closing(sqlite3.connect(database, timeout=30)) as lookup:
             lookup.row_factory = sqlite3.Row
             with lookup:
-                return team_accounts.current(lookup, secure)
+                return team_accounts.current(lookup, secure, touch=touch)
 
-    def team_contributor(con=None):
-        member = team_member(con)
+    def team_contributor(con=None, *, touch=True):
+        member = team_member(con, touch=touch)
         if not member:
             abort(403)
         if con is not None:
@@ -400,7 +546,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             abort(403)
         return member
 
-    def operator_name(con=None):
+    def operator_name(con=None, *, touch=True):
         if actor := g.get("event_api_actor"):
             return actor
         actor = next(
@@ -413,11 +559,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
         )
         if actor is not None:
             return actor
-        member = team_member(con)
+        member = team_member(con, touch=touch)
         return team_accounts.actor_id(member) if member and member["role"] in team_accounts.MANAGERS else None
 
-    def staff():
-        actor = operator_name()
+    def staff(con=None, *, touch=True):
+        actor = operator_name(con, touch=touch)
         if not actor:
             abort(403)
         return actor
@@ -449,9 +595,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     cloudfront_bandwidth.register(app, tx, staff)
 
-    def credential_owner():
-        actor = staff()
-        member = team_member()
+    def credential_owner(con=None, *, touch=True):
+        if g.get("event_api_actor"):
+            abort(403, "Only the workspace Owner can manage these credentials.")
+        actor = staff(con, touch=touch)
+        member = team_member(con, touch=touch)
         if member and member["role"] != "owner":
             abort(403, "Only the workspace Owner can manage these credentials.")
         return actor
@@ -547,6 +695,16 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @app.get("/ready")
     def ready():
+        unhealthy = local_model.unhealthy_workers()
+        if unhealthy:
+            return (
+                jsonify(
+                    ok=False, ready=False,
+                    unhealthy_workers=[item.as_dict() for item in unhealthy],
+                ),
+                503,
+                {"Cache-Control": "no-store"},
+            )
         try:
             with tx(write=False) as con:
                 con.execute("SELECT 1").fetchone()
@@ -785,7 +943,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
         snapshot = transfer_snapshot(state)
         if snapshot is not None:
             try:
-                data = json.loads(snapshot.read_text(encoding="utf8"))
+                data = safe_json.loads(snapshot.read_text(encoding="utf8"))
+                if not isinstance(data, dict):
+                    raise ValueError("The migration snapshot is invalid.")
                 showcases = data.get("showcases", [])
                 channels = data.get("channels", [])
                 if state == "transferred" and (showcases or channels):
@@ -884,7 +1044,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @app.route("/api/migration/account-form", methods=["GET", "POST"])
     def migration_account_form():
-        staff()
+        if request.method == "POST":
+            actor = credential_owner()
+        else:
+            actor = None
+            staff()
         account = migration_account()
         if not account:
             abort(409, "Preview the Vimeo account before importing its lead-capture form.")
@@ -894,6 +1058,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
             with tx() as con:
                 saved = library_registration.save_vimeo_account_form(
                     con, account, source, document["settings"], document["source_enabled"])
+                try:
+                    import unified_presets
+                    unified_presets.sync_from_legacy(con, actor)
+                except sqlite3.OperationalError:
+                    pass
             return private(saved, 201)
         with tx() as con:
             saved = migration_account_form_snapshot(con, account)
@@ -1577,33 +1746,16 @@ def create_app(root, database, operator, institution, simulation=None, *,
         finally:
             transfer_lock.release()
 
-    def caption_work_with_policy(work, collection):
-        from caption_adapter import caption_work
-
-        media = next((item for item in work["files"] if item["role"] in ("playback", "original")), None)
-        usage_id = f'auto-caption-{work["id"]}-{media["sha256"]}' if media else None
-
-        def restriction():
-            with tx() as con:
-                return team_ai_policy.restriction(con, "caption", None, job=usage_id)
-
-        original_length = len(work["files"])
-        transcript = caption_work(work, collection, restriction=restriction)
-        if transcript is not None:
-            with tx() as con:
-                reason = team_ai_policy.restriction(con, "caption", None, job=usage_id)
-                if reason:
-                    del work["files"][original_length:]
-                    work["caption_status"] = reason
-                else:
-                    ai_usage.record(con, usage_id, "auto_caption", ai_usage.caption_backend(transcript), work=work["id"],
-                                    language=work["files"][original_length]["language"])
+    def caption_work_with_policy(work, collection, *, actor=None, member=None):
+        return auto_caption_work(tx, work, collection, actor=actor, member=member)
 
     @app.post("/api/migration")
     def begin_transfer():
         from vimeo_transfer import InsufficientSpace, Source, SourceFailure, migrate
 
-        staff()
+        caption_actor = staff()
+        member_row = team_member()
+        caption_member = member_row["id"] if member_row else None
         body = request.get_json()
         if not isinstance(body, dict):
             abort(400, "Provide a migration request.")
@@ -1655,7 +1807,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
                         source,
                         dry,
                         progress=track,
-                        captioner=caption_work_with_policy,
+                        captioner=lambda item, folder: caption_work_with_policy(
+                            item, folder, actor=caption_actor, member=caption_member
+                        ),
                     )
                     filename = "inventory.json" if dry else "manifest.json"
                     data = json.loads(
@@ -1892,7 +2046,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                         )
                     )["works"]
                 )
-            caption_work_with_policy(incoming, staged)
+            caption_work_with_policy(incoming, staged, actor="creator", member=None)
             dump(
                 staged / "manifest.json",
                 dict(schema=1, institution=institution, works=submitted),
@@ -2601,7 +2755,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             manifest_cache["sig"] = None
 
     start_editor, start_file_links, start_ai_drafts, replace_video = library_actions.register(
-        app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
+        app, tx, staff, credential_owner, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
         authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
         team_member, recommendation_viewer,
     )
@@ -2677,7 +2831,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     facebook_profile_live_connection = facebook_live.ProfileLiveConnection(tx, operator, sharing_access)
     linkedin_live_connection = linkedin_live.LiveConnection(tx, operator, sharing_access)
     linkedin_member_live_connection = linkedin_live.ProfileLiveConnection(tx, operator, sharing_access)
-    library_events.register(app, tx, live_actor, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
+    library_events.register(app, tx, live_actor, credential_owner, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
                             operator, root, read_library_works, institution, remember_work, sharing_access, enforce_sharing,
                             ai_actor, hubspot, marketo=marketo, mailchimp=mailchimp, salesforce=salesforce,
                             youtube_live_connection=youtube_live_connection, facebook_live_connection=facebook_live_connection,
@@ -2696,7 +2850,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
         return team_ai_policy.viewer_questions(con)
 
     library_showcases.register(
-        app, tx, staff, read_library_works, library_actions.title_for, root, operator,
+        app, tx, staff, credential_owner, read_library_works, library_actions.title_for, root, operator,
         vimeo_privacy.permits, os.environ.get("CUEPORCH_PUBLIC_URL", ""), questions_enabled, viewing_preferences,
         team_origin, operator_name, team_member, can_edit, action,
     )
@@ -2776,6 +2930,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
         editor_actor=lambda con: team_accounts.actor_id(team_member(con)),
         team_member=team_member,
     )
+    unified_presets.register(
+        app, tx, staff, credential_owner, team_origin, enforce_sharing,
+        read_library_works, action,
+    )
 
     @app.get("/api/library/header")
     def library_header():
@@ -2807,10 +2965,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 "SELECT j.work,j.status,j.remote,j.error,r.kind AS route_kind FROM publication_job j LEFT JOIN route r ON r.slug=j.work AND r.kind=j.kind ORDER BY j.rowid"
             ).fetchall()
             placement = dict(con.execute("SELECT work,folder FROM library_placement"))
-            visibility = {
-                row["work"]: json.loads(row["settings"])["visibility"]
-                for row in con.execute("SELECT work,settings FROM library_privacy")
-            }
+            visibility = {}
+            for row in con.execute("SELECT work,settings FROM library_privacy"):
+                settings = library_privacy.decode_settings(row["settings"])
+                visibility[row["work"]] = settings["visibility"] if settings is not None else "private"
             protected = {row[0] for row in con.execute("SELECT slug FROM route WHERE public_record=1")}
             local_delivery = {row[0] for row in con.execute(
                 "SELECT work FROM library_privacy UNION SELECT work FROM library_privacy_change "
@@ -2917,8 +3075,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 if not library_privacy.blocked(con, row["work"])
                 and not library_privacy.protected_route(con, row["work"])
             }
-            embed_pages = {row["work"]: json.loads(row["pages"])
-                           for row in con.execute("SELECT work,pages FROM library_embed_pages")}
+            embed_pages = {}
+            for row in con.execute("SELECT work,pages FROM library_embed_pages"):
+                pages = safe_json.loads(row["pages"])
+                if isinstance(pages, list) and all(isinstance(page, str) for page in pages):
+                    embed_pages[row["work"]] = pages
         buf = io.StringIO(newline="")
         csvout = csv.writer(buf)
         csvout.writerow(
@@ -2937,7 +3098,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
             kind = routes.get(w["id"])
             prefix = kind + "/" + w["id"] if kind else ""
             local = local_routes.get(w["id"])
-            if local and vimeo_privacy.permits(w, json.loads(local["settings"])):
+            local_settings = library_privacy.decode_settings(local["settings"]) if local is not None else None
+            if local is not None and local_settings is None:
+                paths = dict(watch=None, embed_url=None)
+            elif local is not None and vimeo_privacy.permits(w, local_settings):
                 paths = library_privacy.share_paths(w["id"], local, w["id"] in creator_private)
             elif w["id"] in creator_private:
                 paths = dict(watch=None, embed_url=None)

@@ -11,6 +11,7 @@ from flask import abort, render_template, request
 from browser_account_security import json_mutation, private, same_origin, secure_site
 import library_privacy as sharing
 from governance_errors import PolicyIntegrityError
+import safe_json
 from team_accounts import CONTRIBUTORS, active_member, current, note
 
 
@@ -567,31 +568,75 @@ def withdraw_policy_changes(con, old_rules, old_scopes, new_rules, new_scopes):
         uid = row["work"]
         role = _row_policy_role(con, row, uid)
         folder = _folder_for(con, work=uid)
-        if (not sharing.protected_route(con, uid)
-                and removed(role, folder, _settings_visibility(row["settings"]))):
+        _, visibility = _privacy_mode(row["settings"])
+        if not sharing.protected_route(con, uid) and removed(role, folder, visibility):
             sharing.cancel_pending(con, row)
     for row in con.execute("SELECT * FROM library_privacy").fetchall():
         uid = row["work"]
         role = _row_policy_role(con, row, uid)
         folder = _folder_for(con, work=uid)
-        if (not sharing.protected_route(con, uid)
-                and removed(role, folder, _settings_visibility(row["settings"]))):
+        _, visibility = _privacy_mode(row["settings"])
+        if not sharing.protected_route(con, uid) and removed(role, folder, visibility):
             sharing.save(con, uid, json.dumps(sharing.DEFAULTS), None,
                          secrets.token_hex(16), None, policy_role=role)
             withdrawn += 1
     for row in con.execute("SELECT * FROM library_folder_privacy").fetchall():
         role = _row_policy_role(con, row)
-        if (row["folder"]
-                and removed(role, row["folder"], _settings_visibility(row["settings"]))):
-            con.execute("""UPDATE library_folder_privacy
-                SET settings=json_patch(settings,?),password_hash=NULL WHERE folder=?""",
-                (json.dumps(sharing.DEFAULTS), row["folder"]))
+        settings, visibility = _privacy_mode(row["settings"])
+        if row["folder"] and removed(role, row["folder"], visibility):
+            settings.update(sharing.DEFAULTS)
+            con.execute("UPDATE library_folder_privacy SET settings=?,password_hash=NULL WHERE folder=?",
+                        (json.dumps(settings), row["folder"]))
     for row in con.execute("SELECT actor,settings FROM library_upload_defaults").fetchall():
         role = sharing.policy_role_for_actor(con, row["actor"])
-        if removed(role, None, _settings_visibility(row["settings"])):
-            con.execute("""UPDATE library_upload_defaults
-                SET settings=json_patch(settings,?),password_hash=NULL WHERE actor=?""",
-                (json.dumps(sharing.DEFAULTS), row["actor"]))
+        settings, visibility = _privacy_mode(row["settings"])
+        if removed(role, None, visibility):
+            settings.update(sharing.DEFAULTS)
+            con.execute("UPDATE library_upload_defaults SET settings=?,password_hash=NULL WHERE actor=?",
+                        (json.dumps(settings), row["actor"]))
+    workspace_removed = (
+        _effective_local_modes(con, old_rules, old_scopes, None, "admin")
+        - _effective_local_modes(con, new_rules, new_scopes, None, "admin")
+    )
+    if workspace_removed:
+        import unified_presets
+        unified_presets.reconcile_withdrawn_upload_modes(con, workspace_removed)
+    return withdrawn
+
+
+def _privacy_mode(raw):
+    settings = safe_json.loads(raw)
+    if not isinstance(settings, dict):
+        return None, None
+    visibility = settings.get("visibility")
+    if not isinstance(visibility, str) or visibility not in sharing.MODES:
+        return None, None
+    return settings, visibility
+
+
+def withdraw_removed_modes(con, removed):
+    if not removed:
+        return 0
+    withdrawn = 0
+    for row in con.execute("SELECT * FROM library_privacy_change").fetchall():
+        _, visibility = _privacy_mode(row["settings"])
+        if visibility in removed and not sharing.protected_route(con, row["work"]):
+            sharing.cancel_pending(con, row)
+    for row in con.execute("SELECT work,settings FROM library_privacy").fetchall():
+        _, visibility = _privacy_mode(row["settings"])
+        if visibility in removed and not sharing.protected_route(con, row["work"]):
+            sharing.save(con, row["work"], json.dumps(sharing.DEFAULTS), None, secrets.token_hex(16), None)
+            withdrawn += 1
+    for table, key in (("library_upload_defaults", "actor"), ("library_folder_privacy", "folder")):
+        rows = con.execute(f"SELECT {key},settings FROM {table}").fetchall()
+        for key_value, raw in rows:
+            settings, visibility = _privacy_mode(raw)
+            if visibility in removed:
+                settings.update(sharing.DEFAULTS)
+                con.execute(f"UPDATE {table} SET settings=?,password_hash=NULL WHERE {key}=?",
+                            (json.dumps(settings), key_value))
+    import unified_presets
+    unified_presets.reconcile_withdrawn_upload_modes(con, removed)
     return withdrawn
 
 

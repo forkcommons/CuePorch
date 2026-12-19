@@ -45,7 +45,7 @@ def find_cut(work, key):
     abort(409, "One of the source cuts is no longer available.")
 
 
-def video_source(root, cut):
+def video_source(root, cut, *, stopping=None):
     assets = sorted(
         (file for file in cut["files"]
          if file["role"] in ("original", "playback") and file["format"] in VIDEO_FORMATS),
@@ -53,7 +53,7 @@ def video_source(root, cut):
     )
     for file in assets:
         media = root / "objects" / file["sha256"]
-        info = video_properties(str(media))
+        info = video_properties(str(media), stopping=stopping)
         if info.get("duration", 0) and info.get("width") and media.is_file():
             return media, info
     abort(422, "One of the sources has no readable video copy.")

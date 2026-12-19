@@ -4,11 +4,13 @@ import base64
 import hashlib
 import json
 import re
+import sqlite3
 
 from flask import abort, request
 
 from library_thumbnail import thumbnail_type
 from library_trash import hidden
+import safe_json
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS video_appearance(
@@ -54,7 +56,10 @@ def read_settings(con, uid, surface):
     row = con.execute(
         "SELECT settings FROM video_appearance WHERE work=? AND surface=?", (uid, surface)
     ).fetchone()
-    return expanded_settings(surface, json.loads(row[0])) if row else None
+    if not row:
+        return None
+    raw = safe_json.loads(row[0])
+    return expanded_settings(surface, raw) if isinstance(raw, dict) else None
 
 
 def imported_settings(work, surface):
@@ -84,7 +89,14 @@ def resolve_settings(con, work, surface):
     existing = read_settings(con, work["id"], surface)
     if existing is not None:
         return existing
-    return imported_settings(work, surface)
+    imported = imported_settings(work, surface)
+    if imported is not None:
+        return imported
+    try:
+        import unified_presets
+        return unified_presets.appearance_for_work(con, work["id"], surface)
+    except sqlite3.OperationalError:
+        return None
 
 
 def source_logo_blob(root, work, surface, digest):
@@ -129,7 +141,7 @@ def stored_image_blob(root, descriptor, digest):
 
 
 def brand_image(con, digest, *, root=None, work=None, surface=None):
-    if not digest:
+    if not isinstance(digest, str) or not digest:
         return None
     row = con.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
     if row is not None:
@@ -202,26 +214,35 @@ def save_preset(con, surface, name, values, *, replace=True):
     name = name.strip()
     if not replace:
         row = con.execute("SELECT settings FROM video_appearance_preset WHERE surface=? AND name=?", (surface, name)).fetchone()
-        if row and expanded_settings(surface, json.loads(row["settings"])) != values:
-            abort(409, "An appearance preset already uses this name and surface.")
+        if row:
+            raw = safe_json.loads(row["settings"])
+            if not isinstance(raw, dict) or expanded_settings(surface, raw) != values:
+                abort(409, "An appearance preset already uses this name and surface.")
     con.execute("""INSERT INTO video_appearance_preset VALUES(?,?,?) ON CONFLICT(surface,name)
                    DO UPDATE SET settings=excluded.settings""", (surface, name, json.dumps(values)))
 
 
-def register(app, tx, staff, get_work, read_works, title_for, root):
+def register(app, tx, staff, credential_owner, get_work, read_works, title_for, root):
     @app.route("/api/library/work/<uid>/appearance/<surface>", methods=["GET", "PUT", "DELETE"])
     def video_appearance(uid, surface):
-        staff()
+        actor = staff()
         if surface not in SURFACES:
             abort(404)
+        body = request.get_json() if request.method == "PUT" else None
+        if request.method == "PUT" and isinstance(body, dict) and body.get("preset_name") is not None:
+            credential_owner()
         with tx() as con:
             work = get_work(con, uid)
             if work.get("asset_type", "video") != "video":
                 abort(404)
             if request.method == "DELETE":
                 con.execute("DELETE FROM video_appearance WHERE work=? AND surface=?", (uid, surface))
+                try:
+                    import unified_presets
+                    unified_presets.clear_work_appearance(con, uid, surface)
+                except sqlite3.OperationalError:
+                    pass
             if request.method == "PUT":
-                body = request.get_json()
                 if isinstance(body, dict) and body.get("logo"):
                     blob = source_logo_blob(root, work, surface, body.get("logo"))
                     if blob:
@@ -233,6 +254,11 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                 name = body.get("preset_name")
                 if name is not None:
                     save_preset(con, surface, name, values)
+                    try:
+                        import unified_presets
+                        unified_presets.sync_from_legacy(con, actor)
+                    except sqlite3.OperationalError:
+                        pass
                 store(con, uid, surface, values)
                 if target_all:
                     theme = {field: values[field] for field in PAGE_FIELDS}
@@ -246,13 +272,15 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                             previous.pop("custom_font", None)
                             store(con, member, surface, previous | theme)
             current = read_settings(con, uid, surface)
-            presets = {
-                row["name"]: expanded_settings(surface, json.loads(row["settings"])) for row in con.execute(
-                    "SELECT name,settings FROM video_appearance_preset WHERE surface=? ORDER BY name",
-                    (surface,),
-                )
-            }
-            settings = current or imported_settings(work, surface) or surface_defaults(surface)
+            presets = {}
+            for row in con.execute(
+                "SELECT name,settings FROM video_appearance_preset WHERE surface=? ORDER BY name",
+                (surface,),
+            ):
+                raw = safe_json.loads(row["settings"])
+                if isinstance(raw, dict):
+                    presets[row["name"]] = expanded_settings(surface, raw)
+            settings = resolve_settings(con, work, surface) or surface_defaults(surface)
             logos = {values["logo"] for values in [settings, *presets.values()] if values["logo"]}
             images = {digest: brand_image(con, digest, root=root, work=work, surface=surface) for digest in logos}
             title = title_for(con, work)
@@ -262,9 +290,14 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
 
     @app.delete("/api/library/appearance-preset/<surface>/<path:name>")
     def delete_appearance_preset(surface, name):
-        staff()
+        credential_owner()
         if surface not in SURFACES:
             abort(404)
         with tx() as con:
             con.execute("DELETE FROM video_appearance_preset WHERE surface=? AND name=?", (surface, name))
+            try:
+                import unified_presets
+                unified_presets.delete_legacy_appearance(con, surface, name)
+            except sqlite3.OperationalError:
+                pass
         return "", 204

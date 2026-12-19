@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import local_model
 from media_tools import LOCAL_FFMPEG, run_media, video_properties
 
 
@@ -12,11 +13,13 @@ LEVELS = ((2160, 16000), (1440, 9500), (1080, 5500), (720, 3000), (540, 1800), (
 
 
 def variants(source, destination, stopping):
+    local_model.check_worker_write()
     inventory = destination / "renditions.json"
     if inventory.is_file():
         return json.loads(inventory.read_text(encoding="utf8"))
 
-    info = video_properties(source)
+    info = video_properties(source, stopping=stopping)
+    local_model.check_worker_write()
     if not info.get("height") or not info.get("width"):
         raise ValueError("CuePorch could not determine the stored video's resolution.")
     levels = [(height, rate) for height, rate in LEVELS if height <= info["height"]]
@@ -43,14 +46,15 @@ def variants(source, destination, stopping):
             ], timeout=14400, stopping=stopping)
             if result.returncode:
                 raise ValueError("Unable to encode a progressive video rendition.")
-            result_info = video_properties(target)
+            result_info = video_properties(target, stopping=stopping)
             if not result_info.get("width") or not result_info.get("height"):
                 raise ValueError("Unable to read an encoded video rendition.")
             rendered.append(dict(name=name, width=result_info["width"], height=result_info["height"],
                                  bytes=target.stat().st_size))
             inputs.extend(["-i", str(target)])
             maps.extend(["-map", f"{index}:v:0"])
-        audio = ["-map", "0:a:0"] if video_properties(stage / rendered[0]["name"]).get("audio") else []
+        audio = (["-map", "0:a:0"]
+                 if video_properties(stage / rendered[0]["name"], stopping=stopping).get("audio") else [])
         sets = "id=0,streams=v id=1,streams=a" if audio else "id=0,streams=v"
         result = run_media([
             *LOCAL_FFMPEG, "-v", "error", *inputs, *maps, *audio, "-c", "copy",
@@ -61,5 +65,7 @@ def variants(source, destination, stopping):
         if result.returncode or not (stage / "dash.mpd").is_file() or not (stage / "hls.m3u8").is_file():
             raise ValueError("Unable to prepare HLS and DASH manifests.")
         (stage / inventory.name).write_text(json.dumps(rendered), encoding="utf8")
-        stage.rename(destination)
+        with local_model.worker_publication():
+            local_model.check_worker_write()
+            stage.rename(destination)
         return rendered

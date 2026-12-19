@@ -12,6 +12,7 @@ from pathlib import Path
 from filelock import FileLock
 from cueporch import checksum, dump, import_collection, work_id
 from dolby_viewing import prepare_dolby_viewing
+import local_model
 from media_tools import hdr_compatible, prepare_hdr_playback, prepare_screening, probe_video
 import projected_media
 
@@ -46,13 +47,26 @@ def cut_chapters(work):
     return work.get("chapter_edits", {}).get(video_version_key(work), work.get("chapters", []))
 
 
-def store_rendition(root, role, source):
+def stage_rendition(root, role, source):
     digest = checksum(source)
     size = source.stat().st_size
     target = root / "objects" / digest
+    entry = dict(role=role, format=source.suffix.lower().lstrip("."), sha256=digest, bytes=size)
+    move = (source, target, digest) if (not target.exists() or checksum(target) != digest) else None
+    return entry, move
+
+
+def publish_rendition(move):
+    source, target, digest = move
     if not target.exists() or checksum(target) != digest:
         source.replace(target)
-    return dict(role=role, format=source.suffix.lower().lstrip("."), sha256=digest, bytes=size)
+
+
+def store_rendition(root, role, source):
+    entry, move = stage_rendition(root, role, source)
+    if move is not None:
+        publish_rendition(move)
+    return entry
 
 
 def prepare_retained_hdr(root, work, scratch, *, verify_original=False, dolby_only=False):
@@ -121,11 +135,16 @@ class VideoReplacement:
     editor_assets: list | None = None
     hdr_playback: Path | None = None
     dolby_vision_playback: Path | None = None
+    caption_sources: dict | None = None
 
 
-def update_video_version(root, uid, expected, replacement=None, restore_key=None, guard=None, *, new_work=None):
-    """Commit an exact media version while retaining all previous screening objects."""
-    with FileLock(str(root / ".catalog.lock"), timeout=30):
+def stage_update_video_version(root, uid, expected, replacement=None, restore_key=None, guard=None, *,
+                               new_work=None, on_publish=None):
+    """Stage an exact media version for publication after the owning transaction commits."""
+    lock = local_model.catalog_lock(root)
+    moves = []
+    staged_digests = set()
+    try:
         path = root / "manifest.json"
         manifest = json.loads(path.read_text(encoding="utf8"))
         try:
@@ -154,7 +173,23 @@ def update_video_version(root, uid, expected, replacement=None, restore_key=None
                 sources.append(("hdr_playback", replacement.hdr_playback))
             if replacement.dolby_vision_playback:
                 sources.append(("dolby_vision_playback", replacement.dolby_vision_playback))
-            files = [store_rendition(root, role, source) for role, source in sources]
+            files = []
+            for role, source in sources:
+                entry, move = stage_rendition(root, role, source)
+                files.append(entry)
+                if move is not None and move[2] not in staged_digests:
+                    moves.append(move)
+                    staged_digests.add(move[2])
+            for caption in replacement.captions:
+                source = (replacement.caption_sources or {}).get(caption.get("sha256"))
+                if source is not None:
+                    digest = caption["sha256"]
+                    target = root / "objects" / digest
+                    if checksum(source) != digest:
+                        raise ValueError("The generated caption attachment changed before publication.")
+                    if digest not in staged_digests and (not target.exists() or checksum(target) != digest):
+                        moves.append((source, target, digest))
+                        staged_digests.add(digest)
             files.extend(f for f in work["files"] if f["role"] == "poster")
             files.extend(replacement.captions)
             version = {
@@ -184,33 +219,61 @@ def update_video_version(root, uid, expected, replacement=None, restore_key=None
                 work["editor_job"] = replacement.editor_job
                 if replacement.editor_assets is not None:
                     work["editor_assets"] = replacement.editor_assets
+                write_manifest = True
+            else:
+                write_manifest = False
+        else:
+            history = [
+                item for item in work.get("versions_history", [])
+                if video_version_key(item) != video_version_key(version)
+            ]
+            if any(f["role"] in ("original", "playback") for f in work["files"]):
+                history.append(version_snapshot(work))
+            for key in VERSION_FIELDS:
+                work.pop(key, None)
+                if key in version:
+                    work[key] = version[key]
+            if "disposition" not in work:
+                work["disposition"] = (
+                    "original recovered" if any(f["role"] == "original" for f in version["files"])
+                    else "playback copy only"
+                )
+            work["files"] = version["files"]
+            if replacement is not None and replacement.original_language:
+                key = video_version_key(work)
+                edits = work.setdefault("language_edits", {}).setdefault(key, {})
+                edits.setdefault("original_language", replacement.original_language)
+            work["versions_history"] = history
+            work["version_saved_at"] = version.get("version_saved_at") or datetime.now(timezone.utc).isoformat()
+            work["library_version_changed"] = datetime.now(timezone.utc).isoformat()
+            write_manifest = True
+    except BaseException:
+        lock.release()
+        raise
+
+    def commit():
+        try:
+            for move in moves:
+                publish_rendition(move)
+            if write_manifest:
                 dump(path, manifest)
-            return work
-        history = [
-            item for item in work.get("versions_history", [])
-            if video_version_key(item) != video_version_key(version)
-        ]
-        if any(f["role"] in ("original", "playback") for f in work["files"]):
-            history.append(version_snapshot(work))
-        for key in VERSION_FIELDS:
-            work.pop(key, None)
-            if key in version:
-                work[key] = version[key]
-        if "disposition" not in work:
-            work["disposition"] = (
-                "original recovered" if any(f["role"] == "original" for f in version["files"])
-                else "playback copy only"
-            )
-        work["files"] = version["files"]
-        if replacement is not None and replacement.original_language:
-            key = video_version_key(work)
-            edits = work.setdefault("language_edits", {}).setdefault(key, {})
-            edits.setdefault("original_language", replacement.original_language)
-        work["versions_history"] = history
-        work["version_saved_at"] = version.get("version_saved_at") or datetime.now(timezone.utc).isoformat()
-        work["library_version_changed"] = datetime.now(timezone.utc).isoformat()
-        dump(path, manifest)
-        return work
+            if on_publish is not None:
+                on_publish(work)
+        finally:
+            lock.release()
+
+    return local_model.PreparedPublication(commit, lock.release), work
+
+
+def update_video_version(root, uid, expected, replacement=None, restore_key=None, guard=None, *,
+                         new_work=None, on_publish=None):
+    """Commit an exact media version while retaining all previous screening objects."""
+    prepared, work = stage_update_video_version(
+        root, uid, expected, replacement=replacement, restore_key=restore_key,
+        guard=guard, new_work=new_work, on_publish=on_publish,
+    )
+    local_model.defer_publication(prepared)
+    return work
 
 
 def merge_imported_text_tracks(edited, local):
@@ -263,9 +326,12 @@ def merge_imported_languages(work, prior):
         del work["language_edits"]
 
 
-def merge_collection(source, destination):
+def merge_collection(source, destination, *, catalog_lock=None):
     """Commit the source works atomically; readers always see a complete manifest."""
-    with FileLock(str(destination / ".catalog.lock"), timeout=30):
+    owned = catalog_lock is None
+    if owned:
+        catalog_lock = local_model.catalog_lock(destination)
+    try:
         current = json.loads((destination / "manifest.json").read_text(encoding="utf8"))
         incoming = json.loads((source / "manifest.json").read_text(encoding="utf8"))
         if incoming["institution"] != current["institution"]:
@@ -396,6 +462,9 @@ def merge_collection(source, destination):
         current["works"] = list(works.values())
         dump(destination / "manifest.json", current)
         return works
+    finally:
+        if owned:
+            catalog_lock.release()
 
 
 def copy_work(collection, uid, title):

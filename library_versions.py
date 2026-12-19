@@ -67,10 +67,9 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
                 guard(con)
             get_work(con, uid)
             try:
-                updated = update_video_version(root, uid, expected=previous, **edit)
+                updated = update_video_version(root, uid, expected=previous, on_publish=remember_work, **edit)
             except ValueError as error:
                 abort(409, str(error))
-            remember_work(updated)
             if actor:
                 operation = "video_version_restored" if "restore_key" in edit else "video_version_replaced"
                 note(con, actor, operation, uid)

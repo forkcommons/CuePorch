@@ -48,7 +48,7 @@ def test_capacity_counts_completed_retries_and_persists_through_restart(tmp_path
             sleep(0.1)
         raise AssertionError(f"Expected {job} to reach {state}; observed {current}")
 
-    def failed_generation(prompt, schema):
+    def failed_generation(prompt, schema, stopping=None):
         raise local_model.ModelError("Test runtime failure.")
 
     app = start()
@@ -64,7 +64,8 @@ def test_capacity_counts_completed_retries_and_persists_through_restart(tmp_path
         wait_for_state(client, failed, "failed")
         assert client.get(settings_path, headers=headers).json["usage"]["completed"] == 0
 
-        monkeypatch.setattr(local_model, "generate", lambda prompt, schema: {"script": "Join us on Saturday."})
+        monkeypatch.setattr(local_model, "generate",
+                            lambda prompt, schema, stopping=None: {"script": "Join us on Saturday."})
         completed = queue(client)
         wait_for_state(client, completed, "ready")
         blocked = client.post(scripts_path, headers=headers, json=brief)
