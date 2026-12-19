@@ -4,7 +4,12 @@ from contextlib import ExitStack, closing
 import json
 import secrets
 import sqlite3
+import subprocess
+import threading
+import time
 from uuid import uuid4
+
+from PIL import Image
 
 import team_sharing_policy
 import team_accounts
@@ -48,6 +53,32 @@ def _close(app, stack):
     for name, stop in list(app.extensions.items()):
         if name.startswith("stop_") and callable(stop):
             stack.callback(stop)
+
+
+def _defer_timeline_editor(monkeypatch):
+    created = []
+
+    class DeferredThread:
+        def __init__(self, target, name=None, daemon=None):
+            self.thread = threading.Thread(target=target, name=name, daemon=daemon)
+
+        def start(self):
+            pass
+
+        def join(self, timeout=None):
+            if self.thread.is_alive():
+                self.thread.join(timeout)
+
+        def run(self):
+            self.thread.start()
+
+    def factory(*args, **kwargs):
+        worker = DeferredThread(*args, **kwargs)
+        created.append(worker)
+        return worker
+
+    monkeypatch.setattr("timeline_jobs.Thread", factory)
+    return created
 
 
 def _setup(tmp_path, monkeypatch):
@@ -467,6 +498,14 @@ def test_folder_management_permissions_and_inheritance(tmp_path, monkeypatch):
 
         folder_privacy = _request(contributor, "GET", f"/api/library/folders/{root}/privacy", headers=SESSION)
         assert folder_privacy["enabled"] is False
+        _request(
+            contributor, "PUT", f"/api/library/folders/{root}/privacy", 403, SESSION,
+            json={"enabled": True, "visibility": "private", "embed": "disabled"},
+        )
+        _request(
+            operator, "PUT", f"/api/team/members/{contributor_record['id']}/folders/{root}", 204, auth,
+            json={"permission": "view", "capabilities": ["details", "folders", "publish"]},
+        )
         saved_privacy = _request(
             contributor, "PUT", f"/api/library/folders/{root}/privacy", 200, SESSION,
             json={"enabled": True, "visibility": "private", "embed": "disabled"},
@@ -738,6 +777,325 @@ def test_scoped_sharing_rules_withdrawal_and_org_intersection(tmp_path, monkeypa
         _request(contributor, "PUT", f"/api/library/work/{third}/privacy", 200, SESSION,
                  json={"visibility": "public", "embed": "anywhere"})
         _request(contributor, "GET", f"/api/library/work/{third}/file-links", 200, SESSION)
+
+
+def test_sharing_withdrawal_respects_governing_role_and_base_rules(tmp_path, monkeypatch):
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    fixture = tmp_path / "withdrawal.mp4"
+    make_fixture(fixture)
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        contributor, contributor_record = _member(app, operator, auth, "Withdrawal Contributor", "contributor")
+        plus, plus_record = _member(app, operator, auth, "Withdrawal Plus", "contributor_plus")
+        admin, _ = _member(app, operator, auth, "Withdrawal Admin", "admin")
+        root = _folder(operator, auth, "Withdrawal root")
+        outside = _folder(operator, auth, "Withdrawal outside")
+        open_rule = _open_rule()
+        _set_policy(
+            operator, auth,
+            {"admin": open_rule, "contributor": open_rule, "contributor_plus": open_rule},
+        )
+
+        ungranted = _upload_operator(operator, auth, fixture, "Ungranted public")
+        admin_governed = _upload_operator(operator, auth, fixture, "Admin public")
+        contributor_governed = _upload_operator(operator, auth, fixture, "Contributor public")
+        plus_governed = _upload_operator(operator, auth, fixture, "Plus public")
+        _place(operator, auth, [ungranted, admin_governed, contributor_governed, plus_governed], root)
+        _work_grant(
+            operator, auth, contributor_record["id"], admin_governed,
+            {"permission": "view", "capabilities": ["publish"]},
+        )
+        _work_grant(
+            operator, auth, contributor_record["id"], contributor_governed,
+            {"permission": "view", "capabilities": ["publish"]},
+        )
+        _work_grant(
+            operator, auth, plus_record["id"], plus_governed,
+            {"permission": "view", "capabilities": ["publish"]},
+        )
+        _request(operator, "PUT", f"/api/library/work/{ungranted}/privacy", 200, auth,
+                 json={"visibility": "public", "embed": "anywhere"})
+        _request(admin, "PUT", f"/api/library/work/{admin_governed}/privacy", 200, SESSION,
+                 json={"visibility": "public", "embed": "anywhere"})
+        _request(contributor, "PUT", f"/api/library/work/{contributor_governed}/privacy", 200, SESSION,
+                 json={"visibility": "public", "embed": "anywhere"})
+        _request(plus, "PUT", f"/api/library/work/{plus_governed}/privacy", 200, SESSION,
+                 json={"visibility": "public", "embed": "anywhere"})
+
+        scopes = {
+            root: {
+                "contributor": _rule(["private", "unlisted"]),
+                "contributor_plus": open_rule,
+            },
+        }
+        narrowed = _set_policy(
+            operator, auth,
+            {"admin": open_rule, "contributor": open_rule, "contributor_plus": open_rule},
+            scopes=scopes,
+        )
+        assert narrowed["withdrawn"] == 1
+        for uid in (ungranted, admin_governed, plus_governed):
+            assert _request(operator, "GET", f"/api/library/work/{uid}/privacy", headers=auth)["visibility"] == "public"
+        assert _request(operator, "GET", f"/api/library/work/{contributor_governed}/privacy", headers=auth)["visibility"] == "private"
+
+        _set_policy(
+            operator, auth,
+            {"admin": open_rule, "contributor": open_rule, "contributor_plus": open_rule},
+            scopes={},
+        )
+        contributor_base = _upload_operator(operator, auth, fixture, "Base contributor")
+        admin_base = _upload_operator(operator, auth, fixture, "Base admin")
+        plus_base = _upload_operator(operator, auth, fixture, "Base plus")
+        _place(operator, auth, [contributor_base, admin_base, plus_base], outside)
+        _work_grant(
+            operator, auth, contributor_record["id"], contributor_base,
+            {"permission": "view", "capabilities": ["publish"]},
+        )
+        _work_grant(
+            operator, auth, contributor_record["id"], admin_base,
+            {"permission": "view", "capabilities": ["publish"]},
+        )
+        _work_grant(
+            operator, auth, plus_record["id"], plus_base,
+            {"permission": "view", "capabilities": ["publish"]},
+        )
+        _request(contributor, "PUT", f"/api/library/work/{contributor_base}/privacy", 200, SESSION,
+                 json={"visibility": "public", "embed": "anywhere"})
+        _request(admin, "PUT", f"/api/library/work/{admin_base}/privacy", 200, SESSION,
+                 json={"visibility": "public", "embed": "anywhere"})
+        _request(plus, "PUT", f"/api/library/work/{plus_base}/privacy", 200, SESSION,
+                 json={"visibility": "public", "embed": "anywhere"})
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as con:
+            con.execute("UPDATE library_privacy SET policy_role=NULL WHERE work IN (?,?,?)",
+                        (contributor_base, admin_base, plus_base))
+            con.commit()
+
+        base_narrowed = _set_policy(
+            operator, auth,
+            {
+                "admin": open_rule,
+                "contributor": _rule(["private", "unlisted"]),
+                "contributor_plus": open_rule,
+            },
+        )
+        assert base_narrowed["withdrawn"] == 1
+        assert _request(operator, "GET", f"/api/library/work/{contributor_base}/privacy", headers=auth)["visibility"] == "private"
+        for uid in (admin_base, plus_base):
+            assert _request(operator, "GET", f"/api/library/work/{uid}/privacy", headers=auth)["visibility"] == "public"
+
+
+def test_timeline_references_require_media_access(tmp_path, monkeypatch):
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    video = tmp_path / "timeline.mp4"
+    audio = tmp_path / "music.wav"
+    image = tmp_path / "sticker.png"
+    make_fixture(video)
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(audio)],
+        check=True, timeout=30,
+    )
+    Image.new("RGB", (64, 64), (20, 40, 60)).save(image)
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        plus, plus_record = _member(app, operator, auth, "Timeline Plus", "contributor_plus")
+
+        def upload(path, filename):
+            with path.open("rb") as stream:
+                response = operator.post(
+                    "/api/library/uploads", base_url=ORIGIN, headers=auth,
+                    data={"file": (stream, filename), "upload_id": str(uuid4())},
+                )
+            assert response.status_code == 201, response.get_data(as_text=True)
+            return response.json["id"]
+
+        target = upload(video, "Timeline target.mp4")
+        clip = upload(video, "Timeline unshared clip.mp4")
+        music = upload(audio, "Timeline unshared music.wav")
+        sticker = upload(image, "Timeline unshared sticker.png")
+        shared_folder = _folder(operator, auth, "Timeline shared references")
+        _work_grant(
+            operator, auth, plus_record["id"], target,
+            {"permission": "view", "capabilities": ["media"]},
+        )
+        draft = _request(plus, "GET", f"/api/library/work/{target}/timeline", headers=SESSION)
+        target_clip = {"work": target, "cut": _version(collection, target), "start": 0, "end": 500}
+
+        def save(settings, status=200):
+            return _request(
+                plus, "PUT", f"/api/library/work/{target}/timeline", status, SESSION,
+                json={"revision": draft["revision"], "base": draft["current"], "settings": settings},
+            )
+
+        save({
+            "ratio": "16:9", "color": "182629",
+            "clips": [{"work": clip, "cut": "0" * 64, "start": 0, "end": 500}],
+            "music": None, "brand": None,
+        }, 404)
+        save({
+            "ratio": "16:9", "color": "182629",
+            "clips": [dict(target_clip, sticker={
+                "work": sticker, "cut": _version(collection, sticker), "position": "center", "size": 30,
+            })],
+            "music": None, "brand": None,
+        }, 404)
+        save({
+            "ratio": "16:9", "color": "182629",
+            "clips": [dict(target_clip, sticker={
+                "work": clip, "cut": _version(collection, clip), "position": "center", "size": 30,
+            })],
+            "music": None, "brand": None,
+        }, 404)
+        save({
+            "ratio": "16:9", "color": "182629",
+            "clips": [target_clip],
+            "music": {"work": music, "start": 0, "gain": 50}, "brand": None,
+        }, 404)
+        sticker_preview = {
+            "ratio": "16:9",
+            "sticker": {"work": sticker, "cut": "0" * 64, "position": "center", "size": 30},
+        }
+        _request(plus, "POST", "/api/library/timeline-stickers/preview", 404, SESSION, json=sticker_preview)
+        sticker_preview["sticker"] = {"work": sticker, "cut": _version(collection, sticker),
+                                      "position": "center", "size": 30}
+        _request(plus, "POST", "/api/library/timeline-stickers/preview", 404, SESSION, json=sticker_preview)
+
+        _place(operator, auth, [clip, music, sticker], shared_folder)
+        _request(
+            operator, "PUT", f"/api/team/members/{plus_record['id']}/folders/{shared_folder}", 204, auth,
+            json={"permission": "view", "capabilities": ["media"]},
+        )
+        saved = save({
+            "ratio": "16:9", "color": "182629",
+            "clips": [
+                target_clip,
+                {
+                    "work": clip, "cut": _version(collection, clip), "start": 0, "end": 500,
+                    "sticker": {
+                        "work": sticker, "cut": _version(collection, sticker),
+                        "position": "center", "size": 30,
+                    },
+                },
+            ],
+            "music": {"work": music, "start": 0, "gain": 50}, "brand": None,
+        })
+        assert saved["settings"]["clips"][1]["sticker"]["work"] == sticker
+        preview = plus.post(
+            "/api/library/timeline-stickers/preview", base_url=ORIGIN, headers=SESSION,
+            json=sticker_preview,
+        )
+        assert preview.status_code == 200, preview.get_data(as_text=True)
+        assert preview.mimetype == "image/png"
+
+
+def test_timeline_worker_reauthorizes_references_before_load_and_commit(tmp_path, monkeypatch):
+    deferred = _defer_timeline_editor(monkeypatch)
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    video = tmp_path / "worker.mp4"
+    audio = tmp_path / "worker.wav"
+    image = tmp_path / "worker.png"
+    make_fixture(video)
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(audio)],
+        check=True, timeout=30,
+    )
+    Image.new("RGB", (64, 64), (20, 40, 60)).save(image)
+    database = tmp_path / "station.sqlite"
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        assert len(deferred) == 1
+        load_admin, load_admin_record = _member(app, operator, auth, "Render Load Admin", "admin")
+        commit_admin, commit_admin_record = _member(app, operator, auth, "Render Commit Admin", "admin")
+
+        def upload(path, filename):
+            with path.open("rb") as stream:
+                response = operator.post(
+                    "/api/library/uploads", base_url=ORIGIN, headers=auth,
+                    data={"file": (stream, filename), "upload_id": str(uuid4())},
+                )
+            assert response.status_code == 201, response.get_data(as_text=True)
+            return response.json["id"]
+
+        target = upload(video, "Render target.mp4")
+        clip = upload(video, "Render clip.mp4")
+        music = upload(audio, "Render music.wav")
+        sticker = upload(image, "Render sticker.png")
+        settings = {
+            "ratio": "16:9", "color": "182629",
+            "clips": [
+                {"work": target, "cut": _version(collection, target), "start": 0, "end": 500},
+                {
+                    "work": clip, "cut": _version(collection, clip), "start": 0, "end": 500,
+                    "sticker": {
+                        "work": sticker, "cut": _version(collection, sticker),
+                        "position": "center", "size": 30,
+                    },
+                },
+            ],
+            "music": {"work": music, "start": 0, "gain": 50}, "brand": None,
+        }
+
+        def queue_render(client):
+            draft = _request(client, "GET", f"/api/library/work/{target}/timeline", headers=SESSION)
+            saved = _request(
+                client, "PUT", f"/api/library/work/{target}/timeline", 200, SESSION,
+                json={"revision": draft["revision"], "base": draft["current"], "settings": settings},
+            )
+            return _request(
+                client, "POST", f"/api/library/work/{target}/timeline/render", 202, SESSION,
+                json={"revision": saved["revision"]},
+            )["id"]
+
+        def wait_job(job_id):
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                with closing(sqlite3.connect(database)) as con:
+                    row = con.execute(
+                        "SELECT state,result,error FROM video_editor_job WHERE id=?", (job_id,),
+                    ).fetchone()
+                if row and row[0] in ("failed", "saved"):
+                    return row
+                time.sleep(0.05)
+            raise AssertionError("Timeline render did not finish.")
+
+        before = _version(collection, target)
+        load_job = queue_render(load_admin)
+        _request(
+            operator, "PUT", f"/api/team/members/{load_admin_record['id']}", 204, auth,
+            json={"role": "contributor"},
+        )
+        _work_grant(
+            operator, auth, load_admin_record["id"], target,
+            {"permission": "view", "capabilities": ["media"]},
+        )
+        deferred[0].run()
+        state, result, error = wait_job(load_job)
+        assert state == "failed" and result is None
+        assert "not found" in (error or "").lower()
+        assert _version(collection, target) == before
+
+        import timeline_jobs
+        original_render = timeline_jobs.render
+
+        def render_then_revoke(*args, **kwargs):
+            rendered = original_render(*args, **kwargs)
+            with closing(sqlite3.connect(database)) as con:
+                con.execute("PRAGMA busy_timeout=30000")
+                con.execute("UPDATE team_member SET role='contributor' WHERE id=?",
+                            (commit_admin_record["id"],))
+                con.execute(
+                    """INSERT OR REPLACE INTO team_work_grant(member,work,permission,can_comment,capabilities)
+                       VALUES(?,?,?,?,?)""",
+                    (commit_admin_record["id"], target, "view", 0, json.dumps(["media"])),
+                )
+                con.commit()
+            return rendered
+
+        monkeypatch.setattr(timeline_jobs, "render", render_then_revoke)
+        commit_job = queue_render(commit_admin)
+        state, result, error = wait_job(commit_job)
+        assert state == "failed" and result is None
+        assert "not found" in (error or "").lower()
+        assert _version(collection, target) == before
 
 
 def _workspace_app(home, directory, operator, name):

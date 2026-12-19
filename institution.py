@@ -300,6 +300,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
         if initial_branding and not db.execute("SELECT 1 FROM team_branding WHERE id=1").fetchone():
             team_branding.save_identity(db, institution, *initial_branding)
         team_accounts.initialize_permissions(db)
+        library_privacy.initialize(db)
+        library_folder_privacy.initialize(db)
         team_saml.initialize(db)
         library_protected_media.initialize(db)
         event_registrants.initialize(db)
@@ -441,6 +443,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
             abort(403)
         if not team_accounts.member_can(con, member, "folders", folder=folder):
             abort(404)
+        if request.method != "GET" and not team_accounts.member_can(con, member, "publish", folder=folder):
+            abort(403)
         return team_accounts.actor_id(member)
 
     cloudfront_bandwidth.register(app, tx, staff)

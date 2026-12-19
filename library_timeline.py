@@ -85,6 +85,63 @@ def timeline_brand_font(con, brand):
     return asset["content"]
 
 
+def _active_team_member(con, actor):
+    if not isinstance(actor, str) or not actor.startswith("team:"):
+        return None
+    return con.execute("""SELECT m.* FROM team_member m
+        WHERE m.id=? AND m.removed IS NULL
+          AND NOT EXISTS(SELECT 1 FROM team_member_suspension s WHERE s.member=m.id)""",
+        (actor[5:],)).fetchone()
+
+
+def authorize_actor(con, actor, uid, capability="media"):
+    if not isinstance(actor, str) or not actor.startswith("team:"):
+        return actor
+    if not isinstance(uid, str) or not uid:
+        abort(404)
+    import team_accounts
+    member = _active_team_member(con, actor)
+    if not member or not team_accounts.member_can(con, member, capability, work_id=uid):
+        abort(404)
+    return actor
+
+
+def authorize_actor_role(con, actor, capability="media"):
+    if not isinstance(actor, str) or not actor.startswith("team:"):
+        return actor
+    import team_accounts
+    member = _active_team_member(con, actor)
+    if not member or not team_accounts.member_can(con, member, capability):
+        abort(404)
+    return actor
+
+
+def reference_loader(con, actor, load_work, capability="media"):
+    def load(uid):
+        authorize_actor(con, actor, uid, capability)
+        return load_work(uid)
+    return load
+
+
+def referenced_work_ids(settings):
+    found = []
+    brand = settings.get("brand") if isinstance(settings, dict) else None
+    brand = brand if isinstance(brand, dict) else {}
+    clips = settings.get("clips") if isinstance(settings, dict) else None
+    for item in (brand.get("intro"), *(clips if isinstance(clips, list) else []), brand.get("outro")):
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("work"), str) and item["work"]:
+            found.append(item["work"])
+        sticker = item.get("sticker")
+        if isinstance(sticker, dict) and isinstance(sticker.get("work"), str) and sticker["work"]:
+            found.append(sticker["work"])
+    music = settings.get("music") if isinstance(settings, dict) else None
+    if isinstance(music, dict) and isinstance(music.get("work"), str) and music["work"]:
+        found.append(music["work"])
+    return list(dict.fromkeys(found))
+
+
 def normalize(raw, get_work, root, con):
     if not isinstance(raw, dict):
         abort(422, "Enter valid editor settings.")
@@ -184,10 +241,14 @@ def register(app, tx, staff, get_work, root, signing_key, authorize=None):
                 or not isinstance(body.get("sticker"), dict)):
             abort(422, "Choose a valid sticker and canvas.")
         with tx() as con:
+            work_id = body["sticker"].get("work")
+            if not isinstance(work_id, str) or not work_id:
+                abort(422, "Sticker work must be a non-empty string.")
+            actor = actor_for(con, work_id, "media")
+            load_work = reference_loader(con, actor, lambda selected: get_work(con, selected))
             sticker = timeline_stickers.normalize_sticker(
-                body["sticker"], lambda uid: get_work(con, uid), find_cut)
-            actor_for(con, sticker["work"], "media")
-            work = get_work(con, sticker["work"])
+                body["sticker"], load_work, find_cut)
+            work = load_work(sticker["work"])
             cut = find_cut(work, sticker["cut"])
             try:
                 source = timeline_stickers.sticker_source(root, cut)
@@ -321,7 +382,8 @@ def register(app, tx, staff, get_work, root, signing_key, authorize=None):
                 return project(con, root, work, actor, standalone=draft)
             if body.get("base") != previous["current"]:
                 abort(409, "The current cut has changed. Reopen the editor before saving.")
-            settings = normalize(body.get("settings"), lambda selected: get_work(con, selected), root, con)
+            load_work = reference_loader(con, actor, lambda selected: get_work(con, selected))
+            settings = normalize(body.get("settings"), load_work, root, con)
             revision = uuid.uuid4().hex
             updated = datetime.now(timezone.utc).isoformat()
             con.execute("""INSERT INTO video_editor_project VALUES(?,?,?,?,?,?)

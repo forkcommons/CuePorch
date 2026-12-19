@@ -141,7 +141,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 if work is None:
                     abort(404)
                 settings, password, _ = upload_privacy(con, actor, prepared["folder"], privacy)
-                apply_settings(con, action, work, settings, password)
+                apply_settings(con, action, work, settings, password, actor=actor)
                 apply_pending(con)
                 library_share.apply_upload_default(con, uid, settings, prepared["expiry_days"])
                 con.execute("UPDATE library_upload_prepared SET released=1 WHERE work=?", (uid,))
@@ -364,7 +364,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                         con.execute("INSERT INTO library_upload_prepared(work,actor,folder,expiry_days) VALUES(?,?,?,?)",
                                     (uid, actor, folder, expiry_days))
                     else:
-                        apply_settings(con, action, work, choices, password)
+                        apply_settings(con, action, work, choices, password, actor=actor)
                         apply_pending(con)
                         library_share.apply_upload_default(con, uid, choices, expiry_days)
                     if folder:

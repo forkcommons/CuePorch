@@ -17,7 +17,8 @@ from catalog import VideoReplacement, update_video_version, video_version_key
 from library_editing import clip_chapters
 from library_interactivity import readable_chapters
 from library_languages import save_blob, tracks_for, track_language
-from library_timeline import find_cut, SIZES, timeline_brand_font, video_source
+from library_timeline import (authorize_actor, authorize_actor_role, find_cut, reference_loader,
+                              referenced_work_ids, SIZES, timeline_brand_font, video_source)
 from media_tools import prepare_screening
 from stock_assets import stock_credit, write_credit_metadata
 import subtitles
@@ -74,6 +75,12 @@ def register(app, tx, staff, get_work, root, remember_work):
     wake = Event()
     stopping = Event()
 
+    def authorize_target(con, actor, uid):
+        if timeline_projects.draft_for(con, uid, actor) is None:
+            authorize_actor(con, actor, uid, "media")
+        else:
+            authorize_actor_role(con, actor, "media")
+
     @app.post("/api/library/work/<uid>/timeline/render")
     def queue_video_editor_job(uid):
         actor = staff()
@@ -82,6 +89,7 @@ def register(app, tx, staff, get_work, root, remember_work):
         if not isinstance(body, dict) or not isinstance(body.get("revision"), str):
             abort(422, "Save the timeline before rendering.")
         with tx() as con:
+            authorize_target(con, actor, uid)
             work, _ = timeline_projects.target(con, uid, actor, get_work)
             prior = con.execute("SELECT * FROM video_editor_project WHERE work=? AND actor=?", (uid, actor)).fetchone()
             if prior is None or body["revision"] != prior["revision"]:
@@ -105,6 +113,7 @@ def register(app, tx, staff, get_work, root, remember_work):
     def editor_job_status(uid, job):
         actor = staff()
         with tx() as con:
+            authorize_target(con, actor, uid)
             timeline_projects.target(con, uid, actor, get_work)
             row = con.execute("SELECT * FROM video_editor_job WHERE id=? AND work=? AND actor=?",
                               (job, uid, actor)).fetchone()
@@ -115,6 +124,8 @@ def register(app, tx, staff, get_work, root, remember_work):
     def load_job(con, job):
         uid = job["work"]
         actor = job["actor"]
+        authorize_target(con, actor, uid)
+        load_work = reference_loader(con, actor, lambda selected: get_work(con, selected))
         work, draft = timeline_projects.target(con, uid, actor, get_work)
         for cut in (work, *work.get("versions_history", [])):
             if cut.get("editor_job") == job["id"]:
@@ -132,12 +143,12 @@ def register(app, tx, staff, get_work, root, remember_work):
             if "card" in item:
                 sources.append((item, None, None))
                 continue
-            source_work = get_work(con, item["work"])
+            source_work = load_work(item["work"])
             sources.append((item, source_work, find_cut(source_work, item["cut"])))
         music = render_input["music"]
         music_credit = None
         if music:
-            music_work = get_work(con, music["work"])
+            music_work = load_work(music["work"])
             source = find_cut(music_work, music["cut"])
             music_credit = stock_credit(music_work, source)
             asset = next(file for file in source["files"] if file["role"] == "original")
@@ -152,7 +163,7 @@ def register(app, tx, staff, get_work, root, remember_work):
             if not layer:
                 stickers.append(None)
                 continue
-            photo = get_work(con, layer["work"])
+            photo = load_work(layer["work"])
             photo_cut = find_cut(photo, layer["cut"])
             path = timeline_stickers.sticker_source(root, photo_cut)
             credit = stock_credit(photo, photo_cut) or dict(
@@ -230,6 +241,10 @@ def register(app, tx, staff, get_work, root, remember_work):
             replacement = VideoReplacement(original_path, screening_path, duration, captions, chapters,
                                            editor_job=job["id"], editor_assets=editor_assets or None)
             with tx() as con:
+                authorize_target(con, job["actor"], job["work"])
+                load_work = reference_loader(con, job["actor"], lambda selected: get_work(con, selected))
+                for referenced in referenced_work_ids(json.loads(job["contents"])):
+                    load_work(referenced)
                 work, draft = timeline_projects.target(con, job["work"], job["actor"], get_work)
                 updated = update_video_version(root, job["work"], expected=job["base"], replacement=replacement,
                                               new_work=work if draft and not work["files"] else None)

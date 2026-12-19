@@ -621,6 +621,15 @@ def _check_folders(ctx):
         contributor, "GET", base + f"/api/library/folders/{root}/privacy", headers=TEAM,
     ))
     assert folder_privacy["enabled"] is False
+    _call(
+        contributor, "PUT", base + f"/api/library/folders/{root}/privacy", 403,
+        headers=TEAM,
+        json={"enabled": True, "visibility": "private", "embed": "disabled"},
+    )
+    _set_folder_grant(
+        ctx, contributor_id, root,
+        {"permission": "view", "capabilities": ["details", "folders", "publish"]},
+    )
     saved_privacy = _json(_call(
         contributor, "PUT", base + f"/api/library/folders/{root}/privacy",
         headers=TEAM,

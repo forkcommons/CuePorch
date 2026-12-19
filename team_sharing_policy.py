@@ -245,37 +245,12 @@ def _folder_for(con, work=None, folder=None):
     return row["folder"] if row else None
 
 
-def _folder_branch(con, folder):
-    try:
-        return {row[0] for row in con.execute("""WITH RECURSIVE branch(id) AS (
-            SELECT ? UNION SELECT f.id FROM library_folder f JOIN branch b ON f.parent=b.id
-            WHERE NOT EXISTS(SELECT 1 FROM library_deleted_item d WHERE d.kind='folder' AND d.item=f.id)
-        ) SELECT id FROM branch""", (folder,))}
-    except Exception:
-        return {folder}
-
-
 def _effective_local_modes(con, rules, scopes, folder, role):
     allowed = _base_rule(rules, role)
     scoped = _scoped_rule_for(scopes, con, folder, role)
     if scoped:
         allowed = _stricter(allowed, scoped)
     return set(allowed["modes"])
-
-
-def _scoped_removed_modes(con, old_rules, old_scopes, new_rules, new_scopes):
-    result = {}
-    folders = {key[7:] if key.startswith("folder:") else key
-               for key in set(old_scopes) | set(new_scopes)}
-    for folder in sorted(folders):
-        removed = set()
-        for role in VALID_ROLES:
-            previous = _effective_local_modes(con, old_rules, old_scopes, folder, role)
-            candidate = _effective_local_modes(con, new_rules, new_scopes, folder, role)
-            removed |= previous - candidate
-        if removed:
-            result[folder] = removed
-    return result
 
 
 def _validate_scope_folders(con, scopes):
@@ -288,38 +263,86 @@ def _validate_scope_folders(con, scopes):
             abort(400, "Choose an existing folder for each scoped sharing rule.")
 
 
-def withdraw_removed_modes(con, removed, *, folder=None):
-    if not removed:
-        return 0
-    folders = _folder_branch(con, folder) if folder is not None else None
-    works = None
-    if folders is not None:
-        works = {row[0] for row in con.execute("SELECT work,folder FROM library_placement")
-                 if row[1] in folders}
+def _row_policy_role(con, row, work=None):
+    try:
+        stored = row["policy_role"]
+    except (IndexError, KeyError):
+        stored = None
+    if stored in VALID_ROLES:
+        return stored
+    if stored in ("owner", "operator", "admin"):
+        return "admin"
+    if work:
+        try:
+            event = con.execute("""SELECT actor FROM team_membership_event
+                WHERE action='video_privacy_requested' AND subject=?
+                ORDER BY sequence DESC LIMIT 1""", (work,)).fetchone()
+        except Exception:
+            event = None
+        if event:
+            return sharing.policy_role_for_actor(con, event["actor"])
+        try:
+            owner = con.execute("""SELECT m.role FROM team_owned_work o
+                JOIN team_member m ON m.id=o.member WHERE o.work=?""", (work,)).fetchone()
+        except Exception:
+            owner = None
+        if owner:
+            role = owner["role"]
+            return "admin" if role in ("owner", "admin") else role if role in VALID_ROLES else "admin"
+    return "admin"
 
-    def in_scope(work):
-        return works is None or work in works
+
+def _settings_visibility(raw):
+    try:
+        return json.loads(raw).get("visibility")
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def withdraw_policy_changes(con, old_rules, old_scopes, new_rules, new_scopes):
+    cache = {}
+
+    def removed(role, folder, visibility):
+        if not visibility:
+            return False
+        role = role if role in VALID_ROLES else "admin"
+        key = (role, folder)
+        if key not in cache:
+            previous = _effective_local_modes(con, old_rules, old_scopes, folder, role)
+            candidate = _effective_local_modes(con, new_rules, new_scopes, folder, role)
+            cache[key] = previous - candidate
+        return visibility in cache[key]
 
     withdrawn = 0
     for row in con.execute("SELECT * FROM library_privacy_change").fetchall():
-        if (in_scope(row["work"]) and json.loads(row["settings"])["visibility"] in removed
-                and not sharing.protected_route(con, row["work"])):
+        uid = row["work"]
+        role = _row_policy_role(con, row, uid)
+        folder = _folder_for(con, work=uid)
+        if (not sharing.protected_route(con, uid)
+                and removed(role, folder, _settings_visibility(row["settings"]))):
             sharing.cancel_pending(con, row)
-    for row in con.execute("SELECT work,settings FROM library_privacy").fetchall():
-        if (in_scope(row["work"]) and json.loads(row["settings"])["visibility"] in removed
-                and not sharing.protected_route(con, row["work"])):
-            sharing.save(con, row["work"], json.dumps(sharing.DEFAULTS), None, secrets.token_hex(16), None)
+    for row in con.execute("SELECT * FROM library_privacy").fetchall():
+        uid = row["work"]
+        role = _row_policy_role(con, row, uid)
+        folder = _folder_for(con, work=uid)
+        if (not sharing.protected_route(con, uid)
+                and removed(role, folder, _settings_visibility(row["settings"]))):
+            sharing.save(con, uid, json.dumps(sharing.DEFAULTS), None,
+                         secrets.token_hex(16), None, policy_role=role)
             withdrawn += 1
-    tables = ("library_upload_defaults", "library_folder_privacy") if folder is None else ("library_folder_privacy",)
-    for table in tables:
-        if table == "library_folder_privacy" and folders is not None:
-            con.executemany(f"""UPDATE {table} SET settings=json_patch(settings,?),password_hash=NULL
-                WHERE folder=? AND json_extract(settings,'$.visibility')=?""",
-                [(json.dumps(sharing.DEFAULTS), folder_id, mode)
-                 for folder_id in folders for mode in removed])
-            continue
-        con.executemany(f"""UPDATE {table} SET settings=json_patch(settings,?),password_hash=NULL
-            WHERE json_extract(settings,'$.visibility')=?""", [(json.dumps(sharing.DEFAULTS), mode) for mode in removed])
+    for row in con.execute("SELECT * FROM library_folder_privacy").fetchall():
+        role = _row_policy_role(con, row)
+        if (row["folder"]
+                and removed(role, row["folder"], _settings_visibility(row["settings"]))):
+            con.execute("""UPDATE library_folder_privacy
+                SET settings=json_patch(settings,?),password_hash=NULL WHERE folder=?""",
+                (json.dumps(sharing.DEFAULTS), row["folder"]))
+    for row in con.execute("SELECT actor,settings FROM library_upload_defaults").fetchall():
+        role = sharing.policy_role_for_actor(con, row["actor"])
+        if removed(role, None, _settings_visibility(row["settings"])):
+            con.execute("""UPDATE library_upload_defaults
+                SET settings=json_patch(settings,?),password_hash=NULL WHERE actor=?""",
+                (json.dumps(sharing.DEFAULTS), row["actor"]))
     return withdrawn
 
 
@@ -434,11 +457,7 @@ def register(app, tx, origin, team_member, operator_name, organization_policy=No
                     _validate_scope_folders(con, candidate_scopes)
                 else:
                     candidate_scopes = scopes
-                removed = set(_base_rule(rules, "admin")["modes"]) - set(candidate["admin"]["modes"])
-                withdrawn = withdraw_removed_modes(con, removed)
-                for folder, modes in _scoped_removed_modes(
-                        con, rules, scopes, candidate, candidate_scopes).items():
-                    withdrawn += withdraw_removed_modes(con, modes, folder=folder)
+                withdrawn = withdraw_policy_changes(con, rules, scopes, candidate, candidate_scopes)
                 rules, revision = candidate, secrets.token_hex(16)
                 con.execute("""INSERT INTO team_sharing_policy VALUES(1,?,?) ON CONFLICT(singleton)
                     DO UPDATE SET revision=excluded.revision,rules=excluded.rules""", (revision, json.dumps(rules)))

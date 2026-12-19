@@ -53,12 +53,13 @@ from team_audit import note
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_privacy(
  work TEXT PRIMARY KEY, settings TEXT NOT NULL, password_hash TEXT,
- revision TEXT NOT NULL, share_key TEXT);
+ revision TEXT NOT NULL, share_key TEXT, policy_role TEXT);
 CREATE TABLE IF NOT EXISTS library_publication_time(
  work TEXT PRIMARY KEY, published_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS library_privacy_change(
  work TEXT PRIMARY KEY, settings TEXT NOT NULL, password_hash TEXT,
- revision TEXT NOT NULL, share_key TEXT, approval TEXT NOT NULL, listing TEXT);
+ revision TEXT NOT NULL, share_key TEXT, approval TEXT NOT NULL, listing TEXT,
+ policy_role TEXT);
 CREATE TABLE IF NOT EXISTS library_privacy_attempt(
  work TEXT NOT NULL, visitor TEXT NOT NULL, since REAL NOT NULL, attempts INTEGER NOT NULL,
  PRIMARY KEY(work,visitor));
@@ -77,6 +78,36 @@ CREATE TABLE IF NOT EXISTS library_regional_availability_change(
 MODES = {"private", "password", "unlisted", "public", "embed_only"}
 DEFAULTS = dict(visibility="private", embed="disabled", domains=[], download=False)
 DOMAIN_PATTERN = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")
+
+
+def initialize(con):
+    for table in ("library_privacy", "library_privacy_change"):
+        columns = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+        if "policy_role" not in columns:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN policy_role TEXT")
+
+
+def policy_role_for_actor(con, actor):
+    if isinstance(actor, str) and actor.startswith("team:"):
+        import team_accounts
+        role = team_accounts.effective_role(con, actor[5:])
+        if role is None:
+            row = con.execute("SELECT role FROM team_member WHERE id=?", (actor[5:],)).fetchone()
+            role = row["role"] if row else None
+        if role in ("owner", "admin"):
+            return "admin"
+        if role in ("contributor", "contributor_plus", "viewer"):
+            return role
+    return "admin"
+
+
+def _stored_policy_role(row):
+    if row is None:
+        return None
+    try:
+        return row["policy_role"]
+    except (IndexError, KeyError):
+        return None
 
 
 def can_view_region(con, uid, proxies):
@@ -286,26 +317,31 @@ def apply_pending(con):
             continue
         statuses = (row["publication_status"], row["catalog_status"])
         if statuses in (("eligible", None), ("eligible", "eligible")):
-            save(con, row["work"], row["settings"], row["password_hash"], row["revision"], row["share_key"])
+            save(con, row["work"], row["settings"], row["password_hash"], row["revision"],
+                 row["share_key"], _stored_policy_role(row))
         elif "rejected" not in statuses:
             continue
         cancel_pending(con, row)
     _apply_region_pending(con)
 
 
-def save(con, uid, settings, password_hash, revision, share_key):
+def save(con, uid, settings, password_hash, revision, share_key, policy_role=None):
     choices = json.loads(settings)
     if choices["visibility"] == "public" and creator_private_mode.restricted(con, uid):
         choices["visibility"] = "embed_only"
         settings = json.dumps(choices)
     previous = get_privacy(con, uid)
+    if policy_role is None:
+        policy_role = _stored_policy_role(previous)
     prior_settings = json.loads(previous["settings"]) if previous else DEFAULTS
     prior_password = previous["password_hash"] if previous else None
     con.execute(
-        """INSERT INTO library_privacy VALUES(?,?,?,?,?) ON CONFLICT(work) DO UPDATE SET
+        """INSERT INTO library_privacy(work,settings,password_hash,revision,share_key,policy_role)
+           VALUES(?,?,?,?,?,?) ON CONFLICT(work) DO UPDATE SET
            settings=excluded.settings,password_hash=excluded.password_hash,
-           revision=excluded.revision,share_key=excluded.share_key""",
-        (uid, settings, password_hash, revision, share_key),
+           revision=excluded.revision,share_key=excluded.share_key,
+           policy_role=excluded.policy_role""",
+        (uid, settings, password_hash, revision, share_key, policy_role),
     )
     if choices["visibility"] == "public":
         con.execute("INSERT OR IGNORE INTO library_publication_time VALUES(?,?)", (uid, time.time()))
@@ -478,8 +514,10 @@ def save_upload_defaults(con, actor, body, enforce_sharing):
     return settings, password_hash, metadata
 
 
-def apply_settings(con, action, work, settings, password_hash, *, source=None):
+def apply_settings(con, action, work, settings, password_hash, *, source=None, actor=None, policy_role=None):
     uid = work["id"]
+    if policy_role is None:
+        policy_role = policy_role_for_actor(con, actor)
     if settings["visibility"] == "public" and creator_private_mode.restricted(con, uid):
         settings = settings | {"visibility": "embed_only"}
     row = get_privacy(con, uid)
@@ -495,7 +533,7 @@ def apply_settings(con, action, work, settings, password_hash, *, source=None):
         share_key = row["share_key"] if row and row["share_key"] else secrets.token_urlsafe(24)
     encoded = json.dumps(settings)
     if settings["visibility"] == "private":
-        save(con, uid, encoded, password_hash, revision, share_key)
+        save(con, uid, encoded, password_hash, revision, share_key, policy_role)
         return
     approval = f"library-share-{revision}"
     listing = approval + "-catalog" if settings["visibility"] == "public" else None
@@ -506,8 +544,9 @@ def apply_settings(con, action, work, settings, password_hash, *, source=None):
     if listing:
         action(con, listing, "catalog", payload)
     con.execute(
-        "INSERT INTO library_privacy_change VALUES(?,?,?,?,?,?,?)",
-        (uid, encoded, password_hash, revision, share_key, approval, listing),
+        """INSERT INTO library_privacy_change(work,settings,password_hash,revision,share_key,approval,listing,policy_role)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (uid, encoded, password_hash, revision, share_key, approval, listing, policy_role),
     )
 
 
@@ -592,7 +631,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 uid = work["id"]
                 previous = current_settings(con, uid)
                 enforce_sharing(con, settings=settings, prior=previous, work=uid)
-                apply_settings(con, action, work, settings, password_hash)
+                apply_settings(con, action, work, settings, password_hash, actor=actor)
                 note_privacy(con, actor, uid, DEFAULTS | (previous or {}), settings)
             apply_pending(con)
             waiting = {row[0] for row in con.execute("SELECT work FROM library_privacy_change")}
@@ -622,7 +661,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if request.method == "PUT":
                 settings, password_hash = requested_settings(body, row["password_hash"] if row else None)
                 enforce_sharing(con, settings=settings, prior=previous, work=uid)
-                apply_settings(con, action, work, settings, password_hash)
+                apply_settings(con, action, work, settings, password_hash,
+                               actor=actor or editor_actor(con))
                 apply_pending(con)
                 note_privacy(con, actor or editor_actor(con), uid, DEFAULTS | previous, settings)
                 row = get_privacy(con, uid)
