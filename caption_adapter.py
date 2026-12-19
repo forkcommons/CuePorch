@@ -78,6 +78,9 @@ def translate_cues(cues, language, stopping=None):
                 raise CaptionError("The translation runtime did not complete.")
             result.seek(0)
             texts = json.load(result)
+    except subprocess.TimeoutExpired as error:
+        raise CaptionError("Subtitle translation exceeded the local processing time limit. "
+                           "Check the model server and retry the translation.") from error
     except (subprocess.SubprocessError, UnicodeError, ValueError) as error:
         raise CaptionError("TextFlowKit could not translate this track using the configured local model.") from error
     if not isinstance(texts, list) or len(texts) != len(cues):
