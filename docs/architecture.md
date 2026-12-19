@@ -1,6 +1,6 @@
 # CuePorch architecture
 
-CuePorch 0.6.0 has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. The institutional service can run from source or from the published GHCR container image `ghcr.io/forkcommons/cueporch:0.6.0` built by `deploy/Dockerfile`. They share product code, but not the same exposure or bootstrap path. `institution.sqlite` runs with SQLite `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, `PRAGMA user_version` (`SCHEMA_VERSION`), and mtime/size-guarded `manifest.json` caching.
+CuePorch 0.7.0 (tag `v0.7.0`, commit `8d61d30`, published December 18, 2026) has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. The institutional service can run from source or from the published native multi-arch GHCR container image `ghcr.io/forkcommons/cueporch:0.7.0` (`linux/amd64` and `linux/arm64`) built by `deploy/Dockerfile`. They share product code, but not the same exposure or bootstrap path. `institution.sqlite` runs with SQLite `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, `PRAGMA user_version` (`SCHEMA_VERSION`), and mtime/size-guarded `manifest.json` caching.
 
 [Manual](../USER-MANUAL.md#architecture) · [Operations](../OPERATIONS.md) · [Release evidence and limits](release-status.md)
 
@@ -14,10 +14,12 @@ flowchart LR
         DS --> A["Python service: Flask and Waitress (institution.py)"]
     end
     subgraph Server["Institutional HTTPS surface"]
-        C["Caddy reverse proxy (deploy/Caddyfile.example)"] --> GHCR["GHCR container ghcr.io/forkcommons/cueporch:0.6.0 (deploy/Dockerfile)"]
+        C["Caddy reverse proxy (deploy/Caddyfile.example)"] --> GHCR["GHCR multi-arch image ghcr.io/forkcommons/cueporch:0.7.0 (deploy/Dockerfile)"]
         GHCR --> A
         COMPOSE["deploy/compose.server.yml: PostgreSQL, Redis, PeerTube, optional coturn"] --> P["PeerTube video host"]
     end
+    CI[".github/workflows/container.yml: native linux/amd64 and linux/arm64 builds, digest merge and manifest verification"] --> GHCR
+    GATE["packaging/verify_release.py: anonymous release, GHCR, receipt, Acceptance CI and leftover gates"] --> GHCR
     A --> D["Private SQLite (WAL) and media collection (/data volume in container)"]
     D --> F["Local FFmpeg preparation and jobs"]
     F --> D
@@ -28,13 +30,14 @@ flowchart LR
     W --> P
     P --> B["Hosted public playback"]
     L --> E["Authorized viewer or venue"]
+    A --> PUSH["review_push.py: VAPID and ECE Web Push with strict endpoint origin validation"]
 ```
 
 `native/src/main.rs` starts the bundled `service/cueporch-service` executable, checks a loopback desktop-ready URL and opens the system browser. It is not an embedded WebView application. `desktop_service.py` owns the desktop data lock, local lifecycle and maintenance entry points. `institution.py:create_app` wires the shared service, routes and workers.
 
-The container image is a multi-stage build: `node:22-bookworm-slim` builds the UI bundle, `python:3.13-slim-bookworm` installs Python dependencies into `/opt/venv`, and a final `python:3.13-slim-bookworm` runtime installs Debian `ffmpeg`, `libxml2`, `libxslt1.1`, `libxmlsec1`, `libxmlsec1-openssl`, `curl` and `ca-certificates`, runs as non-root user `cueporch`, stores state in the `/data` volume (`CUEPORCH_DATA_DIR=/data`, port `19001`) and probes `/healthz`. `deploy/docker-entrypoint.sh` requires `CUEPORCH_OPERATOR_KEY` (at least 24 characters), initializes `/data/collection/manifest.json` when absent, and runs `institution.py` against `/data/collection` and `/data/institution.sqlite`. `.github/workflows/container.yml` builds `linux/amd64`, publishes tags from `v*` releases and smoke-tests `/healthz` and `/ready` with a mounted volume. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.6.0}` and keeps a local `build` fallback. `network_runtime.py` resolves trusted `X-Forwarded-For` rate-limit IPs, bounded HTTP threads and version identity.
+The container image is a multi-stage build: `node:22-bookworm-slim` builds the UI bundle, `python:3.13-slim-bookworm` installs Python dependencies into `/opt/venv`, and a final `python:3.13-slim-bookworm` runtime installs Debian `ffmpeg`, `libxml2`, `libxslt1.1`, `libxmlsec1`, `libxmlsec1-openssl`, `curl` and `ca-certificates`, runs as non-root user `cueporch`, stores state in the `/data` volume (`CUEPORCH_DATA_DIR=/data`, port `19001`) and probes `/healthz`. `deploy/docker-entrypoint.sh` requires `CUEPORCH_OPERATOR_KEY` (at least 24 characters), initializes `/data/collection/manifest.json` when absent, and runs `institution.py` against `/data/collection` and `/data/institution.sqlite`. `.github/workflows/container.yml` builds native `linux/amd64` on `ubuntu-24.04` and native `linux/arm64` on `ubuntu-24.04-arm`, smoke-tests `/healthz` and `/ready` on each platform with a mounted `/data` volume, pushes per-architecture digests for `v*` tags, and merges them in a gated job with `docker buildx imagetools create`. The merge job requires exactly two valid digests, writes the version, major.minor, `sha-<short>` and non-prerelease `latest` tags with provenance and SBOM, and verifies every published tag contains both `linux/amd64` and `linux/arm64`. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.7.0}` and keeps a local `build` fallback. `packaging/verify_release.py` is the deterministic, anonymous release gate: it exits 0 only when the `release`, `ghcr`, `receipts`, `acceptance` and `leftovers` checks pass, supports `--require-arches amd64,arm64`, `--json`, `--skip` and `--strict-macos`, and explicitly flags the macOS unsigned-dev receipt difference as `macos_cutover_unsigned_dev: true` rather than treating unsigned bytes as signed. `network_runtime.py` resolves trusted `X-Forwarded-For` rate-limit IPs, bounded HTTP threads and version identity.
 
-The browser is an active runtime, not only a form renderer. TypeScript implements recording, composition, guests, review and viewer controls. `ui/package.json` pins hls.js 1.6.18 and MediaPipe selfie segmentation 0.1.1675465747; `ui/build_vendor.mjs` copies their browser assets and licenses. Camera backgrounds run in the browser and background files stay there. The composed recording has an opaque program background.
+The browser is an active runtime, not only a form renderer. TypeScript implements recording, composition, guests, review and viewer controls, and a unified Viewer, Team and Operator account/profile navigation with one theme control and matching policy links. Navigation visibility is presentation, not an access grant. `ui/package.json` pins hls.js 1.6.18 and MediaPipe selfie segmentation 0.1.1675465747; `ui/build_vendor.mjs` copies their browser assets and licenses. Camera backgrounds run in the browser and background files stay there. The composed recording has an opaque program background.
 
 PeerTube handles a separate hosted copy, its transcoding and hosted player. A receipt and stable CuePorch route bind publication to that destination. CuePorch also serves first-party media with access checks for local, private, review and exhibition workflows. CivicCast supplies station packages and retains responsibility for cable schedule, playout and local recording. Separate upstream images for PostgreSQL, Redis, PeerTube, Caddy and optional coturn keep their own release, license and backup boundaries; see `NOTICES.md` and `OPERATIONS.md#ghcr-container-image`.
 
@@ -59,6 +62,8 @@ Workspace team roles, per-file view/edit/comment/manage grants, public Watch acc
 
 Desktop organization routes use the same-device loopback surface. Public server routes require the configured HTTPS origin and use separate organization cookies. `/team/account-link` and `/api/team/account-grants` are server paths; desktop `/team/organization-link` and `/api/team/organization-grants` are excluded there. Revoked links and grants do not return merely because a roster member is reactivated. See [server setup](../OPERATIONS.md#set-up-a-host) and the detailed [manual account flows](../USER-MANUAL.md#invite-people-to-your-team).
 
+Installed desktop organization coverage (`02.07`, `12.01–12.03`) is exercised by `acceptance/installed_organization_flows.py`: organization claim, organization sign-in, proposed and Owner-approved account links, creation and withdrawal of a derived view grant, and confirmation that workspace roles remain unchanged. Live customer organization tenants and packaged-release field installations remain outside automated fixture claims.
+
 ## Media ingest, transcode, live and replay pipeline
 
 ```mermaid
@@ -71,14 +76,15 @@ flowchart LR
     end
     subgraph Prep["Local preparation"]
         COL["Hashed private collection and SQLite records"]
-        FF["Local FFmpeg jobs: viewing copies, SDR/HDR, eligible Dolby Vision copy, timeline render, alternate audio, dubs, captions"]
+        FF["Local FFmpeg jobs: viewing copies, SDR/HDR, eligible Dolby Vision copy, timeline render, alternate audio, dubs, captions, email GIFs"]
     end
     subgraph Live["Live and replay"]
-        SRC["Browser Studio or external RTMP/SRT encoder"]
+        DRAFT["Live Studio same-tab sessionStorage scene and brand drafts"] --> SRC["Browser Studio or external RTMP/SRT encoder"]
         OCC["Occurrence input and production controls"]
         PROG["Released program"]
         DEST["PeerTube or configured direct live path"]
         SIM["Simulcast destinations and captions"]
+        CAP["Live caption scheduler: stop scan and workers, then join before database teardown"]
         REC["Retained Library recording or imported replay"]
     end
     UP --> COL
@@ -93,18 +99,28 @@ flowchart LR
     OCC --> PROG
     PROG --> DEST
     PROG --> SIM
+    PROG --> CAP
     PROG --> REC
     REC --> COL
+    COL --> EMAIL["Email-safe public poster and GIF export: max 480 px, 12 fps"]
+    COL --> BULK["Atomic bulk privacy and delete: validate every selected work before mutation"]
+    COL --> PUSH["review_push.py: VAPID and ECE Web Push with strict origin and SSRF validation"]
     COL --> SOC["Social publication and metrics"]
 ```
 
-Local FFmpeg preparation creates viewing copies and recordings independently of PeerTube. Direct uploads may disable original retention; accessible Vimeo originals are retained when retrieved. Optional high-quality SDR copies are disposable caches excluded from exports. Retained originals keep source Dolby Vision metadata; a separate Dolby Vision viewing copy is offered only for eligible self-contained HEVC Profile 8.1 originals, while other profiles and unsupported containers fall back to HDR/SDR choices. Dolby Vision rendering on compatible browser, OS and display combinations remains unverified. See [work actions](../USER-MANUAL.md#work-actions) and `media_tools.py`.
+Local FFmpeg preparation creates viewing copies, recordings and email-safe GIF excerpts independently of PeerTube. Direct uploads may disable original retention; accessible Vimeo originals are retained when retrieved. Optional high-quality SDR copies are disposable caches excluded from exports. Retained originals keep source Dolby Vision metadata; a separate Dolby Vision viewing copy is offered only for eligible self-contained HEVC Profile 8.1 originals, while other profiles and unsupported containers fall back to HDR/SDR choices. Dolby Vision rendering on compatible browser, OS and display combinations remains unverified. See [work actions](../USER-MANUAL.md#work-actions) and `media_tools.py`.
+
+`media_tools.py` bounds email GIF excerpts to a maximum 480 px edge and 12 fps, preserves aspect ratio with even dimensions, omits audio and uses palette generation for email-safe size. Editors can retain up to four GIFs per video across versions and delete a saved GIF. `library_privacy.py` serves `/email-preview/<uid>/poster` and `/email-preview/<uid>/gif/<gid>` (with `?download=1` for an attachment) only for the current, publicly eligible version, bound to the saved GIF version, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; unavailable previews degrade to the text link. Bulk privacy (`PUT /api/library/privacy`, 2 MiB JSON cap) and `library_trash.remove` deduplicate IDs and validate every selected work, role, sharing policy, protected route and designated public record before mutating. Player and privacy matrix hardening (`11.04`) gates recommendations on playback engagement, excludes ineligible/private/protected/region/rating/handoff/registration/blocked candidates, suppresses follow where group, alias or embed scope makes it ineligible, scopes report and save controls to public engagement, and marks private, group, alias and recommendation responses `private, no-store` with `Vary: Accept-Language`.
 
 `institution.py` connects event services, recording/attendance APIs, publication controls and background workers. Browser Studio composes the program; an external encoder uses its configured transport. Private preview, audience release, simulcast and recording are distinct states. Input capacity and per-program simulcast destination capacity are separate limits. Network/latency claims require measurements for the actual deployment.
 
 Local captions use configured TextFlowKit/Whistle. Transcript and optional sampled-frame tasks use configured loopback Ollama; cloud aliases are refused. Dubbing uses available stock OS voices. These facilities need their runtime, models and device resources. They are not a promise of bundled models or universal language/device quality.
 
-Integrations include cloud intake, editor file exchange, social publication, CRM registration delivery, webhooks and mail. Workers retain delivery state in the workspace database. Missing authorization, provider denial or an uncertain send outcome remains a workflow error to resolve, not proof of delivery. Fixture evidence is bounded to the tested contract.
+Live automatic caption jobs are owned by `event_captions.LiveCaptionJobs`. Its stopping event aborts scheduler scans and workers, and `close()` joins both the scan scheduler and active job threads. `library_events.stop()` attempts every teardown step independently, closes live and replay caption jobs before output, program, interpreter, Studio, recording, voice and script teardown, and then raises the first error. Live Studio scene and brand edits are captured in same-tab `sessionStorage` under a key derived from the path and the SHA-256 of the operator credential (`cueporch.studio:<path>:<sha256>`). Reloading the same tab restores fields with a visible recovery notice and `Discard unsaved edits`; saving one item clears only that draft and removes the storage key when empty, while a stale draft is dropped when a newer server-saved base exists. Cross-tab, crash and other unsaved Studio states remain unverified.
+
+Integrations include cloud intake, editor file exchange, social publication, CRM registration delivery, webhooks, mail and review Web Push. Workers retain delivery state in the workspace database. Missing authorization, provider denial or an uncertain send outcome remains a workflow error to resolve, not proof of delivery. Fixture evidence is bounded to the tested contract.
+
+Review Web Push (`review_push.py`) is enabled only when `CUEPORCH_PUSH_CONTACT` is set and the site has an HTTPS origin. The VAPID key is generated and stored in `review_push_key` in `institution.sqlite`, so backups must retain the database to keep subscriptions valid. Payloads are encrypted with `http_ece` AES-128-GCM using the browser subscription's 65-byte P-256 `p256dh` key and 16-byte `auth` secret; the VAPID JWT uses the push origin as `aud`, the configured contact as `sub` and a one-hour expiry. Delivery uses `TTL: 900`, a 7-second timeout and `allow_redirects=False`. `endpoint_origin` and `configured_origin` validate printable ASCII length, host syntax and absence of credentials, fragments, backslashes and control characters, allow HTTPS only except explicitly configured loopback HTTP for tests, and accept only configured origins or default-port provider origins (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`); custom origins require the space-separated `CUEPORCH_PUSH_SERVICE_ORIGINS` allowlist. Jobs are deduplicated, retry 429/5xx four times with `15 * 2**attempts` delay, remove 404/410 subscriptions unless resubscribed, and prune expired, disabled, revoked or password-changed links. The service worker validates the exact review path and opens the specific comment.
 
 ## Vimeo Event Series discovery and JSON fallback
 
@@ -166,7 +182,8 @@ sequenceDiagram
 flowchart LR
     PUB["Confirmed social publications: YouTube, Facebook Page, LinkedIn Company Page, LinkedIn Profile, X, Instagram, TikTok, Tumblr, Shopify"] --> SM["social_metrics.py readers"]
     ENV["Opt-in analytics grants: CUEPORCH_YOUTUBE_ANALYTICS, CUEPORCH_FACEBOOK_ANALYTICS, CUEPORCH_LINKEDIN_ANALYTICS, CUEPORCH_LINKEDIN_PROFILE_ANALYTICS"] --> SM
-    SM --> LATEST["Latest provider read per publication: views, impressions, likes, comments, shares and status"]
+    SM --> POOL["measure_all(): bounded ThreadPoolExecutor, MAX_WORKERS=8, input order preserved"]
+    POOL --> LATEST["Latest provider read per publication: views, impressions, likes, comments, shares and status"]
     LATEST --> STATUS["Statuses: reported, permission, unavailable, rate_limit, disconnected"]
     LATEST --> UI["GET /operator/analytics/social: filter, Refresh metrics, consolidated report panel"]
     LATEST --> JSON["GET /api/analytics/social/report: JSON, filters video, provider, destination"]
@@ -176,7 +193,7 @@ flowchart LR
     CSV --> GROUP
 ```
 
-`social_metrics.py` reads counts separately from CuePorch playback and never stores them in backups. Nine destinations are listed; TikTok, Tumblr and Shopify report `unavailable` with an explanatory reason rather than inventing counts. Provider permissions, rate limits, disconnects and missing metrics surface as explicit statuses. JSON and CSV reports group by overall, video and destination, cap at 100 publications per report (`truncated`), and apply formula-safe quoting to CSV fields. Team publisher access is limited to owned or editable works and personal connections; team reports require a `video` filter. See [LinkedIn Live archive and social reporting](../USER-MANUAL.md#linkedin-live-archive-and-social-reporting) and [Operations](../OPERATIONS.md#linkedin-live-archives-and-consolidated-social-reporting).
+`social_metrics.py` reads counts separately from CuePorch playback and never stores them in backups. `measure_all()` runs provider lookups in a bounded `ThreadPoolExecutor` (`MAX_WORKERS=8`, capped by the number of pending items; zero or one item skips the pool), returns results in input order and isolates per-provider errors. SQLite write transactions remain on the calling thread, readers use short-lived connections and OAuth refresh is serialized by the connection lock. Nine destinations are listed; TikTok, Tumblr and Shopify report `unavailable` with an explanatory reason rather than inventing counts. Provider permissions, rate limits, disconnects and missing metrics surface as explicit statuses. JSON and CSV reports group by overall, video and destination, cap at 100 publications per report (`truncated`), and apply formula-safe quoting to CSV fields. Team publisher access is limited to owned or editable works and personal connections; team reports require a `video` filter. See [LinkedIn Live archive and social reporting](../USER-MANUAL.md#linkedin-live-archive-and-social-reporting) and [Operations](../OPERATIONS.md#linkedin-live-archives-and-consolidated-social-reporting).
 
 ## Vimeo cutover reporting and manual boundaries
 
@@ -188,7 +205,7 @@ Account-wide lead-capture form definitions are owner-supplied version 1 JSON doc
 
 The private data directory includes the collection, `institution.sqlite`, receipts and `operator.json`. Inside the container, `/data` is the persistent volume (`/data/collection` and `/data/institution.sqlite`). Keep each workspace's `workspace.json`, subordinate workspace directories, organization database and separately managed PeerTube volumes/environment. Protected media generations need the original secret or a deliberate key rotation.
 
-Stop or quiesce writes before snapshots. Database-backed backups retain saved slide decks and private seller CSVs. Portable collection exports serve migration/exit, but do not resume all jobs or replace full disaster recovery. Social metrics are read from providers on demand and are not stored in backups. Browser recording drafts live in browser storage; a private service backup is not a backup of unsaved browser state. Saved slide restoration has bounded proof; unsaved same-tab scene/brand recovery remains unverified. [Recovery runbook](../OPERATIONS.md#recover-and-exit)
+Stop or quiesce writes before snapshots. Database-backed backups retain saved slide decks, private seller CSVs, email GIF previews, review push subscriptions and the VAPID key in `institution.sqlite`. Portable collection exports include retained email previews and rights records, but do not resume all jobs or replace full disaster recovery. Social metrics are read from providers on demand and are not stored in backups. Browser recording drafts and Live Studio scene/brand drafts live in browser `sessionStorage`; a private service backup is not a backup of unsaved browser state. Same-tab scene and brand recovery is verified by `acceptance/test_live_studio_recovery.py`; cross-tab, crash and other unsaved Studio states remain unverified. [Recovery runbook](../OPERATIONS.md#recover-and-exit)
 
 ## Source map and build
 
@@ -201,22 +218,24 @@ Stop or quiesce writes before snapshots. Database-backed backups retain saved sl
 | `ui/package.json`, `ui/build_vendor.mjs` | TypeScript build and vendor assets |
 | `team_accounts.py`, `audience_accounts.py` | Independent team and public Watch accounts |
 | `account_email.py`, `account_recovery.py`, `account_totp.py`, `account_email_factor.py` | Verified email, reset and second factors |
-| `media_tools.py`, `library_protected_media.py`, `protected_dash_media.py` | Local media and protected delivery |
-| `library_caption_jobs.py`, `live_caption_worker.py` | Caption work |
-| `event_media.py`, `event_backup.py`, `live_slide_recovery.py` | Event media and saved state |
+| `media_tools.py`, `library_protected_media.py`, `protected_dash_media.py` | Local media, email-safe GIF preparation and protected delivery |
+| `library_privacy.py`, `library_editing.py`, `library_trash.py` | Email previews, player/privacy matrix, atomic bulk privacy and delete |
+| `library_caption_jobs.py`, `live_caption_worker.py`, `event_captions.py`, `library_events.py` | Caption work, live caption shutdown ordering and event teardown |
+| `event_media.py`, `event_backup.py`, `live_slide_recovery.py`, `ui/event_scenes.ts` | Event media, saved state and same-tab Live Studio draft recovery |
+| `review_push.py` | Review Web Push VAPID/ECE delivery, origin/SSRF validation, retry and subscription cleanup |
 | `organization_live_analytics.py` | Explicitly enrolled aggregate reporting |
 | `vimeo_event_series.py` | Automatic Vimeo Event Series discovery, local-edit preservation and JSON fallback |
 | `vimeo_cutover_disposition.py` | Per-resource migration disposition classification and CSV/JSON summary |
 | `linkedin_upload.py`, `linkedin_profile.py` | LinkedIn Company Page and LinkedIn Profile OAuth connections and publishing |
 | `linkedin_live.py`, `linkedin_live_job.py` | LinkedIn Live occurrence handling and archive source resolution |
 | `social_publication.py` | Social publication jobs, LinkedIn Live archive endpoints and approval/dedupe state |
-| `social_metrics.py` | Consolidated multi-destination social reporting, JSON and CSV export |
+| `social_metrics.py` | Consolidated multi-destination social reporting, bounded `MAX_WORKERS=8` provider pool, JSON and CSV export |
 | `network_runtime.py` | Trusted `X-Forwarded-For` rate-limit IP resolution, bounded HTTP threads, and version identity |
 | `init_owner.py` | Headless CLI bootstrap for the first active workspace Owner |
 | `deploy/Dockerfile`, `deploy/docker-entrypoint.sh`, `deploy/compose.server.yml`, `deploy/Caddyfile.example` | Container runtime, compose stack and reverse proxy configuration |
-| `.github/workflows/container.yml` | GHCR image build, tag/push and container smoke checks |
-| `packaging/build.py`, `packaging/release_identity.py` | Native packaging and coherent version identity |
-| `.github/workflows/acceptance.yml`, `.github/workflows/native.yml` | Source and native validation |
+| `.github/workflows/container.yml` | Native `linux/amd64` and `linux/arm64` image build matrix, digest merge, manifest verification, tagging and smoke checks |
+| `packaging/build.py`, `packaging/release_identity.py`, `packaging/verify_release.py` | Native packaging, coherent version identity and mechanical release gate |
+| `.github/workflows/acceptance.yml`, `.github/workflows/native.yml`, `acceptance/installed_organization_flows.py`, `acceptance/test_live_studio_recovery.py` | Source, installed organization and same-tab Studio recovery validation |
 
 Build the TypeScript UI before packaging. The Python service is bundled for the native launcher; the web site in `docs/index.html` is a separate static marketing page with no product build step. See the [README](../README.md#build-and-test-from-source).
 
