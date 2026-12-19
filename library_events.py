@@ -16,7 +16,7 @@ from filelock import FileLock, Timeout
 from flask import abort, g, make_response, render_template, request, send_file, url_for
 from itsdangerous import BadSignature, URLSafeSerializer, URLSafeTimedSerializer
 import requests
-from werkzeug.exceptions import Conflict, UnprocessableEntity
+from werkzeug.exceptions import Conflict, HTTPException, UnprocessableEntity
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from analytics_reports import csv_download
