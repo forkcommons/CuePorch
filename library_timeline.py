@@ -88,10 +88,8 @@ def timeline_brand_font(con, brand):
 def _active_team_member(con, actor):
     if not isinstance(actor, str) or not actor.startswith("team:"):
         return None
-    return con.execute("""SELECT m.* FROM team_member m
-        WHERE m.id=? AND m.removed IS NULL
-          AND NOT EXISTS(SELECT 1 FROM team_member_suspension s WHERE s.member=m.id)""",
-        (actor[5:],)).fetchone()
+    import team_accounts
+    return team_accounts.active_member(con, actor[5:])
 
 
 def authorize_actor(con, actor, uid, capability="media"):

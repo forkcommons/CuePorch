@@ -155,6 +155,7 @@ def register(app, tx, staff, get_work, root, authorize=None):
                 abort(422, "Unable to extract a thumbnail from the selected media.")
             digest = checksum(output)
             with tx() as con:
+                actor_for(con, uid, "media")
                 work = get_work(con, uid)
                 if source is not None and source not in work["files"]:
                     abort(409, "The current video changed. Choose the frame again.")

@@ -11,7 +11,7 @@ import requests
 from flask import abort
 
 from library_upload import max_upload_bytes
-from team_accounts import MANAGERS
+from team_accounts import MANAGERS, active_member
 from workspace_oauth import check_provider, provider_request, response_object
 
 
@@ -21,8 +21,7 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 def authorize_actor(con, actor):
     if actor.startswith("team:"):
-        member = con.execute("SELECT role FROM team_member WHERE id=? AND removed IS NULL",
-                             (actor.removeprefix("team:"),)).fetchone()
+        member = active_member(con, actor.removeprefix("team:"), columns="m.role")
         if not member or member["role"] not in MANAGERS:
             abort(403, "A workspace manager must resume HeyGen sync.")
 

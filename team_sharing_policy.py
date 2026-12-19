@@ -2,12 +2,13 @@
 
 import json
 import secrets
+from urllib.parse import quote, unquote
 
 from flask import abort, render_template, request
 
 from browser_account_security import json_mutation, private, same_origin, secure_site
 import library_privacy as sharing
-from team_accounts import CONTRIBUTORS, current, note
+from team_accounts import CONTRIBUTORS, active_member, current, note
 
 
 SCHEMA = """
@@ -37,6 +38,14 @@ DEFAULTS = {
     "admin": UNRESTRICTED,
     "contributor": dict(modes=["private"], **dict.fromkeys(FEATURES, False)),
 }
+RESTRICTED = dict(modes=["private"], domains=False, outbound=False, file_links=False)
+_UNSPECIFIED = object()
+
+
+def _context_resolved(work, folder):
+    if work is not _UNSPECIFIED and work is not None and work != "":
+        return True
+    return folder is not _UNSPECIFIED and isinstance(folder, str) and bool(folder)
 
 
 def search_prohibited(con):
@@ -198,35 +207,143 @@ def _cap_rule(rules, role):
 def _scope_rule(scopes, folder, role):
     for key in (folder, "folder:" + folder):
         if key in scopes and isinstance(scopes[key], dict):
-            selected = scopes[key]
-            if role == "admin":
-                return selected.get("admin")
-            if role == "contributor_plus":
-                return selected.get("contributor_plus") or selected.get("contributor")
-            if role == "contributor":
-                return selected.get("contributor")
-            if role == "viewer":
-                return selected.get("viewer") or selected.get("contributor")
+            rule = _cap_rule(scopes[key], role)
+            if rule is not None:
+                return rule
     return None
 
 
-def _scoped_rule_for(scopes, con, folder, role):
+def canonical_folder_scope(key):
+    """Decode an organization folder key such as ``path:/Team/Published``."""
+    if not isinstance(key, str) or not key.startswith("path:/"):
+        return None
+    encoded = key[len("path:/"):]
+    if not encoded:
+        return None
+    segments = []
+    for segment in encoded.split("/"):
+        if not segment or any(ord(char) < 32 for char in segment):
+            return None
+        try:
+            value = unquote(segment, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if not value or quote(value, safe="") != segment:
+            return None
+        segments.append(value)
+    return segments
+
+
+def folder_scope_key(con, folder_id):
+    """Return a workspace-independent canonical path for one local folder."""
+    if not folder_id:
+        return None
+    segments = []
+    seen = set()
+    current = folder_id
+    while current:
+        if current in seen:
+            return None
+        seen.add(current)
+        row = con.execute("""SELECT f.name,f.parent FROM library_folder f
+            WHERE f.id=? AND NOT EXISTS(
+                SELECT 1 FROM library_deleted_item d WHERE d.kind='folder' AND d.item=f.id)""",
+            (current,)).fetchone()
+        if not row:
+            return None
+        segments.append(quote(row["name"], safe=""))
+        current = row["parent"]
+    return "path:/" + "/".join(reversed(segments)) if segments else None
+
+
+def resolve_folder_scope(con, key):
+    """Resolve a canonical organization folder path in this workspace."""
+    segments = canonical_folder_scope(key)
+    if segments is None:
+        return None
+    parent = None
+    for name in segments:
+        row = con.execute("""SELECT f.id FROM library_folder f
+            WHERE f.parent IS ? AND f.name=? AND NOT EXISTS(
+                SELECT 1 FROM library_deleted_item d WHERE d.kind='folder' AND d.item=f.id)""",
+            (parent, name)).fetchone()
+        if not row:
+            return None
+        parent = row["id"]
+    return parent
+
+
+def _scoped_rule_for(scopes, con, folder, role, *, canonical=False):
     if not scopes or not folder:
         return None
     seen = set()
     current = folder
     while current and current not in seen:
         seen.add(current)
-        for key in (current, "folder:" + current):
-            rule = _scope_rule(scopes, key, role)
-            if rule is not None:
-                return rule
+        if canonical:
+            key = folder_scope_key(con, current)
+            rule = _scope_rule(scopes, key, role) if key else None
+        else:
+            rule = _scope_rule(scopes, current, role)
+        if rule is not None:
+            return rule
         try:
             row = con.execute("SELECT parent FROM library_folder WHERE id=?", (current,)).fetchone()
         except Exception:
             row = None
         current = row["parent"] if row else None
     return None
+
+
+def _local_scopes_valid(con, scopes):
+    if not scopes:
+        return True
+    if not isinstance(scopes, dict):
+        return False
+    for key, selected in scopes.items():
+        folder = key[7:] if isinstance(key, str) and key.startswith("folder:") else key
+        if not isinstance(folder, str) or not folder or not isinstance(selected, dict):
+            return False
+        if not con.execute("""SELECT 1 FROM library_folder f WHERE f.id=? AND NOT EXISTS(
+            SELECT 1 FROM library_deleted_item d WHERE d.kind='folder' AND d.item=f.id)""",
+            (folder,)).fetchone():
+            return False
+    return True
+
+
+def _organization_scopes_valid(con, scopes):
+    if not scopes:
+        return True
+    if not isinstance(scopes, dict):
+        return False
+    for key, selected in scopes.items():
+        if canonical_folder_scope(key) is None or resolve_folder_scope(con, key) is None:
+            return False
+        if not isinstance(selected, dict) or not selected or any(role not in VALID_ROLES for role in selected):
+            return False
+        if any(not isinstance(rule, dict) or not isinstance(rule.get("modes"), list)
+               or "private" not in rule["modes"] or any(rule.get(key) is not True and rule.get(key) is not False
+                                                       for key in FEATURES) for rule in selected.values()):
+            return False
+    return True
+
+
+def _scopes_apply_to_role(scopes, role):
+    if not isinstance(scopes, dict):
+        return True
+    return any(_cap_rule(selected, role) is not None
+               for selected in scopes.values() if isinstance(selected, dict))
+
+
+def validate_organization_scopes(scopes, con=None):
+    """Validate workspace-independent folder path scopes for an org policy."""
+    normalized = validate_scopes(scopes)
+    for key in normalized:
+        if canonical_folder_scope(key) is None:
+            abort(400, "Organization folder rules must use workspace-independent folder paths.")
+        if con is not None and resolve_folder_scope(con, key) is None:
+            abort(400, "Choose an existing folder path for each organization sharing rule.")
+    return normalized
 
 
 def _folder_for(con, work=None, folder=None):
@@ -366,14 +483,23 @@ def register(app, tx, origin, team_member, operator_name, organization_policy=No
         value = organization_policy() if callable(organization_policy) else organization_policy
         return value
 
-    def access(con, member=None, *, work=None, folder=None):
+    def access(con, member=None, *, work=_UNSPECIFIED, folder=_UNSPECIFIED):
         member = member if member is not None else team_member(con)
+        if member and not active_member(con, member["id"], columns="m.id"):
+            return dict(RESTRICTED, modes=list(RESTRICTED["modes"]))
         if member and member["role"] != "owner":
             _, rules, scopes = _load_document(con)
             role = member["role"]
             allowed = _base_rule(rules, role)
             allowed = dict(allowed, modes=list(allowed["modes"]))
-            folder_id = _folder_for(con, work=work, folder=folder)
+            context_supplied = _context_resolved(work, folder)
+            work_value = None if work is _UNSPECIFIED else work
+            folder_value = None if folder is _UNSPECIFIED else folder
+            folder_id = _folder_for(con, work=work_value, folder=folder_value)
+            if not _local_scopes_valid(con, scopes):
+                return dict(RESTRICTED, modes=list(RESTRICTED["modes"]))
+            if not context_supplied and _scopes_apply_to_role(scopes, role):
+                return dict(RESTRICTED, modes=list(RESTRICTED["modes"]))
             scoped = _scoped_rule_for(scopes, con, folder_id, role)
             if scoped:
                 allowed = _stricter(allowed, scoped)
@@ -381,11 +507,16 @@ def register(app, tx, origin, team_member, operator_name, organization_policy=No
             if provider is not None:
                 current = provider.current()
                 if current and current.get("decision") == "accepted":
+                    org_scopes = current.get("scopes") or {}
+                    if not _organization_scopes_valid(con, org_scopes):
+                        return dict(RESTRICTED, modes=list(RESTRICTED["modes"]))
+                    if not context_supplied and _scopes_apply_to_role(org_scopes, role):
+                        return dict(RESTRICTED, modes=list(RESTRICTED["modes"]))
                     cap = _cap_rule(current.get("rules") or {}, role)
                     if cap:
                         allowed = _stricter(allowed, cap)
                     org_scoped = _scoped_rule_for(
-                        current.get("scopes") or {}, con, folder_id, role)
+                        org_scopes, con, folder_id, role, canonical=True)
                     if org_scoped:
                         allowed = _stricter(allowed, org_scoped)
             return allowed
@@ -402,7 +533,7 @@ def register(app, tx, origin, team_member, operator_name, organization_policy=No
             return actor
         abort(403, "Only the workspace Owner can decide the organization sharing policy.")
 
-    def enforce(con, *, settings=None, prior=None, feature=None, work=None, folder=None):
+    def enforce(con, *, settings=None, prior=None, feature=None, work=_UNSPECIFIED, folder=_UNSPECIFIED):
         allowed = access(con, work=work, folder=folder)
         if feature and not allowed[feature]:
             abort(403, "This setting is restricted by the workspace sharing policy.")

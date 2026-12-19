@@ -128,6 +128,7 @@ def register(app, tx, staff, get_work, root, remember_work, playback, authorize=
                 edit["audio"] = tracks + [dict(language=language, kind=kind, source=source_info, rendition=rendition)]
 
             with tx() as con:
+                actor_for(con, uid, "media")
                 video_work(con, uid)
                 work = update(root, uid, version, add)
                 remember_work(work)

@@ -15,7 +15,7 @@ from flask import abort, render_template, request
 import ai_usage
 from browser_account_security import json_mutation, private, same_origin, secure_site
 from library_languages import language_tag
-from team_accounts import note
+from team_accounts import active_member, active_member_condition, note
 from team_group_roles import EFFECTIVE_ROLE
 
 
@@ -218,10 +218,10 @@ def restriction(con, feature, member, settings=None, *, job=None, check_capacity
     if not rule["enabled"]:
         return "This workflow is disabled in workspace AI settings."
     if member is not None:
-        row = con.execute(f"""SELECT {EFFECTIVE_ROLE} AS role FROM team_member m
-            WHERE m.id=? AND m.removed IS NULL""", (member,)).fetchone()
+        row = active_member(con, member, columns=f"m.id,{EFFECTIVE_ROLE} AS role")
         if not row or (row["role"] != "owner" and (row["role"] != "admin" or not rule["administrators"])):
-            return "Your team role cannot run this workflow under workspace AI settings."
+            return ("Your team account is suspended or no longer active."
+                    if not row else "Your team role cannot run this workflow under workspace AI settings.")
         if feature in settings["member_restrictions"].get(member, ()):
             return "This workflow is disabled for your account in workspace AI settings."
     organization = organization_ai(con)
@@ -341,7 +341,7 @@ def register(app, tx, origin, operator_name, team_member):
             name = owner(con)
             revision, settings = load(con)
             members = [dict(row) for row in con.execute(f"""SELECT m.id,m.name,m.email,{EFFECTIVE_ROLE} AS role
-                FROM team_member m WHERE m.removed IS NULL ORDER BY m.name,m.email""")]
+                FROM team_member m WHERE {active_member_condition('m')} ORDER BY m.name,m.email""")]
             member_ids = {member["id"] for member in members}
             settings = settings | {"member_restrictions": {
                 member: features for member, features in settings["member_restrictions"].items() if member in member_ids

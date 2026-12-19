@@ -155,6 +155,88 @@ def account_suspended(con, member_id):
                        (member_id,)).fetchone() is not None
 
 
+def active_member_condition(alias="m"):
+    return (f"{alias}.removed IS NULL AND NOT EXISTS(SELECT 1 FROM team_member_suspension active_suspension "
+            f"WHERE active_suspension.member={alias}.id)")
+
+
+def active_member(con, member_id, columns="m.*"):
+    """Return one non-removed, non-suspended member row, or None."""
+    if not member_id:
+        return None
+    initialize_suspension(con)
+    return con.execute(f"""SELECT {columns} FROM team_member m
+        WHERE m.id=? AND {active_member_condition('m')}""", (member_id,)).fetchone()
+
+
+def _table_exists(con, table):
+    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                       (table,)).fetchone() is not None
+
+
+def _cancel_member_jobs(con, member_id, reason=""):
+    """Fail or cancel queued background work owned by an inactive member."""
+    error = "Your team account is suspended." if reason == "suspended" else "Your team membership is no longer active."
+    has_action = _table_exists(con, "action")
+
+    if _table_exists(con, "social_publication"):
+        actor = "team:" + member_id
+        if has_action:
+            con.execute("""UPDATE action SET status='canceled',decision=?
+                WHERE status IN ('waiting','eligible') AND id IN (
+                    SELECT id FROM social_publication WHERE actor=? AND state='queued')""",
+                        ("suspended" if reason == "suspended" else "removed", actor))
+        con.execute("""UPDATE social_publication
+            SET state=CASE WHEN final_sent THEN 'unconfirmed' ELSE 'canceled' END,
+                session=NULL,error=?
+            WHERE actor=? AND state='queued'""", (error, actor))
+
+    if _table_exists(con, "video_editor_job"):
+        con.execute("""UPDATE video_editor_job SET state='failed',error=?
+            WHERE actor=? AND state IN ('queued','rendering')""", (error, "team:" + member_id))
+
+    if _table_exists(con, "library_ai_draft"):
+        if has_action:
+            con.execute("""UPDATE action SET status='canceled',decision=?
+                WHERE status IN ('waiting','eligible','rejected') AND id IN (
+                    SELECT id FROM library_ai_draft WHERE requested_member=?
+                    AND state IN ('queued','running','rendering'))""",
+                        ("suspended" if reason == "suspended" else "removed", member_id))
+        con.execute("""UPDATE library_ai_draft SET state='blocked',error=?
+            WHERE requested_member=? AND state IN ('queued','running','rendering')""",
+                    (error, member_id))
+
+    if _table_exists(con, "caption_job"):
+        if has_action:
+            con.execute("""UPDATE action SET status='canceled',decision=?
+                WHERE status IN ('waiting','eligible','rejected') AND id IN (
+                    SELECT id FROM caption_job WHERE requested_member=?
+                    AND state IN ('queued','running'))""",
+                        ("suspended" if reason == "suspended" else "removed", member_id))
+        con.execute("""UPDATE caption_job SET state='blocked',error=?
+            WHERE requested_member=? AND state IN ('queued','running')""", (error, member_id))
+
+    if _table_exists(con, "live_series_translation"):
+        if has_action:
+            con.execute("""UPDATE action SET status='canceled',decision=?
+                WHERE status IN ('waiting','eligible','rejected') AND id IN (
+                    SELECT id FROM live_series_translation WHERE member=?
+                    AND state IN ('queued','running'))""",
+                        ("suspended" if reason == "suspended" else "removed", member_id))
+        con.execute("""UPDATE live_series_translation SET state='blocked',error=?
+            WHERE member=? AND state IN ('queued','running')""", (error, member_id))
+
+    if _table_exists(con, "studio_script_job"):
+        if has_action:
+            con.execute("""UPDATE action SET status='canceled',decision=?
+                WHERE status IN ('waiting','eligible','rejected') AND id IN (
+                    SELECT id FROM studio_script_job WHERE requested_member=?
+                    AND state IN ('queued','running'))""",
+                        ("suspended" if reason == "suspended" else "removed", member_id))
+        con.execute("""UPDATE studio_script_job SET state='blocked',error=?
+            WHERE requested_member=? AND state IN ('queued','running')""", (error, member_id))
+
+
 def suspend_account(con, member_id, reason="", at=None):
     """Suspend a workspace account without changing its stored workspace role."""
     initialize_suspension(con)
@@ -166,6 +248,7 @@ def suspend_account(con, member_id, reason="", at=None):
         ON CONFLICT(member) DO UPDATE SET reason=excluded.reason,at=excluded.at""",
                 (member_id, str(reason or "")[:240], time.time() if at is None else at))
     con.execute("DELETE FROM team_session WHERE member=?", (member_id,))
+    _cancel_member_jobs(con, member_id, "suspended")
     return True
 
 
@@ -190,6 +273,7 @@ def remove_account(con, member_id, at=None):
         WHERE id IN (SELECT team_group FROM team_group_member WHERE member=?)""", (member_id,))
     con.execute("DELETE FROM team_group_member WHERE member=?", (member_id,))
     con.execute("DELETE FROM team_member_role_override WHERE member=?", (member_id,))
+    _cancel_member_jobs(con, member_id, "removed")
     con.execute("DELETE FROM team_member_suspension WHERE member=?", (member_id,))
     return True
 
@@ -271,8 +355,7 @@ def _viewer_grant_capabilities(permission, can_comment, can_manage, raw):
 def effective_role(con, member_id):
     if not member_id:
         return None
-    row = con.execute(f"""SELECT {team_group_roles.EFFECTIVE_ROLE} AS role
-        FROM team_member m WHERE m.id=? AND m.removed IS NULL""", (member_id,)).fetchone()
+    row = active_member(con, member_id, columns=f"{team_group_roles.EFFECTIVE_ROLE} AS role")
     return row["role"] if row else None
 
 
@@ -280,6 +363,8 @@ def effective_folder_grants(con, member_id, *, role=None):
     """Folder id to the union of inherited capabilities for one member."""
     if role is None:
         role = effective_role(con, member_id)
+    if role is None:
+        return {}
     rows = con.execute("SELECT id,parent FROM library_folder").fetchall()
     parents = {}
     for row in rows:
@@ -378,7 +463,7 @@ def role_from(body):
 
 
 def member_role(con, uid):
-    row = con.execute("SELECT role FROM team_member WHERE id=? AND removed IS NULL", (uid,)).fetchone()
+    row = active_member(con, uid, columns="m.role")
     if row is None:
         abort(404, "This member is no longer active.")
     return row[0]
@@ -441,7 +526,9 @@ def editable_folders(con, member):
 
 def work_capabilities(con, member, work_id):
     """Capabilities a member holds for one work, including inherited grants."""
-    role = effective_role(con, member["id"]) or member["role"]
+    role = effective_role(con, member["id"])
+    if role is None:
+        return set()
     if role in MANAGERS:
         return set(CAPABILITIES)
     if not grant_available(con, work_id):
@@ -473,7 +560,9 @@ def member_can(con, member, capability, work_id=None, *, folder=None):
     """Whether a team member can perform one creative capability."""
     if not member or capability not in CAPABILITIES:
         return False
-    role = effective_role(con, member["id"]) or member["role"]
+    role = effective_role(con, member["id"])
+    if role is None:
+        return False
     if role in MANAGERS:
         return True
     if work_id is not None:
@@ -488,7 +577,9 @@ def member_can(con, member, capability, work_id=None, *, folder=None):
 
 def effective_member_capabilities(con, member):
     """Workspace-level capabilities plus every capability granted on a grant."""
-    role = effective_role(con, member["id"]) or member["role"]
+    role = effective_role(con, member["id"])
+    if role is None:
+        return []
     if role in MANAGERS:
         return list(CAPABILITIES)
     caps = set(ROLE_CAPABILITIES.get(role, ()))
@@ -674,6 +765,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     def revoke_member_access(con, uid):
         clear_local_credentials(con, uid)
         remove_member_connections(con, uid)
+        _cancel_member_jobs(con, uid, "removed")
         con.execute("DELETE FROM team_member_suspension WHERE member=?", (uid,))
         con.execute("DELETE FROM team_work_grant WHERE member=?", (uid,))
         con.execute("DELETE FROM team_folder_grant WHERE member=?", (uid,))
@@ -1185,8 +1277,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     def team_groups():
         with tx() as con:
             manager(con)
-            members = [dict(row) for row in con.execute("""SELECT id,name,email FROM team_member
-                WHERE removed IS NULL ORDER BY name COLLATE NOCASE,email""")]
+            members = [dict(row) for row in con.execute(f"""SELECT id,name,email FROM team_member m
+                WHERE {active_member_condition('m')} ORDER BY name COLLATE NOCASE,email""")]
             folders = [dict(row) for row in visible_folders(con)]
             groups = {row["id"]: dict(row, managed=bool(row["managed"]), workspace_managed=bool(row["workspace_managed"]),
                                       members=[], folders=[], comment_folders=[], edit_folders=[], manage_folders=[],
@@ -1253,7 +1345,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             if con.execute("SELECT 1 FROM team_group WHERE name=? COLLATE NOCASE AND id<>?", (name, uid)).fetchone():
                 abort(409, "A group already has this name.")
             members = [] if managed else group_selection(body.get("members"), {row[0] for row in con.execute(
-                "SELECT id FROM team_member WHERE removed IS NULL")}, "members")
+                f"SELECT id FROM team_member m WHERE {active_member_condition('m')}")}, "members")
             available = {row["id"] for row in visible_folders(con)}
             existing = {row[0] for row in con.execute("""SELECT g.folder FROM team_group_folder g
                 JOIN library_folder f ON f.id=g.folder WHERE g.team_group=?""", (uid,))}

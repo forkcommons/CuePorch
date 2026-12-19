@@ -38,7 +38,8 @@ import linkedin_profile
 import linkedin_upload
 import mail_relay
 import social_publication
-from team_accounts import CONTRIBUTORS, MANAGERS, SESSION_MARKER, current as signed_in_member
+from team_accounts import (CONTRIBUTORS, MANAGERS, SESSION_MARKER, active_member_condition,
+                           current as signed_in_member)
 import shopify_product_media
 import tumblr_publication
 import tiktok_business
@@ -279,7 +280,8 @@ def meeting_archive_notifier(tx, origin):
             if actor.startswith("team:"):
                 member = con.execute("""SELECT m.email,m.role FROM team_member m
                     JOIN account_verified_email v ON v.scope='team' AND v.account=m.id AND v.address=m.email
-                    WHERE m.id=? AND m.removed IS NULL""", (actor.removeprefix("team:"),)).fetchone()
+                    WHERE m.id=? AND """ + active_member_condition("m"),
+                    (actor.removeprefix("team:"),)).fetchone()
                 address = member["email"] if member and member["role"] in MANAGERS else None
                 path = f"/team/video/{work}/details"
             else:

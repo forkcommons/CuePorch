@@ -190,8 +190,8 @@ class Publisher:
         if connection.owner and actor != "team:" + connection.owner:
             abort(403, "The upload is limited to its original member connection.")
         if actor.startswith("team:"):
-            row = con.execute(f"""SELECT m.id,{EFFECTIVE_ROLE} AS role FROM team_member m
-                                  WHERE m.id=? AND m.removed IS NULL""", (actor[5:],)).fetchone()
+            row = team_accounts.active_member(
+                con, actor[5:], columns=f"m.id,{EFFECTIVE_ROLE} AS role")
             if not row or not team_accounts.member_can(con, row, "publish", work_id=job["work"]):
                 abort(403, "The team member who queued this upload no longer has access.")
             rules = self.sharing_access(con, row, work=job["work"])
@@ -253,6 +253,7 @@ class Publisher:
                                 (job["id"],))
             raise
         with self.tx() as con:
+            self.authorize(con, job)
             con.execute("""UPDATE social_publication SET state='delivered',session=NULL,remote=?,
                            remote_privacy=?,error=NULL,offset=bytes WHERE id=? AND state IN ('queued','unconfirmed')""",
                         (post_id, visibility, job["id"]))
@@ -324,6 +325,7 @@ class YoutubePublisher(Publisher):
         result = youtube_upload.transfer(*args, address, media_type, size, offset, body)
         with self.tx() as con:
             if "id" in result:
+                self.authorize(con, job)
                 warning = None if result["privacy"] == metadata["status"]["privacyStatus"] else (
                     "YouTube did not confirm the requested privacy. Check the video in its channel."
                 )

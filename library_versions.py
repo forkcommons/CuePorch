@@ -59,8 +59,10 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
                 )
         return versions
 
-    def apply(uid, previous, guard=None, *, actor=None, **edit):
+    def apply(uid, previous, guard=None, *, actor=None, check_commit=None, **edit):
         with tx() as con:
+            if check_commit is not None:
+                check_commit(con)
             if guard is not None:
                 guard(con)
             get_work(con, uid)
@@ -74,7 +76,7 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
                 note(con, actor, operation, uid)
         return {"current": video_version_key(updated)}
 
-    def replace(uid, guard=None, *, actor=None):
+    def replace(uid, guard=None, *, actor=None, check_commit=None):
         request.max_content_length = int(
             os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3))
         )
@@ -105,13 +107,13 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
             hdr = prepare_hdr_playback(source, scratch / "hdr.webm")
             dolby = prepare_dolby_viewing(source, scratch / "dolby.mp4") if hdr else None
             replacement = VideoReplacement(source, target, duration, hdr_playback=hdr, dolby_vision_playback=dolby)
-            return apply(uid, previous, guard, actor=actor, replacement=replacement)
+            return apply(uid, previous, guard, actor=actor, check_commit=check_commit, replacement=replacement)
 
     @app.post("/api/library/work/<uid>/versions")
     def replace_work_video(uid):
         with tx() as con:
             actor = actor_for(con, uid, "media")
-        return replace(uid, actor=actor)
+        return replace(uid, actor=actor, check_commit=lambda con: actor_for(con, uid, "media"))
 
     @app.post("/api/library/work/<uid>/versions/restore")
     def restore_video_version(uid):
@@ -122,7 +124,8 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
             isinstance(body.get(field), str) for field in ("current", "restore")
         ):
             abort(400, "Choose a retained version to restore.")
-        return apply(uid, body["current"], actor=actor, restore_key=body["restore"])
+        return apply(uid, body["current"], actor=actor,
+                     check_commit=lambda con: actor_for(con, uid, "media"), restore_key=body["restore"])
 
     @app.post("/api/library/work/<uid>/versions/prepare-hdr")
     def prepare_hdr(uid):
@@ -161,6 +164,7 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
                     if ready and not files:
                         return {"hdr_status": "HDR ready"}
                     with tx() as con:
+                        actor_for(con, uid, "media")
                         current(con)
                         try:
                             updated = attach_hdr_viewing(root, uid, expected, status, files)

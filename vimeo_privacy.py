@@ -123,7 +123,8 @@ def register(app, tx, staff, action, read_works, enforce_sharing):
                     dict(settings, password=body.get("password", "")),
                     current["password_hash"] if current and json.loads(current["settings"])["visibility"] == "password" else None,
                 )
-                enforce_sharing(con, settings=settings, prior=json.loads(current["settings"]) if current else None)
+                enforce_sharing(con, settings=settings,
+                                prior=json.loads(current["settings"]) if current else None, work=uid)
                 if managed_video:
                     handoff.request_handoff(con, uid, managed_video)
                     recent_handoff = handoff.get(con, uid)

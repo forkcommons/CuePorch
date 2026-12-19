@@ -466,8 +466,10 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
             require_unique_host(con, uid, values["custom_host"])
             previous_digest = password_hash(con, uid)
             digest = requested_password(body, values, previous_digest)
+            folder = event_series_collections.active_folder(con, uid)
             enforce_sharing(
                 con,
+                folder=folder,
                 settings=dict(
                     visibility=("private" if values["visibility"] == "team" else values["visibility"]),
                     embed="disabled",

@@ -143,6 +143,7 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
             abort(422, "This GIF is too large to save.")
         gid = str(uuid4())
         with tx() as con:
+            actor_for(con, uid, "media")
             work = get_work(con, uid)
             if video_version_key(work) != version:
                 abort(409, "This cut has changed. Open the editor again.")
@@ -234,6 +235,7 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
                 editor_assets=assets or None,
             )
             with tx() as con:
+                actor_for(con, uid, "media")
                 get_work(con, uid)
                 try:
                     updated = update_video_version(root, uid, expected=version, replacement=replacement,

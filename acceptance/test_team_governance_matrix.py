@@ -1,20 +1,31 @@
 """Acceptance coverage for deeper team and organization governance."""
 
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
+from io import BytesIO
 import json
 import secrets
 import sqlite3
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
+from flask import Flask
 from PIL import Image
 
 import team_sharing_policy
 import team_accounts
 import team_ai_policy
 import organization
+import facebook_upload
+import library_audio
+import library_editing
+import library_thumbnail
+import library_versions
+import local_model
+import social_publication
+import timeline_jobs
 from catalog import video_version_key
 from cueporch import dump
 from institution import create_app
@@ -673,7 +684,9 @@ def test_scoped_sharing_rules_withdrawal_and_org_intersection(tmp_path, monkeypa
             "contributor": _rule(["private", "unlisted"], domains=False, outbound=False, file_links=False),
         }
         org_scopes = {
-            root: {"contributor": _rule(["private"], domains=False, outbound=False, file_links=False)},
+            "path:/Scoped%20root": {
+                "contributor": _rule(["private"], domains=False, outbound=False, file_links=False),
+            },
         }
         ai_cap = {"disabled_features": ["caption", "translation"], "result_limit": 1, "viewer_questions": False}
         for bad_ai, message in (
@@ -1098,13 +1111,14 @@ def test_timeline_worker_reauthorizes_references_before_load_and_commit(tmp_path
         assert _version(collection, target) == before
 
 
-def _workspace_app(home, directory, operator, name):
+def _workspace_app(home, directory, operator, name, *, organization_policy=None):
     (directory / "collection" / "objects").mkdir(parents=True, exist_ok=True)
     dump(
         directory / "collection" / "manifest.json",
         {"schema": 1, "institution": name, "works": []},
     )
-    app = create_app(directory / "collection", directory / "institution.sqlite", operator, name)
+    app = create_app(directory / "collection", directory / "institution.sqlite", operator, name,
+                     organization_policy=organization_policy)
     organization.register_claim(app, home, lambda secure: None, directory)
     return app
 
@@ -1424,3 +1438,474 @@ def test_organization_propagates_membership_and_roles_across_workspaces(tmp_path
             json={"email": "sam@example.test", "password": PASSWORD},
         )
         assert refused.status_code == 401
+
+
+def _manifest_work(collection, uid):
+    manifest = json.loads((collection / "manifest.json").read_text(encoding="utf8"))
+    return next(item for item in manifest["works"] if item["id"] == uid)
+
+
+def test_suspended_members_cannot_complete_background_work(tmp_path, monkeypatch):
+    from werkzeug.exceptions import HTTPException
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+        CREATE TABLE team_member(id TEXT PRIMARY KEY, role TEXT NOT NULL, removed REAL,
+            password_hash TEXT NOT NULL DEFAULT '');
+        CREATE TABLE team_session(token_hash TEXT PRIMARY KEY, member TEXT NOT NULL, expires REAL NOT NULL);
+        CREATE TABLE action(id TEXT PRIMARY KEY, status TEXT, decision TEXT);
+        CREATE TABLE social_publication(id TEXT PRIMARY KEY, actor TEXT, state TEXT,
+            final_sent INTEGER NOT NULL DEFAULT 0, session BLOB, error TEXT);
+        CREATE TABLE video_editor_job(id TEXT PRIMARY KEY, actor TEXT, state TEXT, error TEXT);
+        CREATE TABLE library_ai_draft(id TEXT PRIMARY KEY, requested_member TEXT, state TEXT, error TEXT);
+        CREATE TABLE caption_job(id TEXT PRIMARY KEY, requested_member TEXT, state TEXT, error TEXT);
+        CREATE TABLE live_series_translation(id TEXT PRIMARY KEY, member TEXT, state TEXT, error TEXT);
+        CREATE TABLE studio_script_job(id TEXT PRIMARY KEY, requested_member TEXT, state TEXT, error TEXT);
+    """)
+    con.executescript("""
+        INSERT INTO team_member(id,role) VALUES('m1','contributor'),('m2','admin');
+        INSERT INTO team_session(token_hash,member,expires) VALUES('s1','m1',9999999999),('s2','m2',9999999999);
+        INSERT INTO action(id,status,decision) VALUES
+            ('sp1','waiting',NULL),('d1','waiting',NULL),('c1','eligible',NULL),('l1','waiting',NULL),
+            ('s1-job','eligible',NULL),('sp-other','waiting',NULL);
+        INSERT INTO social_publication(id,actor,state,final_sent,session,error) VALUES
+            ('sp1','team:m1','queued',0,X'00',NULL),('sp-other','team:m2','queued',0,NULL,NULL);
+        INSERT INTO video_editor_job(id,actor,state) VALUES('ve1','team:m1','rendering');
+        INSERT INTO library_ai_draft(id,requested_member,state) VALUES('d1','m1','running');
+        INSERT INTO caption_job(id,requested_member,state) VALUES('c1','m1','queued');
+        INSERT INTO live_series_translation(id,member,state) VALUES('l1','m1','queued');
+        INSERT INTO studio_script_job(id,requested_member,state) VALUES('s1-job','m1','running');
+    """)
+    assert team_accounts.suspend_account(con, "m1", "manual", at=10.0) is True
+    suspended = con.execute("SELECT reason,at FROM team_member_suspension WHERE member='m1'").fetchone()
+    assert (suspended["reason"], suspended["at"]) == ("manual", 10.0)
+    assert [row["member"] for row in con.execute("SELECT member FROM team_session ORDER BY member")] == ["m2"]
+    assert team_accounts.active_member(con, "m1") is None
+    assert team_accounts.active_member(con, "m2") is not None
+    assert con.execute("SELECT state,session,error FROM social_publication WHERE id='sp1'").fetchone()[:] == (
+        "canceled", None, "Your team account is suspended.")
+    assert con.execute("SELECT status,decision FROM action WHERE id='sp1'").fetchone()[:] == (
+        "canceled", "suspended")
+    assert con.execute("SELECT state,error FROM video_editor_job WHERE id='ve1'").fetchone()[:] == (
+        "failed", "Your team account is suspended.")
+    for table in ("library_ai_draft", "caption_job", "studio_script_job"):
+        assert con.execute(f"SELECT state,error FROM {table} WHERE requested_member='m1'").fetchone()[:] == (
+            "blocked", "Your team account is suspended.")
+    assert con.execute("SELECT state,error FROM live_series_translation WHERE id='l1'").fetchone()[:] == (
+        "blocked", "Your team account is suspended.")
+    for action_id in ("d1", "c1", "l1", "s1-job"):
+        assert con.execute("SELECT status,decision FROM action WHERE id=?", (action_id,)).fetchone()[:] == (
+            "canceled", "suspended")
+    assert con.execute("SELECT state FROM social_publication WHERE id='sp-other'").fetchone()[0] == "queued"
+    assert con.execute("SELECT status FROM action WHERE id='sp-other'").fetchone()[0] == "waiting"
+    team_accounts._cancel_member_jobs(con, "m2", "removed")
+    assert con.execute("SELECT state,error FROM social_publication WHERE id='sp-other'").fetchone()[:] == (
+        "canceled", "Your team membership is no longer active.")
+    assert con.execute("SELECT status,decision FROM action WHERE id='sp-other'").fetchone()[:] == (
+        "canceled", "removed")
+    con.close()
+
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    fixture = tmp_path / "suspended.mp4"
+    make_fixture(fixture)
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        uid = _upload_operator(operator, auth, fixture, "Suspended work")
+        client, member = _member(app, operator, auth, "Suspended Admin", "admin")
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA busy_timeout=30000")
+            assert team_accounts.suspend_account(db, member["id"], "manual")
+            db.commit()
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as db:
+            db.row_factory = sqlite3.Row
+            assert team_accounts.active_member(db, member["id"]) is None
+            assert team_accounts.effective_role(db, member["id"]) is None
+            row = {"id": member["id"], "role": "admin"}
+            assert team_accounts.member_can(db, row, "details", work_id=uid) is False
+            assert team_accounts.work_capabilities(db, row, uid) == set()
+            assert team_accounts.effective_member_capabilities(db, row) == []
+            assert team_ai_policy.restriction(db, "caption", member["id"]) == (
+                "Your team account is suspended or no longer active.")
+        _request(client, "GET", "/api/team/account", 401, SESSION)
+        _request(client, "GET", f"/api/library/work/{uid}/timeline", 404, SESSION)
+        ai_payload = _request(operator, "GET", "/api/team/ai", headers=auth)
+        assert member["id"] not in {item["id"] for item in ai_payload["members"]}
+
+        pub_con = sqlite3.connect(":memory:")
+        pub_con.row_factory = sqlite3.Row
+        pub_con.executescript("""
+            CREATE TABLE team_member(id TEXT PRIMARY KEY, role TEXT NOT NULL, removed REAL,
+                password_hash TEXT NOT NULL DEFAULT '');
+            CREATE TABLE team_member_role_override(member TEXT PRIMARY KEY);
+            CREATE TABLE team_group_member(team_group TEXT, member TEXT);
+            CREATE TABLE team_group_role(team_group TEXT PRIMARY KEY, role TEXT);
+            CREATE TABLE action(id TEXT PRIMARY KEY, status TEXT);
+            CREATE TABLE social_publication(id TEXT PRIMARY KEY, state TEXT);
+            INSERT INTO team_member(id,role) VALUES('m1','contributor');
+            INSERT INTO action(id,status) VALUES('job1','eligible');
+            INSERT INTO social_publication(id,state) VALUES('job1','queued');
+        """)
+        team_accounts.initialize_suspension(pub_con)
+        pub_con.execute("INSERT INTO team_member_suspension(member,reason,at) VALUES('m1','manual',1)")
+        connection = SimpleNamespace(owner="", authorize=lambda con, connection_id: None)
+        publisher = object.__new__(social_publication.Publisher)
+        publisher.grant = lambda job: connection
+        publisher.stop = threading.Event()
+        publisher.sharing_access = lambda *args, **kwargs: {}
+        publisher.find_work = lambda work: None
+        job = {"id": "job1", "connection": "conn1", "work": "work1", "actor": "team:m1",
+               "metadata": json.dumps({"visibility": "public"})}
+        try:
+            publisher.authorize(pub_con, job)
+        except HTTPException as error:
+            assert error.code == 403
+            assert "no longer has access" in error.description
+        else:
+            raise AssertionError("A suspended member retained an outbound publication.")
+        pub_con.close()
+
+
+def test_media_mutations_reauthorize_before_commit(tmp_path, monkeypatch):
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    fixture = tmp_path / "media.mp4"
+    make_fixture(fixture)
+    wav = tmp_path / "alternate.wav"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(wav)],
+        check=True, timeout=30,
+    )
+    database = tmp_path / "station.sqlite"
+
+    def suspend(member_id):
+        with closing(sqlite3.connect(database)) as con:
+            con.execute("PRAGMA busy_timeout=30000")
+            assert team_accounts.suspend_account(con, member_id, "manual")
+            con.commit()
+
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        uid = _upload_operator(operator, auth, fixture, "Stale media")
+        before = _version(collection, uid)
+        work_before = _manifest_work(collection, uid)
+
+        trimmer, trimmer_record = _member(app, operator, auth, "Stale Trimmer", "contributor")
+        _work_grant(operator, auth, trimmer_record["id"], uid,
+                    {"permission": "view", "capabilities": ["media"]})
+        original_trim_prepare = library_editing.prepare_screening
+        trim_calls = []
+
+        def trim_prepare(*args, **kwargs):
+            if not trim_calls:
+                trim_calls.append(True)
+                with closing(sqlite3.connect(database)) as con:
+                    con.execute("PRAGMA busy_timeout=30000")
+                    con.execute("DELETE FROM team_work_grant WHERE member=? AND work=?",
+                                (trimmer_record["id"], uid))
+                    con.commit()
+            return original_trim_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(library_editing, "prepare_screening", trim_prepare)
+        _request(trimmer, "POST", f"/api/library/work/{uid}/editing/trim", 404, SESSION,
+                 json={"version": before, "start": 0, "end": 500})
+        monkeypatch.setattr(library_editing, "prepare_screening", original_trim_prepare)
+        assert trim_calls == [True]
+        assert _version(collection, uid) == before
+
+        audio_member, audio_record = _member(app, operator, auth, "Stale Audio", "admin")
+        original_render_audio = library_audio.render_audio
+        audio_calls = []
+
+        def audio_render(*args, **kwargs):
+            if not audio_calls:
+                audio_calls.append(True)
+                suspend(audio_record["id"])
+            return original_render_audio(*args, **kwargs)
+
+        monkeypatch.setattr(library_audio, "render_audio", audio_render)
+        with wav.open("rb") as stream:
+            response = audio_member.post(
+                f"/api/library/work/{uid}/audio-tracks", base_url=ORIGIN, headers=SESSION,
+                data={"track": (stream, "alternate.wav"), "language": "fr", "kind": "dubbed",
+                      "version": before, "revision": ""},
+            )
+        monkeypatch.setattr(library_audio, "render_audio", original_render_audio)
+        assert response.status_code in (403, 404), response.get_data(as_text=True)
+        assert audio_calls == [True]
+        assert _version(collection, uid) == before
+        assert library_audio.tracks_for(_manifest_work(collection, uid)) == []
+
+        thumb_member, thumb_record = _member(app, operator, auth, "Stale Thumbnail", "admin")
+        playback_sha = next(item["sha256"] for item in work_before["files"] if item["role"] == "playback")
+        original_subprocess = library_thumbnail.subprocess
+        thumb_calls = []
+
+        def thumb_run(*args, **kwargs):
+            if not thumb_calls:
+                thumb_calls.append(True)
+                suspend(thumb_record["id"])
+            return subprocess.run(*args, **kwargs)
+
+        monkeypatch.setattr(
+            library_thumbnail, "subprocess",
+            SimpleNamespace(run=thumb_run, TimeoutExpired=subprocess.TimeoutExpired),
+        )
+        response = thumb_member.post(
+            f"/api/library/work/{uid}/thumbnail", base_url=ORIGIN, headers=SESSION,
+            json={"seconds": 0, "media": playback_sha},
+        )
+        monkeypatch.setattr(library_thumbnail, "subprocess", original_subprocess)
+        assert response.status_code == 404, response.get_data(as_text=True)
+        assert thumb_calls == [True]
+        with closing(sqlite3.connect(database)) as con:
+            con.row_factory = sqlite3.Row
+            assert con.execute("SELECT object FROM library_thumbnail WHERE work=?", (uid,)).fetchone() is None
+        assert _version(collection, uid) == before
+
+        replace_member, replace_record = _member(app, operator, auth, "Stale Versions", "admin")
+        original_version_prepare = library_versions.prepare_screening
+        original_hdr_prepare = library_versions.prepare_hdr_playback
+        version_calls = []
+
+        def version_prepare(*args, **kwargs):
+            if not version_calls:
+                version_calls.append(True)
+                suspend(replace_record["id"])
+            return original_version_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(library_versions, "prepare_screening", version_prepare)
+        monkeypatch.setattr(library_versions, "prepare_hdr_playback", lambda *args, **kwargs: None)
+        with fixture.open("rb") as stream:
+            response = replace_member.post(
+                f"/api/library/work/{uid}/versions", base_url=ORIGIN, headers=SESSION,
+                data={"video": (stream, "replacement.mp4"), "current": before},
+            )
+        monkeypatch.setattr(library_versions, "prepare_screening", original_version_prepare)
+        monkeypatch.setattr(library_versions, "prepare_hdr_playback", original_hdr_prepare)
+        assert response.status_code in (403, 404), response.get_data(as_text=True)
+        assert version_calls == [True]
+        assert _version(collection, uid) == before
+
+        hdr_member, hdr_record = _member(app, operator, auth, "Stale HDR", "admin")
+        original_retained = library_versions.prepare_retained_hdr
+        hdr_calls = []
+
+        def prepare_retained(*args, **kwargs):
+            hdr_calls.append(True)
+            suspend(hdr_record["id"])
+            return ("prepared", [])
+
+        monkeypatch.setattr(library_versions, "prepare_retained_hdr", prepare_retained)
+        response = hdr_member.post(
+            f"/api/library/work/{uid}/versions/prepare-hdr", base_url=ORIGIN, headers=SESSION,
+            json={"current": before},
+        )
+        monkeypatch.setattr(library_versions, "prepare_retained_hdr", original_retained)
+        assert response.status_code == 404, response.get_data(as_text=True)
+        assert hdr_calls == [True]
+        assert _version(collection, uid) == before
+        assert _manifest_work(collection, uid).get("hdr_status") is None
+        assert _manifest_work(collection, uid) == work_before
+
+
+def test_scoped_sharing_context_and_suspended_members_fail_closed(tmp_path, monkeypatch):
+    from werkzeug.exceptions import HTTPException
+
+    home, workspace, org_client, app, operator, auth, collection = _setup(tmp_path, monkeypatch)
+    fixture = tmp_path / "scoped-context.mp4"
+    make_fixture(fixture)
+    dummy = Flask("sharing-policy-access-test")
+    with ExitStack() as cleanup:
+        _close(app, cleanup)
+        admin, admin_record = _member(app, operator, auth, "Scoped Context Admin", "admin")
+        suspended, suspended_record = _member(app, operator, auth, "Scoped Context Suspended", "admin")
+        root = _folder(operator, auth, "Scoped context root")
+        outside = _folder(operator, auth, "Scoped context outside")
+        inside_work = _upload_operator(operator, auth, fixture, "Scoped context inside")
+        outside_work = _upload_operator(operator, auth, fixture, "Scoped context outside work")
+        _place(operator, auth, [inside_work], root)
+        _place(operator, auth, [outside_work], outside)
+        open_rule = _open_rule()
+        scopes = {root: {"admin": _rule(["private"], domains=False, outbound=False, file_links=False)}}
+        _set_policy(operator, auth, {"admin": open_rule, "contributor": open_rule}, scopes=scopes)
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as con:
+            con.execute("PRAGMA busy_timeout=30000")
+            assert team_accounts.suspend_account(con, suspended_record["id"], "manual")
+            con.commit()
+        _request(admin, "GET", f"/api/library/work/{inside_work}/file-links", 403, SESSION)
+        _request(admin, "GET", f"/api/library/work/{outside_work}/file-links", 200, SESSION)
+
+        @contextmanager
+        def tx():
+            con = sqlite3.connect(tmp_path / "station.sqlite", timeout=5)
+            con.row_factory = sqlite3.Row
+            try:
+                yield con
+            finally:
+                con.close()
+
+        current = {"member": {"id": admin_record["id"], "role": "admin"}}
+        access, enforce = team_sharing_policy.register(
+            dummy, tx, ORIGIN, lambda con: current["member"], lambda con: None,
+        )
+        with closing(sqlite3.connect(tmp_path / "station.sqlite")) as con:
+            con.row_factory = sqlite3.Row
+            no_context = access(con)
+            assert no_context["modes"] == ["private"]
+            assert no_context["domains"] is False
+            assert no_context["outbound"] is False
+            assert no_context["file_links"] is False
+            inside = access(con, work=inside_work)
+            assert inside["modes"] == ["private"] and inside["outbound"] is False
+            by_folder = access(con, folder=root)
+            assert by_folder["modes"] == ["private"] and by_folder["outbound"] is False
+            outside_access = access(con, work=outside_work)
+            assert set(outside_access["modes"]) == set(team_sharing_policy.MODES)
+            assert outside_access["domains"] is True
+            assert outside_access["outbound"] is True
+            assert outside_access["file_links"] is True
+            assert access(con, folder=outside)["outbound"] is True
+            try:
+                enforce(con, feature="outbound")
+            except HTTPException as error:
+                assert error.code == 403
+            else:
+                raise AssertionError("A scoped sharing restriction did not fail closed without context.")
+            current["member"] = {"id": suspended_record["id"], "role": "admin"}
+            suspended_access = access(con)
+            assert suspended_access["modes"] == ["private"]
+            assert suspended_access["domains"] is False
+            assert suspended_access["outbound"] is False
+            assert suspended_access["file_links"] is False
+            current["member"] = {"id": admin_record["id"], "role": "admin"}
+
+
+def test_organization_folder_scope_validation_and_cross_workspace_resolution(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", ORIGIN)
+    monkeypatch.setattr("institution.library_worker.start", lambda *_: None)
+    home = tmp_path / "primary"
+    workspace = _workspace(home, "Primary station", OWNER)
+    org_client = _app(home, OWNER).test_client()
+    created = org_client.post(
+        "/desktop/api/organization", headers=_headers(OWNER), json={"name": "Cross workspace folder org"},
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    child = home / "workspaces" / uuid4().hex
+    child_key = "child-owner-governance-matrix-000"
+    child_workspace = _workspace(child, "Child station", child_key)
+    _enroll_child(home, child, child_key)
+
+    def governance_app(directory, operator, name, workspace_id):
+        (directory / "collection" / "objects").mkdir(parents=True, exist_ok=True)
+        dump(
+            directory / "collection" / "manifest.json",
+            {"schema": 1, "institution": name, "works": []},
+        )
+        return create_app(
+            directory / "collection", directory / "institution.sqlite", operator, name,
+            organization_policy=lambda: WorkspaceSharingPolicy(home, workspace_id),
+        )
+
+    primary_app = governance_app(home, OWNER, "Primary station", workspace["id"])
+    child_app = governance_app(child, child_key, "Child station", child_workspace["id"])
+    fixture = tmp_path / "cross-workspace.mp4"
+    make_fixture(fixture)
+    with ExitStack() as cleanup:
+        _close(primary_app, cleanup)
+        _close(child_app, cleanup)
+        primary = primary_app.test_client()
+        child_client = child_app.test_client()
+        primary_auth = TEAM | {"Authorization": "Bearer " + OWNER}
+        child_auth = TEAM | {"Authorization": "Bearer " + child_key}
+        open_rule = _open_rule()
+        _set_policy(child_client, child_auth, {"admin": open_rule, "contributor": open_rule})
+        primary_restricted = _folder(primary, primary_auth, "Restricted")
+        primary_work = _upload_operator(primary, primary_auth, fixture, "Primary restricted")
+        _place(primary, primary_auth, [primary_work], primary_restricted)
+        org_rules = {"admin": open_rule, "contributor": open_rule}
+        scoped_rule = _rule(["private"], domains=False, outbound=False, file_links=False)
+        state = _request(org_client, "GET", "/desktop/api/organization", headers=_headers(OWNER))
+        revision = state["policy"]["revision"]
+        bad_raw = org_client.post(
+            "/desktop/api/organization/policy", headers=_headers(OWNER),
+            json={"enabled": True, "revision": revision, "rules": org_rules,
+                  "scopes": {primary_restricted: {"contributor": scoped_rule}}},
+        )
+        assert bad_raw.status_code == 400, bad_raw.get_data(as_text=True)
+        assert "workspace-independent folder paths" in bad_raw.get_data(as_text=True)
+        bad_missing = org_client.post(
+            "/desktop/api/organization/policy", headers=_headers(OWNER),
+            json={"enabled": True, "revision": revision, "rules": org_rules,
+                  "scopes": {"path:/Missing": {"contributor": scoped_rule}}},
+        )
+        assert bad_missing.status_code == 400, bad_missing.get_data(as_text=True)
+        assert "Choose an existing folder path" in bad_missing.get_data(as_text=True)
+        published = org_client.post(
+            "/desktop/api/organization/policy", headers=_headers(OWNER),
+            json={"enabled": True, "revision": revision, "rules": org_rules,
+                  "scopes": {"path:/Restricted": {"contributor": scoped_rule}}},
+        )
+        assert published.status_code == 200, published.get_data(as_text=True)
+        policy_revision = published.json["policy"]["revision"]
+        accepted = _request(
+            primary, "POST", "/api/team/organization-policy/accept", 200, primary_auth,
+            json={"revision": policy_revision},
+        )
+        assert accepted["decision"] == "accepted"
+        refused = _request(
+            child_client, "POST", "/api/team/organization-policy/accept", 409, child_auth,
+            json={"revision": policy_revision},
+        )
+        assert "Create every folder used by the organization sharing policy before accepting it." in (
+            refused.get_data(as_text=True))
+        child_restricted = _folder(child_client, child_auth, "Restricted")
+        child_outside = _folder(child_client, child_auth, "Outside")
+        assert child_restricted != primary_restricted
+        accepted_child = _request(
+            child_client, "POST", "/api/team/organization-policy/accept", 200, child_auth,
+            json={"revision": policy_revision},
+        )
+        assert accepted_child["decision"] == "accepted"
+        _, child_record = _member(child_app, child_client, child_auth, "Child Contributor", "contributor")
+        child_work = _upload_operator(child_client, child_auth, fixture, "Child restricted")
+        child_outside_work = _upload_operator(child_client, child_auth, fixture, "Child outside")
+        _place(child_client, child_auth, [child_work], child_restricted)
+        _place(child_client, child_auth, [child_outside_work], child_outside)
+
+        dummy = Flask("organization-scope-access-test")
+
+        @contextmanager
+        def child_tx():
+            con = sqlite3.connect(child / "institution.sqlite", timeout=5)
+            con.row_factory = sqlite3.Row
+            try:
+                yield con
+            finally:
+                con.close()
+
+        access, _ = team_sharing_policy.register(
+            dummy, child_tx, ORIGIN,
+            lambda con: {"id": child_record["id"], "role": "contributor"},
+            lambda con: None,
+            organization_policy=lambda: WorkspaceSharingPolicy(home, child_workspace["id"]),
+        )
+        with closing(sqlite3.connect(child / "institution.sqlite")) as con:
+            con.row_factory = sqlite3.Row
+            restricted = access(con, work=child_work)
+            assert restricted["modes"] == ["private"]
+            assert restricted["domains"] is False
+            assert restricted["outbound"] is False
+            assert restricted["file_links"] is False
+            restricted_folder = access(con, folder=child_restricted)
+            assert restricted_folder["modes"] == ["private"]
+            assert restricted_folder["outbound"] is False
+            no_context = access(con)
+            assert no_context["modes"] == ["private"]
+            assert no_context["outbound"] is False
+            allowed = access(con, work=child_outside_work)
+            assert set(allowed["modes"]) == set(team_sharing_policy.MODES)
+            assert allowed["outbound"] is True
+            assert allowed["file_links"] is True
+            outside_folder = access(con, folder=child_outside)
+            assert outside_folder["outbound"] is True

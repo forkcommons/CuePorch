@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+from urllib.parse import quote
 from uuid import uuid4
 
 import requests
@@ -825,7 +826,7 @@ def _check_sharing(ctx):
         ),
     }
     org_scopes = {
-        root: {
+        "path:/" + quote(f"Governance scoped root {label}", safe=""): {
             "contributor": _rule(
                 ["private"], domains=False, outbound=False, file_links=False,
             ),

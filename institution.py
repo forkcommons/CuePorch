@@ -1564,7 +1564,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                     if candidate and candidate["state"] == "ready":
                         work = current[uid]
                         settings, _ = vimeo_privacy.target_settings(work)
-                        enforce_sharing(con, settings=settings, prior=library_privacy.DEFAULTS)
+                        enforce_sharing(con, settings=settings, prior=library_privacy.DEFAULTS, work=uid)
                         library_privacy.apply_settings(
                             con, action, work, settings, None, source=vimeo_privacy.CATALOG_RESTORE,
                         )
@@ -2353,7 +2353,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
             abort(400)
         step = "replay" if kind == "meeting" else "publication"
         with tx() as con:
-            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
+            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"},
+                            work=slug)
             if ((data.get("public_record") is not True and creator_private_mode.restricted(con, slug))
                     or library_peer_handoff.get(con, slug)
                     or library_privacy.region_managed(con, slug)
@@ -2703,7 +2704,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
         app, tx, staff, team_contributor, action, root, database, institution, remember_work, enforce_sharing,
         signing_key=operator,
     )
-    adobe_express.register(app, tx, team_origin, staff, operator_name, read_library_works, root, import_video, enforce_sharing)
+    adobe_express.register(app, tx, team_origin, staff, operator_name, read_library_works, root, import_video,
+                           enforce_sharing, sharing_access)
     publishing = library_integrations.register(app, tx, staff, operator, team_origin, import_video, database,
                                                sharing_access, hubspot, mailchimp,
                                                constant_contact=constant_contact, campaign_monitor=campaign_monitor, keap=keap, salesforce=salesforce,
@@ -2787,7 +2789,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 "ELSE trim(m.name) END AS safe_name, "
                 "COUNT(*) OVER () AS total "
                 "FROM team_member m "
-                "WHERE m.removed IS NULL "
+                f"WHERE {team_accounts.active_member_condition('m')} "
                 "ORDER BY safe_name COLLATE NOCASE, m.id "
                 "LIMIT 5"
             ).fetchall()
@@ -3043,7 +3045,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             abort(404)
         try:
             with tx() as con:
-                enforce_sharing(con, feature="outbound")
+                enforce_sharing(con, feature="outbound", work=work_id)
                 if not os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"):
                     abort(503, "Configure the PeerTube destination")
                 if library_trash.hidden(con, "work", work_id):
@@ -3059,7 +3061,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 ):
                     abort(400)
                 if public:
-                    enforce_sharing(con, settings=library_privacy.DEFAULTS | {"visibility": "public"})
+                    enforce_sharing(con, settings=library_privacy.DEFAULTS | {"visibility": "public"},
+                                    work=work_id)
                 uid = library_worker.enqueue(con, work, public, scheduled, kind)
                 con.execute(
                     "UPDATE publication_job SET status='queued',error=NULL WHERE id=? AND status='failed'",
@@ -3075,7 +3078,6 @@ def create_app(root, database, operator, institution, simulation=None, *,
         manifest = read_manifest()
         queued = 0
         with tx() as con:
-            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
             for item in manifest["works"]:
                 if (
                     item["provider"] != "vimeo"
@@ -3091,6 +3093,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
                     (item["id"],),
                 ).fetchone()
                 if last and last[0] == "playable" and not last[1]:
+                    enforce_sharing(con, feature="outbound",
+                                    settings=library_privacy.DEFAULTS | {"visibility": "public"},
+                                    work=item["id"])
                     library_worker.enqueue(con, item, True)
                     queued += 1
         return {"queued": queued}, 202

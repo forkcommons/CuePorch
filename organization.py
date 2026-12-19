@@ -102,12 +102,12 @@ def _validate_organization_rules(rules):
     return normalized
 
 
-def _validate_organization_scopes(scopes):
+def _validate_organization_scopes(scopes, con=None):
     import team_sharing_policy as sharing_policy
 
     if scopes is None:
         return {}
-    return sharing_policy.validate_scopes(scopes)
+    return sharing_policy.validate_organization_scopes(scopes, con)
 
 
 def _validate_organization_ai(ai):
@@ -379,6 +379,16 @@ def _inventory(root, wanted):
             name=desktop_workspaces.workspace_name(directory, fallback),
         )
     return found, conflicts
+
+
+def _workspace_institution_database(root, workspace):
+    """Return an installed workspace's local database when it exists."""
+    inventory, _ = _inventory(root, {workspace})
+    item = inventory.get(workspace)
+    if item is None:
+        return None
+    database = item["directory"] / "institution.sqlite"
+    return database if database.is_file() else None
 
 
 def _entry(row, inventory, conflicts, owner_view):
@@ -1557,6 +1567,25 @@ class WorkspaceSharingPolicy:
                 if revision != policy["revision"]:
                     con.rollback()
                     abort(409, "The organization sharing policy changed. Reload before deciding.")
+                if accepted:
+                    local_database = _workspace_institution_database(self.root, self.workspace)
+                    if local_database is not None:
+                        try:
+                            import team_sharing_policy as sharing_policy
+
+                            with closing(sqlite3.connect(local_database, timeout=5)) as local_con:
+                                local_con.row_factory = sqlite3.Row
+                                scopes = _policy_document(policy["rules"])["scopes"]
+                                if not isinstance(scopes, dict) or any(
+                                    sharing_policy.canonical_folder_scope(key) is None
+                                    or sharing_policy.resolve_folder_scope(local_con, key) is None
+                                    for key in scopes
+                                ):
+                                    con.rollback()
+                                    abort(409, "Create every folder used by the organization sharing policy before accepting it.")
+                        except sqlite3.Error:
+                            con.rollback()
+                            abort(503, "Could not verify this workspace's folders for the organization policy. Try again.")
                 con.execute(
                     """INSERT INTO organization_policy_decision
                        (organization,workspace,policy_revision,workspace_revision,
@@ -1892,6 +1921,7 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
             abort(400, "Reload the organization before changing its sharing policy.")
         identity = desktop_workspaces.workspace_identity(workspace)
         actor = "workspace:" + (identity["id"] if identity else "unknown")
+        local_database = _workspace_institution_database(root, identity["id"]) if identity else None
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -1913,10 +1943,15 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     _validate_organization_rules(body["rules"]) if "rules" in body
                     else previous["rules"]
                 )
-                candidate_scopes = (
-                    _validate_organization_scopes(body["scopes"]) if "scopes" in body
-                    else previous["scopes"]
-                )
+                if "scopes" in body and local_database is not None:
+                    with closing(sqlite3.connect(local_database, timeout=5)) as local_con:
+                        local_con.row_factory = sqlite3.Row
+                        candidate_scopes = _validate_organization_scopes(body["scopes"], local_con)
+                else:
+                    candidate_scopes = (
+                        _validate_organization_scopes(body["scopes"]) if "scopes" in body
+                        else previous["scopes"]
+                    )
                 candidate_ai = (
                     _validate_organization_ai(body["ai"]) if "ai" in body
                     else previous["ai"]
