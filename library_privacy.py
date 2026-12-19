@@ -38,6 +38,7 @@ import library_hubspot_media_events as media_events
 from browser_account_security import json_mutation, private, same_origin, secure_site
 import library_video_questions
 import content_rating
+import creator_blocks
 import creator_private_mode
 import viewer_locale
 import stock_assets
@@ -1117,15 +1118,45 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             chapters = library_interactivity.readable_chapters(work) if can_watch and (
                 appearance is None or (appearance["chapters"] and appearance["allow_seek"])
             ) else []
+            rating_preferences = preferences or content_rating.PREFERENCE_DEFAULT
+            recommendation_viewer = (
+                current_viewer(con, required=False) if can_watch and engagement else None
+            )
+            def recommendation_candidate(item, access):
+                candidate_id = item["id"]
+                handoff = library_peer_handoff.get(con, candidate_id)
+                return (
+                    not (access is not None and access["visibility"] != "public")
+                    and playback(item) is not None
+                    and not blocked(con, candidate_id)
+                    and not protected_route(con, candidate_id)
+                    and not protected_media.managed(con, candidate_id)
+                    and not creator_private_mode.restricted(con, candidate_id)
+                    and not (handoff and handoff["state"] == "pending")
+                    and library_registration.active(con, "video", candidate_id) is None
+                    and can_view_region(con, candidate_id, regional_proxies)
+                    and not (
+                        recommendation_viewer
+                        and creator_blocks.video_blocked(
+                            con, recommendation_viewer["id"], "work", candidate_id
+                        )
+                    )
+                    and not content_rating.filtered(
+                        rating_preferences, details_for(con, item)
+                    )
+                )
             presentation = library_interactivity.for_viewer(
-                con, work, lambda: library_interactivity.public_videos(con, read_works, title_for, permits, uid), embed=embed
-            ) if can_watch else None
+                con, work, lambda: library_interactivity.public_videos(
+                    con, read_works, title_for, permits, uid,
+                    eligible_candidate=recommendation_candidate,
+                ), embed=embed
+            ) if can_watch and engagement else None
             poster = bool(presentation and presentation["ending"]["mode"] == "thumbnail"
                           and selected_thumbnail(con, work))
             if presentation and presentation["ending"]["mode"] == "loop":
                 options["loop"] = True
             if presentation and presentation["ending"]["mode"] == "share" and (
-                not engagement or (appearance and not appearance["share"])
+                not engagement or not viewer_share or (appearance and not appearance["share"])
             ):
                 presentation = presentation | {"ending": {"mode": "default"}}
             rating = library_ratings.available(con, work) if can_watch and engagement else None
@@ -1176,7 +1207,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         oembed_discovery = (
             library_embed.oembed_url(team_origin, uid)
             if not embed and mode == "public" and settings["embed"] == "anywhere"
-            and form is None and alias_slug is None
+            and form is None and alias_slug is None and group_scope is None
             else None
         )
         response = make_response(
@@ -1184,7 +1215,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             sdk_id=work.get("source_id") if work.get("provider") == "vimeo" and str(work.get("source_id", "")).isdigit() else uid,
                             search_metadata=search_metadata,
                             save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,
-                            report_work=uid if can_watch and mode == "public" and not embed else None,
+                            report_work=uid if can_watch and mode == "public" and not embed and engagement else None,
                             allow_follow=engagement and not group_scope and alias_slug is None,
                             allow_public_comments=details.get("allow_public_comments", True) if details else True,
                             allow_viewer_collections=details.get("allow_viewer_collections", True) if details else False,
@@ -1222,11 +1253,13 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         response.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors}"
         if not indexable:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        if analytics or form or questions or not embed or (title_font and mode != "public"):
+        if (analytics or form or questions or not embed or mode != "public"
+                or group_scope is not None or alias_slug is not None
+                or (presentation
+                    and presentation.get("ending", {}).get("mode") == "more")):
             response.cache_control.private = True
             response.cache_control.no_store = True
-        if embed and appearance:
-            response.vary.add("Accept-Language")
+        response.vary.add("Accept-Language")
         if protected_config:
             protection.set_cookie(response, protected_cookie)
         return response

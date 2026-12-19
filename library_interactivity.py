@@ -131,7 +131,7 @@ def presentation(con, work, *, embed=False):
     return dict(cards=[], ending=ending)
 
 
-def public_videos(con, read_works, title_for, eligible, except_id):
+def public_videos(con, read_works, title_for, eligible, except_id, eligible_candidate=None):
     hosted = {
         row[0] for row in con.execute(
             """SELECT slug FROM route r WHERE kind='work'
@@ -154,8 +154,14 @@ def public_videos(con, read_works, title_for, eligible, except_id):
         if uid == except_id or uid in private or item.get("asset_type", "video") != "video":
             continue
         access = json.loads(settings[uid]) if uid in settings else None
+        private_source = (
+            isinstance(item.get("source_privacy"), str)
+            and item["source_privacy"] not in ("public", "anybody")
+        )
         if ((access is not None and access["visibility"] == "public" and eligible(item, access))
-                or (access is None and uid in hosted)):
+                or (access is None and uid in hosted and not private_source)):
+            if eligible_candidate is not None and not eligible_candidate(item, access):
+                continue
             entries.append(dict(id=uid, title=title_for(con, item)))
     return sorted(entries, key=lambda item: (item["title"].casefold(), item["id"]))
 

@@ -8,6 +8,8 @@
   ('Collections', url_for('viewer_collections_page'), false, none),
   ('Categories', url_for('catalog', section='categories'), false, none),
   ('Channels', url_for('catalog', section='channels'), false, none),
+  ('Groups', url_for('community_groups_page'), false, none),
+  ('Viewer account', url_for('viewer_account_page'), false, none),
   ('Help center', url_for('help_center', team=1), active.startswith('/help'), none),
   ("What's New", url_for('whats_new', team=1), active.startswith('/whats-new'), none),
   ('Account security', url_for('team_security_page'), active == url_for('team_security_page'), none),
@@ -35,7 +37,7 @@
   <summary>Workspace navigation</summary>
   <nav aria-label="Team workspace navigation" data-team-navigation>
     {% set available = {
-      'Organization identity': organization_identity_available,
+      'Organization identity': organization_identity_available|default(false),
       'Organization account link': organization_account_link_available|default(false),
       'Organization members': organization_members_available|default(false)
     } %}
@@ -44,7 +46,13 @@
       <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
       {% endif %}
     {% endfor %}
-    {% set policies = brand.policy_links if brand is defined and brand.policy_links is defined else workspace_policy_links() %}
+    {% if brand is defined and brand.policy_links is defined %}
+      {% set policies = brand.policy_links %}
+    {% elif workspace_policy_links is defined %}
+      {% set policies = workspace_policy_links() %}
+    {% else %}
+      {% set policies = {} %}
+    {% endif %}
     {% include "workspace_policy_links.html" %}
   </nav>
   <nav id="linkedWorkspaces" aria-label="Switch workspace" hidden>

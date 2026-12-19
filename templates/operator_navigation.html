@@ -4,6 +4,13 @@
   ('Home', '/operator', active == '/operator'),
   ('Watch', url_for('catalog'), false),
   ('Staff Picks', url_for('operator_picks'), active == '/operator/staff-picks'),
+  ('Watch Later', url_for('watch_later_page'), false),
+  ('Liked videos', url_for('liked_videos_page'), false),
+  ('Collections', url_for('viewer_collections_page'), false),
+  ('Categories', url_for('catalog', section='categories'), false),
+  ('Channels', url_for('catalog', section='channels'), false),
+  ('Groups', url_for('community_groups_page'), false),
+  ('Viewer account', url_for('viewer_account_page'), false),
   ('Library', '/operator/library', (active == '/operator/library' and not deleted) or active.startswith('/operator/videos/')),
   ('Live events', '/operator/live-events', active.startswith('/operator/live-events')),
   ('Event Series', '/operator/event-series', active == '/operator/event-series'),
@@ -25,6 +32,14 @@
     {% for title, address, selected in destinations %}
       <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
     {% endfor %}
+    {% if brand is defined and brand.policy_links is defined %}
+      {% set policies = brand.policy_links %}
+    {% elif workspace_policy_links is defined %}
+      {% set policies = workspace_policy_links() %}
+    {% else %}
+      {% set policies = {} %}
+    {% endif %}
+    {% include "workspace_policy_links.html" %}
   </nav>
   {% include "interface_theme.html" %}
   {% with activity_team=false %}{% include "workspace_activity.html" %}{% endwith %}
