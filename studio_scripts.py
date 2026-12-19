@@ -119,23 +119,27 @@ def register(app, tx, database, action, actor, occurrence_access):
         con.execute("UPDATE studio_script_job SET state=?,error=?,result=? WHERE id=?",
                     (state, error, script, job["id"]))
 
-    def ledger_entry(con, job, state, error=None, *, tokens=0, started=None, ended=None):
+    def ledger_entry(con, job, state, error=None, *, backend=None, backend_kind=None,
+                     tokens=0, started=None, ended=None):
         now = ended if ended is not None else time.time()
         if started is None:
             started_at, duration = now, 0.0
         else:
             started_at, duration = started, max(0.0, now - started)
         metadata = {"queued_at": job["created"]} if job["created"] is not None else None
-        ai_usage.record(con, job["id"], STEP, ai_usage.generation_backend(STEP), status=state, error=error,
+        ai_usage.record(con, job["id"], STEP,
+                        backend if backend is not None else ai_usage.generation_backend(STEP),
+                        status=state, error=error, backend_kind=backend_kind,
                         started_at=started_at, ended_at=now, duration_seconds=duration,
                         audio_seconds=0, tokens=tokens, actor=job["requested_by"],
                         member_id=job["requested_member"], event=job["event"], metadata=metadata)
 
-    def permitted(con, job, *, tokens=0, started=None):
+    def permitted(con, job, *, backend=None, backend_kind=None, tokens=0, started=None):
         restriction = team_ai_policy.restriction(con, STEP, job["requested_member"])
         if restriction:
             update(con, job, "blocked", restriction)
-            ledger_entry(con, job, "blocked", restriction, tokens=tokens, started=started)
+            ledger_entry(con, job, "blocked", restriction, backend=backend,
+                         backend_kind=backend_kind, tokens=tokens, started=started)
             return False
         if job["event"]:
             try:
@@ -143,6 +147,7 @@ def register(app, tx, database, action, actor, occurrence_access):
             except HTTPException:
                 update(con, job, "blocked", "This event occurrence is no longer available.")
                 ledger_entry(con, job, "blocked", "This event occurrence is no longer available.",
+                             backend=backend, backend_kind=backend_kind,
                              tokens=tokens, started=started)
                 return False
         return True
@@ -161,14 +166,18 @@ def register(app, tx, database, action, actor, occurrence_access):
                 return
             update(con, job, "running")
         started = time.time()
+        backend = None
+        backend_kind = None
         try:
             backend = ai_usage.generation_backend(STEP)
+            backend_kind = ai_usage.backend_kind(*backend, feature=STEP)
             script = generate(json.loads(job["options"]))
         except local_model.ModelError as error:
             if not stopping.is_set():
                 with tx() as con:
                     update(con, job, "failed", str(error))
-                    ledger_entry(con, job, "failed", str(error), started=started,
+                    ledger_entry(con, job, "failed", str(error), backend=backend,
+                                 backend_kind=backend_kind, started=started,
                                  tokens=ai_usage.estimate_tokens(job["options"]))
             return
         except Exception:
@@ -177,16 +186,20 @@ def register(app, tx, database, action, actor, occurrence_access):
                 with tx() as con:
                     error = "The script could not be generated right now."
                     update(con, job, "failed", error)
-                    ledger_entry(con, job, "failed", error, started=started,
+                    ledger_entry(con, job, "failed", error, backend=backend,
+                                 backend_kind=backend_kind, started=started,
                                  tokens=ai_usage.estimate_tokens(job["options"]))
             return
         if not stopping.is_set():
             with tx() as con:
                 tokens = ai_usage.estimate_tokens(job["options"], script)
-                if permitted(con, job, tokens=tokens, started=started):
+                if permitted(con, job, backend=backend, backend_kind=backend_kind,
+                             tokens=tokens, started=started):
                     update(con, job, "ready", script=script)
                     ended = time.time()
-                    ledger_entry(con, job, "ready", tokens=tokens, started=started, ended=ended)
+                    ledger_entry(con, job, "ready", backend=backend,
+                                 backend_kind=backend_kind, tokens=tokens,
+                                 started=started, ended=ended)
 
     return local_model.start_worker(app, database.parent / f".{database.name}-studio-script.lock",
                                     "CuePorch studio script worker", process)

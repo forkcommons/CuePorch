@@ -289,7 +289,7 @@ def _derive_actor(con, job, workflow):
 def _upsert_ledger(con, job, workflow, provider, model, *, work=None, event=None, language=None,
                    cues=None, status="completed", error=None, started_at=None, ended_at=None,
                    duration_seconds=None, audio_seconds=0.0, tokens=0, actor=None, member_id=None,
-                   workspace=None, metadata=None, aggregate=False):
+                   workspace=None, metadata=None, aggregate=False, kind=None):
     now = time.time()
     ended = float(ended_at) if ended_at is not None else now
     if started_at is not None:
@@ -302,7 +302,10 @@ def _upsert_ledger(con, job, workflow, provider, model, *, work=None, event=None
         duration = max(0.0, float(duration_seconds))
     audio = max(0.0, float(audio_seconds or 0.0))
     token_count = max(0, int(tokens or 0))
-    kind = backend_kind(provider, model, workflow)
+    explicit_kind = str(kind).strip().casefold() if kind is not None else ""
+    if explicit_kind not in ("local", "cloud"):
+        explicit_kind = ""
+    kind_value = explicit_kind or backend_kind(provider, model, workflow)
     workspace_value = workspace if workspace is not None else workspace_identity(con)
     derived_actor, derived_member = (None, None)
     if actor is None:
@@ -317,7 +320,7 @@ def _upsert_ledger(con, job, workflow, provider, model, *, work=None, event=None
             backend_provider,backend_model,status,error,started_at,ended_at,duration_seconds,audio_seconds,
             tokens,cues,work_id,event_id,language,metadata)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (job, workflow, workspace_value, actor_value or "", member_value, kind, provider, model,
+                    (job, workflow, workspace_value, actor_value or "", member_value, kind_value, provider, model,
                      status, error, started, ended, duration, audio, token_count, cues, work, event, language,
                      metadata_value))
         return
@@ -338,7 +341,9 @@ def _upsert_ledger(con, job, workflow, provider, model, *, work=None, event=None
         new_cues = cues if cues is not None else existing["cues"]
     new_provider = provider or existing["backend_provider"] or ""
     new_model = model or existing["backend_model"] or ""
-    if new_provider == existing["backend_provider"] and new_model == existing["backend_model"]:
+    if explicit_kind:
+        new_kind = explicit_kind
+    elif new_provider == existing["backend_provider"] and new_model == existing["backend_model"]:
         new_kind = existing["backend_kind"]
     else:
         new_kind = backend_kind(new_provider, new_model, workflow)
@@ -361,7 +366,7 @@ def _upsert_ledger(con, job, workflow, provider, model, *, work=None, event=None
 def record(con, job, workflow, backend, *, work=None, event=None, language=None, cues=None,
            status="completed", error=None, started_at=None, ended_at=None, duration_seconds=None,
            audio_seconds=0.0, tokens=0, actor=None, member_id=None, workspace=None, metadata=None,
-           aggregate=False, result_id=None):
+           aggregate=False, result_id=None, backend_kind=None):
     provider, model = normalize_backend(backend)
     ended = float(ended_at) if ended_at is not None else time.time()
     if status in SUCCESS_STATUSES:
@@ -372,7 +377,7 @@ def record(con, job, workflow, backend, *, work=None, event=None, language=None,
                    cues=cues, status=status, error=error, started_at=started_at, ended_at=ended,
                    duration_seconds=duration_seconds, audio_seconds=audio_seconds, tokens=tokens,
                    actor=actor, member_id=member_id, workspace=workspace, metadata=metadata,
-                   aggregate=aggregate)
+                   aggregate=aggregate, kind=backend_kind)
 
 
 def record_failure(con, job, workflow, backend, *, error=None, status="failed", **kwargs):
@@ -381,9 +386,30 @@ def record_failure(con, job, workflow, backend, *, error=None, status="failed", 
     record(con, job, workflow, backend, status=status, error=error, **kwargs)
 
 
-def update_ledger(con, job, workflow, *, status, error=None, backend=None, **fields):
+def active_duration(row, ended_at):
+    """Return cumulative active execution seconds without counting queue downtime.
+
+    Running rows retain the earliest started_at plus completed-attempt duration in
+    duration_seconds; ended_at records the start of the current execution window.
+    """
+    stored = max(0.0, float(row["duration_seconds"] or 0.0))
+    ended = max(0.0, float(ended_at))
+    if row["status"] != "running":
+        return stored
+    started = float(row["started_at"] or 0.0)
+    attempt_started = row["ended_at"]
+    if attempt_started is None:
+        return max(stored, max(0.0, ended - started))
+    attempt_started = float(attempt_started)
+    if stored >= max(0.0, attempt_started - started):
+        return max(stored, max(0.0, ended - started))
+    return stored + max(0.0, ended - attempt_started)
+
+
+def update_ledger(con, job, workflow, *, status, error=None, backend=None, backend_kind=None, **fields):
     provider, model = normalize_backend(backend) if backend is not None else ("", "")
-    _upsert_ledger(con, job, workflow, provider, model, status=status, error=error, **fields)
+    _upsert_ledger(con, job, workflow, provider, model, status=status, error=error,
+                   kind=backend_kind, **fields)
 
 
 def summary(con, limit):

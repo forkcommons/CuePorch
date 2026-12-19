@@ -260,7 +260,7 @@ def register(app, staff, tx=None):
             active = list(sessions.values())
             sessions.clear()
         for session in active:
-            session.cancel()
+            session.cancel(user=False)
         for session in active:
             session.writer.join(timeout=5)
         if keeper:

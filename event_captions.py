@@ -337,6 +337,7 @@ class LiveCaptionJobs:
         stats_lock = Lock()
         stopped = False
         failed = False
+        listening = False
         try:
             runtime = live_runtime(language)
             if not runtime:
@@ -357,6 +358,7 @@ class LiveCaptionJobs:
                 playlist = next(entry["playlistUrl"] for entry in raw["streamingPlaylists"] if entry["type"] == 1)
                 audio = LiveAudio(self.media, row["origin"], row["remote"], playlist)
             watermark = self.update(scope, language, "listening")
+            listening = True
             if program is not None:
                 with self.tx() as con:
                     last = con.execute("SELECT processed FROM live_caption_station_progress WHERE event=? AND opens=? AND clock=?",
@@ -384,11 +386,14 @@ class LiveCaptionJobs:
                 self.ledger_failure(scope, language, "The live caption worker could not continue.",
                                     attempt=attempt, started_at=started, ended_at=time(), audio_seconds=audio)
         finally:
-            if not self.stopping.is_set():
+            if not failed:
                 with stats_lock:
                     audio = stats["audio_seconds"]
                     cues = stats["cues"]
-                if not failed and (cues > 0 or stopped):
+                if self.stopping.is_set() and listening and not stopped:
+                    self.update(scope, language, "stopped")
+                    stopped = True
+                if cues > 0 or stopped:
                     ended = time()
                     self.ledger_success(scope, language, started_at=started, ended_at=ended,
                                         duration_seconds=max(0.0, ended - started),

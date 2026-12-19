@@ -109,7 +109,7 @@ class ReplayCaptionJobs:
                 if existing and existing["status"] in ai_usage.PENDING_STATUSES:
                     started = float(existing["started_at"])
                     ended = max(checked, float(existing["ended_at"] or checked))
-                    duration = max(float(existing["duration_seconds"] or 0.0), max(0.0, ended - started))
+                    duration = max(0.0, float(existing["duration_seconds"] or 0.0))
                     ai_usage.record_failure(con, job["approval"], "replay_caption",
                                             ai_usage.live_backend("replay_caption"), status="blocked",
                                             error=restriction, event=job["event"], language=job["language"],
@@ -125,16 +125,19 @@ class ReplayCaptionJobs:
             verified_path = (self.native_source(con, job["event"], job["opens"], job["remote"])
                              if not job["origin"] and self.native_source else None)
             existing = con.execute(
-                "SELECT status,started_at FROM ai_usage_ledger WHERE job_id=? AND feature='replay_caption'",
+                "SELECT status,duration_seconds FROM ai_usage_ledger "
+                "WHERE job_id=? AND feature='replay_caption'",
                 (job["approval"],),
             ).fetchone()
             started = time.time()
-            if existing and existing["status"] in ai_usage.PENDING_STATUSES and existing["started_at"] is not None:
-                started = min(started, float(existing["started_at"]))
+            prior_duration = 0.0
+            if existing and existing["status"] in ai_usage.PENDING_STATUSES:
+                prior_duration = max(0.0, float(existing["duration_seconds"] or 0.0))
             con.execute("UPDATE live_replay_captions SET state='running' WHERE revision=?", (job["revision"],))
             ai_usage.record(con, job["approval"], "replay_caption", ai_usage.live_backend("replay_caption"),
                             status="running", event=job["event"], language=job["language"],
-                            started_at=started, ended_at=started, duration_seconds=0, metadata=metadata)
+                            started_at=started, ended_at=started, duration_seconds=prior_duration,
+                            metadata=metadata)
         state, cues = "ready", None
         vtt, transcript, error_message = b"", b"", None
         try:
@@ -163,40 +166,53 @@ class ReplayCaptionJobs:
             error_message = "Replay caption generation could not continue."
             if not self.stopping.is_set():
                 self.app.logger.exception("Replay caption generation failed unexpectedly for %s", job["event"])
-        if not self.stopping.is_set():
-            with self.tx() as con:
-                policy = team_ai_policy.load(con)[1]
-                restriction = event_captions.generation_restriction(con, job["event"], job["opens"], policy)
-                generated_cues = cues
-                if restriction:
-                    state, cues = "blocked", None
-                    error_message = restriction
-                elif cues:
-                    configured = event_captions.settings(con, job["event"], job["opens"])
-                    cues = event_captions.correct(cues, job["language"], policy, configured)
+        with self.tx() as con:
+            if self.stopping.is_set():
                 changed = con.execute(
-                    "UPDATE live_replay_captions SET state=?,cues=? WHERE revision=? AND state='running'",
-                    (state, json.dumps(cues) if cues else None, job["revision"]),
+                    "UPDATE live_replay_captions SET state='queued' WHERE revision=? AND state='running'",
+                    (job["revision"],),
                 ).rowcount
                 if changed:
                     ended = time.time()
-                    backend = (ai_usage.caption_backend(transcript, "replay_caption") if transcript
-                               else ai_usage.live_backend("replay_caption"))
-                    audio_seconds = ai_usage.cue_seconds(generated_cues) if generated_cues else 0.0
-                    tokens = ai_usage.estimate_tokens(vtt, transcript)
-                    if state == "ready":
-                        ai_usage.record(con, job["approval"], "replay_caption", backend,
-                                        event=job["event"], language=job["language"], cues=len(cues),
-                                        status="ready", started_at=started, ended_at=ended,
-                                        duration_seconds=ended - started, audio_seconds=audio_seconds,
-                                        tokens=tokens)
-                    else:
-                        ai_usage.record_failure(con, job["approval"], "replay_caption", backend,
-                                                status=state, error=error_message or state,
-                                                event=job["event"], language=job["language"],
-                                                started_at=started, ended_at=ended,
-                                                duration_seconds=ended - started,
-                                                audio_seconds=audio_seconds, tokens=tokens)
+                    ai_usage.update_ledger(
+                        con, job["approval"], "replay_caption", status="queued", error=None,
+                        event=job["event"], language=job["language"], started_at=started, ended_at=ended,
+                        duration_seconds=prior_duration + max(0.0, ended - started), metadata=metadata,
+                    )
+                return
+            policy = team_ai_policy.load(con)[1]
+            restriction = event_captions.generation_restriction(con, job["event"], job["opens"], policy)
+            generated_cues = cues
+            if restriction:
+                state, cues = "blocked", None
+                error_message = restriction
+            elif cues:
+                configured = event_captions.settings(con, job["event"], job["opens"])
+                cues = event_captions.correct(cues, job["language"], policy, configured)
+            changed = con.execute(
+                "UPDATE live_replay_captions SET state=?,cues=? WHERE revision=? AND state='running'",
+                (state, json.dumps(cues) if cues else None, job["revision"]),
+            ).rowcount
+            if changed:
+                ended = time.time()
+                duration = prior_duration + max(0.0, ended - started)
+                backend = (ai_usage.caption_backend(transcript, "replay_caption") if transcript
+                           else ai_usage.live_backend("replay_caption"))
+                audio_seconds = ai_usage.cue_seconds(generated_cues) if generated_cues else 0.0
+                tokens = ai_usage.estimate_tokens(vtt, transcript)
+                if state == "ready":
+                    ai_usage.record(con, job["approval"], "replay_caption", backend,
+                                    event=job["event"], language=job["language"], cues=len(cues),
+                                    status="ready", started_at=started, ended_at=ended,
+                                    duration_seconds=duration, audio_seconds=audio_seconds,
+                                    tokens=tokens)
+                else:
+                    ai_usage.record_failure(con, job["approval"], "replay_caption", backend,
+                                            status=state, error=error_message or state,
+                                            event=job["event"], language=job["language"],
+                                            started_at=started, ended_at=ended,
+                                            duration_seconds=duration,
+                                            audio_seconds=audio_seconds, tokens=tokens)
 
     def download(self, job, destination):
         archive = event_replay_spool.available(self.replay_root, job["event"], job["opens"], job["remote"])
@@ -256,10 +272,10 @@ def supersede_attempt(con, record):
         if existing["status"] in ai_usage.PENDING_STATUSES:
             now = time.time()
             ended = max(now, float(existing["ended_at"] or now))
-            elapsed = max(0.0, ended - float(existing["started_at"]))
+            duration = ai_usage.active_duration(existing, ended)
             con.execute("""UPDATE ai_usage_ledger SET status='superseded',error=?,ended_at=?,duration_seconds=?
                 WHERE job_id=? AND feature='replay_caption'""",
-                        (error, ended, max(float(existing["duration_seconds"] or 0.0), elapsed), approval))
+                        (error, ended, duration, approval))
         else:
             con.execute("""UPDATE ai_usage_ledger SET status='superseded',error=?
                 WHERE job_id=? AND feature='replay_caption'""", (error, approval))

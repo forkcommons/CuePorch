@@ -8,6 +8,7 @@ import math
 import re
 import secrets
 import time
+import unicodedata
 
 from flask import abort, render_template, request
 
@@ -212,7 +213,8 @@ def spreadsheet_text(value):
     index = 0
     while index < len(value):
         code = ord(value[index])
-        if not (value[index].isspace() or code < 0x20 or 0x7f <= code <= 0x9f):
+        if not (value[index].isspace() or code < 0x20 or 0x7f <= code <= 0x9f
+                or unicodedata.category(value[index]) == "Cf"):
             break
         index += 1
     if index < len(value) and value[index] in ("=", "+", "-", "@"):
