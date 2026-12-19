@@ -494,6 +494,8 @@ def requested_access(event, body, previous=(None, None)):
     password = body.get("view_password", "")
     if not isinstance(password, str) or len(password) > 256:
         abort(422, "Enter a viewing password of up to 256 characters.")
+    if not password.strip():
+        password = ""
     if event["visibility"] == "unlisted":
         return key or secrets.token_urlsafe(21), None
     if event["visibility"] == "password":

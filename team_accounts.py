@@ -121,8 +121,8 @@ def permission_from(body, *, folder=False):
     return permission
 
 
-def current(con, secure):
-    return current_digest(con, workspace_session("team", secure))
+def current(con, secure, *, touch=True):
+    return current_digest(con, workspace_session("team", secure), touch=touch)
 
 
 def current_digest(con, digest, *, touch=True):

@@ -26,6 +26,7 @@ from installed_editing import fixture
 
 LOGIN_HEADERS = {"X-CuePorch-Team": "1"}
 PUBLIC = {"visibility": "public", "embed": "anywhere", "domains": [], "download": False}
+TEAM_PASSWORD = "Testing idle team session policy 2026"
 
 
 @pytest.fixture
@@ -124,6 +125,82 @@ def invite_admin(ws, email):
     )
     assert joined.status_code == 201, joined.get_data(as_text=True)
     return admin, LOGIN_HEADERS | {"Authorization": "Bearer team-session"}
+
+
+def join_admin_member(ws, email, name):
+    invitation = ws.client.post(
+        "/api/team/invitations", headers=ws.mut,
+        json={"email": email, "role": "admin"},
+    )
+    assert invitation.status_code == 201, invitation.get_data(as_text=True)
+    client = ws.app.test_client()
+    joined = client.post(
+        "/api/team/join", headers=LOGIN_HEADERS,
+        json={
+            "invitation": invitation.get_json()["path"].split("#", 1)[1],
+            "name": name,
+            "password": TEAM_PASSWORD,
+        },
+    )
+    assert joined.status_code == 201, joined.get_data(as_text=True)
+    return client, joined.get_json()
+
+
+def idle_team_sessions(ws):
+    owner_joined = join_admin_member(ws, "idle-owner@example.test", "Idle owner")[1]
+    join_admin_member(ws, "idle-admin@example.test", "Idle administrator")
+    promoted = ws.client.put(
+        f"/api/team/owner/{owner_joined['id']}", headers=ws.mut,
+        json={"previous": None},
+    )
+    assert promoted.status_code == 204, promoted.get_data(as_text=True)
+    policy = ws.client.get("/api/team/session-policy", headers=ws.auth)
+    assert policy.status_code == 200, policy.get_data(as_text=True)
+    configured = ws.client.put("/api/team/session-policy", headers=ws.mut, json={
+        "revision": policy.get_json()["revision"], "mode": "idle",
+        "duration": 1, "unit": "hours",
+    })
+    assert configured.status_code == 200, configured.get_data(as_text=True)
+    sessions = []
+    for email, role in (
+        ("idle-owner@example.test", "owner"),
+        ("idle-admin@example.test", "admin"),
+    ):
+        client = ws.app.test_client()
+        signed_in = client.post(
+            "/api/team/session", headers=LOGIN_HEADERS,
+            json={"email": email, "password": TEAM_PASSWORD},
+        )
+        assert signed_in.status_code == 200, signed_in.get_data(as_text=True)
+        assert signed_in.get_json()["role"] == role
+        sessions.append((client, LOGIN_HEADERS | {"Authorization": "Bearer team-session"}))
+    return sessions[0][0], sessions[0][1], sessions[1][0], sessions[1][1]
+
+
+def team_session_snapshot(ws):
+    with closing(sqlite3.connect(ws.db)) as db:
+        return db.execute(
+            "SELECT token_hash,last_active,expires FROM team_session ORDER BY token_hash"
+        ).fetchall()
+
+
+def workspace_preset_snapshot(ws):
+    with closing(sqlite3.connect(ws.db)) as db:
+        return (
+            db.execute(
+                """SELECT id,kind,name,settings,revision,legacy_key,
+                          requires_password,created,updated
+                   FROM workspace_preset ORDER BY id"""
+            ).fetchall(),
+            db.execute(
+                """SELECT kind,preset_id,password_hash,updated
+                   FROM workspace_preset_default ORDER BY kind"""
+            ).fetchall(),
+            db.execute(
+                """SELECT kind,scope,target,preset_id,password_hash,updated
+                   FROM workspace_preset_apply ORDER BY kind,scope,target"""
+            ).fetchall(),
+        )
 
 
 def lifecycle(ws, kind, base_settings, edit_settings, *, edit_name, password=None,
@@ -2671,3 +2748,497 @@ def test_unified_presets_institution_export_includes_custom_fonts(workspace):
     with pytest.raises(ValueError, match="Preset font verification failed"):
         export(ws.root, ws.db, failed)
     assert not failed.exists()
+
+
+def test_unified_presets_idle_owner_registration_preset_save(workspace):
+    ws = workspace
+    showcase = ws.client.post("/api/showcases", headers=ws.mut, json={})
+    assert showcase.status_code == 201, showcase.get_data(as_text=True)
+    showcase_id = showcase.get_json()["id"]
+    owner, owner_headers, admin, admin_headers = idle_team_sessions(ws)
+    endpoint = f"/api/showcases/{showcase_id}/registration"
+    form = owner.get(endpoint, headers=owner_headers)
+    assert form.status_code == 200, form.get_data(as_text=True)
+    form = form.get_json()
+
+    admin_name = "Idle admin registration"
+    started = time.monotonic()
+    denied = admin.put(endpoint, headers=admin_headers, json={
+        "revision": form["revision"],
+        "settings": form["settings"] | {"heading": admin_name},
+        "preset_name": admin_name,
+    })
+    elapsed = time.monotonic() - started
+    assert denied.status_code == 403, denied.get_data(as_text=True)
+    assert elapsed < 8
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT 1 FROM viewer_form_preset WHERE name=?", (admin_name,)
+        ).fetchone() is None
+        assert db.execute(
+            "SELECT 1 FROM workspace_preset WHERE kind='registration' AND name=?",
+            (admin_name,),
+        ).fetchone() is None
+
+    owner_name = "Idle owner registration"
+    started = time.monotonic()
+    saved = owner.put(endpoint, headers=owner_headers, json={
+        "revision": form["revision"],
+        "settings": form["settings"] | {"heading": owner_name},
+        "preset_name": owner_name,
+    })
+    elapsed = time.monotonic() - started
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    assert elapsed < 8
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT 1 FROM viewer_form_preset WHERE name=?", (owner_name,)
+        ).fetchone() is not None
+        promoted = db.execute(
+            "SELECT settings FROM workspace_preset WHERE kind='registration' AND name=?",
+            (owner_name,),
+        ).fetchone()
+    assert promoted is not None and json.loads(promoted[0])["heading"] == owner_name
+
+
+def test_unified_presets_idle_owner_gets_are_read_only_and_writer_tolerant(workspace):
+    ws = workspace
+    created = ws.client.post("/api/presets", headers=ws.mut, json={
+        "kind": "watch", "name": "Idle read only watch",
+        "settings": {"theme": "dark", "background": "#123456", "show_title": False},
+    })
+    assert created.status_code == 201, created.get_data(as_text=True)
+    uid = created.get_json()["id"]
+    owner, owner_headers, admin, admin_headers = idle_team_sessions(ws)
+    before_sessions = team_session_snapshot(ws)
+    before_presets = workspace_preset_snapshot(ws)
+
+    lock = sqlite3.connect(ws.db, timeout=30)
+    lock.execute("PRAGMA busy_timeout=30000")
+    lock.execute("BEGIN IMMEDIATE")
+    results = {}
+
+    def run_gets():
+        try:
+            for key, client, headers, path in (
+                ("list", owner, owner_headers, "/api/presets"),
+                ("watch", owner, owner_headers, "/api/presets?kind=watch"),
+                ("detail", owner, owner_headers, f"/api/presets/{uid}"),
+                ("export", owner, owner_headers, f"/api/presets/{uid}/export"),
+                ("denied", admin, admin_headers, "/api/presets"),
+            ):
+                results[key] = client.get(path, headers=headers).status_code
+        except BaseException as error:
+            results["error"] = repr(error)
+
+    worker = threading.Thread(target=run_gets, daemon=True)
+    started = time.monotonic()
+    try:
+        worker.start()
+        worker.join(8)
+        finished = not worker.is_alive()
+        elapsed = time.monotonic() - started
+    finally:
+        lock.rollback()
+        lock.close()
+    worker.join(35)
+    assert finished, "Preset GETs must not wait for an active SQLite writer"
+    assert elapsed < 8
+    assert results == {
+        "list": 200, "watch": 200, "detail": 200, "export": 200, "denied": 403,
+    }, results
+    assert team_session_snapshot(ws) == before_sessions
+    assert workspace_preset_snapshot(ws) == before_presets
+
+
+def test_unified_presets_startup_backfill_advances_and_cleans_stale(workspace):
+    ws = workspace
+    watch_settings = json.dumps({"theme": "dark", "background": "#224466"})
+    form_settings = json.dumps({"enabled": True, "heading": "Pending registration"})
+    upload_settings = json.dumps({
+        "visibility": "unlisted", "embed": "anywhere", "domains": [], "download": False,
+    })
+    owner_id = uuid.uuid4().hex
+    admin_id = uuid.uuid4().hex
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.executemany(
+            "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
+            [(f"000 Invalid watch {index:02d}", "{" if index % 2 == 0 else "[]")
+             for index in range(25)] + [("   ", watch_settings), ("\t\n", watch_settings)],
+        )
+        db.executemany(
+            "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
+            [(f"Watch {index:04d}", watch_settings) for index in range(2001)],
+        )
+        db.execute(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            ("000 Invalid form", "{"),
+        )
+        db.execute(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            ("Pending registration", form_settings),
+        )
+        db.executemany(
+            """INSERT INTO team_member(id,email,name,role,password_hash,joined,removed)
+               VALUES(?,?,?,?,?,?,NULL)""",
+            [
+                (owner_id, "pending-owner@example.test", "Pending owner", "owner", "unused", 0.0),
+                (admin_id, "pending-admin@example.test", "Pending admin", "admin", "unused", 0.0),
+            ],
+        )
+        db.executemany(
+            "INSERT OR REPLACE INTO library_upload_defaults VALUES(?,?,NULL)",
+            [(actor, upload_settings) for actor in (
+                "operator", "team:" + owner_id, "team:" + admin_id,
+            )],
+        )
+
+    def restart():
+        with ExitStack() as cleanup:
+            second = institution.create_app(
+                ws.root, ws.db, secrets.token_urlsafe(32), "Station"
+            )
+            for name, stop in second.extensions.items():
+                if name.startswith("stop_") and callable(stop):
+                    cleanup.callback(stop)
+
+    restart()
+    with closing(sqlite3.connect(ws.db)) as db:
+        watches = {row[0] for row in db.execute(
+            "SELECT name FROM workspace_preset WHERE kind='watch'"
+        )}
+        assert len(watches) == 2000
+        assert {"Watch 0000", "Watch 1999"} <= watches
+        assert "Watch 2000" not in watches
+        assert db.execute(
+            """SELECT 1 FROM workspace_preset
+               WHERE kind='registration' AND name='Pending registration'"""
+        ).fetchone() is not None
+        upload_keys = dict(db.execute(
+            """SELECT legacy_key,count(*) FROM workspace_preset
+               WHERE kind='upload' GROUP BY legacy_key"""
+        ).fetchall())
+        assert upload_keys == {
+            "upload:operator": 1, f"upload:team:{owner_id}": 1,
+        }
+
+    stale_id = "z" * 32
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
+                   requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (stale_id, "watch", "Removed legacy watch", watch_settings, "stale",
+             "appearance:watch:Removed legacy", 0, 0.0, 0.0),
+        )
+
+    restart()
+    with closing(sqlite3.connect(ws.db)) as db:
+        watches = {row[0] for row in db.execute(
+            "SELECT name FROM workspace_preset WHERE kind='watch'"
+        )}
+        assert watches == {f"Watch {index:04d}" for index in range(2001)}
+        assert db.execute(
+            "SELECT 1 FROM workspace_preset WHERE id=?", (stale_id,)
+        ).fetchone() is None
+        upload_keys = dict(db.execute(
+            """SELECT legacy_key,count(*) FROM workspace_preset
+               WHERE kind='upload' GROUP BY legacy_key"""
+        ).fetchall())
+        assert upload_keys == {
+            "upload:operator": 1, f"upload:team:{owner_id}": 1,
+        }
+        assert db.execute(
+            """SELECT count(*) FROM workspace_preset
+               WHERE kind='registration' AND name='Pending registration'"""
+        ).fetchone()[0] == 1
+
+
+def test_unified_presets_sharing_policy_withdrawal_resets_upload_presets(workspace):
+    ws = workspace
+    admin, admin_headers = invite_admin(ws, "withdrawal-admin@example.test")
+    protected = ws.client.post("/api/presets", headers=ws.mut, json={
+        "kind": "upload", "name": "Protected upload default", "default": True,
+        "requires_new_password": True, "password": "Protected upload secret 2026",
+        "settings": {
+            "visibility": "password", "embed": "anywhere", "domains": [],
+            "download": False, "upload_metadata": {"license": "cc0"},
+        },
+    })
+    assert protected.status_code == 201, protected.get_data(as_text=True)
+    protected = protected.get_json()
+    public = ws.client.post("/api/presets", headers=ws.mut, json={
+        "kind": "upload", "name": "Public upload option",
+        "settings": {
+            "visibility": "public", "embed": "anywhere", "domains": [], "download": False,
+        },
+    })
+    assert public.status_code == 201, public.get_data(as_text=True)
+    public = public.get_json()
+
+    fallback = admin.get("/api/library/upload-defaults", headers=admin_headers)
+    assert fallback.status_code == 200, fallback.get_data(as_text=True)
+    fallback = fallback.get_json()
+    assert fallback["visibility"] == "password" and fallback["has_password"] is True
+    assert fallback["upload_metadata"] == {"license": "cc0"}
+
+    policy = ws.client.get("/api/team/sharing-policy", headers=ws.auth)
+    assert policy.status_code == 200, policy.get_data(as_text=True)
+    policy = policy.get_json()
+    rules = policy["rules"]
+    rules["admin"]["modes"] = ["private"]
+    rules["contributor"]["modes"] = ["private"]
+    changed = ws.client.put("/api/team/sharing-policy", headers=ws.mut, json={
+        "revision": policy["revision"], "rules": rules,
+    })
+    assert changed.status_code == 200, changed.get_data(as_text=True)
+
+    listed = ws.client.get("/api/presets?kind=upload", headers=ws.auth)
+    assert listed.status_code == 200, listed.get_data(as_text=True)
+    listed = listed.get_json()
+    presets = {preset["id"]: preset for preset in listed["presets"]}
+    assert set(presets) == {protected["id"], public["id"]}
+    assert listed["defaults"]["upload"] == protected["id"]
+    for preset in presets.values():
+        assert preset["settings"]["visibility"] == "private"
+        assert preset["settings"]["embed"] == "disabled"
+        assert preset["settings"]["domains"] == []
+        assert preset["settings"]["download"] is False
+        assert preset["requires_new_password"] is False
+    assert presets[protected["id"]]["settings"]["upload_metadata"] == {"license": "cc0"}
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT count(*) FROM workspace_preset WHERE kind='upload' AND requires_password<>0"
+        ).fetchone()[0] == 0
+        assert db.execute(
+            "SELECT password_hash FROM workspace_preset_default WHERE kind='upload'"
+        ).fetchone()[0] is None
+        assert db.execute(
+            "SELECT password_hash FROM library_upload_defaults WHERE actor='operator'"
+        ).fetchone()[0] is None
+    for client, headers in ((admin, admin_headers), (ws.client, ws.auth)):
+        defaults = client.get("/api/library/upload-defaults", headers=headers)
+        assert defaults.status_code == 200, defaults.get_data(as_text=True)
+        defaults = defaults.get_json()
+        assert defaults["visibility"] == "private"
+        assert defaults["has_password"] is False
+        assert defaults["upload_metadata"] == {"license": "cc0"}
+
+    uploaded = admin.post("/api/library/uploads", headers=admin_headers, data={
+        "file": (io.BytesIO(ws.clip), "Withdrawn upload default.mp4"),
+        "upload_id": str(uuid.uuid4()),
+    })
+    assert uploaded.status_code == 201, uploaded.get_data(as_text=True)
+    assert uploaded.get_json()["visibility"] == "private"
+
+
+def test_legacy_team_preset_gets_are_read_only_and_writer_tolerant(workspace):
+    ws = workspace
+    owner, owner_headers, admin, admin_headers = idle_team_sessions(ws)
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
+            ("Legacy Idle Watch", json.dumps({"theme": "dark", "background": "#224466"})),
+        )
+    before_sessions = team_session_snapshot(ws)
+    before_presets = workspace_preset_snapshot(ws)
+
+    lock = sqlite3.connect(ws.db, timeout=30)
+    lock.execute("PRAGMA busy_timeout=30000")
+    lock.execute("BEGIN IMMEDIATE")
+    results = {}
+
+    def run_gets():
+        try:
+            results["list"] = owner.get(
+                "/api/team/presets", headers=owner_headers
+            ).status_code
+            results["export"] = owner.get(
+                "/api/team/presets/export", headers=owner_headers,
+                query_string={
+                    "kind": "video_appearance_preset", "surface": "watch",
+                    "name": "Legacy Idle Watch",
+                },
+            ).status_code
+            results["appearance"] = owner.get(
+                "/api/team/presets/appearance", headers=owner_headers,
+                query_string={"surface": "watch", "name": "Legacy Idle Watch"},
+            ).status_code
+            results["denied"] = admin.get(
+                "/api/team/presets/appearance", headers=admin_headers,
+                query_string={"surface": "watch", "name": "Legacy Idle Watch"},
+            ).status_code
+        except BaseException as error:
+            results["error"] = repr(error)
+
+    worker = threading.Thread(target=run_gets, daemon=True)
+    started = time.monotonic()
+    try:
+        worker.start()
+        worker.join(8)
+        finished = not worker.is_alive()
+        elapsed = time.monotonic() - started
+    finally:
+        lock.rollback()
+        lock.close()
+    worker.join(35)
+    assert finished, "Legacy preset GETs must not wait for an active SQLite writer"
+    assert elapsed < 8
+    assert results == {
+        "list": 200, "export": 200, "appearance": 200, "denied": 403,
+    }, results
+    assert team_session_snapshot(ws) == before_sessions
+    assert workspace_preset_snapshot(ws) == before_presets
+
+
+def test_event_series_whitespace_password_handling(workspace):
+    ws = workspace
+    draft_response = ws.client.post("/api/event-series", headers=ws.mut, json={})
+    assert draft_response.status_code == 201, draft_response.get_data(as_text=True)
+    draft = draft_response.get_json()
+    body = {
+        "revision": draft["revision"],
+        "slug": "whitespace-series",
+        "settings": draft["settings"] | {
+            "title": "Whitespace series", "visibility": "password",
+        },
+        "view_password": "   ",
+    }
+    denied = ws.client.put(
+        f"/api/event-series/{draft['id']}", headers=ws.mut, json=body
+    )
+    assert denied.status_code == 422, denied.get_data(as_text=True)
+    assert "Enter a password for series viewers." in denied.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT 1 FROM live_series_access WHERE series=?", (draft["id"],)
+        ).fetchone() is None
+
+    raw_password = "  series pass  "
+    saved = ws.client.put(
+        f"/api/event-series/{draft['id']}", headers=ws.mut,
+        json=body | {"view_password": raw_password},
+    )
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    saved = saved.get_json()
+    with closing(sqlite3.connect(ws.db)) as db:
+        digest = db.execute(
+            "SELECT password_hash FROM live_series_access WHERE series=?", (draft["id"],)
+        ).fetchone()[0]
+    assert check_password_hash(digest, raw_password)
+    assert not check_password_hash(digest, "series pass")
+
+    retained = ws.client.put(
+        f"/api/event-series/{draft['id']}", headers=ws.mut, json={
+            "revision": saved["revision"],
+            "slug": "whitespace-series",
+            "settings": saved["settings"],
+            "view_password": "   ",
+        },
+    )
+    assert retained.status_code == 200, retained.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT password_hash FROM live_series_access WHERE series=?", (draft["id"],)
+        ).fetchone()[0] == digest
+
+
+def test_live_event_whitespace_password_handling(workspace):
+    ws = workspace
+    now = datetime.now(timezone.utc)
+    body = {
+        "title": "Whitespace live event",
+        "slug": "whitespace-live-event",
+        "visibility": "password",
+        "type": "live",
+        "latency": "standard",
+        "save_replay": False,
+        "view_password": "   ",
+        "schedule": {
+            "start": (now + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
+            "end": (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M"),
+            "repeat": "none",
+            "timezone": "UTC",
+            "count": None,
+        },
+    }
+    denied = ws.client.post("/api/live-events", headers=ws.mut, json=body)
+    assert denied.status_code == 422, denied.get_data(as_text=True)
+    assert "Enter a password for event viewers." in denied.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT 1 FROM live_event WHERE slug=?", ("whitespace-live-event",)
+        ).fetchone() is None
+
+    raw_password = "  event pass  "
+    created = ws.client.post(
+        "/api/live-events", headers=ws.mut,
+        json=body | {"view_password": raw_password},
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    event_id = created.get_json()["id"]
+    with closing(sqlite3.connect(ws.db)) as db:
+        digest = db.execute(
+            "SELECT password_hash FROM live_event_access WHERE event=?", (event_id,)
+        ).fetchone()[0]
+    assert check_password_hash(digest, raw_password)
+    assert not check_password_hash(digest, "event pass")
+
+    retained = ws.client.put(
+        f"/api/live-events/{event_id}", headers=ws.mut,
+        json=body | {"revision": created.get_json()["revision"], "view_password": "   "},
+    )
+    assert retained.status_code == 200, retained.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT password_hash FROM live_event_access WHERE event=?", (event_id,)
+        ).fetchone()[0] == digest
+
+
+def test_showcase_whitespace_password_handling(workspace):
+    ws = workspace
+    created = ws.client.post("/api/showcases", headers=ws.mut, json={})
+    assert created.status_code == 201, created.get_data(as_text=True)
+    created = created.get_json()
+    body = {
+        "revision": created["revision"],
+        "slug": "whitespace-showcase",
+        "settings": created["settings"] | {"visibility": "password"},
+        "password": "   ",
+    }
+    denied = ws.client.put(
+        f"/api/showcases/{created['id']}", headers=ws.mut, json=body
+    )
+    assert denied.status_code == 422, denied.get_data(as_text=True)
+    assert "Set a password for this showcase." in denied.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT password FROM video_showcase WHERE id=?", (created["id"],)
+        ).fetchone()[0] is None
+
+    raw_password = "  showcase pass  "
+    saved = ws.client.put(
+        f"/api/showcases/{created['id']}", headers=ws.mut,
+        json=body | {"password": raw_password},
+    )
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    saved = saved.get_json()
+    with closing(sqlite3.connect(ws.db)) as db:
+        digest = db.execute(
+            "SELECT password FROM video_showcase WHERE id=?", (created["id"],)
+        ).fetchone()[0]
+    assert digest and check_password_hash(digest, raw_password)
+    assert not check_password_hash(digest, "showcase pass")
+
+    retained = ws.client.put(
+        f"/api/showcases/{created['id']}", headers=ws.mut, json={
+            "revision": saved["revision"],
+            "slug": "whitespace-showcase",
+            "settings": saved["settings"],
+            "password": "   ",
+        },
+    )
+    assert retained.status_code == 200, retained.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT password FROM video_showcase WHERE id=?", (created["id"],)
+        ).fetchone()[0] == digest

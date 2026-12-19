@@ -560,7 +560,7 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
             abort(409, "Registration cannot gate a designated public record.")
         name = text_field(body.get("preset_name", ""), "a registration preset name", 80)
         if name:
-            owner = credential_owner()
+            owner = credential_owner(con)
             save_preset(con, name, updated)
             try:
                 import unified_presets

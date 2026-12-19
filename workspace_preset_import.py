@@ -148,14 +148,14 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
 
     @app.get("/api/team/presets")
     def list_presets():
-        actor = staff()
         same_origin(secure_site(origin))
-        try:
-            credential_owner()
-            owner = True
-        except Forbidden:
-            owner = False
-        with tx() as con:
+        with tx(write=False) as con:
+            actor = staff(con, touch=False)
+            try:
+                credential_owner(con, touch=False)
+                owner = True
+            except Forbidden:
+                owner = False
             entries = []
             if owner:
                 entries.extend(dict(row, kind=APPEARANCE) for row in con.execute(
@@ -170,12 +170,12 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
 
     @app.get("/api/team/presets/export")
     def export_preset():
-        actor = staff()
         same_origin(secure_site(origin))
         kind, name, surface = (request.args.get(field) for field in ("kind", "name", "surface"))
-        if kind != UPLOAD:
-            credential_owner()
-        with tx() as con:
+        with tx(write=False) as con:
+            actor = staff(con, touch=False)
+            if kind != UPLOAD:
+                credential_owner(con, touch=False)
             if kind == APPEARANCE:
                 row = con.execute("SELECT name,surface,settings FROM video_appearance_preset WHERE surface=? AND name=?",
                                   (surface, name)).fetchone()
@@ -194,12 +194,12 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
 
     @app.get("/api/team/presets/appearance")
     def export_appearance_preset():
-        credential_owner()
         same_origin(secure_site(origin))
         surface, name = request.args.get("surface"), request.args.get("name")
-        if surface is None and name is None:
-            return private("", 204)
-        with tx() as con:
+        with tx(write=False) as con:
+            credential_owner(con, touch=False)
+            if surface is None and name is None:
+                return private("", 204)
             row = con.execute("""SELECT name,settings FROM video_appearance_preset
                               WHERE surface=? AND name=?""", (surface, name)).fetchone()
             if row is None:

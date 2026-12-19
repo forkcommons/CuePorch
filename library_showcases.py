@@ -607,6 +607,8 @@ def register(app, tx, staff, credential_owner, read_works, title_for, root, oper
             password = body.get("password", "")
             if not isinstance(password, str) or len(password) > 256:
                 abort(422, "Enter a password of up to 256 characters.")
+            if not password.strip():
+                password = ""
             hashed = (generate_password_hash(password) if password else row["password"]) if values["visibility"] == "password" else None
             if values["visibility"] == "password" and not hashed:
                 abort(422, "Set a password for this showcase.")

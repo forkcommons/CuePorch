@@ -34,6 +34,12 @@ SECRET_KEYS = {"password", "password_hash"}
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 LEGACY_BACKFILL_LIMIT = 2000
 LEGACY_BACKFILL_OWNERS = 100
+LEGACY_CLEANUP_BATCH = 500
+LEGACY_TRIM_CHARS = (
+    " \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f\x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def _password_value(body):
@@ -295,25 +301,13 @@ def _sync_legacy_record(con, kind, name, settings, legacy_key, requires):
     return uid
 
 
-def _legacy_present(con, kind, legacy_key):
+def _legacy_present(kind, legacy_key, appearance, registrations):
     if kind in ("watch", "embed"):
         parts = legacy_key.split(":", 2)
-        if len(parts) != 3:
-            return False
-        return any(
-            row["name"].strip() == parts[2]
-            for row in con.execute(
-                "SELECT name FROM video_appearance_preset WHERE surface=?", (parts[1],)
-            )
-        )
+        return len(parts) == 3 and parts[2] in appearance.get(parts[1], ())
     if kind == "registration":
         parts = legacy_key.split(":", 1)
-        if len(parts) != 2:
-            return False
-        return any(
-            row["name"].strip() == parts[1]
-            for row in con.execute("SELECT name FROM viewer_form_preset")
-        )
+        return len(parts) == 2 and parts[1] in registrations
     return True
 
 
@@ -323,15 +317,53 @@ def _remove_preset_row(con, uid):
     con.execute("DELETE FROM workspace_preset WHERE id=?", (uid,))
 
 
-def _sync_shared_legacy(con, limit=None):
-    def rows(sql):
-        if limit is not None:
-            return con.execute(sql + " LIMIT ?", (limit,))
-        return con.execute(sql)
+def _cleanup_stale_shared_legacy(con):
+    appearance = {}
+    for row in con.execute("SELECT surface,name FROM video_appearance_preset"):
+        appearance.setdefault(row["surface"], set()).add(row["name"].strip())
+    registrations = {
+        row["name"].strip() for row in con.execute("SELECT name FROM viewer_form_preset")
+    }
+    last_id = ""
+    while True:
+        batch = con.execute(
+            """SELECT id,kind,legacy_key FROM workspace_preset
+               WHERE kind IN ('embed','watch','registration') AND legacy_key IS NOT NULL
+                 AND id>?
+               ORDER BY id LIMIT ?""",
+            (last_id, LEGACY_CLEANUP_BATCH),
+        ).fetchall()
+        if not batch:
+            break
+        for row in batch:
+            if not _legacy_present(row["kind"], row["legacy_key"], appearance, registrations):
+                _remove_preset_row(con, row["id"])
+        last_id = batch[-1]["id"]
 
-    for row in rows(
+
+def _sync_shared_legacy(con, limit=None):
+    if limit is None:
+        appearance_rows = con.execute(
             """SELECT surface,name,settings FROM video_appearance_preset
-               ORDER BY surface,name"""):
+               ORDER BY surface,name"""
+        )
+    else:
+        appearance_rows = con.execute(
+            """SELECT v.surface,v.name,v.settings FROM video_appearance_preset v
+               WHERE v.surface IN ('watch','embed')
+                 AND CASE WHEN json_valid(v.settings) THEN json_type(v.settings) END='object'
+                 AND length(trim(v.name,?)) BETWEEN 1 AND 80
+                 AND NOT EXISTS (
+                     SELECT 1 FROM workspace_preset w
+                     WHERE w.kind=v.surface
+                       AND (w.legacy_key COLLATE NOCASE =
+                            ('appearance:' || v.surface || ':' || trim(v.name,?))
+                            OR (w.name=trim(v.name,?) AND w.legacy_key IS NOT NULL))
+                 )
+               ORDER BY v.surface,v.name LIMIT ?""",
+            (LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, limit),
+        )
+    for row in appearance_rows:
         surface = row["surface"]
         if surface not in library_appearance.SURFACES:
             continue
@@ -347,7 +379,25 @@ def _sync_shared_legacy(con, limit=None):
         values = library_appearance.expanded_settings(surface, raw)
         _sync_legacy_record(con, surface, name, values,
                             _appearance_legacy_key(surface, name), 0)
-    for row in rows("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
+    if limit is None:
+        registration_rows = con.execute(
+            "SELECT name,settings FROM viewer_form_preset ORDER BY name"
+        )
+    else:
+        registration_rows = con.execute(
+            """SELECT v.name,v.settings FROM viewer_form_preset v
+               WHERE CASE WHEN json_valid(v.settings) THEN json_type(v.settings) END='object'
+                 AND length(trim(v.name,?)) BETWEEN 1 AND 80
+                 AND NOT EXISTS (
+                     SELECT 1 FROM workspace_preset w
+                     WHERE w.kind='registration'
+                       AND (w.legacy_key COLLATE NOCASE = ('registration:' || trim(v.name,?))
+                            OR (w.name=trim(v.name,?) AND w.legacy_key IS NOT NULL))
+                 )
+               ORDER BY v.name LIMIT ?""",
+            (LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, LEGACY_TRIM_CHARS, limit),
+        )
+    for row in registration_rows:
         try:
             raw = json.loads(row["settings"])
         except (TypeError, ValueError):
@@ -360,11 +410,7 @@ def _sync_shared_legacy(con, limit=None):
         values = library_registration.configured(raw)
         _sync_legacy_record(con, "registration", name, values,
                             _registration_legacy_key(name), 0)
-    for row in rows(
-            """SELECT id,kind,legacy_key FROM workspace_preset
-               WHERE kind IN ('embed','watch','registration') AND legacy_key IS NOT NULL"""):
-        if not _legacy_present(con, row["kind"], row["legacy_key"]):
-            _remove_preset_row(con, row["id"])
+    _cleanup_stale_shared_legacy(con)
 
     review = con.execute(
         "SELECT settings,password_hash FROM review_defaults WHERE id=1"
@@ -447,6 +493,30 @@ def _sync_upload_legacy(con, actor):
             _set_default_row(con, "upload", uid, upload["password_hash"])
 
 
+def reconcile_withdrawn_upload_modes(con, removed):
+    """Reset unified upload presets whose visibility mode was withdrawn."""
+    if not removed:
+        return
+    for row in con.execute("SELECT * FROM workspace_preset WHERE kind='upload'").fetchall():
+        try:
+            raw = json.loads(row["settings"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(raw, dict) or raw.get("visibility") not in removed:
+            continue
+        settings = dict(raw)
+        settings.update(library_privacy.DEFAULTS)
+        settings.pop("password", None)
+        settings.pop("password_hash", None)
+        uid = _update_row(con, row, settings, requires=False)
+        _set_apply_password_hash(con, uid, None)
+        con.execute(
+            """UPDATE workspace_preset_default SET password_hash=NULL,updated=?
+               WHERE kind='upload' AND preset_id=? AND password_hash IS NOT NULL""",
+            (time.time(), uid),
+        )
+
+
 def sync_from_legacy(con, actor):
     """Make legacy per-feature presets visible in the unified store without losing edits."""
     if not _workspace_owner(con, actor):
@@ -458,12 +528,20 @@ def sync_from_legacy(con, actor):
 def backfill_legacy(con):
     """Bounded startup promotion of pre-existing legacy presets into the unified store."""
     _sync_shared_legacy(con, LEGACY_BACKFILL_LIMIT)
-    actors = ["operator"]
-    for row in con.execute(
-            """SELECT id FROM team_member
-               WHERE removed IS NULL AND role='owner' ORDER BY id LIMIT ?""",
-            (LEGACY_BACKFILL_OWNERS,)):
-        actors.append("team:" + row["id"])
+    actors = [
+        row["actor"] for row in con.execute(
+            """SELECT d.actor FROM library_upload_defaults d
+               WHERE (d.actor='operator' OR EXISTS (
+                          SELECT 1 FROM team_member m
+                          WHERE m.removed IS NULL AND m.role='owner'
+                            AND d.actor='team:' || m.id))
+                 AND NOT EXISTS (
+                     SELECT 1 FROM workspace_preset w
+                     WHERE w.kind='upload' AND w.legacy_key='upload:' || d.actor)
+               ORDER BY d.actor LIMIT ?""",
+            (LEGACY_BACKFILL_OWNERS,),
+        )
+    ]
     for actor in actors:
         _sync_upload_legacy(con, actor)
 
@@ -1578,12 +1656,12 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing,
 
     @app.get("/api/presets")
     def list_workspace_presets():
-        credential_owner()
         same_origin(secure_site(origin))
-        kind = request.args.get("kind")
-        if kind is not None and kind not in KINDS:
-            abort(400, "Choose a supported preset kind.")
         with tx(write=False) as con:
+            credential_owner(con, touch=False)
+            kind = request.args.get("kind")
+            if kind is not None and kind not in KINDS:
+                abort(400, "Choose a supported preset kind.")
             query = "SELECT * FROM workspace_preset"
             params = ()
             if kind is not None:
@@ -1603,9 +1681,9 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing,
 
     @app.get("/api/presets/<uid>")
     def get_workspace_preset(uid):
-        credential_owner()
         same_origin(secure_site(origin))
         with tx(write=False) as con:
+            credential_owner(con, touch=False)
             return private(_serialize(con, _preset_row(con, uid)))
 
     @app.post("/api/presets")
@@ -1674,9 +1752,9 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing,
 
     @app.get("/api/presets/<uid>/export")
     def export_workspace_preset(uid):
-        credential_owner()
         same_origin(secure_site(origin))
         with tx(write=False) as con:
+            credential_owner(con, touch=False)
             return private(_export_preset(con, _preset_row(con, uid)))
 
     @app.post("/api/presets/import")

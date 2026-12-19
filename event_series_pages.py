@@ -69,6 +69,8 @@ def requested_password(body, values, previous=None):
     password = body.get("view_password", "")
     if not isinstance(password, str) or len(password) > 256:
         abort(422, "Enter a password of up to 256 characters.")
+    if not password.strip():
+        password = ""
     if values["visibility"] != "password":
         return None
     if not (password or previous):

@@ -84,6 +84,8 @@ def withdraw_removed_modes(con, removed):
     for table in ("library_upload_defaults", "library_folder_privacy"):
         con.executemany(f"""UPDATE {table} SET settings=json_patch(settings,?),password_hash=NULL
             WHERE json_extract(settings,'$.visibility')=?""", [(json.dumps(sharing.DEFAULTS), mode) for mode in removed])
+    import unified_presets
+    unified_presets.reconcile_withdrawn_upload_modes(con, removed)
     return withdrawn
 
 

@@ -376,25 +376,25 @@ def create_app(root, database, operator, institution, simulation=None, *,
         tx, operator, team_origin, app.extensions["account_reset_delivery"],
     )
 
-    def team_member(con=None):
+    def team_member(con=None, *, touch=True):
         if not has_request_context() or request.headers.get("Authorization") != "Bearer " + team_accounts.SESSION_MARKER:
             return None
         secure = secure_site(team_origin)
         same_origin(secure)
         if con is not None:
-            return team_accounts.current(con, secure)
+            return team_accounts.current(con, secure, touch=touch)
         with closing(sqlite3.connect(database, timeout=30)) as lookup:
             lookup.row_factory = sqlite3.Row
             with lookup:
-                return team_accounts.current(lookup, secure)
+                return team_accounts.current(lookup, secure, touch=touch)
 
-    def team_contributor(con=None):
-        member = team_member(con)
+    def team_contributor(con=None, *, touch=True):
+        member = team_member(con, touch=touch)
         if not member or member["role"] not in (*team_accounts.CONTRIBUTORS, *team_accounts.MANAGERS):
             abort(403)
         return member
 
-    def operator_name(con=None):
+    def operator_name(con=None, *, touch=True):
         if actor := g.get("event_api_actor"):
             return actor
         actor = next(
@@ -407,20 +407,20 @@ def create_app(root, database, operator, institution, simulation=None, *,
         )
         if actor is not None:
             return actor
-        member = team_member(con)
+        member = team_member(con, touch=touch)
         return team_accounts.actor_id(member) if member and member["role"] in team_accounts.MANAGERS else None
 
-    def staff():
-        actor = operator_name()
+    def staff(con=None, *, touch=True):
+        actor = operator_name(con, touch=touch)
         if not actor:
             abort(403)
         return actor
 
     cloudfront_bandwidth.register(app, tx, staff)
 
-    def credential_owner():
-        actor = staff()
-        member = team_member()
+    def credential_owner(con=None, *, touch=True):
+        actor = staff(con, touch=touch)
+        member = team_member(con, touch=touch)
         if member and member["role"] != "owner":
             abort(403, "Only the workspace Owner can manage these credentials.")
         return actor
