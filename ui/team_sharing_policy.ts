@@ -122,7 +122,8 @@ function readRow(row: HTMLFieldSetElement): SharingRule {
 }
 
 function syncRows(rows: Map<Role, HTMLFieldSetElement>) {
-  if (rows === mainRows && !explicitRoles.has("contributor_plus")) {
+  const mirrorPlus = rows === mainRows && !explicitRoles.has("contributor_plus");
+  if (mirrorPlus) {
     const contributor = rows.get("contributor");
     const plus = rows.get("contributor_plus");
     if (contributor && plus) setRow(plus, readRow(contributor));
@@ -130,10 +131,13 @@ function syncRows(rows: Map<Role, HTMLFieldSetElement>) {
   for (const role of roleOrder) {
     const row = rows.get(role);
     if (!row) continue;
+    const roleParents = mirrorPlus && role === "contributor"
+      ? parents[role].filter(parent => parent !== "contributor_plus")
+      : parents[role];
     for (const field of [...modes, ...features]) {
       if (field === "private") continue;
       const option = checkbox(row, field);
-      const allowed = parents[role].every(parent => {
+      const allowed = roleParents.every(parent => {
         const parentRow = rows.get(parent);
         return !parentRow || checkbox(parentRow, field).checked;
       });
