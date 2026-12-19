@@ -1,6 +1,6 @@
 {
   "name": "cueporch-ui",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc --strict --target ES2022 --module ES2022 --outDir ../integrations/wordpress/cueporch-video ../integrations/wordpress/editor-picker.ts ../integrations/wordpress/post-video-block.ts && node build_vendor.mjs"
