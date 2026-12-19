@@ -473,24 +473,23 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
         if library_registration.active(con, "video", slug) is not None:
             return False
         handoff = library_peer_handoff.get(con, slug)
-        work = works_by_id.get(slug)
-        if work is None:
-            return False
         if handoff and handoff["state"] == "pending":
             return False
+        privacy_row = library_privacy.get_privacy(con, slug)
+        settings = json.loads(privacy_row["settings"]) if privacy_row is not None else None
+        if settings is not None and settings["visibility"] != "public":
+            return False
+        work = works_by_id.get(slug)
+        if work is None:
+            return True
         if work.get("asset_type", "video") != "video" or library_privacy.playback(work) is None:
             return False
-        privacy_row = library_privacy.get_privacy(con, slug)
-        if privacy_row is not None:
-            settings = json.loads(privacy_row["settings"])
-            if settings["visibility"] != "public" or not vimeo_privacy.permits(work, settings):
-                return False
-        elif handoff is not None or (
+        if settings is not None:
+            return vimeo_privacy.permits(work, settings)
+        return not handoff and not (
             isinstance(work.get("source_privacy"), str)
             and work["source_privacy"] not in ("public", "anybody")
-        ):
-            return False
-        return True
+        )
 
     def set_review_cookie(response, name, token, uid, seconds, *, path=None):
         response.set_cookie(
