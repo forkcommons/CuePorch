@@ -113,16 +113,22 @@ def import_defaults(con, actor, kind, record, settings, body, replace, enforce_s
     requires_password = record.get("requires_new_password")
     if type(requires_password) is not bool:
         abort(400, "Include the preset's password requirement.")
-    password = body.get("password")
-    if (requires_password or (not review and settings.get("visibility") == "password")) and not password:
+    password, remove_password = review_settings.requested_password(body)
+    protected = requires_password or (
+        not review and settings.get("visibility") == "password"
+    )
+    if protected and password is None:
         abort(400, "Enter a new password to import this protected preset.")
-    if "password" in body:
-        settings = settings | {"password": password}
+    payload = dict(settings)
+    if password is not None:
+        payload["password"] = password
 
     if review:
-        review_settings.save_defaults(con, settings)
+        if remove_password:
+            payload["remove_password"] = True
+        review_settings.save_defaults(con, payload)
     else:
-        library_privacy.save_upload_defaults(con, actor, settings, enforce_sharing)
+        library_privacy.save_upload_defaults(con, actor, payload, enforce_sharing)
 
 
 def appearance_settings(con, record, replace, package=None):
@@ -252,8 +258,13 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                         settings = review_settings.DEFAULTS | settings
                     else:
                         settings.setdefault(library_upload_metadata.FIELD, {})
-                    if record.get("requires_new_password") is False and settings.get("visibility") != "password":
-                        body = body | {"password": ""}
+                if (record.get("requires_new_password") is False
+                        and settings.get("visibility") != "password"):
+                    supplied, _ = review_settings.requested_password(body)
+                    if supplied is None:
+                        body = {
+                            key: value for key, value in body.items() if key != "password"
+                        } | {"remove_password": True}
                 import_defaults(con, actor, kind, record, settings, body, replace, enforce_sharing)
             else:
                 abort(400, "Choose an appearance, registration, review or upload preset.")

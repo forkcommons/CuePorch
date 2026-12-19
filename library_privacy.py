@@ -157,6 +157,8 @@ def requested_settings(body, previous_hash=None):
     embed = body.get("embed")
     domains = body.get("domains", [])
     password = body.get("password", "")
+    if password is None:
+        password = ""
     download = body.get("download", False)
     if not isinstance(visibility, str) or visibility not in MODES:
         abort(400, "Choose a visibility setting.")
@@ -166,6 +168,8 @@ def requested_settings(body, previous_hash=None):
         abort(400, "Use valid embed and download settings.")
     if not isinstance(password, str) or len(password) > 256:
         abort(400, "Enter a password of up to 256 characters.")
+    if not password.strip():
+        password = ""
     if visibility == "private":
         return DEFAULTS, None
     if visibility == "embed_only" and embed == "disabled":

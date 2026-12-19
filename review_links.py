@@ -61,7 +61,7 @@ def session_digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def register(app, tx, staff, get_work, title_for, root, replace_video, read_works, protection):
+def register(app, tx, staff, credential_owner, get_work, title_for, root, replace_video, read_works, protection):
     proxies = library_analytics.configured_proxies()
 
     def locate(con, work, uid):
@@ -100,7 +100,6 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
         if not isinstance(body, dict):
             abort(400)
         name = body.get("name")
-        password = body.get("password")
         expires = body.get("expires", time.time() + REVIEW_LIFETIME)
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 128:
             abort(400, "Give the review link a name.")
@@ -110,14 +109,11 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
             or not math.isfinite(expires)
         ):
             abort(400, "Choose a future expiration date.")
-        if password is not None and (
-            not isinstance(password, str) or len(password) > 256
-        ):
-            abort(400, "Enter a password of up to 256 characters.")
+        password, remove_password = review_settings.requested_password(body)
         for name_of_setting in ("allow_download", "allow_versions"):
             if type(body.get(name_of_setting, False)) is not bool:
                 abort(400, "Use a valid review permission.")
-        return name.strip(), expires, password
+        return name.strip(), expires, password, remove_password
 
     def new_review_link(con, uid, work, body, folder=None):
         defaults, default_hash = review_settings.read_defaults(con)
@@ -144,12 +140,13 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
             | {"expires": time.time() + defaults["lifetime_seconds"]}
             | body
         )
-        name, expires, password = link_fields(choices)
-        password_hash = (
-            (generate_password_hash(password) if password else None)
-            if "password" in body
-            else default_hash
-        )
+        name, expires, password, remove_password = link_fields(choices)
+        if remove_password:
+            password_hash = None
+        elif password is not None:
+            password_hash = generate_password_hash(password)
+        else:
+            password_hash = default_hash
         review_settings.insert_link(
             con, uid, work, name, expires, password_hash, choices
         )
@@ -285,15 +282,17 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                 abort(404)
             if not preset["enabled"] or preset["expires"] is None or preset["expires"] <= time.time():
                 abort(400, "This Vimeo link needs a new review link with a future expiration.")
-            password = body.get("password")
-            if preset["needs_password"] and (not isinstance(password, str) or not password):
+            password, remove_password = review_settings.requested_password(body)
+            if preset["needs_password"] and password is None:
                 abort(400, "Set a new password for this replacement review link.")
+            if not preset["needs_password"] and password is None:
+                remove_password = True
             choices = {
                 key: preset[key] for key in (
                     "name", "expires", "allow_download", "allow_versions", "allow_comment",
                     "allow_status", "allow_resolved", "dark", "show_other_videos",
                 )
-            } | {"password": password, "logo": None}
+            } | {"password": password, "logo": None, "remove_password": remove_password}
             uid = secrets.token_urlsafe(32)
             new_review_link(con, uid, work, choices)
             con.execute("INSERT INTO vimeo_review_replacement VALUES(?,?,?)", (work, source, uid))
@@ -312,17 +311,20 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
             enabled = body.get("enabled", bool(row["enabled"]))
             if type(enabled) is not bool:
                 abort(400)
+            password_changed = False
             if "name" in body:
-                name, expires, password = link_fields(body)
+                name, expires, password, remove_password = link_fields(body)
                 review_feedback.save_settings(
                     con, uid, review_feedback.settings(con, uid) | body
                 )
                 review_settings.write_appearance(con, uid, body)
-                password_hash = (
-                    (generate_password_hash(password) if password else None)
-                    if "password" in body
-                    else row["password_hash"]
-                )
+                if remove_password:
+                    password_hash = None
+                elif password is not None:
+                    password_hash = generate_password_hash(password)
+                else:
+                    password_hash = row["password_hash"]
+                password_changed = remove_password or password is not None
                 con.execute(
                     """UPDATE review_link SET name=?,expires=?,password_hash=?,
                        allow_download=?,allow_versions=?,enabled=? WHERE id=?""",
@@ -337,10 +339,18 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                     ),
                 )
             else:
+                password, remove_password = review_settings.requested_password(body)
+                if remove_password or password is not None:
+                    password_hash = None if remove_password else generate_password_hash(password)
+                    password_changed = True
+                    con.execute(
+                        "UPDATE review_link SET password_hash=? WHERE id=?",
+                        (password_hash, uid),
+                    )
                 con.execute(
                     "UPDATE review_link SET enabled=? WHERE id=?", (enabled, uid)
                 )
-            if not enabled or "password" in body:
+            if not enabled or password_changed:
                 con.execute("DELETE FROM review_session WHERE link=?", (uid,))
                 con.execute("DELETE FROM review_preview WHERE link=?", (uid,))
                 review_push.forget(con, uid)
@@ -617,7 +627,7 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
         confidential,
         session_digest,
     )
-    review_settings.register(app, tx, staff)
+    review_settings.register(app, tx, staff, credential_owner)
 
     @app.get("/review/notifications-worker.js")
     def review_notification_worker():

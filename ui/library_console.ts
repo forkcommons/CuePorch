@@ -1443,9 +1443,9 @@ async function reviewLinksDialog(work: Work) {
       dark: fields.dark.input.checked,
       show_other_videos: fields.showOthers.input.checked,
       logo: reviewLogo,
-      ...(password || fields.removePassword.input.checked
-        ? { password: fields.removePassword.input.checked ? "" : password }
-        : {}),
+      ...(fields.removePassword.input.checked
+        ? { remove_password: true }
+        : password ? { password } : {}),
     };
   };
   function populate(link?: ReviewLink) {

@@ -316,6 +316,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
         intake_watch.migrate(db)
         folder_slack.migrate(db)
         vimeo_analytics_history.initialize(db)
+        db.row_factory = sqlite3.Row
+        unified_presets.backfill_legacy(db)
         SCHEMA_VERSION = 1
         current_schema = db.execute("PRAGMA user_version").fetchone()[0]
         if current_schema < SCHEMA_VERSION:
@@ -849,7 +851,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @app.route("/api/migration/account-form", methods=["GET", "POST"])
     def migration_account_form():
-        staff()
+        if request.method == "POST":
+            actor = credential_owner()
+        else:
+            actor = None
+            staff()
         account = migration_account()
         if not account:
             abort(409, "Preview the Vimeo account before importing its lead-capture form.")
@@ -859,6 +865,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
             with tx() as con:
                 saved = library_registration.save_vimeo_account_form(
                     con, account, source, document["settings"], document["source_enabled"])
+                try:
+                    import unified_presets
+                    unified_presets.sync_from_legacy(con, actor)
+                except sqlite3.OperationalError:
+                    pass
             return private(saved, 201)
         with tx() as con:
             saved = migration_account_form_snapshot(con, account)
@@ -2564,7 +2575,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             manifest_cache["sig"] = None
 
     start_editor, start_file_links, start_ai_drafts, replace_video = library_actions.register(
-        app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
+        app, tx, staff, credential_owner, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
         authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
         team_member, recommendation_viewer,
     )
@@ -2640,7 +2651,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     facebook_profile_live_connection = facebook_live.ProfileLiveConnection(tx, operator, sharing_access)
     linkedin_live_connection = linkedin_live.LiveConnection(tx, operator, sharing_access)
     linkedin_member_live_connection = linkedin_live.ProfileLiveConnection(tx, operator, sharing_access)
-    library_events.register(app, tx, staff, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
+    library_events.register(app, tx, staff, credential_owner, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
                             operator, root, read_library_works, institution, remember_work, sharing_access, enforce_sharing,
                             ai_actor, hubspot, marketo=marketo, mailchimp=mailchimp, salesforce=salesforce,
                             youtube_live_connection=youtube_live_connection, facebook_live_connection=facebook_live_connection,
@@ -2659,7 +2670,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
         return team_ai_policy.load(con)[1]["viewer_questions"]
 
     library_showcases.register(
-        app, tx, staff, read_library_works, library_actions.title_for, root, operator,
+        app, tx, staff, credential_owner, read_library_works, library_actions.title_for, root, operator,
         vimeo_privacy.permits, os.environ.get("CUEPORCH_PUBLIC_URL", ""), questions_enabled, viewing_preferences,
         team_origin, operator_name, team_member, can_edit, action,
     )

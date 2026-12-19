@@ -64,6 +64,21 @@ def test_metadata_defaults_and_folder_inheritance(tmp_path, monkeypatch):
             assert created.ok, created.text()
             return created.json()["id"]
 
+        unified_theme = "Unified upload theme"
+        created_theme = api.post(
+            "/api/presets",
+            headers={
+                "X-CuePorch-Team": "1",
+                "Authorization": f"Bearer {operator}",
+            },
+            data={
+                "kind": "theme",
+                "name": unified_theme,
+                "settings": {"theme": "dark", "background": "#123456", "font": "mono"},
+            },
+        )
+        assert created_theme.status == 201, created_theme.text()
+
         assert api.put(DEFAULTS, data=PUBLIC).ok
         existing = upload("Earlier edition")
         assert existing.status == 201, existing.text()
@@ -78,16 +93,24 @@ def test_metadata_defaults_and_folder_inheritance(tmp_path, monkeypatch):
         dialog.get_by_label("Content rating").select_option("mature")
         dialog.get_by_label("Copyright license").select_option("by-sa")
         dialog.get_by_label("Public comments").select_option("false")
+        theme_select = dialog.get_by_label("Page theme preset")
+        assert unified_theme in theme_select.locator("option").all_text_contents()
+        theme_select.select_option(label=unified_theme)
         dialog.get_by_role("button", name="Save upload metadata").click()
         expect(dialog.get_by_role("status")).to_have_text("Upload metadata saved for new videos.")
         dialog.get_by_role("button", name="Close").click()
-        assert api.get(DEFAULTS).json()["visibility"] == "public"
+        saved_defaults = api.get(DEFAULTS).json()
+        assert saved_defaults["visibility"] == "public"
+        assert saved_defaults["upload_metadata"]["theme_preset"] == unified_theme
+        assert unified_theme in saved_defaults["appearance_presets"]["theme"]
         assert details(old_id) == old
 
         actor = upload("Series edition")
         assert actor.status == 201, actor.text()
         actor_id = actor.json()["id"]
         assert metadata(details(actor_id)) == ("mature", "by-sa", False)
+        actor_appearance = api.get(f"/api/library/work/{actor_id}/appearance/watch").json()["settings"]
+        assert (actor_appearance["theme"], actor_appearance["background"]) == ("dark", "#123456")
 
         parent = folder("Station Programs")
         child = folder("Nightly programs", parent)
@@ -100,13 +123,20 @@ def test_metadata_defaults_and_folder_inheritance(tmp_path, monkeypatch):
         folder_dialog = page.get_by_role("dialog", name="Folder privacy")
         folder_dialog.get_by_label("Content rating").select_option("all")
         folder_dialog.get_by_label("Copyright license").select_option("cc0")
+        folder_theme = folder_dialog.get_by_label("Page theme preset")
+        assert unified_theme in folder_theme.locator("option").all_text_contents()
+        folder_theme.select_option(label=unified_theme)
         folder_dialog.get_by_role("button", name="Save upload metadata").click()
         expect(folder_dialog.get_by_role("status")).to_have_text("Upload metadata saved for new videos.")
         folder_dialog.get_by_role("button", name="Close").click()
+        parent_saved = api.get(parent_policy).json()
+        assert parent_saved["upload_metadata"]["theme_preset"] == unified_theme
+        assert unified_theme in parent_saved["appearance_presets"]["theme"]
         assert api.put(child_policy, data={"upload_metadata": {"allow_public_comments": True}}).ok
         effective = api.get(child_policy).json()
         assert effective["inherited"] and effective["settings"]["visibility"] == "public"
         assert metadata(effective["effective_upload_metadata"]) == ("all", "cc0", True)
+        assert effective["effective_upload_metadata"]["theme_preset"] == unified_theme
 
         identity = str(uuid4())
         inherited = upload("Folder edition", child, identity)

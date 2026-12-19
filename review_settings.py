@@ -41,6 +41,23 @@ def read_defaults(con):
     ] if row else None
 
 
+def requested_password(body):
+    """Return a nonblank replacement password and whether removal was explicit."""
+    remove = body.get("remove_password", False)
+    if type(remove) is not bool:
+        abort(400, "Choose whether to remove the saved password.")
+    password = body.get("password")
+    if password is None:
+        password = ""
+    if not isinstance(password, str) or len(password) > 256:
+        abort(400, "Enter a password of up to 256 characters.")
+    if not password.strip():
+        password = ""
+    if remove and password:
+        abort(400, "Enter a new password or remove the saved password, not both.")
+    return (password or None), remove
+
+
 def appearance(con, uid):
     row = con.execute(
         "SELECT settings FROM review_appearance WHERE link=?", (uid,)
@@ -126,11 +143,11 @@ def save_defaults(con, body):
         "SELECT 1 FROM review_logo WHERE digest=?", (logo,)
     ).fetchone()):
         abort(400, "Choose an uploaded review logo.")
-    if "password" in body:
-        password = body["password"]
-        if not isinstance(password, str) or len(password) > 256:
-            abort(400, "Enter a password of up to 256 characters.")
-        password_hash = generate_password_hash(password) if password else None
+    password, remove_password = requested_password(body)
+    if remove_password:
+        password_hash = None
+    elif password is not None:
+        password_hash = generate_password_hash(password)
     con.execute("INSERT OR REPLACE INTO review_defaults VALUES(1,?,?)", (json.dumps(updated), password_hash))
     return updated | {"password": bool(password_hash)}
 
@@ -145,7 +162,7 @@ def logo_mime(content):
     abort(415, "Choose a JPEG, PNG or WebP logo.")
 
 
-def register(app, tx, staff):
+def register(app, tx, staff, credential_owner):
     @app.get("/api/review-defaults")
     def review_defaults():
         staff()
@@ -155,7 +172,7 @@ def register(app, tx, staff):
 
     @app.put("/api/review-defaults")
     def save_review_defaults():
-        actor = staff()
+        actor = credential_owner()
         request.max_content_length = 16384
         body = request.get_json()
         if not isinstance(body, dict):

@@ -216,12 +216,15 @@ def save_preset(con, surface, name, values, *, replace=True):
                    DO UPDATE SET settings=excluded.settings""", (surface, name, json.dumps(values)))
 
 
-def register(app, tx, staff, get_work, read_works, title_for, root):
+def register(app, tx, staff, credential_owner, get_work, read_works, title_for, root):
     @app.route("/api/library/work/<uid>/appearance/<surface>", methods=["GET", "PUT", "DELETE"])
     def video_appearance(uid, surface):
         actor = staff()
         if surface not in SURFACES:
             abort(404)
+        body = request.get_json() if request.method == "PUT" else None
+        if request.method == "PUT" and isinstance(body, dict) and body.get("preset_name") is not None:
+            credential_owner()
         with tx() as con:
             work = get_work(con, uid)
             if work.get("asset_type", "video") != "video":
@@ -234,7 +237,6 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
                 except sqlite3.OperationalError:
                     pass
             if request.method == "PUT":
-                body = request.get_json()
                 if isinstance(body, dict) and body.get("logo"):
                     blob = source_logo_blob(root, work, surface, body.get("logo"))
                     if blob:
@@ -280,7 +282,7 @@ def register(app, tx, staff, get_work, read_works, title_for, root):
 
     @app.delete("/api/library/appearance-preset/<surface>/<path:name>")
     def delete_appearance_preset(surface, name):
-        staff()
+        credential_owner()
         if surface not in SURFACES:
             abort(404)
         with tx() as con:

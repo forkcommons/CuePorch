@@ -32,6 +32,8 @@ ASSET_KINDS = {
 }
 SECRET_KEYS = {"password", "password_hash"}
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+LEGACY_BACKFILL_LIMIT = 2000
+LEGACY_BACKFILL_OWNERS = 100
 
 
 def _password_value(body):
@@ -40,7 +42,7 @@ def _password_value(body):
     value = body["password"]
     if not isinstance(value, str) or len(value) > 256:
         abort(400, "Enter a password of up to 256 characters.")
-    return value or None
+    return value if value.strip() else None
 
 
 def _check_protected_password(body, password, protected):
@@ -321,12 +323,15 @@ def _remove_preset_row(con, uid):
     con.execute("DELETE FROM workspace_preset WHERE id=?", (uid,))
 
 
-def sync_from_legacy(con, actor):
-    """Make legacy per-feature presets visible in the unified store without losing edits."""
-    if not _workspace_owner(con, actor):
-        return
-    for row in con.execute(
-            "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name"):
+def _sync_shared_legacy(con, limit=None):
+    def rows(sql):
+        if limit is not None:
+            return con.execute(sql + " LIMIT ?", (limit,))
+        return con.execute(sql)
+
+    for row in rows(
+            """SELECT surface,name,settings FROM video_appearance_preset
+               ORDER BY surface,name"""):
         surface = row["surface"]
         if surface not in library_appearance.SURFACES:
             continue
@@ -342,7 +347,7 @@ def sync_from_legacy(con, actor):
         values = library_appearance.expanded_settings(surface, raw)
         _sync_legacy_record(con, surface, name, values,
                             _appearance_legacy_key(surface, name), 0)
-    for row in con.execute("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
+    for row in rows("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
         try:
             raw = json.loads(row["settings"])
         except (TypeError, ValueError):
@@ -355,7 +360,7 @@ def sync_from_legacy(con, actor):
         values = library_registration.configured(raw)
         _sync_legacy_record(con, "registration", name, values,
                             _registration_legacy_key(name), 0)
-    for row in con.execute(
+    for row in rows(
             """SELECT id,kind,legacy_key FROM workspace_preset
                WHERE kind IN ('embed','watch','registration') AND legacy_key IS NOT NULL"""):
         if not _legacy_present(con, row["kind"], row["legacy_key"]):
@@ -392,6 +397,8 @@ def sync_from_legacy(con, actor):
                     or default["default_password_hash"] != review["password_hash"]):
                 _set_apply_password_hash(con, uid, review["password_hash"])
 
+
+def _sync_upload_legacy(con, actor):
     upload = con.execute(
         "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
     ).fetchone()
@@ -438,6 +445,27 @@ def sync_from_legacy(con, actor):
             uid = _update_row(con, target, settings, legacy_key=key, requires=requires)
         if uid is not None and (default is None or default["id"] == uid):
             _set_default_row(con, "upload", uid, upload["password_hash"])
+
+
+def sync_from_legacy(con, actor):
+    """Make legacy per-feature presets visible in the unified store without losing edits."""
+    if not _workspace_owner(con, actor):
+        return
+    _sync_shared_legacy(con)
+    _sync_upload_legacy(con, actor)
+
+
+def backfill_legacy(con):
+    """Bounded startup promotion of pre-existing legacy presets into the unified store."""
+    _sync_shared_legacy(con, LEGACY_BACKFILL_LIMIT)
+    actors = ["operator"]
+    for row in con.execute(
+            """SELECT id FROM team_member
+               WHERE removed IS NULL AND role='owner' ORDER BY id LIMIT ?""",
+            (LEGACY_BACKFILL_OWNERS,)):
+        actors.append("team:" + row["id"])
+    for actor in actors:
+        _sync_upload_legacy(con, actor)
 
 
 def _placement_folder(con, uid):
@@ -495,6 +523,22 @@ def _folder_assignment(con, uid, kind):
     return None
 
 
+def _nearest_appearance_setting(con, uid, kind):
+    for folder in _ancestors(con, _placement_folder(con, uid)):
+        row = _assignment(con, kind, "folder", folder)
+        if row is not None:
+            return _settings(row)
+    default = _default_preset(con, kind)
+    return _settings(default) if default is not None else None
+
+
+def _effective_theme(con, uid):
+    work = _assignment(con, "theme", "work", uid)
+    if work is not None:
+        return _settings(work)
+    return _nearest_appearance_setting(con, uid, "theme")
+
+
 def appearance_for_work(con, uid, surface):
     if surface not in library_appearance.SURFACES:
         return None
@@ -506,36 +550,12 @@ def appearance_for_work(con, uid, surface):
                 return _settings(direct)
         default = _default_preset(con, surface)
         return _settings(default) if default is not None else None
-    for index, folder in enumerate(ancestors):
-        watch = _assignment(con, "watch", "folder", folder)
-        theme = _assignment(con, "theme", "folder", folder)
-        if watch is None and theme is None:
-            continue
-        if watch is not None:
-            base = _settings(watch)
-            if theme is not None:
-                return _apply_theme(base, _settings(theme))
-            return base
-        base = None
-        for parent in ancestors[index + 1:]:
-            found = _assignment(con, "watch", "folder", parent)
-            if found is not None:
-                base = _settings(found)
-                break
-        if base is None:
-            default = _default_preset(con, "watch")
-            base = _settings(default) if default is not None else None
-        if base is None:
-            base = library_appearance.surface_defaults("watch")
-        return _apply_theme(base, _settings(theme))
-    default = _default_preset(con, "watch")
-    theme = _default_preset(con, "theme")
-    if default is not None:
-        base = _settings(default)
-        return _apply_theme(base, _settings(theme)) if theme is not None else base
-    if theme is not None:
-        return _apply_theme(library_appearance.surface_defaults("watch"), _settings(theme))
-    return None
+    watch = _nearest_appearance_setting(con, uid, "watch")
+    theme = _effective_theme(con, uid)
+    if watch is None and theme is None:
+        return None
+    base = watch if watch is not None else library_appearance.surface_defaults("watch")
+    return _apply_theme(base, theme) if theme is not None else base
 
 
 def clear_work_appearance(con, uid, surface):
@@ -681,13 +701,14 @@ def _mirror_registration(con, name, settings, old_name=None):
 
 def _save_review_default(con, settings, password_supplied, password_value, clear_hash):
     if password_supplied and (
-            not isinstance(password_value, str) or not password_value or len(password_value) > 256):
+            not isinstance(password_value, str) or not password_value.strip()
+            or len(password_value) > 256):
         abort(400, "Enter a password of up to 256 characters.")
     body = dict(settings)
     if password_supplied:
         body["password"] = password_value
     elif clear_hash:
-        body["password"] = ""
+        body["remove_password"] = True
     saved = review_settings.save_defaults(con, body)
     saved.pop("password", None)
     row = con.execute("SELECT password_hash FROM review_defaults WHERE id=1").fetchone()
@@ -1090,9 +1111,8 @@ def _apply_preset(con, read_works, action, enforce_sharing, row, body):
             library_appearance.store(con, uid, "embed", settings)
             _record_apply(con, "embed", "work", uid, row["id"], None)
         elif kind == "watch":
-            theme = _assignment(con, "theme", "work", uid)
-            snapshot = (_apply_theme(settings, _settings(theme))
-                        if theme is not None else settings)
+            theme = _effective_theme(con, uid)
+            snapshot = _apply_theme(settings, theme) if theme is not None else settings
             library_appearance.store(con, uid, "watch", snapshot)
             _record_apply(con, "watch", "work", uid, row["id"], None)
         elif kind == "theme":
@@ -1558,13 +1578,12 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing,
 
     @app.get("/api/presets")
     def list_workspace_presets():
-        actor = credential_owner()
+        credential_owner()
         same_origin(secure_site(origin))
         kind = request.args.get("kind")
         if kind is not None and kind not in KINDS:
             abort(400, "Choose a supported preset kind.")
-        with tx() as con:
-            sync_from_legacy(con, actor)
+        with tx(write=False) as con:
             query = "SELECT * FROM workspace_preset"
             params = ()
             if kind is not None:
@@ -1584,10 +1603,9 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing,
 
     @app.get("/api/presets/<uid>")
     def get_workspace_preset(uid):
-        actor = credential_owner()
+        credential_owner()
         same_origin(secure_site(origin))
-        with tx() as con:
-            sync_from_legacy(con, actor)
+        with tx(write=False) as con:
             return private(_serialize(con, _preset_row(con, uid)))
 
     @app.post("/api/presets")
@@ -1656,10 +1674,9 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing,
 
     @app.get("/api/presets/<uid>/export")
     def export_workspace_preset(uid):
-        actor = credential_owner()
+        credential_owner()
         same_origin(secure_site(origin))
-        with tx() as con:
-            sync_from_legacy(con, actor)
+        with tx(write=False) as con:
             return private(_export_preset(con, _preset_row(con, uid)))
 
     @app.post("/api/presets/import")

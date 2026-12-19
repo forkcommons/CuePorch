@@ -283,7 +283,7 @@ def check_review_links(page, base, auth, work, review_update):
             "allow_download": False,
             "allow_versions": False,
             "allow_comment": False,
-            "password": "",
+            "remove_password": True,
         },
         timeout=10,
     )

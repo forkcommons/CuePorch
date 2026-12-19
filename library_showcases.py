@@ -309,7 +309,7 @@ def content_policy(con, work, permits, showcase, embed, ancestor, internal, *, c
     return file, policy
 
 
-def register(app, tx, staff, read_works, title_for, root, operator, permits, public_url, questions_enabled,
+def register(app, tx, staff, credential_owner, read_works, title_for, root, operator, permits, public_url, questions_enabled,
              viewing_preferences, team_origin, operator_name, team_member, can_edit, action):
     access = URLSafeTimedSerializer(operator, salt="cueporch-showcase-access")
     media = URLSafeTimedSerializer(operator, salt="cueporch-showcase-media")
@@ -673,13 +673,13 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
 
     @app.route("/api/showcases/<uid>/registration", methods=["GET", "PUT", "POST"])
     def showcase_registration(uid):
-        actor = staff()
+        staff()
         with tx() as con:
             get_showcase(con, uid)
             source = con.execute("SELECT source FROM video_showcase_migration WHERE showcase=?", (uid,)).fetchone()
             return private(library_registration.operator_form(con, "showcase", uid,
                                                               vimeo_source=source["source"] if source else None,
-                                                              actor=actor))
+                                                              credential_owner=credential_owner))
 
     @app.post("/api/showcases/<uid>/registration/import")
     def import_showcase_registrants(uid):

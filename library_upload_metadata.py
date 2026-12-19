@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS library_folder_upload_metadata(
 """
 DETAIL_FIELDS = {"rating", "license", "allow_public_comments", "allow_viewer_collections", "hide_stats"}
 SWITCHES = ("keep_source", "allow_public_comments", "allow_viewer_collections", "hide_stats")
-PRESETS = {"embed_preset": "embed", "page_preset": "watch", "theme_preset": "watch"}
+PRESETS = {"embed_preset": "embed", "page_preset": "watch", "theme_preset": "theme"}
 FIELDS = DETAIL_FIELDS | PRESETS.keys() | {"keep_source", "link_expiry_days", "auto_caption_language"}
 FIELD = "upload_metadata"
 
@@ -72,9 +72,25 @@ def theme_preset(con, name):
 
 
 def appearance_presets(con):
-    result = {"watch": [], "embed": []}
+    result = {"watch": [], "embed": [], "theme": []}
     for row in con.execute("SELECT surface,name FROM video_appearance_preset ORDER BY name COLLATE NOCASE"):
         result[row["surface"]].append(row["name"])
+    result["theme"] = list(result["watch"])
+    seen = {name.casefold() for name in result["theme"]}
+    try:
+        rows = con.execute(
+            """SELECT name FROM workspace_preset WHERE kind='theme'
+               ORDER BY name COLLATE NOCASE"""
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    for row in rows:
+        name = row["name"]
+        folded = name.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        result["theme"].append(name)
     return result
 
 

@@ -6,8 +6,11 @@ import io
 import json
 import secrets
 import sqlite3
+import threading
+import time
 import uuid
 from contextlib import ExitStack, closing
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from PIL import Image
@@ -15,7 +18,9 @@ import pytest
 from werkzeug.security import check_password_hash
 
 import institution
+import unified_presets
 from export_institution import export
+from installed_brand_kits import FIXTURE_FONT
 from installed_editing import fixture
 
 
@@ -100,6 +105,25 @@ def assert_no_secrets(text, *secrets_to_check):
         if secret:
             assert secret not in text
     assert "password_hash" not in text
+
+
+def invite_admin(ws, email):
+    invitation = ws.client.post(
+        "/api/team/invitations", headers=ws.mut,
+        json={"email": email, "role": "admin"},
+    )
+    assert invitation.status_code == 201, invitation.get_data(as_text=True)
+    admin = ws.app.test_client()
+    joined = admin.post(
+        "/api/team/join", headers=LOGIN_HEADERS,
+        json={
+            "invitation": invitation.get_json()["path"].split("#", 1)[1],
+            "name": "Preset administrator",
+            "password": "Testing preset ownership boundaries",
+        },
+    )
+    assert joined.status_code == 201, joined.get_data(as_text=True)
+    return admin, LOGIN_HEADERS | {"Authorization": "Bearer team-session"}
 
 
 def lifecycle(ws, kind, base_settings, edit_settings, *, edit_name, password=None,
@@ -625,13 +649,14 @@ def test_unified_presets_scope_precedence(workspace):
 
     assert appearance(outside)["background"] == "#555555"
     assert appearance(outside)["theme"] == "dark" and appearance(outside)["show_title"] is False
-    assert appearance(folder_work)["background"] == "#222222"
-    assert appearance(folder_work)["show_title"] is True and appearance(folder_work)["theme"] == "light"
-    assert appearance(item)["background"] == "#333333"
+    assert appearance(folder_work)["background"] == "#555555"
+    assert appearance(folder_work)["show_title"] is True and appearance(folder_work)["theme"] == "dark"
+    assert appearance(item)["background"] == "#555555"
+    assert appearance(item)["show_title"] is True and appearance(item)["theme"] == "dark"
     apply(theme_folder["id"], theme_folder["revision"], "folder", parent)
     assert appearance(folder_work)["background"] == "#666666"
     assert appearance(folder_work)["theme"] == "dark" and appearance(folder_work)["show_title"] is True
-    assert appearance(item)["background"] == "#333333"
+    assert appearance(item)["background"] == "#555555"
 
     reg_default = create("registration", "Registration default",
                          {"enabled": True, "heading": "Default form"})
@@ -1332,6 +1357,12 @@ def test_unified_presets_unicode_legacy_names_survive_sync(workspace):
     client = ws.client
     watch_settings = json.dumps({"theme": "dark", "background": "#224466"})
     form_settings = json.dumps({"enabled": True, "heading": "Unicode registration"})
+
+    def sync():
+        with closing(sqlite3.connect(ws.db)) as db, db:
+            db.row_factory = sqlite3.Row
+            unified_presets.sync_from_legacy(db, "operator")
+
     with closing(sqlite3.connect(ws.db)) as db, db:
         db.execute(
             "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
@@ -1345,6 +1376,7 @@ def test_unified_presets_unicode_legacy_names_survive_sync(workspace):
             "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
             ("CAFÉ", form_settings),
         )
+    sync()
 
     def fetch(kind):
         response = client.get("/api/presets?kind=" + kind, headers=ws.auth)
@@ -1376,6 +1408,7 @@ def test_unified_presets_unicode_legacy_names_survive_sync(workspace):
             "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
             ("MÉLANGE", watch_settings),
         )
+    sync()
     migrated = fetch("watch")
     migrated_row = next(preset for preset in migrated if preset["name"] == "MÉLANGE")
     with closing(sqlite3.connect(ws.db)) as db, db:
@@ -1383,6 +1416,7 @@ def test_unified_presets_unicode_legacy_names_survive_sync(workspace):
             "UPDATE workspace_preset SET legacy_key=? WHERE id=?",
             ("appearance:watch:mélange", migrated_row["id"]),
         )
+    sync()
     migrated_again = fetch("watch")
     assert any(preset["name"] == "MÉLANGE" for preset in migrated_again)
     with closing(sqlite3.connect(ws.db)) as db:
@@ -1719,3 +1753,921 @@ def test_unified_presets_update_name_case_insensitive(workspace):
     assert updated_upload["id"] == case_upload["id"]
     assert updated_upload["name"] == "CASE UPLOAD"
     assert updated_upload["workspace_default"] is True
+
+
+def test_unified_presets_global_legacy_mutations_require_owner(workspace):
+    ws = workspace
+    client = ws.client
+    work = upload_video(ws, "Owner gated work")
+    admin, admin_headers = invite_admin(ws, "legacy-owner-gate@example.test")
+
+    def rows(sql, params=()):
+        with closing(sqlite3.connect(ws.db)) as db:
+            return db.execute(sql, params).fetchall()
+
+    denied_watch = admin.put(
+        f"/api/library/work/{work}/appearance/watch", headers=admin_headers,
+        json={"theme": "dark", "background": "#123456", "preset_name": "Admin Watch"},
+    )
+    assert denied_watch.status_code == 403
+    assert rows("SELECT 1 FROM video_appearance_preset WHERE surface='watch' AND name='Admin Watch'") == []
+    assert rows("SELECT 1 FROM workspace_preset WHERE kind='watch' AND name='Admin Watch'") == []
+    allowed_watch = admin.put(
+        f"/api/library/work/{work}/appearance/watch", headers=admin_headers,
+        json={"theme": "dark", "background": "#123456"},
+    )
+    assert allowed_watch.status_code == 200, allowed_watch.get_data(as_text=True)
+    saved_watch = client.put(
+        f"/api/library/work/{work}/appearance/watch", headers=ws.mut,
+        json={"theme": "light", "background": "#abcdef", "preset_name": "Owner Watch"},
+    )
+    assert saved_watch.status_code == 200, saved_watch.get_data(as_text=True)
+    assert rows(
+        "SELECT 1 FROM video_appearance_preset WHERE surface='watch' AND name='Owner Watch'"
+    ) != []
+    promoted_watch = rows(
+        "SELECT id,settings FROM workspace_preset WHERE kind='watch' AND name='Owner Watch'"
+    )
+    assert len(promoted_watch) == 1 and json.loads(promoted_watch[0][1])["background"] == "#abcdef"
+    listed_watch = client.get("/api/presets?kind=watch", headers=ws.auth)
+    assert listed_watch.status_code == 200
+    assert any(
+        item["name"] == "Owner Watch" for item in listed_watch.get_json()["presets"]
+    )
+
+    denied_delete = admin.delete(
+        "/api/library/appearance-preset/watch/Owner%20Watch", headers=admin_headers
+    )
+    assert denied_delete.status_code == 403
+    assert rows(
+        "SELECT 1 FROM video_appearance_preset WHERE surface='watch' AND name='Owner Watch'"
+    ) != []
+    assert rows("SELECT 1 FROM workspace_preset WHERE kind='watch' AND name='Owner Watch'") != []
+    removed = client.delete(
+        "/api/library/appearance-preset/watch/Owner%20Watch", headers=ws.mut
+    )
+    assert removed.status_code == 204
+    assert rows(
+        "SELECT 1 FROM video_appearance_preset WHERE surface='watch' AND name='Owner Watch'"
+    ) == []
+    assert rows("SELECT 1 FROM workspace_preset WHERE kind='watch' AND name='Owner Watch'") == []
+
+    review_secret = "Owner review defaults secret 2026"
+    owner_review = client.put("/api/review-defaults", headers=ws.mut, json={
+        "auto_create": True, "allow_versions": True, "dark": True, "password": review_secret,
+    })
+    assert owner_review.status_code == 200, owner_review.get_data(as_text=True)
+    legacy_hash = rows("SELECT password_hash FROM review_defaults WHERE id=1")[0][0]
+    assert check_password_hash(legacy_hash, review_secret)
+    review_rows = rows(
+        """SELECT id,settings,requires_password FROM workspace_preset
+           WHERE kind='review' AND legacy_key='review:default'"""
+    )
+    assert len(review_rows) == 1 and review_rows[0][2] == 1
+    unified_review_id, unified_review_before = review_rows[0][0], review_rows[0][1]
+    denied_review = admin.put("/api/review-defaults", headers=admin_headers, json={
+        "auto_create": False, "allow_versions": False, "dark": False, "remove_password": True,
+    })
+    assert denied_review.status_code == 403
+    assert rows("SELECT password_hash FROM review_defaults WHERE id=1")[0][0] == legacy_hash
+    assert rows(
+        "SELECT settings,requires_password FROM workspace_preset WHERE id=?", (unified_review_id,)
+    )[0] == (unified_review_before, 1)
+    owner_review_updated = client.put("/api/review-defaults", headers=ws.mut, json={
+        "auto_create": False, "allow_versions": False, "dark": False,
+    })
+    assert owner_review_updated.status_code == 200, owner_review_updated.get_data(as_text=True)
+    assert rows("SELECT password_hash FROM review_defaults WHERE id=1")[0][0] == legacy_hash
+    updated_review = rows(
+        "SELECT settings,requires_password FROM workspace_preset WHERE id=?", (unified_review_id,)
+    )[0]
+    assert updated_review[1] == 1
+    assert json.loads(updated_review[0])["dark"] is False
+    assert json.loads(updated_review[0])["allow_versions"] is False
+
+    def check_registration(endpoint, label):
+        current = client.get(endpoint, headers=ws.auth).get_json()
+        admin_name = "Admin " + label
+        denied_form = admin.put(endpoint, headers=admin_headers, json={
+            "revision": current["revision"],
+            "settings": current["settings"] | {"heading": admin_name},
+            "preset_name": admin_name,
+        })
+        assert denied_form.status_code == 403, denied_form.get_data(as_text=True)
+        assert rows("SELECT 1 FROM viewer_form_preset WHERE name=?", (admin_name,)) == []
+        assert rows(
+            "SELECT 1 FROM workspace_preset WHERE kind='registration' AND name=?", (admin_name,)
+        ) == []
+        assert client.get(endpoint, headers=ws.auth).get_json()["settings"]["heading"] != admin_name
+        allowed_form = admin.put(endpoint, headers=admin_headers, json={
+            "revision": current["revision"],
+            "settings": current["settings"] | {"heading": admin_name + " per work"},
+        })
+        assert allowed_form.status_code == 200, allowed_form.get_data(as_text=True)
+        current = client.get(endpoint, headers=ws.auth).get_json()
+        owner_name = "Owner " + label
+        owner_form = client.put(endpoint, headers=ws.mut, json={
+            "revision": current["revision"],
+            "settings": current["settings"] | {"heading": owner_name},
+            "preset_name": owner_name,
+        })
+        assert owner_form.status_code == 200, owner_form.get_data(as_text=True)
+        assert rows("SELECT 1 FROM viewer_form_preset WHERE name=?", (owner_name,)) != []
+        promoted_form = rows(
+            "SELECT settings FROM workspace_preset WHERE kind='registration' AND name=?", (owner_name,)
+        )
+        assert len(promoted_form) == 1
+        assert json.loads(promoted_form[0][0])["heading"] == owner_name
+
+    check_registration(f"/api/library/work/{work}/registration", "Video Form")
+    showcase = client.post("/api/showcases", headers=ws.mut, json={})
+    assert showcase.status_code == 201, showcase.get_data(as_text=True)
+    check_registration(
+        f"/api/showcases/{showcase.get_json()['id']}/registration", "Showcase Form"
+    )
+    opens = datetime.now(timezone.utc) + timedelta(days=2)
+    event = client.post("/api/live-events", headers=ws.mut, json={
+        "title": "Preset ownership event",
+        "description": "Legacy preset ownership",
+        "schedule": {
+            "start": opens.strftime("%Y-%m-%dT%H:%M"),
+            "end": (opens + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
+            "repeat": "none", "timezone": "UTC",
+        },
+        "visibility": "public", "type": "live", "latency": "standard",
+        "save_replay": True, "slug": "preset-ownership-event",
+    })
+    assert event.status_code == 201, event.get_data(as_text=True)
+    check_registration(
+        f"/api/live-events/{event.get_json()['id']}/registration", "Event Form"
+    )
+
+    owner_upload = client.put("/api/library/upload-defaults", headers=ws.mut, json={
+        "visibility": "unlisted", "embed": "anywhere", "domains": [], "download": False,
+        "upload_metadata": {"license": "cc0"},
+    })
+    assert owner_upload.status_code == 200, owner_upload.get_data(as_text=True)
+    promoted_upload = rows(
+        "SELECT settings,revision FROM workspace_preset WHERE kind='upload' AND legacy_key='upload:operator'"
+    )
+    assert len(promoted_upload) == 1
+    assert json.loads(promoted_upload[0][0])["visibility"] == "unlisted"
+    admin_upload = admin.put("/api/library/upload-defaults", headers=admin_headers, json={
+        "visibility": "public", "embed": "anywhere", "domains": [], "download": True,
+    })
+    assert admin_upload.status_code == 200, admin_upload.get_data(as_text=True)
+    assert rows(
+        "SELECT settings,revision FROM workspace_preset WHERE kind='upload' AND legacy_key='upload:operator'"
+    ) == promoted_upload
+    assert json.loads(rows(
+        "SELECT settings FROM library_upload_defaults WHERE actor='operator'"
+    )[0][0])["visibility"] == "unlisted"
+
+
+def test_unified_presets_get_read_only_and_writer_tolerant(workspace):
+    ws = workspace
+    client = ws.client
+    created = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "watch", "name": "Read only watch",
+        "settings": {"theme": "dark", "background": "#123456", "show_title": False},
+    })
+    assert created.status_code == 201
+    uid = created.get_json()["id"]
+
+    def snapshot():
+        with closing(sqlite3.connect(ws.db)) as db:
+            return (
+                db.execute(
+                    """SELECT id,kind,name,settings,revision,legacy_key,
+                              requires_password,created,updated
+                       FROM workspace_preset ORDER BY id"""
+                ).fetchall(),
+                db.execute(
+                    "SELECT kind,preset_id,password_hash,updated FROM workspace_preset_default ORDER BY kind"
+                ).fetchall(),
+                db.execute(
+                    """SELECT kind,scope,target,preset_id,password_hash,updated
+                       FROM workspace_preset_apply ORDER BY kind,scope,target"""
+                ).fetchall(),
+            )
+
+    before = snapshot()
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
+            ("Direct Legacy Watch", json.dumps({"theme": "light", "background": "#654321"})),
+        )
+    for path in ("/api/presets", "/api/presets?kind=watch", f"/api/presets/{uid}",
+                 f"/api/presets/{uid}/export"):
+        response = client.get(path, headers=ws.auth)
+        assert response.status_code == 200, response.get_data(as_text=True)
+    assert snapshot() == before
+    listed = client.get("/api/presets?kind=watch", headers=ws.auth).get_json()["presets"]
+    assert all(item["name"] != "Direct Legacy Watch" for item in listed)
+
+    lock = sqlite3.connect(ws.db, timeout=30)
+    lock.execute("PRAGMA busy_timeout=30000")
+    lock.execute("BEGIN IMMEDIATE")
+    results = {}
+
+    def run_gets():
+        try:
+            reader = ws.app.test_client()
+            for key, path in (
+                ("list", "/api/presets"),
+                ("detail", f"/api/presets/{uid}"),
+                ("export", f"/api/presets/{uid}/export"),
+            ):
+                results[key] = reader.get(path, headers=ws.auth).status_code
+        except BaseException as error:
+            results["error"] = repr(error)
+
+    worker = threading.Thread(target=run_gets, daemon=True)
+    try:
+        worker.start()
+        worker.join(8)
+        finished = not worker.is_alive()
+    finally:
+        lock.rollback()
+        lock.close()
+    worker.join(35)
+    assert finished, "Preset GETs must not wait for an active SQLite writer"
+    assert results == {"list": 200, "detail": 200, "export": 200}, results
+    assert snapshot() == before
+
+
+def test_unified_presets_startup_backfill_existing_legacy_rows(workspace):
+    ws = workspace
+    watch_settings = json.dumps({"theme": "dark", "background": "#224466"})
+    form_settings = json.dumps({"enabled": True, "heading": "Pre-existing registration"})
+    review_settings_json = json.dumps({
+        "auto_create": True, "allow_versions": False, "allow_download": False,
+        "show_other_videos": False, "allow_comment": True, "allow_status": True,
+        "allow_resolved": True, "dark": True, "logo": None, "lifetime_seconds": 3600,
+    })
+    upload_settings_json = json.dumps({
+        "visibility": "unlisted", "embed": "anywhere", "domains": [], "download": False,
+    })
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
+            ("Pre-existing watch", watch_settings),
+        )
+        db.execute(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            ("Pre-existing form", form_settings),
+        )
+        db.execute("INSERT INTO review_defaults VALUES(1,?,?)", (review_settings_json, "stored-hash"))
+        db.execute(
+            "INSERT INTO library_upload_defaults VALUES(?,?,?)",
+            ("operator", upload_settings_json, None),
+        )
+
+    assert ws.client.get("/api/presets?kind=watch", headers=ws.auth).get_json()["presets"] == []
+    with ExitStack() as cleanup:
+        second = institution.create_app(ws.root, ws.db, secrets.token_urlsafe(32), "Station")
+        for name, stop in second.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+    with closing(sqlite3.connect(ws.db)) as db:
+        watch_row = db.execute(
+            "SELECT settings FROM workspace_preset WHERE kind='watch' AND name='Pre-existing watch'"
+        ).fetchone()
+        assert watch_row is not None and json.loads(watch_row[0])["background"] == "#224466"
+        form_row = db.execute(
+            "SELECT settings FROM workspace_preset WHERE kind='registration' AND name='Pre-existing form'"
+        ).fetchone()
+        assert form_row is not None and json.loads(form_row[0])["heading"] == "Pre-existing registration"
+        review_row = db.execute(
+            "SELECT requires_password FROM workspace_preset WHERE kind='review' AND legacy_key='review:default'"
+        ).fetchone()
+        assert review_row is not None and review_row[0] == 1
+        upload_row = db.execute(
+            "SELECT settings FROM workspace_preset WHERE kind='upload' AND legacy_key='upload:operator'"
+        ).fetchone()
+        assert upload_row is not None and json.loads(upload_row[0])["visibility"] == "unlisted"
+    listed = ws.client.get("/api/presets?kind=watch", headers=ws.auth).get_json()["presets"]
+    assert any(item["name"] == "Pre-existing watch" for item in listed)
+
+
+def test_unified_presets_legacy_review_defaults_preserve_password(workspace):
+    ws = workspace
+    client = ws.client
+    work = upload_video(ws, "Legacy review default protection")
+    review = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "review", "name": "Protected workspace review",
+        "requires_new_password": True,
+        "settings": {"auto_create": True, "allow_versions": True, "dark": True},
+    })
+    assert review.status_code == 201
+    review = review.get_json()
+    secret = "Unified review default secret 2026"
+    defaulted = client.post(f"/api/presets/{review['id']}/default", headers=ws.mut, json={
+        "revision": review["revision"], "password": secret,
+    })
+    assert defaulted.status_code == 200, defaulted.get_data(as_text=True)
+    applied = client.post(f"/api/presets/{review['id']}/apply", headers=ws.mut, json={
+        "revision": defaulted.get_json()["revision"], "scope": "work", "target": work,
+        "password": "Applied review secret 2026",
+    })
+    assert applied.status_code == 200, applied.get_data(as_text=True)
+
+    def snapshot():
+        with closing(sqlite3.connect(ws.db)) as db:
+            legacy = db.execute("SELECT password_hash FROM review_defaults WHERE id=1").fetchone()[0]
+            unified_default = db.execute(
+                """SELECT d.password_hash,p.requires_password FROM workspace_preset_default d
+                   JOIN workspace_preset p ON p.id=d.preset_id WHERE d.kind='review'"""
+            ).fetchone()
+            apply_hash = db.execute(
+                """SELECT password_hash FROM workspace_preset_apply
+                   WHERE kind='review' AND scope='work' AND target=?""", (work,)
+            ).fetchone()[0]
+        return legacy, unified_default, apply_hash
+
+    protected = snapshot()
+    assert check_password_hash(protected[0], secret)
+    assert check_password_hash(protected[1][0], secret) and protected[1][1] == 1
+    assert check_password_hash(protected[2], "Applied review secret 2026")
+
+    for blank in ("", "   ", None):
+        response = client.put("/api/review-defaults", headers=ws.mut, json={
+            "auto_create": True, "allow_versions": True, "dark": False, "password": blank,
+        })
+        assert response.status_code == 200, response.get_data(as_text=True)
+        assert response.get_json()["password"] is True
+        assert snapshot() == protected
+
+    conflict = client.put("/api/review-defaults", headers=ws.mut, json={
+        "remove_password": True, "password": "Replacement review secret 2026",
+    })
+    assert conflict.status_code == 400
+    assert snapshot() == protected
+
+    removed = client.put("/api/review-defaults", headers=ws.mut, json={"remove_password": True})
+    assert removed.status_code == 200, removed.get_data(as_text=True)
+    assert removed.get_json()["password"] is False
+    assert snapshot() == (None, (None, 0), None)
+
+    spaced = "  Spaced legacy review secret  "
+    replaced = client.put("/api/review-defaults", headers=ws.mut, json={"password": spaced})
+    assert replaced.status_code == 200, replaced.get_data(as_text=True)
+    after = snapshot()
+    assert check_password_hash(after[0], spaced)
+    assert not check_password_hash(after[0], spaced.strip())
+    assert check_password_hash(after[1][0], spaced) and after[1][1] == 1
+    assert check_password_hash(after[2], spaced)
+
+
+def test_unified_presets_review_link_password_removal_is_explicit(workspace):
+    ws = workspace
+    client = ws.client
+    folder = create_folder(ws, "Link password folder")
+    work = upload_video(ws, "Link password work", folder)
+    secret = "Inherited review default secret 2026"
+    defaults = client.put("/api/review-defaults", headers=ws.mut, json={
+        "auto_create": False, "allow_versions": True, "password": secret,
+    })
+    assert defaults.status_code == 200, defaults.get_data(as_text=True)
+
+    def create(path, body):
+        response = client.post(path, headers=ws.mut, json=body)
+        assert response.status_code == 201, response.get_data(as_text=True)
+        return response.get_json()
+
+    def db_hash(link_id):
+        with closing(sqlite3.connect(ws.db)) as db:
+            return db.execute(
+                "SELECT password_hash FROM review_link WHERE id=?", (link_id,)
+            ).fetchone()[0]
+
+    inherited = create(
+        f"/api/library/work/{work}/review-links", {"name": "Blank inherits", "password": ""}
+    )
+    assert inherited["password"] is True and check_password_hash(db_hash(inherited["id"]), secret)
+    null_link = create(
+        f"/api/library/work/{work}/review-links", {"name": "Null inherits", "password": None}
+    )
+    assert null_link["password"] is True and check_password_hash(db_hash(null_link["id"]), secret)
+    whitespace = create(
+        f"/api/library/work/{work}/review-links",
+        {"name": "Whitespace inherits", "password": "   "},
+    )
+    assert whitespace["password"] is True and check_password_hash(db_hash(whitespace["id"]), secret)
+    folder_link = create(
+        f"/api/library/folders/{folder}/review-links",
+        {"name": "Folder blank inherits", "password": ""},
+    )
+    assert folder_link["password"] is True and check_password_hash(db_hash(folder_link["id"]), secret)
+    removed_link = create(
+        f"/api/library/work/{work}/review-links",
+        {"name": "Explicit removal", "remove_password": True},
+    )
+    assert removed_link["password"] is False and db_hash(removed_link["id"]) is None
+    folder_removed = create(
+        f"/api/library/folders/{folder}/review-links",
+        {"name": "Folder explicit removal", "remove_password": True},
+    )
+    assert folder_removed["password"] is False and db_hash(folder_removed["id"]) is None
+
+    def update_body(link, extra):
+        return {
+            "name": link["name"], "expires": link["expires"],
+            "allow_download": bool(link["allow_download"]),
+            "allow_versions": bool(link["allow_versions"]),
+            "allow_comment": link["allow_comment"],
+            "allow_status": link["allow_status"],
+            "allow_resolved": link["allow_resolved"],
+            "dark": link["dark"], "show_other_videos": link["show_other_videos"],
+            "logo": link["logo"],
+        } | extra
+
+    original_hash = db_hash(inherited["id"])
+    for empty in ("", "   ", None):
+        saved = client.put(
+            f"/api/library/work/{work}/review-links/{inherited['id']}",
+            headers=ws.mut, json=update_body(inherited, {"password": empty}),
+        )
+        assert saved.status_code == 200, saved.get_data(as_text=True)
+        assert saved.get_json()["password"] is True
+        assert db_hash(inherited["id"]) == original_hash
+    conflict = client.put(
+        f"/api/library/work/{work}/review-links/{inherited['id']}",
+        headers=ws.mut,
+        json=update_body(inherited, {"remove_password": True, "password": "Conflict password"}),
+    )
+    assert conflict.status_code == 400
+    assert db_hash(inherited["id"]) == original_hash
+    cleared = client.put(
+        f"/api/library/work/{work}/review-links/{inherited['id']}",
+        headers=ws.mut, json=update_body(inherited, {"remove_password": True}),
+    )
+    assert cleared.status_code == 200, cleared.get_data(as_text=True)
+    assert cleared.get_json()["password"] is False and db_hash(inherited["id"]) is None
+
+    no_name = create(
+        f"/api/library/work/{work}/review-links",
+        {"name": "No name update", "password": "Initial no-name password"},
+    )
+    kept = client.put(
+        f"/api/library/work/{work}/review-links/{no_name['id']}",
+        headers=ws.mut, json={"enabled": False, "password": ""},
+    )
+    assert kept.status_code == 200 and kept.get_json()["password"] is True
+    assert check_password_hash(db_hash(no_name["id"]), "Initial no-name password")
+    rotated = client.put(
+        f"/api/library/work/{work}/review-links/{no_name['id']}",
+        headers=ws.mut, json={"enabled": True, "password": "Rotated no-name password"},
+    )
+    assert rotated.status_code == 200 and rotated.get_json()["password"] is True
+    assert check_password_hash(db_hash(no_name["id"]), "Rotated no-name password")
+    cleared_no_name = client.put(
+        f"/api/library/work/{work}/review-links/{no_name['id']}",
+        headers=ws.mut, json={"enabled": True, "remove_password": True},
+    )
+    assert cleared_no_name.status_code == 200 and cleared_no_name.get_json()["password"] is False
+    assert db_hash(no_name["id"]) is None
+    conflict_no_name = client.put(
+        f"/api/library/work/{work}/review-links/{no_name['id']}",
+        headers=ws.mut, json={"remove_password": True, "password": "Conflict password"},
+    )
+    assert conflict_no_name.status_code == 400 and db_hash(no_name["id"]) is None
+
+
+def test_unified_presets_whitespace_passwords_and_privacy_preservation(workspace):
+    ws = workspace
+    client = ws.client
+    work = upload_video(ws, "Whitespace password work")
+    work_privacy = f"/api/library/work/{work}/privacy"
+    base = {"visibility": "password", "embed": "anywhere", "domains": [], "download": False}
+    spaced = "  spaced privacy phrase  "
+
+    rejected = client.put(work_privacy, headers=ws.mut, json=base | {"password": "   "})
+    assert rejected.status_code == 400
+    saved = client.put(work_privacy, headers=ws.mut, json=base | {"password": spaced})
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        first_hash = db.execute(
+            "SELECT password_hash FROM library_privacy WHERE work=?", (work,)
+        ).fetchone()[0]
+    assert check_password_hash(first_hash, spaced)
+    assert not check_password_hash(first_hash, spaced.strip())
+    for empty in ("", "   ", None):
+        kept = client.put(work_privacy, headers=ws.mut, json=base | {"password": empty})
+        assert kept.status_code == 200, kept.get_data(as_text=True)
+        with closing(sqlite3.connect(ws.db)) as db:
+            assert db.execute(
+                "SELECT password_hash FROM library_privacy WHERE work=?", (work,)
+            ).fetchone()[0] == first_hash
+    replaced = client.put(
+        work_privacy, headers=ws.mut, json=base | {"password": "Second privacy phrase"}
+    )
+    assert replaced.status_code == 200
+    with closing(sqlite3.connect(ws.db)) as db:
+        second_hash = db.execute(
+            "SELECT password_hash FROM library_privacy WHERE work=?", (work,)
+        ).fetchone()[0]
+    assert check_password_hash(second_hash, "Second privacy phrase")
+
+    defaults_body = {"visibility": "password", "embed": "disabled", "domains": [], "download": False}
+    rejected_defaults = client.put(
+        "/api/library/upload-defaults", headers=ws.mut, json=defaults_body | {"password": "   "}
+    )
+    assert rejected_defaults.status_code == 400
+    saved_defaults = client.put(
+        "/api/library/upload-defaults", headers=ws.mut, json=defaults_body | {"password": spaced}
+    )
+    assert saved_defaults.status_code == 200, saved_defaults.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db:
+        upload_hash = db.execute(
+            "SELECT password_hash FROM library_upload_defaults WHERE actor='operator'"
+        ).fetchone()[0]
+    assert check_password_hash(upload_hash, spaced)
+    for empty in ("", "   ", None):
+        kept = client.put(
+            "/api/library/upload-defaults", headers=ws.mut,
+            json=defaults_body | {"password": empty},
+        )
+        assert kept.status_code == 200, kept.get_data(as_text=True)
+        with closing(sqlite3.connect(ws.db)) as db:
+            assert db.execute(
+                "SELECT password_hash FROM library_upload_defaults WHERE actor='operator'"
+            ).fetchone()[0] == upload_hash
+    spaced_upload = "  second upload password  "
+    replaced_defaults = client.put(
+        "/api/library/upload-defaults", headers=ws.mut,
+        json=defaults_body | {"password": spaced_upload},
+    )
+    assert replaced_defaults.status_code == 200
+    with closing(sqlite3.connect(ws.db)) as db:
+        new_upload_hash = db.execute(
+            "SELECT password_hash FROM library_upload_defaults WHERE actor='operator'"
+        ).fetchone()[0]
+    assert check_password_hash(new_upload_hash, spaced_upload)
+    assert not check_password_hash(new_upload_hash, spaced_upload.strip())
+
+    review = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "review", "name": "Whitespace guard review",
+        "requires_new_password": True, "settings": {"auto_create": False, "dark": True},
+    })
+    assert review.status_code == 201
+    review = review.get_json()
+    spaced_review = "  unified spaced review password  "
+    defaulted = client.post(f"/api/presets/{review['id']}/default", headers=ws.mut, json={
+        "revision": review["revision"], "password": spaced_review,
+    })
+    assert defaulted.status_code == 200, defaulted.get_data(as_text=True)
+    review_revision = defaulted.get_json()["revision"]
+    with closing(sqlite3.connect(ws.db)) as db:
+        unified_hash = db.execute("SELECT password_hash FROM review_defaults WHERE id=1").fetchone()[0]
+    assert check_password_hash(unified_hash, spaced_review)
+    assert not check_password_hash(unified_hash, spaced_review.strip())
+    for action, body in (
+        ("default", {"revision": review_revision, "password": "   "}),
+        ("apply", {"revision": review_revision, "scope": "work", "target": work,
+                   "password": "   "}),
+    ):
+        denied = client.post(f"/api/presets/{review['id']}/{action}", headers=ws.mut, json=body)
+        assert denied.status_code == 400, denied.get_data(as_text=True)
+    denied_update = client.put(
+        f"/api/presets/{review['id']}", headers=ws.mut,
+        json={"revision": review_revision, "password": "   "},
+    )
+    assert denied_update.status_code == 400
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute("SELECT password_hash FROM review_defaults WHERE id=1").fetchone()[0] == unified_hash
+
+    upload = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "upload", "name": "Whitespace guard upload", "requires_new_password": True,
+        "settings": {"visibility": "password", "embed": "disabled", "domains": [], "download": False},
+    })
+    assert upload.status_code == 201
+    upload = upload.get_json()
+    spaced_preset = "  spaced upload preset  "
+    defaulted = client.post(f"/api/presets/{upload['id']}/default", headers=ws.mut, json={
+        "revision": upload["revision"], "password": spaced_preset,
+    })
+    assert defaulted.status_code == 200, defaulted.get_data(as_text=True)
+    upload_revision = defaulted.get_json()["revision"]
+    with closing(sqlite3.connect(ws.db)) as db:
+        preset_hash = db.execute(
+            "SELECT password_hash FROM library_upload_defaults WHERE actor='operator'"
+        ).fetchone()[0]
+    assert check_password_hash(preset_hash, spaced_preset)
+    for action, body in (
+        ("default", {"revision": upload_revision, "password": "   "}),
+        ("apply", {"revision": upload_revision, "scope": "work", "target": work,
+                   "password": "   "}),
+    ):
+        denied = client.post(f"/api/presets/{upload['id']}/{action}", headers=ws.mut, json=body)
+        assert denied.status_code == 400, denied.get_data(as_text=True)
+    denied_upload_update = client.put(
+        f"/api/presets/{upload['id']}", headers=ws.mut,
+        json={"revision": upload_revision, "password": "   "},
+    )
+    assert denied_upload_update.status_code == 400
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT password_hash FROM library_upload_defaults WHERE actor='operator'"
+        ).fetchone()[0] == preset_hash
+
+
+def test_unified_presets_vimeo_replacement_whitespace_password(workspace):
+    ws = workspace
+    client = ws.client
+    manifest_path = ws.root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    future = time.time() + 3600
+    source_links = [
+        {
+            "id": "protected-source", "name": "Protected source", "enabled": True,
+            "expires": future, "needs_password": True,
+            "allow_download": True, "allow_versions": False,
+            "allow_comment": True, "allow_status": True, "allow_resolved": True,
+            "dark": True, "show_other_videos": False,
+        },
+        {
+            "id": "open-source", "name": "Open source", "enabled": True,
+            "expires": future, "needs_password": False,
+            "allow_download": False, "allow_versions": False,
+            "allow_comment": True, "allow_status": True, "allow_resolved": True,
+            "dark": False, "show_other_videos": False,
+        },
+    ]
+    manifest["works"].append({
+        "id": "vimeo-spacing-work",
+        "title": "Vimeo spacing work",
+        "provider": "vimeo",
+        "asset_type": "video",
+        "files": [],
+        "source_review": {"state": "available", "status": None, "links": source_links},
+    })
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    endpoint = "/api/library/work/vimeo-spacing-work/vimeo-review-links/"
+    for empty in ("", "   "):
+        denied = client.post(
+            endpoint + "protected-source", headers=ws.mut, json={"password": empty}
+        )
+        assert denied.status_code == 400, denied.get_data(as_text=True)
+    spaced = "  spaced replacement password  "
+    created = client.post(
+        endpoint + "protected-source", headers=ws.mut, json={"password": spaced}
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    link = created.get_json()
+    assert link["password"] is True
+    with closing(sqlite3.connect(ws.db)) as db:
+        [hash_value] = db.execute(
+            "SELECT password_hash FROM review_link WHERE id=?", (link["id"],)
+        ).fetchone()
+    assert check_password_hash(hash_value, spaced)
+    assert not check_password_hash(hash_value, spaced.strip())
+    defaulted = client.put("/api/review-defaults", headers=ws.mut, json={
+        "password": "Workspace replacement default secret",
+    })
+    assert defaulted.status_code == 200, defaulted.get_data(as_text=True)
+    open_replacement = client.post(
+        endpoint + "open-source", headers=ws.mut, json={"password": ""}
+    )
+    assert open_replacement.status_code == 201, open_replacement.get_data(as_text=True)
+    assert open_replacement.get_json()["password"] is False
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT password_hash FROM review_link WHERE id=?",
+            (open_replacement.get_json()["id"],),
+        ).fetchone()[0] is None
+
+
+def test_unified_presets_appearance_inheritance_symmetric(workspace):
+    ws = workspace
+    client = ws.client
+    parent = create_folder(ws, "Theme parent")
+    child = create_folder(ws, "Watch child", parent)
+    child_work = upload_video(ws, "Inherited watch child", child)
+    default_branch = create_folder(ws, "Default theme branch")
+    default_work = upload_video(ws, "Default theme work", default_branch)
+
+    def create(kind, name, settings):
+        response = client.post(
+            "/api/presets", headers=ws.mut,
+            json={"kind": kind, "name": name, "settings": settings},
+        )
+        assert response.status_code == 201, response.get_data(as_text=True)
+        return response.get_json()
+
+    def apply(preset, scope, target):
+        response = client.post(
+            f"/api/presets/{preset['id']}/apply", headers=ws.mut,
+            json={"revision": preset["revision"], "scope": scope, "target": target},
+        )
+        assert response.status_code == 200, response.get_data(as_text=True)
+
+    def appearance(uid):
+        response = client.get(f"/api/library/work/{uid}/appearance/watch", headers=ws.auth)
+        assert response.status_code == 200, response.get_data(as_text=True)
+        return response.get_json()
+
+    watch = create("watch", "Child watch", {
+        "theme": "light", "background": "#222222", "show_title": True,
+    })
+    parent_theme = create("theme", "Parent theme", {
+        "theme": "dark", "background": "#666666", "font": "sans",
+    })
+    apply(watch, "folder", child)
+    apply(parent_theme, "folder", parent)
+    inherited = appearance(child_work)
+    assert inherited["is_default"] is True
+    assert (
+        inherited["settings"]["theme"], inherited["settings"]["background"],
+        inherited["settings"]["font"], inherited["settings"]["show_title"],
+    ) == ("dark", "#666666", "sans", True)
+
+    updated_theme = client.put(
+        f"/api/presets/{parent_theme['id']}", headers=ws.mut,
+        json={"revision": parent_theme["revision"],
+              "settings": {"theme": "dark", "background": "#777777", "font": "mono"}},
+    )
+    assert updated_theme.status_code == 200, updated_theme.get_data(as_text=True)
+    changed = appearance(child_work)
+    assert (changed["settings"]["background"], changed["settings"]["font"]) == ("#777777", "mono")
+    assert changed["settings"]["show_title"] is True
+
+    default_theme = create("theme", "Workspace default theme", {
+        "theme": "dark", "background": "#555555", "font": "serif",
+    })
+    defaulted = client.post(
+        f"/api/presets/{default_theme['id']}/default", headers=ws.mut,
+        json={"revision": default_theme["revision"]},
+    )
+    assert defaulted.status_code == 200, defaulted.get_data(as_text=True)
+    apply(watch, "folder", default_branch)
+    default_inherited = appearance(default_work)
+    assert (
+        default_inherited["settings"]["theme"], default_inherited["settings"]["background"],
+        default_inherited["settings"]["font"], default_inherited["settings"]["show_title"],
+    ) == ("dark", "#555555", "serif", True)
+
+    work_watch = create("watch", "Work watch", {
+        "theme": "light", "background": "#333333", "show_title": False,
+    })
+    apply(work_watch, "work", default_work)
+    snapshotted = appearance(default_work)
+    assert snapshotted["is_default"] is False
+    assert (snapshotted["settings"]["theme"], snapshotted["settings"]["background"],
+            snapshotted["settings"]["show_title"]) == ("dark", "#555555", False)
+    with closing(sqlite3.connect(ws.db)) as db:
+        assert db.execute(
+            "SELECT count(*) FROM video_appearance WHERE work=? AND surface='watch'", (default_work,)
+        ).fetchone()[0] == 1
+
+    changed_default = client.put(
+        f"/api/presets/{default_theme['id']}", headers=ws.mut,
+        json={"revision": defaulted.get_json()["revision"],
+              "settings": {"theme": "dark", "background": "#444444", "font": "serif"}},
+    )
+    assert changed_default.status_code == 200, changed_default.get_data(as_text=True)
+    assert appearance(default_work)["settings"]["background"] == "#555555"
+    sibling = upload_video(ws, "Inherited sibling", default_branch)
+    assert appearance(sibling)["settings"]["background"] == "#444444"
+    cleared = client.delete(f"/api/library/work/{default_work}/appearance/watch", headers=ws.mut)
+    assert cleared.status_code == 200
+    assert appearance(default_work)["settings"]["background"] == "#444444"
+
+
+def test_unified_presets_upload_theme_selector_includes_unified_themes(workspace):
+    ws = workspace
+    client = ws.client
+    folder = create_folder(ws, "Theme selector folder")
+    work = upload_video(ws, "Seed theme selector", folder)
+    for surface, name, values in (
+        ("watch", "Legacy Only", {"theme": "light", "background": "#112233", "font": "sans"}),
+        ("watch", "Shared Theme", {"theme": "light", "background": "#223344"}),
+        ("embed", "Embed Layout", {"show_title": True}),
+    ):
+        response = client.put(
+            f"/api/library/work/{work}/appearance/{surface}", headers=ws.mut,
+            json=values | {"preset_name": name},
+        )
+        assert response.status_code == 200, response.get_data(as_text=True)
+    for name, settings in (
+        ("Shared Theme", {"theme": "dark", "background": "#334455"}),
+        ("Unified Theme", {"theme": "dark", "background": "#445566", "font": "mono"}),
+    ):
+        response = client.post(
+            "/api/presets", headers=ws.mut,
+            json={"kind": "theme", "name": name, "settings": settings},
+        )
+        assert response.status_code == 201, response.get_data(as_text=True)
+
+    expected = ["Legacy Only", "Shared Theme", "Unified Theme"]
+    defaults = client.get("/api/library/upload-defaults", headers=ws.auth)
+    assert defaults.status_code == 200
+    presets = defaults.get_json()["appearance_presets"]
+    assert presets["theme"] == expected
+    assert presets["watch"] == ["Legacy Only", "Shared Theme"]
+    assert presets["embed"] == ["Embed Layout"]
+
+    precedence = client.put("/api/library/upload-defaults", headers=ws.mut, json={
+        "visibility": "public", "embed": "anywhere", "domains": [], "download": False,
+        "upload_metadata": {"theme_preset": "Shared Theme"},
+    })
+    assert precedence.status_code == 200, precedence.get_data(as_text=True)
+    precedence_work = upload_video(ws, "Legacy theme precedence")
+    precedence_settings = client.get(
+        f"/api/library/work/{precedence_work}/appearance/watch", headers=ws.auth
+    ).get_json()["settings"]
+    assert (precedence_settings["theme"], precedence_settings["background"]) == ("light", "#223344")
+
+    alternate = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "theme", "name": "Upload Defaults Theme",
+        "settings": {"theme": "light", "background": "#556677"},
+    })
+    assert alternate.status_code == 201, alternate.get_data(as_text=True)
+    saved = client.put("/api/library/upload-defaults", headers=ws.mut, json={
+        "visibility": "public", "embed": "anywhere", "domains": [], "download": False,
+        "upload_metadata": {"theme_preset": "Upload Defaults Theme"},
+    })
+    assert saved.status_code == 200, saved.get_data(as_text=True)
+    assert saved.get_json()["upload_metadata"]["theme_preset"] == "Upload Defaults Theme"
+
+    folder_response = client.put(
+        f"/api/library/folders/{folder}/privacy", headers=ws.mut,
+        json={"upload_metadata": {"theme_preset": "Unified Theme"}},
+    )
+    assert folder_response.status_code == 200, folder_response.get_data(as_text=True)
+    folder_view = client.get(f"/api/library/folders/{folder}/privacy", headers=ws.auth)
+    assert folder_view.status_code == 200
+    assert folder_view.get_json()["appearance_presets"]["theme"] == expected + ["Upload Defaults Theme"]
+    assert folder_view.get_json()["upload_metadata"]["theme_preset"] == "Unified Theme"
+
+    uploaded = upload_video(ws, "Unified theme upload", folder)
+    applied = client.get(f"/api/library/work/{uploaded}/appearance/watch", headers=ws.auth)
+    assert applied.status_code == 200
+    settings = applied.get_json()["settings"]
+    assert (settings["theme"], settings["background"], settings["font"]) == ("dark", "#445566", "mono")
+
+
+def test_unified_presets_institution_export_includes_custom_fonts(workspace):
+    ws = workspace
+    client = ws.client
+    font = FIXTURE_FONT.read_bytes()
+    digest = hashlib.sha256(font).hexdigest()
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("INSERT INTO team_brand_font VALUES(?,?,?)", (digest, "font/ttf", font))
+
+    theme = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "theme", "name": "Font theme",
+        "settings": {"theme": "dark", "background": "#123456", "custom_font": digest},
+    })
+    assert theme.status_code == 201, theme.get_data(as_text=True)
+    theme = theme.get_json()
+    watch = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "watch", "name": "Font watch",
+        "settings": {"theme": "light", "background": "#654321", "custom_font": digest},
+    })
+    assert watch.status_code == 201, watch.get_data(as_text=True)
+    work = upload_video(ws, "Legacy font work")
+    legacy = client.put(
+        f"/api/library/work/{work}/appearance/watch", headers=ws.mut,
+        json={"theme": "dark", "background": "#224466", "custom_font": digest,
+              "preset_name": "Legacy Font Watch"},
+    )
+    assert legacy.status_code == 200, legacy.get_data(as_text=True)
+
+    target = ws.tmp / "font-export"
+    export(ws.root, ws.db, target)
+    rights = json.loads((target / "rights-and-routes.json").read_text(encoding="utf-8"))
+    entry = rights["preset_fonts"][digest]
+    assert entry == {"path": f"preset-fonts/{digest}.ttf", "mime": "font/ttf"}
+    assert (target / entry["path"]).read_bytes() == font
+    checksums = json.loads((target / "SHA256.json").read_text(encoding="utf-8"))
+    assert checksums[entry["path"]] == digest
+
+    package = client.get(f"/api/presets/{theme['id']}/export", headers=ws.auth)
+    assert package.status_code == 200, package.get_data(as_text=True)
+    package = package.get_json()
+    asset = package["assets"]["custom_font"]
+    assert asset["sha256"] == digest and base64.b64decode(asset["data"]) == font
+    tampered = json.loads(json.dumps(package))
+    tampered["assets"]["custom_font"]["data"] = base64.b64encode(b"not the font").decode()
+    tampered["record"]["name"] = "Tampered font theme"
+    rejected = client.post("/api/presets/import", headers=ws.mut, json=tampered)
+    assert rejected.status_code == 400 and "checksum" in rejected.get_data(as_text=True)
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("DELETE FROM team_brand_font WHERE digest=?", (digest,))
+    package["record"]["name"] = "Restored font theme"
+    restored = client.post("/api/presets/import", headers=ws.mut, json=package)
+    assert restored.status_code == 200, restored.get_data(as_text=True)
+    assert restored.get_json()["preset"]["settings"]["custom_font"] == digest
+    with closing(sqlite3.connect(ws.db)) as db:
+        stored = db.execute(
+            "SELECT mime,content FROM team_brand_font WHERE digest=?", (digest,)
+        ).fetchone()
+    assert stored == ("font/ttf", font)
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("UPDATE team_brand_font SET content=? WHERE digest=?", (b"corrupt", digest))
+    failed = ws.tmp / "font-export-failed"
+    with pytest.raises(ValueError, match="Preset font verification failed"):
+        export(ws.root, ws.db, failed)
+    assert not failed.exists()

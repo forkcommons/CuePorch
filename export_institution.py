@@ -73,6 +73,31 @@ def export_presets(db, root):
             artwork[digest] = dict(path=relative.as_posix(), mime=image["mime"])
     if artwork:
         presets["preset_artwork"] = artwork
+    fonts = {}
+    for style in styles:
+        if not isinstance(style, dict):
+            continue
+        digest = style.get("custom_font")
+        if digest is None:
+            continue
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("Malformed preset font digest.")
+        if digest in fonts:
+            continue
+        font = db.execute("SELECT mime,content FROM team_brand_font WHERE digest=?", (digest,)).fetchone()
+        if font is None or hashlib.sha256(font["content"]).hexdigest() != digest:
+            raise ValueError("Preset font verification failed.")
+        extension = {"font/ttf": ".ttf", "font/otf": ".otf"}.get(font["mime"])
+        if extension is None:
+            raise ValueError("Unsupported preset font type.")
+        relative = Path("preset-fonts") / (digest + extension)
+        (root / relative).parent.mkdir(exist_ok=True)
+        (root / relative).write_bytes(font["content"])
+        if checksum(root / relative) != digest:
+            raise ValueError("Preset font export verification failed.")
+        fonts[digest] = dict(path=relative.as_posix(), mime=font["mime"])
+    if fonts:
+        presets["preset_fonts"] = fonts
     return presets
 
 
