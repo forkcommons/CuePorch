@@ -22,6 +22,16 @@
         for 30 days. A live caption track counts once per occurrence. Failed jobs and manual uploads use no capacity.
         When the limit is reached, CuePorch blocks new results until capacity becomes available.</p>
     </fieldset>
+    <fieldset>
+      <legend>Optional soft usage caps</legend>
+      <p id="aiSoftHelp">Warn the workspace when 30-day AI usage reaches these levels. Soft caps never block jobs.</p>
+      <label for="aiSoftJobs">30-day job cap</label>
+      <input id="aiSoftJobs" type="number" min="0" max="1000000" step="1" aria-describedby="aiSoftHelp">
+      <label for="aiSoftAudioSeconds">30-day audio seconds cap</label>
+      <input id="aiSoftAudioSeconds" type="number" min="0" step="1" aria-describedby="aiSoftHelp">
+      <label for="aiSoftTokens">30-day token cap</label>
+      <input id="aiSoftTokens" type="number" min="0" step="1" aria-describedby="aiSoftHelp">
+    </fieldset>
     {% for key, title in features.items() %}
       <fieldset data-feature="{{ key }}">
         <legend>{{ title }}</legend>
@@ -58,6 +68,42 @@
       <button type="button" id="aiUsage">Download 90-day usage CSV</button>
     </div>
   </form>
+  <p class="ai-usage-warnings" id="aiSoftWarnings" role="alert" hidden></p>
+  <section id="aiLedger" class="ai-usage-panel" aria-labelledby="aiLedgerHeading" hidden>
+    <h2 id="aiLedgerHeading">AI usage ledger</h2>
+    <div class="ai-usage-controls">
+      <label for="aiLedgerRange">Date range</label>
+      <select id="aiLedgerRange">
+        <option value="7d">Last 7 days</option>
+        <option value="30d" selected>Last 30 days</option>
+        <option value="90d">Last 90 days</option>
+        <option value="all">All time</option>
+      </select>
+      <label for="aiLedgerFeature">Feature</label>
+      <select id="aiLedgerFeature">
+        <option value="">All features</option>
+        {% for key, title in usage_features.items() %}
+          <option value="{{ key }}">{{ title }}</option>
+        {% endfor %}
+      </select>
+      <label for="aiLedgerBackend">Backend</label>
+      <select id="aiLedgerBackend">
+        <option value="">All backends</option>
+        <option value="local">Local</option>
+        <option value="cloud">Cloud</option>
+      </select>
+      <button type="button" id="aiLedgerApply">Apply usage filters</button>
+      <button type="button" id="aiLedgerCsv">Download filtered AI usage CSV</button>
+    </div>
+    <p class="ai-usage-warnings" id="aiLedgerWarnings" role="alert" hidden></p>
+    <p id="aiLedgerStatus" class="ai-usage-status" aria-live="polite"></p>
+    <p id="aiLedgerSummary"></p>
+    <p id="aiLedgerLimits"></p>
+    <h3>By feature</h3>
+    <ul id="aiLedgerFeatures"></ul>
+    <h3>By backend</h3>
+    <ul id="aiLedgerBackends"></ul>
+  </section>
 </main>
 <script type="module" src="/static/ui/team_ai_policy.js"></script>
 </html>

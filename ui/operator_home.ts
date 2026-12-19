@@ -1,4 +1,5 @@
 import {folderChoices, libraryUploader, readUploadPrivacy, type UploadFolder} from "./library_upload.js";
+import {refreshOperatorAiUsage} from "./operator_navigation.js";
 import {roleLabels, type Role} from "./team_api.js";
 
 interface RecentWork {
@@ -163,6 +164,7 @@ async function refresh() {
     }
     credential = access;
     sessionStorage.setItem("cueporchOperator", credential);
+    void refreshOperatorAiUsage();
     overview.hidden = false;
     status.textContent = "";
     void loadCapacity(access);

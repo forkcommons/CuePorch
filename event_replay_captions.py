@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import time
 import uuid
 
 from filelock import FileLock, Timeout
@@ -95,13 +96,19 @@ class ReplayCaptionJobs:
                 WHERE j.state IN ('queued','running') AND o.delivery IN ('ready','replay') ORDER BY j.opens LIMIT 1""").fetchone()
             if not job:
                 return
-            if event_captions.generation_restriction(con, job["event"], job["opens"]):
+            restriction = event_captions.generation_restriction(con, job["event"], job["opens"])
+            if restriction:
                 con.execute("UPDATE live_replay_captions SET state='blocked' WHERE revision=?", (job["revision"],))
+                ai_usage.record_failure(con, job["approval"], "replay_caption",
+                                        ai_usage.live_backend("replay_caption"), status="blocked",
+                                        error=restriction, event=job["event"], language=job["language"])
                 return
             verified_path = (self.native_source(con, job["event"], job["opens"], job["remote"])
                              if not job["origin"] and self.native_source else None)
             con.execute("UPDATE live_replay_captions SET state='running' WHERE revision=?", (job["revision"],))
         state, cues = "ready", None
+        started = time.time()
+        vtt, transcript, error_message = b"", b"", None
         try:
             with TemporaryDirectory(dir=self.directory) as temp:
                 folder = Path(temp)
@@ -116,16 +123,25 @@ class ReplayCaptionJobs:
                 cues = subtitles.parse(vtt, "vtt")
                 if not cues:
                     state = "no_speech"
+                    error_message = "TextFlowKit did not find speech in the replay recording."
         except (OSError, ValueError, StopIteration, KeyError, requests.RequestException, subprocess.TimeoutExpired) as error:
             state = "failed"
+            error_message = str(error) if isinstance(error, ValueError) else type(error).__name__
             if not self.stopping.is_set():
                 self.app.logger.warning("Replay caption generation failed for %s: %s", job["event"],
                                         str(error) if isinstance(error, ValueError) else type(error).__name__)
+        except Exception:
+            state = "failed"
+            error_message = "Replay caption generation could not continue."
+            if not self.stopping.is_set():
+                self.app.logger.exception("Replay caption generation failed unexpectedly for %s", job["event"])
         if not self.stopping.is_set():
             with self.tx() as con:
                 policy = team_ai_policy.load(con)[1]
-                if event_captions.generation_restriction(con, job["event"], job["opens"], policy):
+                restriction = event_captions.generation_restriction(con, job["event"], job["opens"], policy)
+                if restriction:
                     state, cues = "blocked", None
+                    error_message = restriction
                 elif cues:
                     configured = event_captions.settings(con, job["event"], job["opens"])
                     cues = event_captions.correct(cues, job["language"], policy, configured)
@@ -133,9 +149,25 @@ class ReplayCaptionJobs:
                     "UPDATE live_replay_captions SET state=?,cues=? WHERE revision=? AND state='running'",
                     (state, json.dumps(cues) if cues else None, job["revision"]),
                 ).rowcount
-                if changed and state == "ready":
-                    ai_usage.record(con, job["approval"], "replay_caption", ai_usage.caption_backend(transcript),
-                                    event=job["event"], language=job["language"], cues=len(cues))
+                if changed:
+                    ended = time.time()
+                    backend = (ai_usage.caption_backend(transcript, "replay_caption") if transcript
+                               else ai_usage.live_backend("replay_caption"))
+                    audio_seconds = ai_usage.cue_seconds(cues) if cues else 0.0
+                    tokens = ai_usage.estimate_tokens(vtt, transcript)
+                    if state == "ready":
+                        ai_usage.record(con, job["approval"], "replay_caption", backend,
+                                        event=job["event"], language=job["language"], cues=len(cues),
+                                        status="ready", started_at=started, ended_at=ended,
+                                        duration_seconds=ended - started, audio_seconds=audio_seconds,
+                                        tokens=tokens)
+                    else:
+                        ai_usage.record_failure(con, job["approval"], "replay_caption", backend,
+                                                status=state, error=error_message or state,
+                                                event=job["event"], language=job["language"],
+                                                started_at=started, ended_at=ended,
+                                                duration_seconds=ended - started,
+                                                audio_seconds=audio_seconds, tokens=tokens)
 
     def download(self, job, destination):
         archive = event_replay_spool.available(self.replay_root, job["event"], job["opens"], job["remote"])

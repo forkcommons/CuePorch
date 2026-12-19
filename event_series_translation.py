@@ -1,6 +1,7 @@
 """Generate Event Series translations with the configured local TextFlowKit runtime."""
 
 import json
+import logging
 import time
 import uuid
 
@@ -64,10 +65,40 @@ def update_job(con, job, state, result=None, error=None):
     )
 
 
+def feature_for(series):
+    if series.startswith("form:"):
+        return "form_localization"
+    if series.startswith("event:"):
+        return "event_landing_translation"
+    return "event_series_translation"
+
+
+def identifiers(series):
+    if series.startswith("form:"):
+        _, kind, uid = series.split(":", 2)
+        return (uid if kind == "video" else None), (uid if kind == "event" else None)
+    return None, series.removeprefix("event:")
+
+
+def ledger(con, job, state, error=None, *, backend=None, started=None, tokens=0):
+    feature = feature_for(job["series"])
+    backend = backend or ai_usage.translation_backend(feature)
+    work, event = identifiers(job["series"])
+    member = job["member"]
+    actor = ("team:" + member) if member else "operator"
+    now = time.time()
+    duration = max(0.0, now - started) if started is not None else 0.0
+    ai_usage.record(con, job["id"], feature, backend, status=state, error=error,
+                    started_at=started if started is not None else job["created"], ended_at=now,
+                    duration_seconds=duration, audio_seconds=0, tokens=tokens, work=work, event=event,
+                    language=job["language"], actor=actor, member_id=member)
+
+
 def checked_series(con, job):
     reason = team_ai_policy.restriction(con, 'translation', job['member'])
     if reason:
         update_job(con, job, 'blocked', error=reason)
+        ledger(con, job, 'blocked', reason)
         return None
     page = con.execute(
         "SELECT * FROM live_series_page WHERE id=? AND revision=?",
@@ -75,6 +106,7 @@ def checked_series(con, job):
     ).fetchone()
     if page is None:
         update_job(con, job, 'superseded', error='series revision is not current')
+        ledger(con, job, 'superseded', 'series revision is not current')
         return None
     return page
 
@@ -115,12 +147,14 @@ def checked_landing(con, job):
     reason = team_ai_policy.restriction(con, 'translation', job['member'])
     if reason:
         update_job(con, job, 'blocked', error=reason)
+        ledger(con, job, 'blocked', reason)
         return None
     source = event_landing_translation.read_source(
         con, job['series'].removeprefix('event:')
     )
     if source is None or source['revision'] != job['revision']:
         update_job(con, job, 'superseded', error='landing source changed')
+        ledger(con, job, 'superseded', 'landing source changed')
         return None
     return source
 
@@ -129,11 +163,13 @@ def checked_form(con, job):
     reason = team_ai_policy.restriction(con, "form_localization", job["member"])
     if reason:
         update_job(con, job, "blocked", error=reason)
+        ledger(con, job, "blocked", reason)
         return None
     _, kind, uid = job["series"].split(":", 2)
     source = registration_locale.translation_source(con, kind, uid)
     if source is None or source["revision"] != job["revision"]:
         update_job(con, job, "superseded", error="Registration form changed.")
+        ledger(con, job, "superseded", "Registration form changed.")
         return None
     return source
 
@@ -149,6 +185,7 @@ def process(tx, save_translation, stopping):
             return
         if job['gate'] == 'rejected':
             update_job(con, job, 'rejected')
+            ledger(con, job, 'rejected', 'The request was rejected before generation.')
             return
         is_landing = job['series'].startswith('event:')
         checker = checked_landing if is_landing else checked_series
@@ -160,21 +197,38 @@ def process(tx, save_translation, stopping):
             return
         update_job(con, job, 'running')
 
+    backend = ai_usage.translation_backend(feature_for(job['series']))
+    started = time.time()
+    source_payload = None
+    tokens = 0
     try:
-        backend = ai_usage.translation_backend()
         if is_form:
+            source_payload = source["settings"]
             translated = registration_locale.generate_translation(source["settings"], job["language"], stopping)
         elif is_landing:
+            source_payload = source
             translated = event_landing_translation.translation_fields(
                 source, job['language'], stopping
             )
         else:
             settings = json.loads(source['settings'])
+            source_payload = settings
             translated = translation_fields(settings, job['language'], stopping)
+        tokens = ai_usage.estimate_tokens(source_payload, translated)
     except (HTTPException, OSError, ValueError):
         if not stopping.is_set():
             with tx() as con:
                 update_job(con, job, 'failed', error='Translation could not be generated.')
+                ledger(con, job, 'failed', 'Translation could not be generated.', backend=backend, started=started,
+                       tokens=ai_usage.estimate_tokens(source_payload) if source_payload is not None else 0)
+        return
+    except Exception:
+        logging.getLogger(__name__).exception("Translation job %s failed unexpectedly", job["id"])
+        if not stopping.is_set():
+            with tx() as con:
+                update_job(con, job, 'failed', error='Translation could not be generated.')
+                ledger(con, job, 'failed', 'Translation could not be generated.', backend=backend, started=started,
+                       tokens=ai_usage.estimate_tokens(source_payload) if source_payload is not None else 0)
         return
 
     if stopping.is_set():
@@ -183,6 +237,9 @@ def process(tx, save_translation, stopping):
     with tx() as con:
         source = checker(con, job)
         if not source:
+            current = con.execute("SELECT state,error FROM live_series_translation WHERE id=?", (job["id"],)).fetchone()
+            if current:
+                ledger(con, job, current["state"], current["error"], backend=backend, started=started, tokens=tokens)
             return
         if job['apply_now']:
             if is_landing:
@@ -194,14 +251,22 @@ def process(tx, save_translation, stopping):
             update_job(con, job, 'saved')
         else:
             update_job(con, job, 'draft', result=translated)
+        record_state = 'saved' if job['apply_now'] else 'draft'
+        actor = ("team:" + job["member"]) if job["member"] else "operator"
+        ended = time.time()
         if is_form:
             _, kind, uid = job["series"].split(":", 2)
             ai_usage.record(con, job["id"], "form_localization", backend, language=job["language"],
-                            event=uid if kind == "event" else None, work=uid if kind == "video" else None)
+                            event=uid if kind == "event" else None, work=uid if kind == "video" else None,
+                            status=record_state, started_at=started, ended_at=ended,
+                            duration_seconds=ended - started, audio_seconds=0, tokens=tokens,
+                            actor=actor, member_id=job["member"])
             return
         workflow = "event_landing_translation" if is_landing else "event_series_translation"
         ai_usage.record(con, job["id"], workflow, backend, event=job["series"].removeprefix("event:"),
-                        language=job["language"])
+                        language=job["language"], status=record_state, started_at=started, ended_at=ended,
+                        duration_seconds=ended - started, audio_seconds=0, tokens=tokens,
+                        actor=actor, member_id=job["member"])
 
 
 def register(app, tx, ai_actor, action):
@@ -281,11 +346,13 @@ def register(app, tx, ai_actor, action):
                     "ORDER BY t.created DESC LIMIT 10",
                     (scope,),
                 ).fetchall()
+                limits = ai_usage.soft_limit_status(con, team_ai_policy.load(con)[1])
                 return private(dict(
                     jobs=[serialize(item) for item in rows],
                     available=bool(caption_adapter.translation_runtime()) and not team_ai_policy.restriction(
                         con, "translation", member
                     ),
+                    soft_limits=limits, warnings=limits["warnings"],
                 ))
 
             request.max_content_length = 4096
@@ -324,7 +391,8 @@ def register(app, tx, ai_actor, action):
                 (scope, row['revision'], language),
             ).fetchone()
             if existing is not None:
-                return private(dict(job=serialize(existing)), 202)
+                limits = ai_usage.soft_limit_status(con, team_ai_policy.load(con)[1])
+                return private(dict(job=serialize(existing), soft_limits=limits, warnings=limits["warnings"]), 202)
 
             job_id = uuid.uuid4().hex
             identity = {'event': uid} if landing else {'series': uid}
@@ -351,7 +419,8 @@ def register(app, tx, ai_actor, action):
                 "WHERE t.id=?",
                 (job_id,),
             ).fetchone()
-            return private(dict(job=serialize(new_row)), 202)
+            limits = ai_usage.soft_limit_status(con, team_ai_policy.load(con)[1])
+            return private(dict(job=serialize(new_row), soft_limits=limits, warnings=limits["warnings"]), 202)
 
 
 def start(app, root, tx, save_translation):

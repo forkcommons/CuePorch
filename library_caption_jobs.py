@@ -130,15 +130,29 @@ def register(app, tx, get_work, action, request_actor):
                     (uid, video_version_key(work)),
                 )
             ]
-            restrictions = {feature: team_ai_policy.restriction(con, feature, actor[1])
+            settings = team_ai_policy.load(con)[1]
+            restrictions = {feature: team_ai_policy.restriction(con, feature, actor[1], settings)
                             for feature in ("caption", "translation")}
+            limits = ai_usage.soft_limit_status(con, settings)
         return dict(available=bool(caption_adapter.command()[0]) and not restrictions["caption"],
                     translation_available=bool(caption_adapter.translation_runtime()) and not restrictions["translation"],
-                    setup=caption_adapter.setup_status(), restrictions=restrictions, jobs=jobs)
+                    setup=caption_adapter.setup_status(), restrictions=restrictions, jobs=jobs,
+                    soft_limits=limits, warnings=limits["warnings"])
 
 
 def start(app, root, tx, remember_work):
     stopping = Event()
+
+    def ledger(con, job, state, error=None, *, backend=None, started=None, audio_seconds=0.0,
+               tokens=0, cues=None, ended=None):
+        if backend is None:
+            backend = (ai_usage.translation_backend(job["step"]) if job["source_language"]
+                       else ai_usage.caption_backend(None, job["step"]))
+        ai_usage.record(con, job["id"], job["step"], backend, work=job["work"], language=job["language"],
+                        cues=cues, status=state, error=error,
+                        started_at=started if started is not None else job["created"], ended_at=ended,
+                        audio_seconds=audio_seconds, tokens=tokens, actor=job["requested_by"],
+                        member_id=job["requested_member"])
 
     def process():
         with tx() as con:
@@ -151,10 +165,12 @@ def start(app, root, tx, remember_work):
                 return
             if job["gate"] == "rejected":
                 con.execute("UPDATE caption_job SET state='rejected' WHERE id=?", (job["id"],))
+                ledger(con, job, "rejected", "The request was rejected before generation.")
                 return
             restricted = team_ai_policy.restriction(con, job["step"], job["requested_member"])
             if restricted:
                 con.execute("UPDATE caption_job SET state='blocked',error=? WHERE id=?", (restricted, job["id"]))
+                ledger(con, job, "blocked", restricted)
                 return
             work = next(
                 (item for item in json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
@@ -162,8 +178,14 @@ def start(app, root, tx, remember_work):
             )
             if work is None or hidden(con, "work", work["id"]) or video_version_key(work) != job["version"]:
                 con.execute("UPDATE caption_job SET state='superseded' WHERE id=?", (job["id"],))
+                ledger(con, job, "superseded", "The work or cut is no longer available.")
                 return
             con.execute("UPDATE caption_job SET state='running',error=NULL WHERE id=?", (job["id"],))
+
+        started = time.time()
+        backend = None
+        audio_seconds = 0.0
+        tokens = 0
 
         def verify_source(current):
             if job["source_language"] and translation_source(current, job["source_language"]) != job["source_digest"]:
@@ -179,16 +201,21 @@ def start(app, root, tx, remember_work):
 
         try:
             if job["source_language"]:
-                backend = ai_usage.translation_backend()
+                backend = ai_usage.translation_backend(job["step"])
                 verify_source(work)
                 source = (root / "objects" / job["source_digest"]).read_bytes()
-                cues = caption_adapter.translate_cues(subtitles.parse(source, "vtt"), job["language"], stopping)
+                source_cues = subtitles.parse(source, "vtt")
+                cues = caption_adapter.translate_cues(source_cues, job["language"], stopping)
+                audio_seconds = ai_usage.cue_seconds(source_cues)
+                tokens = ai_usage.estimate_tokens(source, cues)
                 provenance, kind = "TextFlowKit machine-translated", "subtitles"
             else:
                 media = next(item for item in work["files"] if item["role"] in ("original", "playback"))
                 vtt, transcript = caption_adapter.transcribe_caption(root, media, language=job["language"], stopping=stopping)
-                backend = ai_usage.caption_backend(transcript)
+                backend = ai_usage.caption_backend(transcript, job["step"])
                 cues = subtitles.parse(vtt, "vtt")
+                audio_seconds = ai_usage.cue_seconds(cues)
+                tokens = ai_usage.estimate_tokens(vtt, transcript)
                 provenance, kind = "TextFlowKit machine-generated", "captions"
             if not cues:
                 raise caption_adapter.CaptionError("TextFlowKit did not find speech in this cut.")
@@ -199,6 +226,8 @@ def start(app, root, tx, remember_work):
                 restricted = team_ai_policy.restriction(con, job["step"], job["requested_member"], settings)
                 if restricted:
                     con.execute("UPDATE caption_job SET state='blocked',error=? WHERE id=?", (restricted, job["id"]))
+                    ledger(con, job, "blocked", restricted, backend=backend, started=started,
+                           audio_seconds=audio_seconds, tokens=tokens)
                     return
                 if hidden(con, "work", job["work"]):
                     raise Superseded("The work was removed before captions were ready.")
@@ -212,8 +241,12 @@ def start(app, root, tx, remember_work):
                 remember_work(library_languages.update(root, job["work"], job["version"], apply))
                 con.execute("UPDATE caption_job SET state='complete',error=NULL,cue_count=? WHERE id=?",
                             (len(cues), job["id"]))
+                ended = time.time()
                 ai_usage.record(con, job["id"], job["step"], backend, work=job["work"],
-                                language=job["language"], cues=len(cues))
+                                language=job["language"], cues=len(cues), status="complete",
+                                started_at=started, ended_at=ended, duration_seconds=ended - started,
+                                audio_seconds=audio_seconds, tokens=tokens, actor=job["requested_by"],
+                                member_id=job["requested_member"])
             return
         except Superseded as exc:
             state, error = "superseded", str(exc)
@@ -226,6 +259,8 @@ def start(app, root, tx, remember_work):
         if not stopping.is_set():
             with tx() as con:
                 con.execute("UPDATE caption_job SET state=?,error=? WHERE id=?", (state, error, job["id"]))
+                ledger(con, job, state, error, backend=backend, started=started, audio_seconds=audio_seconds,
+                       tokens=tokens, ended=time.time())
 
     def run():
         lock = FileLock(str(root / ".caption-run.lock"), timeout=0)

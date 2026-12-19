@@ -6,11 +6,12 @@ import json
 from queue import Empty, Full, Queue
 import subprocess
 from threading import Event, Lock, Thread
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 from flask import abort, make_response, request
 
+import ai_usage
 from event_captions import live_runtime
 
 
@@ -20,10 +21,18 @@ MAX_RECORDERS = 8
 
 
 class Recognition:
-    def __init__(self, actor, runtime):
+    def __init__(self, actor, runtime, *, ledger=None, job_id=None, started_at=None):
         self.actor = actor
+        self.ledger = ledger
+        self.job_id = job_id
+        self.started_at = time() if started_at is None else started_at
         self.pcm = Queue(maxsize=8)
         self.lines = deque(maxlen=16)
+        self.spoken = []
+        self.bytes_received = 0
+        self.cues = 0
+        self.error = None
+        self.finalized = False
         self.lock = Lock()
         self.done = Event()
         self.ending = Event()
@@ -51,8 +60,11 @@ class Recognition:
                         cue = message["event"]
                         if cue["committed_delta"]:
                             self.lines.append({"sequence": cue["seq"], "text": cue["committed_delta"]})
+                            self.spoken.append(cue["committed_delta"])
+                            self.cues += 1
                     elif message["type"] == "error":
                         self.state = "unavailable"
+                        self.error = str(message.get("code") or "Speech recognition failed.")
 
     def feed(self):
         try:
@@ -66,7 +78,8 @@ class Recognition:
         except OSError:
             pass
         finally:
-            self.cancel()
+            if self.process.poll() is None:
+                self.cancel()
             with suppress(OSError):
                 self.process.stdin.close()
             try:
@@ -75,6 +88,31 @@ class Recognition:
                 self.process.kill()
                 self.process.wait()
             self.reader.join(timeout=2)
+            self.finish()
+
+    def finish(self):
+        with self.lock:
+            if self.finalized:
+                return
+            self.finalized = True
+            cues = self.cues
+            spoken = " ".join(self.spoken)
+            received = self.bytes_received
+        if self.error:
+            status, error = "failed", self.error
+        elif cues or received:
+            status, error = "completed", None
+        else:
+            status, error = "cancelled", "The microphone session ended before audio was processed."
+        try:
+            if self.ledger is not None and self.job_id is not None:
+                ended = time()
+                self.ledger(self.job_id, self.actor, status=status, error=error,
+                            started_at=self.started_at, ended_at=ended,
+                            duration_seconds=max(0.0, ended - self.started_at),
+                            audio_seconds=round(received / 32000.0, 3),
+                            tokens=ai_usage.estimate_tokens(spoken), cues=cues)
+        finally:
             self.done.set()
 
     def cancel(self):
@@ -92,14 +130,37 @@ class Recognition:
             abort(503, "Local speech recognition is catching up.")
         with self.lock:
             self.last_activity = monotonic()
+            self.bytes_received += len(data)
             return {"state": self.state, "lines": [line for line in self.lines if line["sequence"] > after]}
 
 
-def register(app, staff):
+def register(app, staff, tx=None):
     sessions = {}
     lock = Lock()
     closed = Event()
     keeper = None
+
+    def ledger_actor(actor):
+        if actor.startswith("speaker:"):
+            guest = actor.split(":", 2)[1] if actor.count(":") >= 2 else ""
+            return (("speaker:" + guest) if guest else "speaker"), None
+        if actor.startswith("team:"):
+            return actor, actor[5:]
+        return actor, None
+
+    def write_ledger(job_id, actor, *, status, error=None, started_at, ended_at=None,
+                     duration_seconds=None, audio_seconds=0.0, tokens=0, cues=None):
+        if tx is None:
+            return
+        actor_value, member = ledger_actor(actor)
+        try:
+            with tx() as con:
+                ai_usage.record(con, job_id, "studio_voice", ai_usage.live_backend("studio_voice"),
+                                status=status, error=error, started_at=started_at, ended_at=ended_at,
+                                duration_seconds=duration_seconds, audio_seconds=audio_seconds,
+                                tokens=tokens, cues=cues, actor=actor_value, member_id=member)
+        except Exception:
+            pass
 
     def reap():
         while not closed.wait(1):
@@ -115,6 +176,9 @@ def register(app, staff):
         runtime = live_runtime("en")
         if not runtime:
             abort(503, "Install the local TextFlowKit voice runtime to use Auto.")
+        session_id = uuid4().hex
+        started_at = time()
+        failed = False
         with lock:
             if closed.is_set():
                 abort(503)
@@ -125,15 +189,22 @@ def register(app, staff):
             for session in sessions.values():
                 if session.actor == actor:
                     session.cancel()
-            key = uuid4().hex
+            write_ledger(session_id, actor, status="listening", started_at=started_at)
             try:
-                sessions[key] = Recognition(actor, runtime)
+                sessions[session_id] = Recognition(actor, runtime, ledger=write_ledger,
+                                                   job_id=session_id, started_at=started_at)
             except OSError:
-                abort(503, "CuePorch could not start local speech recognition.")
-            if keeper is None:
-                keeper = Thread(target=reap, name="CuePorch prompter cleanup", daemon=True)
-                keeper.start()
-        response = make_response({"session": key}, 201)
+                failed = True
+            else:
+                if keeper is None:
+                    keeper = Thread(target=reap, name="CuePorch prompter cleanup", daemon=True)
+                    keeper.start()
+        if failed:
+            write_ledger(session_id, actor, status="failed",
+                         error="CuePorch could not start local speech recognition.",
+                         started_at=started_at, ended_at=time())
+            abort(503, "CuePorch could not start local speech recognition.")
+        response = make_response({"session": session_id}, 201)
         response.cache_control.no_store = True
         return response
 

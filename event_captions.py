@@ -2,6 +2,7 @@
 
 from contextlib import suppress
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -228,6 +229,17 @@ class LiveCaptionJobs:
                            ON CONFLICT(event,opens) DO UPDATE SET state=excluded.state""", (*scope, language, state))
             return con.execute("SELECT processed FROM live_caption_job WHERE event=? AND opens=?", scope).fetchone()["processed"]
 
+    def ledger_failure(self, scope, language, error):
+        with self.tx() as con:
+            row = con.execute("SELECT member FROM live_caption_requester WHERE event=? AND occurrence=?",
+                              (scope[0], str(scope[1]))).fetchone()
+            member = row["member"] if row else None
+            now = time()
+            ai_usage.record_failure(con, approval_key(*scope), FEATURE, ai_usage.live_backend(FEATURE),
+                                    status="failed", error=error, event=scope[0], language=language,
+                                    started_at=now, ended_at=now, duration_seconds=0,
+                                    actor=("team:" + member) if member else "operator", member_id=member)
+
     def ingest(self, stream, scope, first, language, clock=None):
         with stream:
             for line in stream:
@@ -251,13 +263,19 @@ class LiveCaptionJobs:
                         revised, = correct([{"text": text}], language, policy, configured)
                         self.action(con, approval_key(*scope), "caption", dict(event=scope[0], occurrence=scope[1]))
                         if clock is None:
-                            con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
-                                        (*scope, start, end, revised["text"][:400]))
+                            inserted = con.execute("INSERT OR IGNORE INTO live_caption_cue VALUES(?,?,?,?,?)",
+                                                   (*scope, start, end, revised["text"][:400])).rowcount
                         else:
-                            con.execute("INSERT OR IGNORE INTO live_caption_station_cue VALUES(?,?,?,?,?,?)",
-                                        (*scope, clock, start, end, revised["text"][:400]))
-                        ai_usage.record(con, approval_key(*scope), FEATURE, ai_usage.LIVE_BACKEND,
-                                        event=scope[0], language=language)
+                            inserted = con.execute("INSERT OR IGNORE INTO live_caption_station_cue VALUES(?,?,?,?,?,?)",
+                                                   (*scope, clock, start, end, revised["text"][:400])).rowcount
+                        if inserted:
+                            now = time()
+                            seconds = max(0.0, (end - start) / 1000.0)
+                            ai_usage.record(con, approval_key(*scope), FEATURE, ai_usage.live_backend(FEATURE),
+                                            event=scope[0], language=language, cues=1, status="completed",
+                                            started_at=now, ended_at=now, duration_seconds=seconds,
+                                            audio_seconds=seconds,
+                                            tokens=ai_usage.estimate_tokens(revised["text"]), aggregate=True)
 
     def process(self, row):
         scope = (row["event"], row["opens"])
@@ -273,6 +291,7 @@ class LiveCaptionJobs:
         runtime = live_runtime(language)
         if not runtime:
             self.update(scope, language, "engine_unavailable")
+            self.ledger_failure(scope, language, "The local live caption runtime is unavailable.")
             return
         try:
             program = self.station_program(*scope)
@@ -298,6 +317,12 @@ class LiveCaptionJobs:
         except (StopIteration, OSError, ValueError, KeyError, subprocess.TimeoutExpired, requests.RequestException):
             if not self.stopping.is_set():
                 self.update(scope, language, "media_or_engine_unavailable")
+                self.ledger_failure(scope, language, "The live caption media or local engine was unavailable.")
+        except Exception:
+            if not self.stopping.is_set():
+                logging.getLogger(__name__).exception("Live caption generation failed for %s", scope[0])
+                self.update(scope, language, "media_or_engine_unavailable")
+                self.ledger_failure(scope, language, "The live caption worker could not continue.")
 
     def read_program(self, scope, audio, runtime, watermark, language, program=None):
         worker = reader = None
