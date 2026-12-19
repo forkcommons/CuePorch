@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="/static/cueporch.css">
+  <title>{{ title }} · CuePorch</title>
+</head>
+<body{% if appearance %}
+      class="themed-video-page" data-surface="{{ 'embed' if embed else 'watch' }}"
+      data-theme="{{ appearance.theme }}" data-font="{{ appearance.font }}"
+      style="--viewer-background:{{ appearance.background }};--viewer-text:{{ appearance.text }};--viewer-primary:{{ appearance.primary }};--viewer-accent:{{ appearance.accent }};--viewer-icon:{{ appearance.icon }}"
+      {% endif %}>
+  {% if not embed %}
+    {% if appearance and appearance.show_chrome %}<nav aria-label="Video catalog"><a href="{{ url_for('catalog') }}">Video catalog</a></nav>{% endif %}
+    <h1{% if appearance and not appearance.show_title %} class="visually-hidden"{% endif %}>{{ title }}</h1>
+  {% endif %}
+  {% if token %}
+    {% if appearance %}
+      <div class="archive-player" data-play-position="{{ appearance.play_position }}"
+           data-start="{{ start }}"
+           data-crop="{{ 'yes' if appearance.crop else 'no' }}" data-ambient="{{ 'yes' if appearance.ambient else 'no' }}"
+           data-seek="{{ 'yes' if appearance.allow_seek else 'no' }}" data-context="{{ 'yes' if appearance.right_click else 'no' }}">
+        {% if logo or (embed and appearance.show_title) %}
+        <p class="player-brand">
+          {% if logo %}<img alt="Publisher logo" src="{{ logo }}">{% endif %}
+          {% if embed and appearance.show_title %}<span>{{ title }}</span>{% endif %}
+        </p>
+        {% endif %}
+    {% endif %}
+    {% set interactive = rating or (presentation and (presentation.cards or presentation.ending.mode not in ('default', 'loop'))) %}
+    {% if interactive %}<div class="interactive-player">{% endif %}
+    <video controls playsinline preload="metadata" aria-label="{{ title }}"
+           {% if analytics %}data-analytics="{{ url_for('viewer_analytics', session=analytics) }}"{% endif %}
+           {% if options.autoplay %}autoplay{% endif %}{% if options.muted %} muted{% endif %}{% if options.loop %} loop{% endif %}
+           {% if poster %}poster="{{ url_for('shared_poster', token=token) }}"{% endif %}
+           {% if not download %}controlslist="nodownload"{% endif %}
+           src="{{ url_for('shared_video', token=token) }}{% if start %}#t={{ start }}{% endif %}">
+      {% for track in tracks %}
+      <track kind="{{ track.kind }}" srclang="{{ track.language or 'und' }}"
+             label="{{ track.language or 'Captions' }}"
+             {% if analytics %}data-analytics-track="{{ track.key }}"{% endif %}
+             src="{{ url_for('shared_video', token=token, track=track.index, track_key=track.key) }}">
+      {% endfor %}
+    </video>
+    {% if analytics %}<script type="module" src="/static/ui/playback_analytics.js"></script>{% endif %}
+    {% if interactive %}
+      {% include "playback_interactivity.html" %}
+      {% if rating %}{% include "playback_rating.html" %}{% endif %}
+      </div>
+      <script type="module" src="/static/ui/playback_interactivity.js"></script>
+    {% endif %}
+    {% if appearance %}
+      {% include "archive_player_controls.html" %}
+    {% else %}
+      {% include "archive_audio_controls.html" %}
+    {% endif %}
+    {% if chapters %}
+      <label data-chapter-menu hidden>Chapters <select aria-label="Chapters">
+        <option value="">Choose a chapter</option>
+        {% for chapter in chapters %}
+        <option value="{{ chapter.timecode }}">{{ chapter.title }}</option>
+        {% endfor %}
+      </select></label>
+      <script type="module" src="/static/ui/video_chapters.js"></script>
+    {% endif %}
+    {% if appearance %}
+      </div>
+      <script type="module" src="/static/ui/archive_playback.js"></script>
+    {% endif %}
+    {% if options.api %}<script type="module" src="/static/ui/embedded_video.js"></script>{% endif %}
+    {% if audio_tracks and (not appearance or appearance.audio_tracks) %}<script type="module" src="/static/ui/archive_audio.js"></script>{% endif %}
+    {% if download %}<p><a data-audio-download href="{{ url_for('shared_video', token=token, download=1) }}">Download video</a></p>{% endif %}
+    {% if details %}
+      {% if details.description and (not appearance or appearance.description) %}<p>{{ details.description }}</p>{% endif %}
+      {% if details.rating == 'mature' %}
+        {% set content_labels = {'language': 'Profanity', 'drugs': 'Drug or alcohol use', 'violence': 'Violence', 'nudity': 'Nudity'} %}
+        <p>Mature audiences{% for descriptor in details.content %} · {{ content_labels[descriptor] }}{% endfor %}</p>
+      {% endif %}
+      {% if details.advertisement %}<p>Contains advertisement</p>{% endif %}
+      {% if details.realistic_ai %}<p>Includes realistic AI-generated content</p>{% endif %}
+      {% if details.credits and (not appearance or appearance.credits) %}<dl>{% for credit in details.credits %}
+        <dt>{{ credit.name }}</dt>{% if credit.role %}<dd>{{ credit.role }}</dd>{% endif %}
+      {% endfor %}</dl>{% endif %}
+      {% if details.tags and (not appearance or appearance.tags) %}<p>{{ details.tags | join(' · ') }}</p>{% endif %}
+      {% if details.categories and (not appearance or appearance.categories) %}<p>{{ details.categories | join(' · ') }}</p>{% endif %}
+      {% if details.license and (not appearance or appearance.license) %}<p>{{ 'CC0 Public Domain Dedication' if details.license == 'cc0' else 'Creative Commons ' ~ details.license | upper }}</p>{% endif %}
+    {% endif %}
+  {% elif registration %}
+    {% include "viewer_registration.html" %}
+  {% else %}
+    <form method="post">
+      {% if wrong_password %}<p role="alert">The password did not match.</p>{% endif %}
+      {% if unlock_token %}<input type="hidden" name="frame" value="{{ unlock_token }}">{% endif %}
+      <label>Video password <input type="password" name="password" maxlength="256" required></label>
+      <button type="submit">Watch video</button>
+    </form>
+  {% endif %}
+  {% if save_kind %}{% include "save_video.html" %}{% endif %}
+  {% if not embed %}<p><a href="{{ url_for('support', work=work) }}">Report an issue or appeal</a></p>{% endif %}
+</body>
+</html>

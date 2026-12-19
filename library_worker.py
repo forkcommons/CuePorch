@@ -7,7 +7,14 @@ import threading
 import time
 
 from filelock import FileLock, Timeout
-from peertube_destination import PeerTube
+from peertube_destination import PeerTube, SourceReplacementUnavailable
+import library_trash
+import library_peer_handoff
+import library_events
+from library_languages import tracks_for
+from library_actions import sync_edits, title_for
+from library_privacy import manages_sharing
+from library_thumbnail import selected_thumbnail
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS publication_job(
@@ -17,6 +24,10 @@ CREATE TABLE IF NOT EXISTS publication_job(
 
 
 def enqueue(con, work, public, scheduled=0, kind="work"):
+    if work.get("asset_type", "video") != "video":
+        raise ValueError("Only videos can be delivered to PeerTube")
+    if public and manages_sharing(con, work["id"]):
+        raise ValueError("This video uses CuePorch viewer links. Its hosted copy stays private.")
     if public and (
         work.get("source_privacy") not in ("public", "anybody")
         or work.get("source_embed_policy") not in ("anywhere", "public")
@@ -52,19 +63,44 @@ def enqueue(con, work, public, scheduled=0, kind="work"):
 
 
 def start(app, root, db, tx, action, apply_routes):
-    origin = os.environ.get("CUEPORCH_PEERTUBE_ORIGIN")
-    if not origin:
-        return
     receipts = db.parent / (db.stem + "-receipts")
     receipts.mkdir(exist_ok=True)
+    manifest_path = root / "manifest.json"
+    connection = None
+    credentials = None
+
+    def connect(origin):
+        nonlocal connection, credentials
+        current = (origin, os.environ["PEERTUBE_USERNAME"], os.environ["PEERTUBE_PASSWORD"])
+        if connection is None or credentials != current or time.monotonic() >= connection.expires_at:
+            if connection is not None:
+                connection.session.close()
+                connection = None
+            connection = PeerTube(*current)
+            credentials = current
+        return connection
 
     def run():
         # One active delivery loop per database across server processes.
+        observed = None
+        next_replay_check = 0
         with app.app_context():
-            while True:
+            while receipts.is_dir():
                 try:
                     with FileLock(str(receipts / "worker.lock"), timeout=0):
-                        process()
+                        origin = os.environ.get("CUEPORCH_PEERTUBE_ORIGIN")
+                        library_peer_handoff.process(tx, receipts, origin, connect, apply_routes)
+                        library_trash.process(tx, receipts, origin, root, connect)
+                        if origin:
+                            stamp = manifest_path.stat().st_mtime_ns
+                            if stamp != observed:
+                                reconcile_versions()
+                                observed = stamp
+                            process(origin)
+                            sync_edits(tx, receipts, origin, root, connect)
+                            if time.monotonic() >= next_replay_check:
+                                library_events.publish_replays(tx, db, origin, connect, action)
+                                next_replay_check = time.monotonic() + 5
                 except Timeout:
                     pass
                 except Exception:
@@ -73,15 +109,38 @@ def start(app, root, db, tx, action, apply_routes):
                     )
                 time.sleep(1)
 
-    def process():
+    def reconcile_versions():
+        """Recover hosted delivery if the service stopped after saving the new cut."""
+        works = json.loads(manifest_path.read_text(encoding="utf8"))["works"]
+        with tx() as con:
+            for work in works:
+                if not any(field in work for field in ("library_version_changed", "language_edits", "chapter_edits")):
+                    continue
+                prior = con.execute(
+                    """SELECT want_public,scheduled,kind,status FROM publication_job
+                       WHERE work=? ORDER BY rowid DESC LIMIT 1""",
+                    (work["id"],),
+                ).fetchone()
+                if prior and prior["status"] != "rejected":
+                    public = (
+                        bool(prior["want_public"])
+                        and work.get("source_privacy") in ("public", "anybody")
+                        and work.get("source_embed_policy") in ("public", "anywhere")
+                        and not manages_sharing(con, work["id"])
+                    )
+                    enqueue(con, work, public, prior["scheduled"], prior["kind"])
+
+    def process(origin):
         with tx() as con:
             jobs = con.execute(
-                "SELECT * FROM publication_job WHERE status IN ('queued','waiting','processing') AND scheduled<=? ORDER BY rowid",
+                """SELECT * FROM publication_job WHERE status IN ('queued','waiting','processing') AND scheduled<=?
+                   AND NOT EXISTS(SELECT 1 FROM library_deleted_item d
+                                  WHERE d.kind='work' AND d.item=publication_job.work) ORDER BY rowid""",
                 (time.time(),),
             ).fetchall()
         if not jobs:
             return
-        manifest = json.loads((root / "manifest.json").read_text(encoding="utf8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf8"))
         works = {w["id"]: w for w in manifest["works"]}
         for job in jobs:
             uid = job["id"]
@@ -98,7 +157,7 @@ def start(app, root, db, tx, action, apply_routes):
                         )
                     continue
                 steps = ["intake"]
-                if any(f["role"] == "caption" for f in work["files"]):
+                if tracks_for(work, vtt_only=False):
                     steps.append("caption")
                 steps += ["publication"]
                 if job["kind"] == "meeting":
@@ -106,6 +165,8 @@ def start(app, root, db, tx, action, apply_routes):
                 if job["want_public"]:
                     steps.append("catalog")
                 with tx() as con:
+                    if library_trash.hidden(con, "work", work["id"]):
+                        continue
                     if (
                         con.execute(
                             "SELECT status FROM publication_job WHERE id=?", (uid,)
@@ -113,6 +174,8 @@ def start(app, root, db, tx, action, apply_routes):
                         == "superseded"
                     ):
                         continue
+                    label = title_for(con, work)
+                    thumbnail = selected_thumbnail(con, work)
                     status = "processing"
                     for step in steps:
                         result = action(
@@ -133,16 +196,13 @@ def start(app, root, db, tx, action, apply_routes):
                     )
                 if status != "processing":
                     continue
-                peer = PeerTube(
-                    origin,
-                    os.environ["PEERTUBE_USERNAME"],
-                    os.environ["PEERTUBE_PASSWORD"],
-                )
+                peer = connect(origin)
                 video = peer.publish(
                     root,
-                    work,
+                    dict(work, title=label),
                     receipts / (work["id"] + ".json"),
                     bool(job["want_public"]),
+                    thumbnail=thumbnail,
                 )
                 with tx() as con:
                     if job["want_public"]:
@@ -151,7 +211,7 @@ def start(app, root, db, tx, action, apply_routes):
                             """INSERT INTO route VALUES(?,?,?,?,0,?)
                             ON CONFLICT(kind,slug) DO UPDATE SET destination=excluded.destination,
                             description=excluded.description,current_action=excluded.current_action""",
-                            (job["kind"], work["id"], dest, work["title"], uid),
+                            (job["kind"], work["id"], dest, title_for(con, work), uid),
                         )
                     else:
                         con.execute(
@@ -175,7 +235,7 @@ def start(app, root, db, tx, action, apply_routes):
                 with tx() as con:
                     con.execute(
                         "UPDATE publication_job SET status='failed',error=? WHERE id=?",
-                        (type(exc).__name__, uid),
+                        (str(exc) if isinstance(exc, SourceReplacementUnavailable) else type(exc).__name__, uid),
                     )
 
     threading.Thread(target=run, name="CuePorch delivery", daemon=True).start()

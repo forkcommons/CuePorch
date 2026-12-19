@@ -202,6 +202,9 @@ def main():
                     )
             settings = new
             save(config, settings)
+            if institution:
+                institution.extensions["stop_editor"]()
+                institution.extensions["stop_event_capture"]()
             institution = activate()
             return jsonify(ok=True)
 
@@ -237,6 +240,9 @@ def main():
     finally:
         server.task_dispatcher.shutdown()
         wasyncore.close_all(server._map)
+        if institution:
+            institution.extensions["stop_editor"]()
+            institution.extensions["stop_event_capture"]()
         handle.unlink(missing_ok=True)
         lock.release()
 

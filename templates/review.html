@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ title or "Video review" }}</title>
+  <link rel="stylesheet" href="/static/cueporch.css">
+</head>
+<body{% if appearance and appearance.dark %} class="review-dark"{% endif %}>
+  <main class="review-page">
+    {% if appearance and appearance.logo %}<img class="review-logo" src="{{ url_for('review_logo', uid=uid) }}" alt="Review logo">{% endif %}
+    <h1>{{ title or "Video review" }}</h1>
+    {% if operator_preview %}<p class="review-preview-notice">You are previewing the recipient’s review page.</p>{% endif %}
+    {% if locked %}
+    <form action="{{ url_for('unlock', uid=uid) }}" method="post">
+      <input type="hidden" name="version" value="{{ unlock_version or '' }}">
+      <input type="hidden" name="comment" id="reviewUnlockComment" value="{{ unlock_comment or '' }}">
+      <label>Review password <input type="password" name="password" required maxlength="256" autocomplete="current-password"></label>
+      <button>Open review</button>
+      {% if error %}<p role="alert">That password did not open the review.</p>{% endif %}
+    </form>
+    <script type="module" src="/static/ui/review_unlock.js"></script>
+    {% elif selected %}
+    {% if operator_preview %}
+    <form id="uploadReviewVersion" action="{{ url_for('replace_review_video', uid=uid) }}" method="post" enctype="multipart/form-data" data-token="{{ replacement_token }}">
+      <input type="hidden" name="current" value="{{ current_version }}">
+      <label>New review version <input type="file" name="video" accept=".mp4,.mov,.webm,.mkv" required></label>
+      <button>Upload new version</button>
+      <p role="status" id="reviewUploadMessage"></p>
+    </form>
+    {% endif %}
+    {% if versions|length > 1 %}
+    <form method="get">
+      <label>Video version
+        <select name="version">
+          {% for id in versions %}
+          <option value="{{ id }}"{% if id == selected %} selected{% endif %}>{{ "Current version" if loop.first else "Previous version " ~ loop.index0 }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button>View version</button>
+    </form>
+    {% endif %}
+    <video controls preload="metadata" data-frame-rate="{{ renditions[0].fps or '' }}" {% if not allow_download %}controlslist="nodownload"{% endif %} src="{{ url_for('review_media', uid=uid, version=selected) }}">
+      {% for item in tracks %}
+      <track kind="captions" srclang="{{ item.language }}" label="{{ item.language }}" src="{{ url_for('review_media', uid=uid, version=selected, track=loop.index0) }}">
+      {% endfor %}
+    </video>
+    <div id="reviewPlayerControls">
+      <button type="button" id="previousFrame" {% if not renditions[0].fps %}hidden{% endif %}>Previous frame</button>
+      <button type="button" id="nextFrame" {% if not renditions[0].fps %}hidden{% endif %}>Next frame</button>
+      <label><input type="checkbox" id="reviewLoop"> Loop</label>
+      <label>Playback speed
+        <select id="reviewSpeed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+      </label>
+      {% if renditions|length > 1 %}
+      <label>Playback quality
+        <select id="reviewQuality">
+          {% for item in renditions %}
+          <option value="{{ url_for('review_media', uid=uid, version=selected, rendition=item.role) }}" data-rate="{{ item.fps or '' }}">{{ item.label }}{% if item.width and item.height %} · {{ item.width }} × {{ item.height }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endif %}
+    </div>
+    {% if allow_download %}<a href="{{ url_for('review_media', uid=uid, version=selected, download=1) }}">Download this version</a>{% endif %}
+    <aside id="reviewEndCard" aria-label="After playback" hidden>
+      <button type="button" id="reviewReplay">Play again</button>
+      {% if recommendations %}
+      <section id="reviewRecommendations">
+        <h2>More from this collection</h2>
+        <ul>{% for item in recommendations %}<li><a href="{{ url_for('watch', kind=item.kind, slug=item.slug) }}">{{ item.description or item.slug }}</a></li>{% endfor %}</ul>
+      </section>
+      {% endif %}
+    </aside>
+    <section id="reviewFeedback" data-feedback="{{ url_for('review_feedback', uid=uid, version=selected) }}">
+      <h2>Feedback</h2>
+      <p id="reviewStatus" role="status"></p>
+      <form id="reviewDecision" hidden>
+        <label>Review status
+          <select name="status"><option>In progress</option><option>Needs review</option><option>Approved</option></select>
+        </label>
+        <button>Save status</button>
+      </form>
+      <form id="writeFeedback" hidden>
+        <label>Name <input name="author" maxlength="80" required autocomplete="name"></label>
+        <label>Comment <textarea name="body" maxlength="3000" required></textarea></label>
+        <div id="reviewMentions" aria-label="Reviewers to mention" hidden></div>
+        <button type="button" id="markFrame">Use current time</button>
+        <button type="button" id="cancelReply" hidden>Cancel reply</button>
+        <p id="pin"></p>
+        <button id="submitComment">Post comment</button>
+      </form>
+      <label>Search comments <input id="searchFeedback" type="search"></label>
+      <label id="resolvedFilter" hidden><input type="checkbox"> Show resolved</label>
+      <label>Sort comments <select id="sortFeedback"><option value="time">Timecode</option><option value="newest">Newest first</option></select></label>
+      <details id="reviewNotices">
+        <summary id="reviewNoticeCount">Notifications</summary>
+        <label>Comment notifications <select id="reviewNoticeMode"><option value="all">All comments</option><option value="mentions" selected>Mentions and replies</option><option value="off">Off</option></select></label>
+        <ul id="reviewNoticeList"></ul>
+        <button type="button" id="reviewPushToggle" hidden>Enable device notifications</button>
+      </details>
+      <ol id="reviewComments"></ol>
+      <p id="feedbackMessage" role="status"></p>
+    </section>
+    <script type="module" src="/static/ui/review_feedback.js"></script>
+    {% else %}<p>This review has no playable copy yet.</p>{% endif %}
+  </main>
+</body>
+</html>

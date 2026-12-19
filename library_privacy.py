@@ -1,0 +1,630 @@
+"""Policy and scoped video sharing for the CuePorch library."""
+
+import hashlib
+from io import BytesIO
+import hmac
+import ipaddress
+import json
+import re
+import secrets
+import time
+from urllib.parse import urlencode, urlsplit
+
+from flask import abort, make_response, render_template, request, send_file, url_for
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from werkzeug.security import check_password_hash, generate_password_hash
+
+import library_peer_handoff
+import library_share
+import library_embed
+import library_appearance
+import library_audio
+from library_languages import original_language, track_key, tracks_for, viewer_tracks
+import library_interactivity
+import library_ratings
+import library_registration
+import library_analytics
+import media_bandwidth
+from catalog import video_version_key
+from library_thumbnail import selected_thumbnail, thumbnail_type
+from library_trash import hidden
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS library_privacy(
+ work TEXT PRIMARY KEY, settings TEXT NOT NULL, password_hash TEXT,
+ revision TEXT NOT NULL, share_key TEXT);
+CREATE TABLE IF NOT EXISTS library_privacy_change(
+ work TEXT PRIMARY KEY, settings TEXT NOT NULL, password_hash TEXT,
+ revision TEXT NOT NULL, share_key TEXT, approval TEXT NOT NULL, listing TEXT);
+CREATE TABLE IF NOT EXISTS library_privacy_attempt(
+ work TEXT NOT NULL, visitor TEXT NOT NULL, since REAL NOT NULL, attempts INTEGER NOT NULL,
+ PRIMARY KEY(work,visitor));
+CREATE TABLE IF NOT EXISTS library_upload_defaults(
+ actor TEXT PRIMARY KEY, settings TEXT NOT NULL, password_hash TEXT);
+"""
+MODES = {"private", "password", "unlisted", "public", "embed_only"}
+DEFAULTS = dict(visibility="private", embed="disabled", domains=[], download=False)
+DOMAIN_PATTERN = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")
+
+
+def playback(work):
+    return next(
+        (
+            item
+            for role in ("playback", "original")
+            for item in work["files"]
+            if item["role"] == role and item["format"] == "mp4"
+        ),
+        None,
+    )
+
+
+def normalize_domain(value):
+    if not isinstance(value, str) or len(value) > 300:
+        raise ValueError("Enter an embed domain such as example.org.")
+    parts = urlsplit("//" + value.strip())
+    if parts.path or parts.query or parts.fragment or parts.username or parts.password:
+        raise ValueError("Enter embed domains without paths or credentials.")
+    domain = (parts.hostname or "").rstrip(".").encode("idna").decode("ascii").lower()
+    try:
+        address = ipaddress.ip_address(domain)
+        domain = f"[{address}]" if address.version == 6 else str(address)
+    except ValueError:
+        labels = domain.split(".")
+        if (domain != "localhost" and len(labels) < 2) or not all(map(DOMAIN_PATTERN.fullmatch, labels)):
+            raise ValueError("Enter an embed domain such as example.org.") from None
+    return f"{domain}:{parts.port}" if parts.port is not None else domain
+
+
+def requested_settings(body, previous_hash=None):
+    if not isinstance(body, dict):
+        abort(400)
+    visibility = body.get("visibility")
+    embed = body.get("embed")
+    domains = body.get("domains", [])
+    password = body.get("password", "")
+    download = body.get("download", False)
+    if not isinstance(visibility, str) or visibility not in MODES:
+        abort(400, "Choose a visibility setting.")
+    if embed not in ("disabled", "anywhere", "domains"):
+        abort(400, "Choose where the player may be embedded.")
+    if not isinstance(domains, list) or len(domains) > 50 or type(download) is not bool:
+        abort(400, "Use valid embed and download settings.")
+    if not isinstance(password, str) or len(password) > 256:
+        abort(400, "Enter a password of up to 256 characters.")
+    if visibility == "private":
+        return DEFAULTS, None
+    if visibility == "embed_only" and embed == "disabled":
+        abort(400, "Choose at least one place to embed an embed-only video.")
+    if embed == "domains":
+        try:
+            domains = sorted(set(map(normalize_domain, domains)))
+        except (ValueError, UnicodeError):
+            abort(400, "Use domain names such as example.org, with an optional port.")
+        if not domains:
+            abort(400, "Enter at least one allowed embed domain.")
+    else:
+        domains = []
+    password_hash = None
+    if visibility == "password":
+        if not password and not previous_hash:
+            abort(400, "Enter a password for viewers.")
+        if previous_hash and (not password or check_password_hash(previous_hash, password)):
+            password_hash = previous_hash
+        else:
+            password_hash = generate_password_hash(password)
+    return dict(visibility=visibility, embed=embed, domains=domains, download=download), password_hash
+
+
+def get_privacy(con, uid):
+    return con.execute("SELECT * FROM library_privacy WHERE work=?", (uid,)).fetchone()
+
+
+def try_password(con, operator, uid, value, password_hash):
+    if not value or len(value) > 256:
+        return False
+    visitor = hmac.new(operator.encode(), (request.remote_addr or "").encode(), hashlib.sha256).hexdigest()
+    now = time.time()
+    con.execute("DELETE FROM library_privacy_attempt WHERE since<=?", (now - 60,))
+    attempt = con.execute(
+        "SELECT attempts FROM library_privacy_attempt WHERE work=? AND visitor=?", (uid, visitor)
+    ).fetchone()
+    if attempt and attempt["attempts"] >= 8:
+        abort(429, "Wait a minute before trying again.")
+    con.execute("""INSERT INTO library_privacy_attempt VALUES(?,?,?,1) ON CONFLICT(work,visitor)
+                   DO UPDATE SET attempts=attempts+1""", (uid, visitor, now))
+    return check_password_hash(password_hash, value)
+
+
+def manages_sharing(con, uid):
+    return con.execute(
+        "SELECT 1 FROM library_privacy WHERE work=? UNION ALL "
+        "SELECT 1 FROM library_privacy_change WHERE work=? UNION ALL "
+        "SELECT 1 FROM library_peer_handoff WHERE work=? LIMIT 1", (uid, uid, uid),
+    ).fetchone() is not None
+
+
+def apply_pending(con):
+    rows = con.execute(
+        """SELECT p.*, a.status AS publication_status, c.status AS catalog_status
+           FROM library_privacy_change p JOIN action a ON a.id=p.approval
+           LEFT JOIN action c ON c.id=p.listing
+           WHERE NOT EXISTS (SELECT 1 FROM library_peer_handoff h
+               WHERE h.work=p.work AND h.state='pending')"""
+    ).fetchall()
+    for row in rows:
+        if protected_route(con, row["work"]):
+            cancel_pending(con, row)
+            continue
+        statuses = (row["publication_status"], row["catalog_status"])
+        if statuses in (("eligible", None), ("eligible", "eligible")):
+            save(con, row["work"], row["settings"], row["password_hash"], row["revision"], row["share_key"])
+        elif "rejected" not in statuses:
+            continue
+        cancel_pending(con, row)
+
+
+def save(con, uid, settings, password_hash, revision, share_key):
+    con.execute(
+        """INSERT INTO library_privacy VALUES(?,?,?,?,?) ON CONFLICT(work) DO UPDATE SET
+           settings=excluded.settings,password_hash=excluded.password_hash,
+           revision=excluded.revision,share_key=excluded.share_key""",
+        (uid, settings, password_hash, revision, share_key),
+    )
+
+
+def cancel_pending(con, row):
+    con.execute(
+        "UPDATE action SET status='rejected',decision='superseded' WHERE id IN (?,?) AND status='waiting'",
+        (row["approval"], row["listing"]),
+    )
+    con.execute("DELETE FROM library_privacy_change WHERE work=?", (row["work"],))
+
+
+def share_paths(uid, row):
+    settings = json.loads(row["settings"])
+    mode = settings["visibility"]
+    query = "?" + urlencode({"key": row["share_key"]}) if row["share_key"] else ""
+    return {
+        "watch": f"/watch/work/{uid}{query}" if mode in {"public", "password", "unlisted"} else None,
+        "embed_url": f"/embed/work/{uid}{query}" if settings["embed"] != "disabled" else None,
+    }
+
+
+def allowed_ancestor(referrer, domains):
+    try:
+        parsed = urlsplit(referrer)
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+            return False
+        for value in domains:
+            rule = urlsplit("//" + value)
+            host = parsed.hostname.lower().rstrip(".")
+            if host == rule.hostname or (
+                domain_has_subdomains(rule.hostname) and host.endswith("." + rule.hostname)
+            ):
+                if rule.port is None or rule.port == parsed.port:
+                    return True
+    except ValueError:
+        return False
+    return False
+
+
+def frame_policy(domains):
+    sources = []
+    for rule in domains:
+        url = urlsplit("//" + rule)
+        host = rule if url.port is not None else rule + ":*"
+        sources.extend(("https://" + host, "http://" + host))
+        if domain_has_subdomains(url.hostname):
+            sources.extend(("https://*." + host, "http://*." + host))
+    return " ".join(sources)
+
+
+def domain_has_subdomains(host):
+    return "." in host and not re.fullmatch(r"\d+(?:\.\d+){3}", host)
+
+
+def blocked(con, uid):
+    return hidden(con, "work", uid) or con.execute(
+        "SELECT 1 FROM case_hold WHERE work=? AND active=1", (uid,)
+    ).fetchone() is not None
+
+
+def protected_route(con, uid):
+    return con.execute(
+        "SELECT 1 FROM route WHERE slug=? AND public_record=1", (uid,)
+    ).fetchone() is not None
+
+
+def operator_sharing(con, work, permits):
+    uid = work["id"]
+    row = get_privacy(con, uid)
+    handoff = library_peer_handoff.get(con, uid)
+    if (row is None or protected_route(con, uid) or blocked(con, uid)
+            or (handoff and handoff["state"] == "pending")
+            or not permits(work, json.loads(row["settings"]))):
+        return dict(watch=None, embed_url=None), None
+    return share_paths(uid, row), row["share_key"]
+
+
+def editable(work):
+    return work["provider"] in ("cueporch-upload", "cueporch-live-recording") and playback(work) is not None
+
+
+def actor_defaults(con, actor):
+    row = con.execute(
+        "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
+    ).fetchone()
+    return (json.loads(row["settings"]), row["password_hash"]) if row else (DEFAULTS, None)
+
+
+def apply_settings(con, action, work, settings, password_hash):
+    uid = work["id"]
+    row = get_privacy(con, uid)
+    pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
+    previous = json.loads(row["settings"]) if row else DEFAULTS
+    if pending:
+        cancel_pending(con, pending)
+    if settings == previous and password_hash == (row["password_hash"] if row else None):
+        return
+    revision = secrets.token_hex(16)
+    share_key = None
+    if settings["visibility"] == "unlisted":
+        share_key = row["share_key"] if row and row["share_key"] else secrets.token_urlsafe(24)
+    encoded = json.dumps(settings)
+    if settings["visibility"] == "private":
+        save(con, uid, encoded, password_hash, revision, share_key)
+        return
+    approval = f"library-share-{revision}"
+    listing = approval + "-catalog" if settings["visibility"] == "public" else None
+    payload = dict(work=uid, title=work["title"], visibility=settings["visibility"])
+    action(con, approval, "publication", payload)
+    if listing:
+        action(con, listing, "catalog", payload)
+    con.execute(
+        "INSERT INTO library_privacy_change VALUES(?,?,?,?,?,?,?)",
+        (uid, encoded, password_hash, revision, share_key, approval, listing),
+    )
+
+
+def register(app, tx, staff, action, read_works, root, title_for, operator, permits, details_for):
+    serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
+    embed_form = URLSafeTimedSerializer(operator, salt="cueporch-library-embed-unlock")
+    rating_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-rating")
+    registration_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-registration")
+    analytics_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-analytics")
+    viewer_key = operator.encode("utf-8")
+    analytics_proxies = library_analytics.configured_proxies()
+
+    def find_work(uid):
+        return next((work for work in read_works() if work["id"] == uid), None)
+
+    @app.route("/api/library/upload-defaults", methods=["GET", "PUT"])
+    def upload_defaults():
+        actor = staff()
+        with tx() as con:
+            settings, password = actor_defaults(con, actor)
+            if request.method == "PUT":
+                settings, password = requested_settings(request.get_json(), password)
+                con.execute(
+                    """INSERT INTO library_upload_defaults VALUES(?,?,?) ON CONFLICT(actor) DO UPDATE SET
+                       settings=excluded.settings,password_hash=excluded.password_hash""",
+                    (actor, json.dumps(settings), password),
+                )
+        return dict(**settings, has_password=bool(password))
+
+    @app.put("/api/library/privacy")
+    def bulk_privacy():
+        staff()
+        body = request.get_json()
+        ids = body.get("works") if isinstance(body, dict) else None
+        if not isinstance(ids, list) or not ids or any(not isinstance(uid, str) for uid in ids):
+            abort(400, "Select videos to update.")
+        settings, password_hash = requested_settings(body)
+        members = set(ids)
+        with tx() as con:
+            works = [work for work in read_works() if work["id"] in members]
+            if len(works) != len(members) or any(hidden(con, "work", uid) for uid in members):
+                abort(404, "A selected work no longer exists.")
+            if any(not editable(work) for work in works) or any(protected_route(con, uid) for uid in members):
+                abort(409, "Select Library videos that can use these privacy settings.")
+            for work in works:
+                apply_settings(con, action, work, settings, password_hash)
+            apply_pending(con)
+            waiting = {row[0] for row in con.execute("SELECT work FROM library_privacy_change")}
+        return dict(updated=len(members - waiting), pending=len(members & waiting))
+
+    @app.route("/api/library/work/<uid>/privacy", methods=["GET", "PUT"])
+    def privacy(uid):
+        staff()
+        body = request.get_json() if request.method == "PUT" else None
+        with tx() as con:
+            work = find_work(uid)
+            if not work or hidden(con, "work", uid):
+                abort(404)
+            if not editable(work):
+                abort(409, "Choose a Library upload or a retained broadcast recording.")
+            if protected_route(con, uid):
+                abort(409, "This institution has designated the video as a public record.")
+            row = get_privacy(con, uid)
+            if request.method == "PUT":
+                settings, password_hash = requested_settings(body, row["password_hash"] if row else None)
+                apply_settings(con, action, work, settings, password_hash)
+                apply_pending(con)
+                row = get_privacy(con, uid)
+            pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
+            paths = share_paths(uid, row) if row else dict(watch=None, embed_url=None)
+        return dict(
+            **(json.loads(row["settings"]) if row else DEFAULTS),
+            **paths,
+            has_password=bool(row and row["password_hash"]),
+            pending=json.loads(pending["settings"]) if pending else None,
+        )
+
+    def watch(uid, embed, frame, alias_slug=None):
+        with tx() as con:
+            alias = library_share.resolve(con, alias_slug) if alias_slug is not None else None
+            if alias is not None:
+                uid = alias["work"]
+            row = get_privacy(con, uid)
+            handoff = library_peer_handoff.get(con, uid)
+            if handoff and handoff["state"] == "pending":
+                abort(404)
+            if row is None or protected_route(con, uid):
+                if alias is not None:
+                    abort(404)
+                return None
+            if blocked(con, uid):
+                abort(404)
+            settings = json.loads(row["settings"])
+            mode = settings["visibility"]
+            if mode == "private" or (mode == "embed_only" and not embed):
+                abort(404)
+            key = request.args.get("key", "")
+            if mode == "unlisted" and not hmac.compare_digest(key.encode(), row["share_key"].encode()):
+                abort(404)
+            ancestors = "'none'"
+            unlock_token = ""
+            if embed:
+                if not frame or settings["embed"] == "disabled":
+                    abort(404)
+                ancestors = "*"
+                if settings["embed"] == "domains":
+                    if request.method == "POST":
+                        try:
+                            prior_frame = embed_form.loads(request.form.get("frame", ""), max_age=1200)
+                        except BadSignature:
+                            abort(403, "Open this video's player again.")
+                        if prior_frame != [uid, row["revision"]]:
+                            abort(403, "Open this video's player again.")
+                    elif not allowed_ancestor(request.referrer or "", settings["domains"]):
+                        abort(403, "Embedding is disabled on this site.")
+                    unlock_token = embed_form.dumps([uid, row["revision"]])
+                    ancestors = frame_policy(settings["domains"])
+            work = find_work(uid)
+            video = playback(work) if work else None
+            if video is None or not permits(work, settings):
+                abort(404)
+            form = library_registration.active(con, "video", uid)
+            enrollment = request.form.get("enrollment", "")
+            enrollment_scope = [uid, row["revision"], alias["revision"] if alias else None,
+                                embed, form["revision"] if form else None]
+            if enrollment:
+                try:
+                    pending = registration_serializer.loads(enrollment, max_age=1200)
+                except BadSignature:
+                    abort(403, "Open the registration form again.")
+                if not form or pending != enrollment_scope:
+                    abort(403, "Open the registration form again.")
+            locked = mode == "password" and not (
+                enrollment or (request.method == "POST"
+                               and try_password(con, operator, uid, request.form.get("password", ""), row["password_hash"]))
+            )
+            form_error = None
+            if enrollment:
+                form_error = library_registration.enroll(con, "video", uid, form, request.form, request.args)
+            needs_registration = not locked and form and (not enrollment or form_error)
+            can_watch = not locked and not needs_registration
+            appearance = library_appearance.read_settings(con, uid, "embed" if embed else "watch") if can_watch else None
+            options = library_embed.options(request.args if embed else {}, appearance)
+            surface = "embed" if embed else "watch"
+            context = library_analytics.request_context(analytics_proxies) if (
+                can_watch and not options["dnt"] and library_analytics.permitted()
+            ) else None
+            grant = {}
+            if form and can_watch:
+                grant["registration"] = form["revision"]
+            if context and settings["download"]:
+                grant["download"] = [surface, *context]
+            payload = [uid, row["revision"], video["sha256"]]
+            if alias is not None:
+                payload.append(alias["revision"])
+            if grant:
+                payload.append(grant)
+            token = serializer.dumps(payload) if can_watch else None
+            title = "Protected video" if locked else title_for(con, work)
+            details = details_for(con, work) if can_watch and not embed else None
+            logo = library_appearance.brand_image(con, appearance["logo"]) if appearance else None
+            chapters = library_interactivity.readable_chapters(work) if can_watch and (
+                appearance is None or (appearance["chapters"] and appearance["allow_seek"])
+            ) else []
+            presentation = library_interactivity.for_viewer(
+                con, work, lambda: library_interactivity.public_videos(con, read_works, title_for, permits, uid)
+            ) if can_watch else None
+            poster = bool(presentation and presentation["ending"]["mode"] == "thumbnail"
+                          and selected_thumbnail(con, work))
+            if presentation and presentation["ending"]["mode"] == "loop":
+                options["loop"] = True
+            rating = library_ratings.available(con, work) if can_watch else None
+            if rating:
+                rating["session"] = rating_serializer.dumps(
+                    [token, video_version_key(work), rating["mode"], secrets.token_urlsafe(18)]
+                )
+            analytics = None
+            if context:
+                analytics = analytics_serializer.dumps(
+                    [token, video_version_key(work), surface, secrets.token_urlsafe(18), context, original_language(work)]
+                )
+            start = request.args.get("start", "")
+            start = float(start) if re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,3})?", start) else 0
+            duration = work.get("duration_seconds")
+            if duration and start >= duration:
+                start = 0
+            form_token = registration_serializer.dumps(enrollment_scope) if needs_registration else None
+        response = make_response(
+            render_template("library_watch.html", work=uid, title=title, embed=embed,
+                            save_kind="work" if mode == "public" and not embed else None, save_slug=uid,
+                            token=token, tracks=viewer_tracks(work), download=settings["download"],
+                            audio_tracks=library_audio.tracks_for(work) if can_watch else [],
+                            audio_labels=library_audio.KINDS,
+                            wrong_password=locked and request.method == "POST",
+                            unlock_token=unlock_token, details=details, start=start,
+                            options=options, appearance=appearance, logo=logo, chapters=chapters,
+                            presentation=presentation, poster=poster, rating=rating, analytics=analytics,
+                            share=share_paths(uid, row)["watch"], registration=form if form_token else None,
+                            enrollment=form_token, registration_error=form_error),
+            401 if locked and request.method == "POST" else 422 if form_error else 200,
+        )
+        response.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors}"
+        if mode != "public" or embed:
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        if analytics or form:
+            response.cache_control.private = True
+            response.cache_control.no_store = True
+        return response
+
+    @app.route("/v/<slug>", methods=["GET", "POST"])
+    def custom_watch(slug):
+        return watch(None, False, False, alias_slug=slug)
+
+    def authorized_playback(con, token):
+        try:
+            uid, revision, digest, *alias = serializer.loads(token, max_age=4 * 3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        row = get_privacy(con, uid)
+        if not row or row["revision"] != revision or blocked(con, uid):
+            abort(404)
+        extra = alias.pop() if alias and isinstance(alias[-1], dict) else {}
+        if alias and not library_share.current(con, uid, alias[0]):
+            abort(404)
+        form = library_registration.active(con, "video", uid)
+        if form and extra.get("registration") != form["revision"]:
+            abort(404)
+        work = find_work(uid)
+        video = playback(work) if work else None
+        settings = json.loads(row["settings"])
+        if video is None or video["sha256"] != digest or not permits(work, settings):
+            abort(404)
+        return work, video, settings, extra
+
+    @app.get("/shared-video/<token>")
+    @app.get("/shared-video/<token>/caption/<int:track>")
+    def shared_video(token, track=None, poster=False, artwork=None):
+        with tx() as con:
+            work, video, settings, grant = authorized_playback(con, token)
+            download = request.args.get("download") == "1"
+            if download and (poster or artwork or track is not None or not settings["download"]):
+                abort(403)
+            image = library_interactivity.artwork(con, work, artwork) if artwork else None
+            if artwork and image is None:
+                abort(404)
+            if poster:
+                thumbnail = selected_thumbnail(con, work)
+                if not thumbnail:
+                    abort(404)
+        if image:
+            response = send_file(BytesIO(image["content"]), mimetype=image["mime"])
+            response.cache_control.no_store = True
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+        if poster:
+            path = root / "objects" / thumbnail
+            if not path.is_file():
+                abort(404)
+            kind = thumbnail_type(path)
+            if not kind:
+                abort(415)
+            response = send_file(path, mimetype=kind)
+            response.cache_control.no_store = True
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+        if track is not None:
+            tracks = tracks_for(work)
+            if not 0 <= track < len(tracks):
+                abort(404)
+            item, media_type = tracks[track], "text/vtt"
+            expected = request.args.get("track_key")
+            if expected is not None and expected != track_key(item):
+                abort(404)
+        else:
+            item, media_type = video, "video/mp4"
+        path = root / "objects" / item["sha256"]
+        if not path.is_file():
+            abort(404)
+        response = send_file(path, mimetype=media_type, conditional=True,
+                             as_attachment=download, download_name="video.mp4" if download else None)
+        if download and (origin := grant.get("download")):
+            library_analytics.record_download(tx, work["id"], response, origin)
+        return media_bandwidth.measure(response, tx, work["id"]) if track is None else response
+
+    @app.get("/shared-video/<token>/poster")
+    def shared_poster(token):
+        return shared_video(token, poster=True)
+
+    @app.get("/shared-video/<token>/artwork/<digest>")
+    def shared_artwork(token, digest):
+        return shared_video(token, artwork=digest)
+
+    @app.get("/shared-video/<token>/audio/<kind>/<language>/<digest>")
+    def shared_audio(token, kind, language, digest):
+        with tx() as con:
+            work, _, settings, grant = authorized_playback(con, token)
+            track = library_audio.get_track(library_audio.tracks_for(work), language, kind)
+            if not track or digest != track["rendition"]["sha256"]:
+                abort(404)
+            download = request.args.get("download") == "1"
+            if download and not settings["download"]:
+                abort(403)
+            path = root / "objects" / digest
+            if not path.is_file():
+                abort(404)
+        response = send_file(path, mimetype="video/mp4", conditional=True, as_attachment=download,
+                             download_name=f"video-{language}-{kind}.mp4" if download else None)
+        if download and (origin := grant.get("download")):
+            library_analytics.record_download(tx, work["id"], response, origin)
+        return media_bandwidth.measure(response, tx, work["id"])
+
+    @app.post("/viewer-rating/<session>")
+    def viewer_rating(session):
+        try:
+            token, version, mode, nonce = rating_serializer.loads(session, max_age=4 * 3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        body = request.get_json()
+        if not isinstance(body, dict):
+            abort(400, "Choose a rating.")
+        with tx() as con:
+            work, _, _, _ = authorized_playback(con, token)
+            if video_version_key(work) != version:
+                abort(404)
+            return library_ratings.rate(con, work, nonce, mode, body.get("score"))
+
+    @app.post("/viewer-analytics/<session>")
+    def viewer_analytics(session):
+        try:
+            token, version, surface, nonce, *context = analytics_serializer.loads(session, max_age=4 * 3600)
+        except (BadSignature, ValueError):
+            abort(404)
+        request.max_content_length = 128 * 1024
+        with tx() as con:
+            work, _, _, _ = authorized_playback(con, token)
+            if video_version_key(work) != version:
+                abort(404)
+            if library_analytics.permitted():
+                library_analytics.record(con, work, nonce, surface, request.get_json(),
+                                         context[0] if context else None, viewer_key=viewer_key,
+                                         source_language=context[1] if len(context) > 1 else None)
+        return "", 204
+
+    return watch

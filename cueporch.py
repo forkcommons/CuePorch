@@ -76,6 +76,9 @@ def import_collection(source, destination):
                 "chapters",
                 "known_embed_pages",
                 "related_work",
+                "asset_type",
+                "source_creator",
+                "source_upload_sha256",
             ):
                 if field in row:
                     record[field] = row[field]
@@ -89,7 +92,7 @@ def import_collection(source, destination):
                     "caption-source",
                 ):
                     raise ValueError("Unrecognized file role")
-                for field in ("language", "provenance"):
+                for field in ("language", "provenance", "name", "text_kind"):
                     if field in attachment:
                         item[field] = attachment[field]
                 path = source.parent / attachment["path"]
@@ -132,6 +135,15 @@ def verify(root):
         files = list(work["files"])
         for prior in work.get("versions_history", []):
             files.extend(prior["files"])
+        for version, edit in work.get("language_edits", {}).items():
+            if not re.fullmatch("[0-9a-f]{64}", version):
+                raise ValueError("Invalid subtitle version")
+            for entry in edit.get("tracks", []):
+                if entry["role"] != "caption":
+                    raise ValueError("Invalid subtitle attachment")
+                files.append(entry)
+            for alternate in edit.get("audio", []):
+                files.extend((alternate["source"], alternate["rendition"]))
         for item in files:
             digest = item["sha256"]
             if not re.fullmatch("[0-9a-f]{64}", digest):

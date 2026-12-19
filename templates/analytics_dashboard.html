@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="/static/cueporch.css">
+  <title>Analytics · CuePorch</title>
+</head>
+<body>
+  <nav aria-label="Operator"><a href="/operator/library">Library</a></nav>
+  <h1>Analytics</h1>
+  <form id="reportIdentity">
+    <label>Operator credential <input id="reportKey" type="password" autocomplete="current-password" required></label>
+    <button>Open analytics</button>
+  </form>
+  <p id="reportStatus" role="status"></p>
+  <main id="analyticsDashboard" hidden>
+    <form id="reportControls">
+      <label>Report type <select id="reportType">
+        <option value="video">Video</option><option value="engagement">Engagement</option>
+        <option value="region">Region</option><option value="source">Source URL</option>
+        <option value="device">Device</option><option value="date">Date</option><option value="rating">Video ratings</option>
+        <option value="bandwidth">Bandwidth</option>
+      </select></label>
+      <fieldset>
+        <legend>Filters</legend>
+        <div class="library-tools">
+          <label>Date range <select name="dates">
+            <option value="30">Last 30 days</option><option value="7">Last 7 days</option>
+            <option value="90">Last 90 days</option><option value="">Custom</option>
+          </select></label>
+          <label>From (UTC) <input type="date" name="from" required></label>
+          <label>To (UTC) <input type="date" name="to" required></label>
+          <label data-playback-filter>Playback surface <select name="surface">
+            <option value="">All</option><option value="watch">Watch page</option><option value="embed">Embed</option>
+          </select></label>
+          <label data-video-filter>Streaming type <select name="streaming">
+            <option value="">All</option><option value="vod">On demand</option>
+            <option value="live">Live</option><option value="replay">Replay</option>
+          </select></label>
+          <label data-playback-filter>Device <select name="device">
+            <option value="">All</option><option>Desktop</option><option>Phone</option><option>Tablet</option>
+            <option>TV</option><option>Unknown</option>
+          </select></label>
+          <label data-playback-filter>Referring site <input name="source" maxlength="270" placeholder="https://example.org"></label>
+          <label data-playback-filter>Region code <input name="region" maxlength="7" placeholder="US or US-CO"
+            pattern="[A-Z]{2}(-[A-Z0-9]{1,3})?|Unknown" title="A code like US or US-CO, or Unknown"></label>
+          <label data-video-filter>Text track language <input name="caption_language" maxlength="53" placeholder="en or fr-CA"></label>
+          <label data-video-filter>Text track type <select name="caption_kind">
+            <option value="">All</option><option value="captions">Captions</option><option value="subtitles">Subtitles</option>
+            <option value="captions_ai">Automated captions</option><option value="subtitles_ai">Automated subtitles</option>
+            <option value="none">Off</option><option value="unknown">Unknown</option>
+          </select></label>
+          <label data-video-filter>Audio track language <input name="audio_language" maxlength="53" placeholder="en or fr-CA"></label>
+          <label data-video-filter>Audio track type <select name="audio_kind">
+            <option value="">All</option><option value="original">Original audio</option><option value="dubbed">Dubbed audio</option>
+            <option value="description">Audio description</option><option value="commentary">Commentary</option>
+            <option value="unknown">Unknown</option>
+          </select></label>
+        </div>
+        <details id="reportContent">
+          <summary id="reportSelection">All videos</summary>
+          <label><span id="reportSearchLabel">Search library videos</span> <input id="reportSearch" type="search"></label>
+          <label id="reportVideoLabel" for="reportVideos">Videos</label>
+          <select id="reportVideos" multiple size="7" aria-describedby="reportVideoHelp"></select>
+          <p id="reportVideoHelp">Select up to 10,000 items. Clear the selection to include all available content.</p>
+          <button id="clearVideos" type="button">Clear selection</button>
+        </details>
+      </fieldset>
+      <fieldset>
+        <legend>Report</legend>
+        <div class="library-tools">
+          <label data-video-filter>Group by <select name="group"></select></label>
+          <label data-video-filter>Break down by <select name="breakdown"></select></label>
+          <label data-video-filter>Time scale <select name="period">
+            <option value="day">Day</option><option value="week">Week</option>
+            <option value="month">Month</option><option value="year">Year</option>
+          </select></label>
+          <label data-bandwidth-filter hidden>Bandwidth by <select name="bandwidth_group" disabled>
+            <option value="month">Month</option><option value="video">Content</option>
+          </select></label>
+          <button type="submit">Apply filters</button>
+          <button id="downloadReport" type="button">Download CSV</button>
+        </div>
+      </fieldset>
+    </form>
+    <div id="videoReport">
+    <dl id="reportTotals" class="analytics-counts"></dl>
+    <p id="uniqueCoverage" role="status" hidden></p>
+    <section aria-labelledby="trendHeading">
+      <h2 id="trendHeading">Overview over time</h2>
+      <label>Metric <select id="trendMetric"></select></label>
+      <div class="analytics-table">
+        <table><thead><tr><th scope="col">Period starting (UTC)</th><th scope="col">Value</th></tr></thead>
+          <tbody id="reportTrend"></tbody></table>
+      </div>
+    </section>
+    <section id="reportTop" aria-labelledby="reportTopTitle" hidden>
+      <h2 id="reportTopTitle">Top by views</h2>
+      <div class="analytics-top">
+        <section aria-labelledby="topVideosTitle"><h3 id="topVideosTitle">Videos</h3><ol id="topVideos"></ol></section>
+        <section aria-labelledby="topRegionsTitle"><h3 id="topRegionsTitle">Regions</h3><ol id="topRegions"></ol></section>
+        <section aria-labelledby="topDevicesTitle"><h3 id="topDevicesTitle">Devices</h3><ol id="topDevices"></ol></section>
+        <section aria-labelledby="topSourcesTitle"><h3 id="topSourcesTitle">Referring sites</h3><ol id="topSources"></ol></section>
+      </div>
+    </section>
+    <section aria-labelledby="reportRowsTitle">
+      <h2 id="reportRowsTitle">Breakdown</h2>
+      <p id="trackBreakdownNote" hidden>A session can appear in several track rows. Each row includes the time played with those tracks.</p>
+      <p id="communityBreakdownNote" hidden>Likes and comments are unavailable for device, region, referring site, and track filters or breakdowns.</p>
+      <p id="reportEmpty" hidden>No video activity matches these filters.</p>
+      <div class="analytics-table">
+        <table><thead><tr id="reportColumns"></tr></thead><tbody id="reportRows"></tbody></table>
+      </div>
+    </section>
+    </div>
+    <section id="engagementReport" aria-labelledby="engagementHeading" hidden>
+      <h2 id="engagementHeading">Audience retention</h2>
+      <p>Playback sessions reaching each point in the selected videos.</p>
+      <canvas id="engagementCurve" width="720" height="200" role="img" aria-label="Playback sessions by percentage watched"></canvas>
+      <p id="engagementCoverage" role="status" hidden></p>
+      <div class="analytics-table">
+        <table><thead><tr><th scope="col">Video</th><th scope="col">Views</th><th scope="col">Average watched</th>
+          <th scope="col">Completion rate</th><th scope="col">1%</th><th scope="col">25%</th>
+          <th scope="col">50%</th><th scope="col">75%</th><th scope="col">100%</th></tr></thead>
+          <tbody id="engagementRows"></tbody></table>
+      </div>
+    </section>
+    <section id="ratingReport" aria-labelledby="ratingsHeading" hidden>
+      <h2 id="ratingsHeading">Video ratings</h2>
+      <div class="analytics-table">
+        <table><thead><tr><th scope="col">Video</th><th scope="col">Rating type</th><th scope="col">Votes</th>
+          <th scope="col">Positive rate or average stars</th><th scope="col">Vote breakdown</th></tr></thead>
+          <tbody id="ratingRows"></tbody></table>
+      </div>
+    </section>
+    <section id="bandwidthReport" aria-labelledby="bandwidthHeading" hidden>
+      <h2 id="bandwidthHeading">Media delivered by CuePorch</h2>
+      <p>Gigabytes use the decimal definition. The CSV gives exact response bytes.</p>
+      <div class="analytics-table">
+        <table><thead><tr><th id="bandwidthLabel" scope="col">Month (UTC)</th><th scope="col">Live GB</th>
+          <th scope="col">On-demand GB</th><th scope="col">Total GB</th></tr></thead>
+          <tbody id="bandwidthRows"></tbody></table>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/static/ui/analytics_dashboard.js"></script>
+</body>
+</html>

@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Live events · CuePorch</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+</head>
+<body class="live-events" data-public-url="{{ public_url }}">
+  <nav aria-label="Operator"><a href="/operator/library">Library</a> · <a href="/operator/record">Record Studio</a></nav>
+  <h1>Live events</h1>
+  <form id="eventsIdentify">
+    <label>Operator credential <input name="credential" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Open live events</button>
+  </form>
+  <p role="status" id="eventsStatus"></p>
+  <main id="eventsWorkspace" hidden>
+    <p id="eventsHost" hidden>Connect a live-enabled PeerTube server from CuePorch setup to prepare an encoder.</p>
+    <section aria-labelledby="calendarHeading">
+      <h2 id="calendarHeading">Event calendar</h2>
+      <div class="library-tools">
+        <label>From <input id="calendarFirst" type="date"></label>
+        <label>Through <input id="calendarLast" type="date"></label>
+        <button type="button" id="calendarRefresh">Apply dates</button>
+        <button type="button" id="newEvent">New event</button>
+      </div>
+      <table><thead><tr><th scope="col">Event</th><th scope="col">Local start</th><th scope="col">Delivery</th><th scope="col">Overlap</th><th scope="col">Actions</th></tr></thead>
+        <tbody id="eventCalendarRows"></tbody>
+      </table>
+    </section>
+    <form id="newEventForm" hidden>
+      <h2 id="eventEditorHeading">New event</h2>
+      <label id="eventReuse">Reuse event settings <select id="eventPreset"><option value="">Start from scratch</option></select></label>
+      <label>Event type <select name="type"><option value="live">Live broadcast</option><option value="webinar">Webinar</option><option value="team">Team event</option><option value="learning">Online learning</option><option value="custom">Custom event</option></select></label>
+      <label>Title <input name="title" maxlength="128" required></label>
+      <label>Description <textarea name="description" maxlength="5000"></textarea></label>
+      <label>Link name <input name="slug" maxlength="64" pattern="[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]"></label>
+      <fieldset>
+        <legend>Schedule</legend>
+        <label>Time zone <input name="timezone" placeholder="America/Denver" required></label>
+        <label>Start <input name="start" type="datetime-local" required></label>
+        <label>End <input name="end" type="datetime-local" required></label>
+        <label>Repeat <select name="repeat"><option value="none">Once</option><option value="days">Daily</option><option value="weeks">Weekly</option><option value="months">Monthly</option></select></label>
+        <div id="recurringFields" hidden>
+          <label>Repeat every <input name="interval" type="number" min="1" max="52" value="1"></label>
+          <fieldset id="eventWeekdays" hidden><legend>Days of the week</legend>
+            <label><input type="checkbox" name="weekday" value="0"> Monday</label><label><input type="checkbox" name="weekday" value="1"> Tuesday</label>
+            <label><input type="checkbox" name="weekday" value="2"> Wednesday</label><label><input type="checkbox" name="weekday" value="3"> Thursday</label>
+            <label><input type="checkbox" name="weekday" value="4"> Friday</label><label><input type="checkbox" name="weekday" value="5"> Saturday</label>
+            <label><input type="checkbox" name="weekday" value="6"> Sunday</label>
+          </fieldset>
+          <label>Last date <input name="until" type="date"></label>
+          <label>Number of occurrences <input name="count" type="number" min="1" max="10000"></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Production and viewers</legend>
+        <label>Visibility <select name="visibility"><option value="private">Private production</option><option value="public">Public</option></select></label>
+        <label>Latency <select name="latency"><option value="standard">Standard</option><option value="low">Low</option><option value="fail-safe">High buffer</option></select></label>
+        <label>Live DVR window in seconds <input name="dvr_seconds" type="number" min="0" max="14400" step="1" aria-describedby="eventDvrHelp"></label>
+        <small id="eventDvrHelp">Leave blank for the host default. Enter 0 to turn DVR off. The host sets the maximum.</small>
+        <label><input name="save_replay" type="checkbox" checked> Record replay on the video host</label>
+        <label><input name="archive_replay" type="checkbox" checked> Keep a private copy in the Library</label>
+      </fieldset>
+      <button type="submit">Save event</button>
+      <button type="button" id="closeEventEditor">Close editor</button>
+    </form>
+    <section id="eventProduction" aria-labelledby="productionHeading" hidden>
+      <h2 id="productionHeading">Event production</h2>
+      <p id="productionTitle"></p>
+      <button type="button" id="editEvent">Edit event</button>
+      <button type="button" id="configureEventRegistration">Registration</button>
+      <a id="eventStudio">Open browser studio</a>
+      <label><input type="checkbox" id="privateEncoderPreview"> Preview external encoder privately</label>
+      <button type="button" id="prepareEncoder">Prepare encoder</button>
+      <section id="encoderPreview" aria-labelledby="encoderPreviewHeading" hidden>
+        <h3 id="encoderPreviewHeading">Encoder preview</h3>
+        <p id="encoderPreviewStatus" role="status"></p>
+        <video id="encoderPreviewVideo" controls playsinline muted autoplay aria-label="Private encoder preview" hidden></video>
+        <button type="button" id="releaseEncoderPreview" disabled>Go live</button>
+      </section>
+      <button type="button" id="readEventHealth">Refresh stream status</button>
+      <button type="button" id="withdrawEvent">Withdraw this occurrence</button>
+      <p id="eventHealth" role="status"></p>
+      <p id="eventHealthDetails"></p>
+      <details id="eventAnalytics">
+        <summary>Audience analytics</summary>
+        <table>
+          <caption>Playback in CuePorch players, counted by browser session</caption>
+          <thead><tr><th scope="col">Phase</th><th scope="col">Watching</th><th scope="col">Peak</th>
+            <th scope="col">Player loads</th><th scope="col">Plays</th><th scope="col">Time watched</th>
+            <th scope="col">Average per load</th></tr></thead>
+          <tbody id="eventAnalyticsRows"></tbody>
+        </table>
+        <p id="eventAnalyticsStatus" role="status"></p>
+        <button type="button" id="refreshEventAnalytics">Refresh analytics</button>
+      </details>
+      <details id="eventCaptionSettings">
+        <summary>Live captions</summary>
+        <form id="productionCaptions">
+          <label><input type="checkbox" name="enabled"> Generate automatic live captions</label>
+          <label>Spoken language <select name="language">
+            <option value="en">English</option><option value="de">German</option><option value="fr">French</option>
+            <option value="es">Spanish</option><option value="it">Italian</option><option value="nl">Dutch</option>
+            <option value="pl">Polish</option>
+          </select></label>
+          <button type="submit">Save live caption settings</button>
+          <button type="button" id="refreshLiveCaptions">Refresh caption status</button>
+        </form>
+        <p id="productionCaptionStatus" role="status"></p>
+      </details>
+      <details id="eventLibraryRecording">
+        <summary>Library recording</summary>
+        <p id="libraryRecordingStatus" role="status"></p>
+        <button type="button" id="saveLibraryRecording" disabled>Save to Library</button>
+        <button type="button" id="refreshLibraryRecording">Refresh Library recording</button>
+        <a id="libraryRecordingLink" hidden>Open Library recording</a>
+      </details>
+      <details id="eventPlaylistSettings" hidden>
+        <summary>Replay playlist</summary>
+        <form id="eventPlaylistForm">
+          <label><input type="checkbox" name="enabled"> Show past broadcasts in the player</label>
+          <label><input type="checkbox" name="autoplay_next"> Automatically play the next replay</label>
+          <label><input type="checkbox" name="loop"> Loop the playlist</label>
+          <button type="submit" id="saveEventPlaylist" disabled>Save replay playlist</button>
+        </form>
+        <p id="eventPlaylistStatus" role="status"></p>
+      </details>
+      <details id="eventPlayerSettings">
+        <summary>Event player</summary>
+        <form id="eventPlayerForm">
+          <label><input type="checkbox" name="show_schedule"> Show the next broadcast time in the player</label>
+          <label><input type="checkbox" name="show_recurring"> Show the recurring schedule in the player</label>
+          <label><input type="checkbox" name="show_latest"> Show the latest released replay before going live</label>
+          <label>Event poster <input name="poster" type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <button type="button" id="removeEventPoster">Remove poster</button>
+          <label>Player byline <input name="byline" maxlength="100"></label>
+          <label>Player logo <input name="logo" type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <button type="button" id="removeEventLogo">Remove logo</button>
+          <img id="eventLogoPreview" alt="Player logo preview" hidden>
+          <label><input type="checkbox" name="show_live_badge"> Show live badge</label>
+          <label><input type="checkbox" name="show_viewers"> Show current viewer count</label>
+          <label><input type="checkbox" name="customize"> Customize viewer controls</label>
+          <fieldset id="eventAppearanceOptions" disabled>
+            <legend>Viewer controls and colors</legend>
+            <label>Play button <select name="play_position"><option value="bottom">Bottom</option><option value="center">Center</option><option value="auto">Center until playback starts</option></select></label>
+            <label><input type="checkbox" name="progress"> Show playback progress</label>
+            <label><input type="checkbox" name="volume"> Show volume</label>
+            <label><input type="checkbox" name="pip"> Allow picture in picture</label>
+            <label><input type="checkbox" name="fullscreen"> Allow fullscreen</label>
+            <label><input type="checkbox" name="show_title"> Show event title</label>
+            <label>Primary color <input name="primary" type="color"></label>
+            <label>Accent color <input name="accent" type="color"></label>
+            <label>Icon color <input name="icon" type="color"></label>
+          </fieldset>
+          <button type="submit" id="saveEventPlayer" disabled>Save event player</button>
+        </form>
+        <p id="eventPlayerStatus" role="status"></p>
+        {% include 'event_waiting.html' %}
+      </details>
+      <details id="eventReplayCaptions">
+        <summary>Replay captions</summary>
+        <p id="replayCaptionStatus" role="status"></p>
+        <button type="button" id="refreshReplayCaptions">Refresh replay captions</button>
+        <button type="button" id="downloadReplayCaptions" disabled>Download WebVTT</button>
+        <form id="replaceReplayCaptions">
+          <label>Caption language <input name="language" value="en" required></label>
+          <label>Subtitle file <input name="track" type="file" accept=".vtt,.srt" required></label>
+          <button type="submit" id="saveReplayCaptions" disabled>Replace replay captions</button>
+        </form>
+      </details>
+      <div id="encoderSettings" hidden>
+        <label>RTMP server <input id="rtmpServer" readonly></label>
+        <label id="secureEncoder">RTMPS server <input id="rtmpsServer" readonly></label>
+        <label>Stream key <input id="encoderKey" type="password" readonly></label>
+        <button type="button" id="copyEncoderKey">Copy stream key</button>
+      </div>
+      <details id="eventSrtPanel">
+        <summary>SRT encoder</summary>
+        <label>Receiving interface <input id="srtInterface" value="127.0.0.1"></label>
+        <label>UDP port <input id="srtPort" type="number" min="1024" max="65535" value="9180"></label>
+        <button type="button" id="prepareSrt">Start SRT listener</button>
+        <button type="button" id="stopSrt">Stop SRT listener</button>
+        <div id="srtSettings" hidden>
+          <label>SRT endpoint <input id="srtServer" readonly></label>
+          <label>SRT passphrase <input id="srtPassphrase" type="password" readonly></label>
+          <button type="button" id="copySrtPassphrase">Copy SRT passphrase</button>
+          <p>Use caller mode with MPEG-TS and a 128-bit encryption key.</p>
+        </div>
+      </details>
+      <details id="eventDestinations">
+        <summary>Simulcast destinations</summary>
+        <p id="destinationStatus" role="status"></p>
+        <ul id="destinationList"></ul>
+        <form id="addDestination">
+          <label>Destination name <input name="name" maxlength="80" required></label>
+          <label>RTMP or RTMPS server <input name="server" maxlength="500" required></label>
+          <label>Destination stream key <input name="key" maxlength="512" type="password" autocomplete="off" required></label>
+          <label><input name="enabled" type="checkbox" checked> Send when this event goes live</label>
+          <button type="submit">Add destination</button>
+        </form>
+        <button type="button" id="refreshDestinations">Refresh destinations</button>
+      </details>
+      <details id="eventProgramPanel">
+        <summary>Prerecorded event</summary>
+        <p id="eventProgramStatus" role="status"></p>
+        <ol id="eventProgramSources"></ol>
+        <label>Library video <select id="programChoice"></select></label>
+        <button type="button" id="addProgramVideo">Add video</button>
+        <button type="button" id="saveEventProgram">Schedule playback</button>
+        <button type="button" id="clearEventProgram">Switch to manual production</button>
+        <button type="button" id="refreshEventProgram">Refresh program</button>
+      </details>
+      <details id="operatorChat">
+        <summary>Audience chat</summary>
+        <form id="eventChatSettings">
+          <label><input type="checkbox" name="enabled"> Enable audience chat</label>
+          <label>Seconds between messages <input type="number" name="interval" min="0" max="120" value="0" required></label>
+          <button type="submit">Save chat settings</button>
+          <button type="button" id="exportEventChat">Download chat</button>
+        </form>
+        <ol id="operatorChatMessages" class="event-messages" aria-label="Audience messages"></ol>
+        <p id="operatorChatStatus" role="status"></p>
+      </details>
+      {% include 'event_producer_engagement.html' %}
+      <p id="eventShare" hidden><a id="eventWatch">Open event page</a></p>
+      <label id="eventEmbedField" hidden>Embed code <input id="eventEmbedCode" readonly></label>
+    </section>
+    {% include 'registration_editor.html' %}
+  </main>
+  <script src="{{ url_for('static', filename='vendor/hls.min.js') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='ui/live_events.js') }}"></script>
+</body>
+</html>

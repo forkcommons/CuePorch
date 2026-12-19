@@ -12,11 +12,17 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
+from catalog import cut_chapters
 from cueporch import dump, verify
+from library_languages import tracks_for
+
+
+class SourceReplacementUnavailable(ValueError):
+    pass
 
 
 class PeerTube:
-    def __init__(self, origin, username, password):
+    def __init__(self, origin, username, password, *, access=None):
         self.origin = origin.rstrip("/")
         parts = urlsplit(self.origin)
         if parts.scheme != "https" and not (
@@ -24,6 +30,10 @@ class PeerTube:
         ):
             raise ValueError("PeerTube requires HTTPS or a local test host")
         self.session = requests.Session()
+        if access:
+            authorization, self.expires_at, self.user = access
+            self.session.headers["Authorization"] = authorization
+            return
         client = self.call("GET", "/api/v1/oauth-clients/local").json()
         token = self.call(
             "POST",
@@ -35,8 +45,9 @@ class PeerTube:
                 client_id=client["client_id"],
                 client_secret=client["client_secret"],
             ),
-        ).json()["access_token"]
-        self.session.headers["Authorization"] = "Bearer " + token
+        ).json()
+        self.expires_at = time.monotonic() + max(0, float(token["expires_in"]) - 30)
+        self.session.headers["Authorization"] = "Bearer " + token["access_token"]
         self.user = self.call("GET", "/api/v1/users/me").json()
 
     def call(self, method, path, **options):
@@ -46,11 +57,40 @@ class PeerTube:
         response = self.session.request(
             method, url, allow_redirects=False, timeout=(15, 180), **options
         )
+        if response.status_code == 401:
+            self.expires_at = 0
         if response.status_code != 308:
             response.raise_for_status()
             if response.is_redirect:
                 raise ValueError("Unexpected API redirect")
         return response
+
+    def set_public(self, video_id, public):
+        self.call(
+            "PUT", "/api/v1/videos/" + video_id, json={"privacy": 1 if public else 3}
+        )
+
+    def update_metadata(self, video_id, metadata, thumbnail=None):
+        path = "/api/v1/videos/" + video_id
+        if thumbnail is None:
+            self.call("PUT", path, json=metadata)
+            return
+        with thumbnail.open("rb") as stream:
+            header = stream.read(16)
+            stream.seek(0)
+            kind = (
+                "png"
+                if header.startswith(b"\x89PNG")
+                else "webp"
+                if header[8:12] == b"WEBP"
+                else "jpeg"
+            )
+            self.call(
+                "PUT",
+                path,
+                data=metadata,
+                files={"thumbnailfile": ("poster." + kind, stream, "image/" + kind)},
+            )
 
     def upload(self, root, work, media, state, receipt):
         size = media["bytes"]
@@ -91,10 +131,8 @@ class PeerTube:
                 if replacing
                 else "/api/v1/videos/upload-resumable"
             )
-            response = self.call(
-                "POST",
-                endpoint,
-                json={"filename": name}
+            metadata = (
+                {"filename": name}
                 if replacing
                 else dict(
                     filename=name,
@@ -108,13 +146,26 @@ class PeerTube:
                     ),
                     waitTranscoding=True,
                     downloadEnabled=False,
-                ),
-                headers={
-                    "X-Upload-Content-Length": str(size),
-                    "X-Upload-Content-Type": mimetypes.guess_type(name)[0]
-                    or "application/octet-stream",
-                },
+                )
             )
+            try:
+                response = self.call(
+                    "POST",
+                    endpoint,
+                    json=metadata,
+                    headers={
+                        "X-Upload-Content-Length": str(size),
+                        "X-Upload-Content-Type": mimetypes.guess_type(name)[0]
+                        or "application/octet-stream",
+                    },
+                )
+            except requests.HTTPError as error:
+                if replacing and error.response.status_code == 403:
+                    raise SourceReplacementUnavailable(
+                        "PeerTube declined replacement. Check video_file.update.enabled "
+                        "and confirm the connected account can edit the existing video."
+                    ) from error
+                raise
             state["upload"] = response.headers["Location"]
             dump(receipt, state)
         path = state["upload"]
@@ -124,7 +175,7 @@ class PeerTube:
                     "PUT", path, headers={"Content-Range": "bytes */" + str(size)}
                 )
             except requests.HTTPError as exc:
-                if exc.response.status_code == 404 and not replacing:
+                if exc.response.status_code == 404:
                     state.pop("upload", None)
                     dump(receipt, state)
                     raise ValueError(
@@ -161,7 +212,7 @@ class PeerTube:
             state.pop("incoming_media", None)
             dump(receipt, state)
 
-    def publish(self, root, work, receipt, public=False):
+    def publish(self, root, work, receipt, public=False, thumbnail=None):
         media = next(f for f in work["files"] if f["role"] in ("original", "playback"))
         identity = dict(
             work=work["id"],
@@ -174,6 +225,24 @@ class PeerTube:
             raise ValueError(
                 "Destination receipt does not match work, source media or account"
             )
+        previous = next(
+            (version for version in reversed(work.get("versions_history", []))
+             if any(f["sha256"] == state["media"] and f["role"] in ("original", "playback")
+                    for f in version["files"])),
+            {},
+        )
+        if "library_version_changed" in work and "caption_languages" not in state:
+            legacy_languages = [
+                f.get("language") or "und" for f in previous.get("files", [])
+                if f["role"] == "caption"
+            ]
+            supported = self.call("GET", "/api/v1/videos/languages").json() if legacy_languages else {}
+            state["caption_languages"] = sorted({
+                language if language in supported else language.split("-")[0]
+                for language in legacy_languages
+            } & set(supported))
+            state["has_chapters"] = bool(previous.get("chapters"))
+            dump(receipt, state)
         if "video" in state and not public and state.get("visibility") == "public":
             self.call("PUT", "/api/v1/videos/" + state["video"], json={"privacy": 3})
             state["visibility"] = "private"
@@ -201,29 +270,13 @@ class PeerTube:
             description = (description + "\n\nCredits: " + credits).strip()
         if description:
             metadata["description"] = description[:10000]
-        poster = next((f for f in work["files"] if f["role"] == "poster"), None)
-        if poster:
-            with (root / "objects" / poster["sha256"]).open("rb") as stream:
-                header = stream.read(16)
-                stream.seek(0)
-                kind = (
-                    "png"
-                    if header.startswith(b"\x89PNG")
-                    else "webp"
-                    if header[8:12] == b"WEBP"
-                    else "jpeg"
-                )
-                self.call(
-                    "PUT",
-                    path,
-                    data=metadata,
-                    files={
-                        "thumbnailfile": ("poster." + kind, stream, "image/" + kind)
-                    },
-                )
-        else:
-            self.call("PUT", path, json=metadata)
-        captions = [f for f in work["files"] if f["role"] == "caption"]
+        if thumbnail is None:
+            poster = next((f for f in work["files"] if f["role"] == "poster"), None)
+            thumbnail = poster["sha256"] if poster else None
+        self.update_metadata(
+            state["video"], metadata, root / "objects" / thumbnail if thumbnail else None
+        )
+        captions = tracks_for(work, vtt_only=False)
         supported = (
             self.call("GET", "/api/v1/videos/languages").json() if captions else {}
         )
@@ -248,12 +301,21 @@ class PeerTube:
                     path + "/captions/" + language,
                     files={"captionfile": ("captions.vtt", stream, "text/vtt")},
                 )
-        if work.get("chapters"):
+        for language in set(state.get("caption_languages", [])) - attached:
+            try:
+                self.call("DELETE", path + "/captions/" + language)
+            except requests.HTTPError as error:
+                if error.response.status_code != 404:
+                    raise
+        state["caption_languages"] = sorted(attached)
+        selected_chapters = cut_chapters(work)
+        if selected_chapters or state.get("has_chapters"):
             chapters = [
                 {"title": chapter["title"], "timecode": int(chapter["timecode"])}
-                for chapter in work["chapters"]
+                for chapter in selected_chapters
             ]
             self.call("PUT", path + "/chapters", json={"chapters": chapters})
+        state["has_chapters"] = bool(selected_chapters)
         deadline = time.monotonic() + int(
             os.environ.get("CUEPORCH_PROCESSING_TIMEOUT", "3600")
         )

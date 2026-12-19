@@ -13,11 +13,11 @@ import secrets
 import shutil
 import zipfile
 import sqlite3
-import subprocess
 import time
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock, Thread
 from urllib.parse import urlsplit
@@ -34,7 +34,41 @@ from flask import (
 from waitress import serve
 
 from cueporch import verify
+import analytics_reports
+import audience_accounts
+import audience_comments
+from browser_account_security import same_origin, secure_site
+import community_analytics
+import library_actions
+import library_appearance
+import library_caption_jobs
+import library_details
+import library_discovery
+import library_embed
+import library_events
+import library_folder_privacy
+import library_folders
+import library_languages
+import library_interactivity
+import library_ratings
+import library_registration
+import library_showcases
+import library_analytics
+import library_peer_handoff
+import library_privacy
+import library_share
+import library_thumbnail
+import library_timeline
+import library_trash
+import library_upload
 import library_worker
+import media_bandwidth
+import review_links
+import review_push
+import team_accounts
+import timeline_jobs
+import vimeo_privacy
+from review_settings import new_upload as create_upload_review
 
 STEPS = (
     "intake",
@@ -45,6 +79,7 @@ STEPS = (
     "grant",
     "catalog",
     "moderation",
+    audience_comments.STEP,
     "restoration",
 )
 SCHEMA = """
@@ -79,17 +114,41 @@ def create_app(root, database, operator, institution, simulation=None):
     if manifest["institution"] != institution:
         raise ValueError("Collection does not belong to this institution")
     works = {work["id"]: work for work in manifest["works"]}
-    db = sqlite3.connect(database)
-    db.executescript(SCHEMA + library_worker.SCHEMA)
-    db.execute("CREATE TABLE IF NOT EXISTS owner(institution TEXT PRIMARY KEY)")
-    db.execute("BEGIN IMMEDIATE")
-    existing = db.execute("SELECT institution FROM owner").fetchone()
-    if existing and existing[0] != institution:
-        db.close()
-        raise ValueError("Policy database belongs to another institution")
-    db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (institution,))
-    db.commit()
-    db.close()
+    with closing(sqlite3.connect(database, timeout=30)) as db, db:
+        db.executescript(
+            "BEGIN IMMEDIATE;\n"
+            + SCHEMA
+            + library_worker.SCHEMA
+            + library_folders.SCHEMA
+            + library_folder_privacy.SCHEMA
+            + library_peer_handoff.SCHEMA
+            + library_privacy.SCHEMA
+            + library_share.SCHEMA
+            + library_trash.SCHEMA
+            + library_actions.SCHEMA
+            + library_appearance.SCHEMA
+            + library_caption_jobs.SCHEMA
+            + library_details.SCHEMA
+            + library_discovery.SCHEMA
+            + audience_accounts.SCHEMA
+            + team_accounts.SCHEMA
+            + library_interactivity.SCHEMA
+            + library_ratings.SCHEMA
+            + library_registration.SCHEMA
+            + library_events.SCHEMA
+            + library_showcases.SCHEMA
+            + library_analytics.SCHEMA
+            + media_bandwidth.SCHEMA
+            + library_timeline.SCHEMA
+            + timeline_jobs.SCHEMA
+            + library_thumbnail.SCHEMA
+            + review_links.SCHEMA
+            + "CREATE TABLE IF NOT EXISTS owner(institution TEXT PRIMARY KEY);"
+        )
+        existing = db.execute("SELECT institution FROM owner").fetchone()
+        if existing and existing[0] != institution:
+            raise ValueError("Policy database belongs to another institution")
+        db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (institution,))
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 65536
 
@@ -120,8 +179,27 @@ def create_app(root, database, operator, institution, simulation=None):
     ):
         raise ValueError("Each operator credential must contain at least 24 characters")
 
-    def operator_name():
-        return next(
+    team_origin = library_analytics.source_origin(os.environ.get("CUEPORCH_PUBLIC_URL", ""))
+
+    def team_member(con=None):
+        if request.headers.get("Authorization") != "Bearer " + team_accounts.SESSION_MARKER:
+            return None
+        secure = secure_site(team_origin)
+        same_origin(secure)
+        if con is not None:
+            return team_accounts.current(con, secure)
+        with closing(sqlite3.connect(database, timeout=30)) as lookup:
+            lookup.row_factory = sqlite3.Row
+            return team_accounts.current(lookup, secure)
+
+    def team_contributor(con=None):
+        member = team_member(con)
+        if not member or member["role"] not in ("contributor", "admin"):
+            abort(403)
+        return member
+
+    def operator_name(con=None):
+        actor = next(
             (
                 name
                 for name, key in operator_keys.items()
@@ -129,10 +207,16 @@ def create_app(root, database, operator, institution, simulation=None):
             ),
             None,
         )
+        if actor is not None:
+            return actor
+        member = team_member(con)
+        return team_accounts.actor_id(member) if member and member["role"] == "admin" else None
 
     def staff():
-        if not operator_name():
+        actor = operator_name()
+        if not actor:
             abort(403)
+        return actor
 
     def action(con, uid, step, payload):
         if step not in STEPS:
@@ -158,6 +242,8 @@ def create_app(root, database, operator, institution, simulation=None):
         pending = con.execute("""SELECT p.*,a.payload FROM pending_route p JOIN action a
             ON a.id=p.action_id WHERE a.status='eligible'""").fetchall()
         for row in pending:
+            if library_trash.hidden(con, "work", row["slug"]):
+                continue
             data = json.loads(row["payload"])
             con.execute(
                 """INSERT INTO route VALUES(?,?,?,?,?,?)
@@ -188,12 +274,13 @@ def create_app(root, database, operator, institution, simulation=None):
             con.execute(
                 "DELETE FROM case_change WHERE action_id=?", (change["action_id"],)
             )
+        library_privacy.apply_pending(con)
 
     @app.after_request
     def cache(response):
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         return response
 
     @app.get("/operator")
@@ -264,6 +351,8 @@ def create_app(root, database, operator, institution, simulation=None):
                         from catalog import merge_collection
 
                         works.update(merge_collection(transfer_directory, root))
+                        with tx() as con:
+                            library_showcases.import_showcases(con, data.get("showcases", []))
                         if os.environ.get("CUEPORCH_PEERTUBE_ORIGIN"):
                             with tx() as con:
                                 for item in data["works"]:
@@ -286,13 +375,15 @@ def create_app(root, database, operator, institution, simulation=None):
                                         library_worker.enqueue(
                                             con,
                                             merged,
-                                            bool(prior and prior[0] and permitted),
+                                            bool(prior and prior[0] and permitted and not library_privacy.manages_sharing(con, item["id"])),
                                             prior[1] if prior else 0,
                                             prior[2] if prior else "work",
                                         )
                     transfer_status.update(
                         state="inventoried" if dry else "transferred",
                         works=data["works"],
+                        showcases=data.get("showcases", []),
+                        showcase_issue=data.get("showcase_issue"),
                     )
                 except (ValueError, OSError, KeyError) as exc:
                     transfer_status.update(
@@ -341,8 +432,11 @@ def create_app(root, database, operator, institution, simulation=None):
                 staged, work = unpack(package, folder, institution, public == "true")
             except (KeyError, ValueError, zipfile.BadZipFile):
                 abort(422, "Invalid package or checksum")
+            new_work = work["id"] not in works
             works.update(merge_collection(staged, root))
             with tx() as con:
+                if new_work:
+                    create_upload_review(con, works[work["id"]])
                 job = library_worker.enqueue(
                     con, works[work["id"]], public == "true", kind=kind
                 )
@@ -355,6 +449,7 @@ def create_app(root, database, operator, institution, simulation=None):
     @app.post("/api/submissions")
     def submit():
         from catalog import build_intake, merge_collection
+        from media_tools import prepare_screening
 
         creator = os.environ.get("CUEPORCH_CREATOR_KEY", "")
         if not creator or not hmac.compare_digest(bearer().encode(), creator.encode()):
@@ -398,39 +493,11 @@ def create_app(root, database, operator, institution, simulation=None):
                 entries.append(entry)
             master_entry = next(item for item in entries if item["role"] == "original")
             if terms == "private":
-                result = subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-nostdin",
-                        "-v",
-                        "error",
-                        "-protocol_whitelist",
-                        "file,pipe",
-                        "-i",
-                        str(folder / master_entry["path"]),
-                        "-map",
-                        "0:v:0",
-                        "-map",
-                        "0:a:0?",
-                        "-map_metadata",
-                        "-1",
-                        "-vf",
-                        "scale=w='min(1280,iw)':h=-2",
-                        "-c:v",
-                        "libx264",
-                        "-threads",
-                        "2",
-                        "-crf",
-                        "23",
-                        "-c:a",
-                        "aac",
-                        "-movflags",
-                        "+faststart",
-                        str(folder / "screening.mp4"),
-                    ],
-                    capture_output=True,
-                )
-                if result.returncode:
+                try:
+                    prepare_screening(
+                        folder / master_entry["path"], folder / "screening.mp4"
+                    )
+                except ValueError:
                     abort(422, "Unable to prepare the screening copy")
                 entries.append(
                     dict(
@@ -505,6 +572,8 @@ def create_app(root, database, operator, institution, simulation=None):
             updated = merge_collection(staged, root)
             works.update(updated)
         with tx() as con:
+            for work in submitted:
+                create_upload_review(con, work)
             status = "received"
             job = (
                 library_worker.enqueue(con, incoming, terms == "public", scheduled)
@@ -551,6 +620,8 @@ def create_app(root, database, operator, institution, simulation=None):
                     "UPDATE action SET status='eligible',decision='automatic' WHERE step=? AND status='waiting'",
                     (step,),
                 )
+                if step == audience_comments.STEP:
+                    community_analytics.publish_approved(con)
             apply_routes(con)
         return {"required": required}
 
@@ -566,9 +637,12 @@ def create_app(root, database, operator, institution, simulation=None):
         staff()
         with tx() as con:
             return [
-                dict(row)
+                {key: row[key] for key in row.keys() if row[key] is not None}
                 for row in con.execute(
-                    "SELECT id,step,payload FROM action WHERE status='waiting' ORDER BY created"
+                    """SELECT action.id,step,payload,c.body AS comment_body,a.name AS comment_author
+                       FROM action LEFT JOIN audience_comment c ON c.approval=action.id
+                       LEFT JOIN audience_account a ON a.id=c.account
+                       WHERE action.status='waiting' ORDER BY action.created"""
                 )
             ]
 
@@ -583,7 +657,7 @@ def create_app(root, database, operator, institution, simulation=None):
 
     @app.post("/api/actions/<uid>/decision")
     def decide(uid):
-        staff()
+        actor = staff()
         decision = request.json.get("decision")
         if decision not in ("approve", "reject"):
             abort(400)
@@ -593,12 +667,14 @@ def create_app(root, database, operator, institution, simulation=None):
                 (
                     "eligible" if decision == "approve" else "rejected",
                     decision,
-                    operator_name(),
+                    actor,
                     uid,
                 ),
             ).rowcount
             if not changed:
                 abort(409)
+            if decision == "approve" and uid.startswith(audience_comments.APPROVAL_PREFIX):
+                community_analytics.publish_approved(con, uid)
             apply_routes(con)
         return "", 204
 
@@ -611,9 +687,18 @@ def create_app(root, database, operator, institution, simulation=None):
         staff()
         catalog = json.loads((root / "manifest.json").read_text(encoding="utf8"))
         works.update({w["id"]: w for w in catalog["works"]})
+        with tx() as con:
+            deleted = {
+                row[0]
+                for row in con.execute(
+                    "SELECT item FROM library_deleted_item WHERE kind='work'"
+                )
+            }
+            titles = dict(con.execute("SELECT work,title FROM library_title"))
         return [
-            dict(work=w["id"], version=f["sha256"], title=w["title"])
+            dict(work=w["id"], version=f["sha256"], title=titles.get(w["id"], w["title"]))
             for w in catalog["works"]
+            if w["id"] not in deleted
             for f in w["files"]
             if f["role"] == "playback" and f["format"] == "mp4"
         ]
@@ -674,6 +759,8 @@ def create_app(root, database, operator, institution, simulation=None):
         uid = secrets.token_urlsafe(20)
         secret = secrets.token_urlsafe(32)
         with tx() as con:
+            if library_trash.hidden(con, "work", work["id"]):
+                abort(404)
             state = action(con, uid, "grant", data)
             con.execute(
                 "INSERT INTO grant_access VALUES(?,?,?,?,?,?,?,?,?,0)",
@@ -706,7 +793,8 @@ def create_app(root, database, operator, institution, simulation=None):
         row = con.execute(
             """SELECT grant_access.* FROM grant_access JOIN action USING(id)
         WHERE id=? AND revoked=0 AND starts<=? AND ends>? AND status='eligible'
-        AND NOT EXISTS(SELECT 1 FROM case_hold h WHERE h.work=grant_access.work AND h.active=1)""",
+        AND NOT EXISTS(SELECT 1 FROM case_hold h WHERE h.work=grant_access.work AND h.active=1)
+        AND NOT EXISTS(SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=grant_access.work)""",
             (uid, now, now),
         ).fetchone()
         if not row:
@@ -744,6 +832,8 @@ def create_app(root, database, operator, institution, simulation=None):
             if not session:
                 abort(403)
             grant = active(con, session[0])
+            if request.path == "/screen/" + token:
+                title = library_actions.title_for(con, works[grant["work"]])
         versions = [
             works[grant["work"]],
             *works[grant["work"]].get("versions_history", []),
@@ -758,11 +848,7 @@ def create_app(root, database, operator, institution, simulation=None):
         )
         if selected is None:
             abort(403)
-        tracks = [
-            f
-            for f in selected["files"]
-            if f["role"] == "caption" and f["format"] == "vtt"
-        ]
+        tracks = library_languages.tracks_for(works[grant["work"]], selected)
         if request.path.endswith("/status") or track_index is not None:
             ref = urlsplit(request.referrer or "")
             if ref.path != "/screen/" + token or ref.netloc != request.host:
@@ -805,7 +891,8 @@ def create_app(root, database, operator, institution, simulation=None):
                             allowed = con.execute(
                                 """SELECT 1 FROM screening_session s JOIN grant_access g
                             ON g.id=s.grant_id WHERE s.token_hash=? AND g.revoked=0 AND s.expires>? AND g.ends>?
-                            AND NOT EXISTS(SELECT 1 FROM case_hold h WHERE h.work=g.work AND h.active=1)""",
+                            AND NOT EXISTS(SELECT 1 FROM case_hold h WHERE h.work=g.work AND h.active=1)
+                            AND NOT EXISTS(SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=g.work)""",
                                 (digest(token), time.time(), time.time()),
                             ).fetchone()
                         if not allowed:
@@ -825,13 +912,14 @@ def create_app(root, database, operator, institution, simulation=None):
             response.headers["Content-Length"] = str(stop - first)
             if ranges:
                 response.headers["Content-Range"] = f"bytes {first}-{stop - 1}/{size}"
+            response = media_bandwidth.measure(response, tx, grant["work"])
         else:
             referring = urlsplit(request.referrer or "")
             if f"{referring.scheme}://{referring.netloc}" != grant["origin"]:
                 abort(403)
             page = render_template(
                 "screening.html",
-                title=works[grant["work"]]["title"],
+                title=title,
                 src=request.path + "/media",
                 base=request.path,
                 tracks=tracks,
@@ -879,6 +967,17 @@ def create_app(root, database, operator, institution, simulation=None):
             abort(400)
         step = "replay" if kind == "meeting" else "publication"
         with tx() as con:
+            if library_peer_handoff.get(con, slug):
+                abort(409, "This library video uses CuePorch-managed viewer links.")
+            if (
+                library_trash.hidden(con, "work", slug)
+                or con.execute(
+                    """SELECT 1 FROM route r JOIN library_deleted_item d ON d.kind='work' AND d.item=r.slug
+                   WHERE r.destination=?""",
+                    (dest,),
+                ).fetchone()
+            ):
+                abort(404)
             key = digest(json.dumps([kind, slug, revision]))
             previous = con.execute(
                 "SELECT status FROM action WHERE id=?", (key,)
@@ -894,30 +993,34 @@ def create_app(root, database, operator, institution, simulation=None):
             apply_routes(con)
         return {"action": key, "status": state}
 
-    @app.get("/")
-    def catalog():
-        with tx() as con:
-            routes = con.execute(
-                "SELECT kind,slug,description FROM route ORDER BY description,slug"
-            ).fetchall()
-        return render_template("catalog.html", name=institution, rows=routes)
-
-    @app.get("/watch/<kind>/<slug>")
-    @app.get("/embed/<kind>/<slug>")
+    @app.route("/watch/<kind>/<slug>", methods=["GET", "POST"])
+    @app.route("/embed/<kind>/<slug>", methods=["GET", "POST"], endpoint="embed_watch")
     def watch(kind, slug):
+        embed = request.path.startswith("/embed/")
+        if kind == "work":
+            frame = request.headers.get("Sec-Fetch-Dest") in ("iframe", "frame")
+            local = local_watch(slug, embed, frame)
+            if local is not None:
+                return local
         with tx() as con:
+            if library_peer_handoff.get(con, slug):
+                abort(404)
             row = con.execute(
-                "SELECT * FROM route WHERE kind=? AND slug=?", (kind, slug)
+                """SELECT * FROM route WHERE kind=? AND slug=?
+                   AND NOT EXISTS (SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=route.slug)""",
+                (kind, slug),
             ).fetchone()
         if not row:
             abort(404)
-        if request.path.startswith("/embed/"):
-            return redirect(row["destination"], code=302)
+        if request.method == "POST":
+            abort(405)
+        if embed:
+            return redirect(library_embed.peertube_address(row["destination"], request.args), code=302)
         return render_template(
             "watch.html",
             title=row["description"] or row["slug"],
             url=row["destination"],
-            slug=slug,
+            slug=slug, save_kind=kind if kind in ("work", "meeting") else None, save_slug=slug,
         )
 
     @app.get("/support")
@@ -969,7 +1072,7 @@ def create_app(root, database, operator, institution, simulation=None):
             row = con.execute("SELECT * FROM complaint WHERE id=?", (uid,)).fetchone()
             if not row:
                 abort(404)
-            operator_access = operator_name()
+            operator_access = operator_name(con)
             if not operator_access and not hmac.compare_digest(
                 row["secret_hash"], digest(bearer())
             ):
@@ -1021,27 +1124,124 @@ def create_app(root, database, operator, institution, simulation=None):
             )
         return "", 204
 
+    def read_library_works():
+        return json.loads((root / "manifest.json").read_text(encoding="utf8"))["works"]
+
+    def public_listing(con, item=None):
+        return library_discovery.listing(con, read_library_works, library_actions.title_for, vimeo_privacy.permits, item)
+
+    library_discovery.register(app, tx, staff, public_listing, root, institution)
+    audience_accounts.register(app, tx, os.environ.get("CUEPORCH_PUBLIC_URL", ""), operator, public_listing, action, staff)
+    team_accounts.register(app, tx, team_origin, operator, institution, operator_name, read_library_works,
+                           library_actions.title_for, root)
+    library_folders.register(app, tx, staff, action, read_library_works)
+    library_folder_privacy.register(app, tx, staff, action, read_library_works)
+    library_trash.register(app, tx, staff, read_library_works)
+    def remember_work(work):
+        works[work["id"]] = work
+
+    start_editor = library_actions.register(
+        app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
+    )
+    analytics_reports.register(app, tx, staff, read_library_works)
+    library_events.register(app, tx, staff, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
+                            operator, root, read_library_works, institution, remember_work)
+    library_showcases.register(
+        app, tx, staff, read_library_works, library_actions.title_for, root, operator,
+        vimeo_privacy.permits, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
+    )
+    library_upload.register(app, tx, staff, team_contributor, action, root, database, institution, remember_work)
+    vimeo_privacy.register(app, tx, staff, action, read_library_works)
+    local_watch = library_privacy.register(
+        app, tx, staff, action, read_library_works, root, library_actions.title_for, operator,
+        vimeo_privacy.permits, library_details.details_for,
+    )
+
     @app.get("/api/library")
     def library():
-        staff()
-        data = json.loads((root / "manifest.json").read_text(encoding="utf8"))
+        actor = staff()
+        data = read_library_works()
         with tx() as con:
             jobs = con.execute(
                 "SELECT j.work,j.status,j.remote,j.error,r.kind AS route_kind FROM publication_job j LEFT JOIN route r ON r.slug=j.work AND r.kind=j.kind ORDER BY j.rowid"
             ).fetchall()
+            placement = dict(con.execute("SELECT work,folder FROM library_placement"))
+            visibility = {
+                row["work"]: json.loads(row["settings"])["visibility"]
+                for row in con.execute("SELECT work,settings FROM library_privacy")
+            }
+            protected = {row[0] for row in con.execute("SELECT slug FROM route WHERE public_record=1")}
+            local_delivery = {row[0] for row in con.execute(
+                "SELECT work FROM library_privacy UNION SELECT work FROM library_privacy_change "
+                "UNION SELECT work FROM library_peer_handoff"
+            )}
+            deleted = {
+                row[0]
+                for row in con.execute(
+                    "SELECT item FROM library_deleted_item WHERE kind='work'"
+                )
+            }
+            starred = {
+                row[0]
+                for row in con.execute(
+                    "SELECT item FROM library_star WHERE kind='work' AND actor=?",
+                    (actor,),
+                )
+            }
+            titles = {
+                row["work"]: row for row in con.execute("SELECT * FROM library_title")
+            }
+            queue = {
+                row[0]
+                for row in con.execute(
+                    "SELECT work FROM library_watch_later WHERE actor=?", (actor,)
+                )
+            }
         latest = {r["work"]: dict(r) for r in jobs}
         return [
             dict(
                 id=w["id"],
-                title=w["title"],
+                asset_type=w.get("asset_type", "video"),
+                title=titles[w["id"]]["title"] if w["id"] in titles else w["title"],
+                folder=placement.get(w["id"]),
+                watch_later=w["id"] in queue,
+                title_sync_error=bool(titles[w["id"]]["error"])
+                if w["id"] in titles
+                else False,
+                source_privacy=w.get("source_privacy"),
+                vimeo_source=w["provider"] == "vimeo",
+                editable_privacy=w["id"] not in protected and library_privacy.editable(w),
+                visibility=visibility.get(w["id"]) if w["id"] not in protected else None,
+                duration_seconds=w.get("duration_seconds"),
+                creator=w.get("source_creator"),
+                added_at=w.get("library_added_at"),
+                modified_at=max(
+                    filter(
+                        None,
+                        (
+                            datetime.fromtimestamp(
+                                titles[w["id"]]["changed"], timezone.utc
+                            ).isoformat()
+                            if w["id"] in titles
+                            else None,
+                            w.get("library_version_changed"),
+                            w.get("source_modified_time"),
+                        ),
+                    ),
+                    default=None,
+                ),
+                version_count=1 + len(w.get("versions_history", [])),
+                starred=w["id"] in starred,
                 source=w["source_url"],
                 quality=w["disposition"],
                 exceptions=w.get("transfer_issues", []),
                 public_eligible=w.get("source_privacy") in ("public", "anybody")
-                and w.get("source_embed_policy") in ("anywhere", "public"),
+                and w.get("source_embed_policy") in ("anywhere", "public")
+                and w["id"] not in local_delivery,
                 delivery=latest.get(w["id"]),
             )
-            for w in data["works"]
+            for w in data
+            if w["id"] not in deleted
         ]
 
     @app.get("/api/embed-map.csv")
@@ -1050,7 +1250,17 @@ def create_app(root, database, operator, institution, simulation=None):
         data = json.loads((root / "manifest.json").read_text(encoding="utf8"))
         with tx() as con:
             routes = {
-                r["slug"]: r["kind"] for r in con.execute("SELECT kind,slug FROM route")
+                r["slug"]: r["kind"]
+                for r in con.execute(
+                    """SELECT kind,slug FROM route WHERE NOT EXISTS
+                       (SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=route.slug)
+                       AND NOT EXISTS (SELECT 1 FROM library_peer_handoff h WHERE h.work=route.slug)"""
+                )
+            }
+            local_routes = {
+                row["work"]: row for row in con.execute("SELECT * FROM library_privacy")
+                if not library_privacy.blocked(con, row["work"])
+                and not library_privacy.protected_route(con, row["work"])
             }
         buf = io.StringIO(newline="")
         csvout = csv.writer(buf)
@@ -1069,14 +1279,20 @@ def create_app(root, database, operator, institution, simulation=None):
         for w in data["works"]:
             kind = routes.get(w["id"])
             prefix = kind + "/" + w["id"] if kind else ""
+            local = local_routes.get(w["id"])
+            if local and vimeo_privacy.permits(w, json.loads(local["settings"])):
+                paths = library_privacy.share_paths(w["id"], local)
+            else:
+                paths = dict(watch="/watch/" + prefix if kind else None,
+                             embed_url="/embed/" + prefix if kind else None)
             for site in w.get("known_embed_pages", []) or [""]:
                 csvout.writerow(
                     [
                         w["source_id"],
                         w["source_url"],
                         w["id"],
-                        base + "/watch/" + prefix if kind else "",
-                        base + "/embed/" + prefix if kind else "",
+                        base + paths["watch"] if paths["watch"] else "",
+                        base + paths["embed_url"] if paths["embed_url"] else "",
                         w["disposition"],
                         site,
                     ]
@@ -1091,7 +1307,51 @@ def create_app(root, database, operator, institution, simulation=None):
 
     @app.get("/operator/library")
     def library_console():
-        return render_template("library_console.html")
+        return render_template(
+            "library_console.html", public_url=os.environ.get("CUEPORCH_PUBLIC_URL", "")
+        )
+
+    @app.get("/operator/videos/<uuid:work>")
+    def operator_video(work):
+        return render_template("video_details.html", work=str(work), public_url=os.environ.get("CUEPORCH_PUBLIC_URL", ""))
+
+    @app.get("/operator/videos/<uuid:work>/appearance")
+    def operator_appearance(work):
+        return render_template("video_appearance.html", work=str(work))
+
+    @app.get("/operator/videos/<uuid:work>/languages")
+    def operator_languages(work):
+        return render_template("video_languages.html", work=str(work))
+
+    @app.get("/operator/videos/<uuid:work>/interactivity")
+    def operator_interactivity(work):
+        return render_template("video_interactivity.html", work=str(work))
+
+    @app.get("/operator/videos/<uuid:work>/analytics")
+    def operator_analytics(work):
+        return render_template("video_analytics.html", work=str(work))
+
+    @app.get("/operator/analytics")
+    def analytics_dashboard():
+        return render_template("analytics_dashboard.html")
+
+    @app.get("/operator/record")
+    def record_studio():
+        return render_template("record_studio.html")
+
+    @app.get("/operator/videos/<uuid:work>/editing")
+    def operator_editing(work):
+        return render_template("video_editing.html", work=str(work))
+
+    @app.get("/operator/videos/<uuid:work>/timeline")
+    def operator_timeline(work):
+        return render_template("timeline_studio.html", work=str(work))
+
+    @app.get("/player.js")
+    def player_sdk():
+        response = app.send_static_file("ui/embed_player.js")
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        return response
 
     @app.get("/api/delivery")
     def delivery_jobs():
@@ -1116,6 +1376,8 @@ def create_app(root, database, operator, institution, simulation=None):
             abort(503, "Configure the PeerTube destination")
         try:
             with tx() as con:
+                if library_trash.hidden(con, "work", work_id):
+                    abort(404)
                 public = request.json.get("public", False)
                 scheduled = request.json.get("scheduled", 0)
                 kind = request.json.get("kind", "work")
@@ -1144,9 +1406,11 @@ def create_app(root, database, operator, institution, simulation=None):
             for item in manifest["works"]:
                 if (
                     item["provider"] != "vimeo"
+                    or library_trash.hidden(con, "work", item["id"])
                     or item.get("source_privacy") not in ("public", "anybody")
                     or item.get("source_embed_policy") not in ("public", "anywhere")
                     or item.get("transfer_issues")
+                    or library_privacy.manages_sharing(con, item["id"])
                 ):
                     continue
                 last = con.execute(
@@ -1159,6 +1423,9 @@ def create_app(root, database, operator, institution, simulation=None):
         return {"queued": queued}, 202
 
     library_worker.start(app, root, database, tx, action, apply_routes)
+    library_caption_jobs.start(app, root, tx, remember_work)
+    app.extensions["stop_editor"] = start_editor()
+    review_push.start(app, tx, database)
     return app
 
 

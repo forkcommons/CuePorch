@@ -56,21 +56,39 @@ def build():
         ROOT / "build/freezer",
         "--specpath",
         ROOT / "build",
+        "--copy-metadata",
+        "http-ece",
+        "--copy-metadata",
+        "py-vapid",
+        "--collect-all",
+        "tzdata",
+        "--collect-all",
+        "pypdfium2_raw",
+        "--copy-metadata",
+        "pypdfium2",
+        "--copy-metadata",
+        "Pillow",
         "--add-data",
         str(ROOT / "deploy/compose.yml") + ":deploy",
         "--add-data",
         str(ROOT / "templates") + ":templates",
         "--add-data",
         str(ROOT / "static") + ":static",
+        "--add-data",
+        str(ROOT / "live_caption_worker.py") + ":.",
         "--add-binary",
         str(scratch / ("ffmpeg.exe" if WINDOWS else "ffmpeg")) + ":media-tools",
         ROOT / "desktop_service.py",
     )
     APP.mkdir(parents=True, exist_ok=True)
+    service = APP / "service"
+    if service.exists():
+        if service.resolve() != ROOT / "dist" / "layout" / "service":
+            raise RuntimeError("Refusing to replace a service layout outside the build directory")
+        shutil.rmtree(service)
     shutil.copytree(
         ROOT / "build/frozen/cueporch-service",
-        APP / "service",
-        dirs_exist_ok=True,
+        service,
         symlinks=True,
     )
     shutil.copy2(

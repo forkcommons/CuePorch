@@ -5,4 +5,5 @@ dist/
 target/
 *.pyc
 *.spec
-.venv/
+static/vendor/hls.min.js
+static/vendor/hls-LICENSE.txt

@@ -5,7 +5,7 @@ import json
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 def build_server(directory, port=0):
@@ -61,14 +61,26 @@ def build_server(directory, port=0):
                     self.end_headers()
                     self.wfile.write(data)
                     return
-                if path == "/me/videos":
+                following = None
+                total = None
+                if path == "/users/10/albums":
+                    values = [dict(uri="/users/10/albums/805", name="Station and Gallery",
+                                   description="Local programming and an artist screening", privacy="password")]
+                elif path == "/users/10/albums/805/videos":
+                    page = parse_qs(urlsplit(self.path).query).get("page", ["1"])[0]
+                    subset = ["72", "71"] if page == "1" else ["999"]
+                    following = path + "?per_page=100&page=2" if page == "1" else None
+                    total = 3
+                    values = [{"uri": "/videos/" + uid} for uid in subset]
+                elif path == "/me/videos":
                     values = [
                         dict(
                             uri="/videos/71",
                             name="Station meeting",
                             privacy=dict(view="anybody", embed="public"),
                             duration=4,
-                            modified_time="2026-11-01",
+                            user=dict(name="Station team"),
+                            modified_time="2026-11-03",
                             download=[
                                 dict(
                                     quality="source",
@@ -83,6 +95,7 @@ def build_server(directory, port=0):
                             name="Exhibition cut",
                             privacy=dict(view="nobody", embed="whitelist"),
                             duration=4,
+                            user=dict(name="Independent artist"),
                             modified_time="2026-11-01",
                             download=[
                                 dict(
@@ -98,18 +111,43 @@ def build_server(directory, port=0):
                             name="Exhibition cut",
                             privacy=dict(view="nobody", embed="private"),
                             duration=4,
-                            modified_time="2026-11-01",
+                            user=dict(name="Independent artist"),
+                            modified_time="2026-11-02",
                             download=[],
                         ),
                     ]
+                    if getattr(self.server, "privacy_fixture", None):
+                        stage = self.server.privacy_fixture
+                        for identifier, title, privacy, embed, download in (
+                            (74, "Migrated unlisted", "unlisted" if stage == "initial" else "nobody", "private", True),
+                            (75, "Migrated password", "password", "whitelist", False),
+                            (76, "Migrated embed", "disable", "whitelist", False),
+                            (77, "Missing embed allowlist", "disable", "whitelist", False),
+                        ):
+                            values.append(dict(
+                                uri=f"/videos/{identifier}", name=title, duration=4,
+                                link=f"https://vimeo.com/{identifier}/abcdef1234" if identifier == 74 and stage == "initial" else f"https://vimeo.com/{identifier}",
+                                modified_time="2026-11-10" if stage == "initial" or identifier != 74 else "2026-11-18",
+                                privacy=dict(view=privacy, embed=embed, download=download),
+                                download=[dict(quality="hd", type="video/mp4", size=len(media),
+                                               link=f"{origin}/media/{identifier}.mp4")],
+                            ))
+                            if identifier == 74:
+                                values[-1].update(license="by", tags=[{"tag": "city council"}],
+                                                  categories=[{"name": "Documentary"}],
+                                                  content_rating=["advertisement", "language"],
+                                                  spatial={"projection": "equirectangular"})
                 elif path == "/videos/72/privacy/domains":
                     values = [{"domain": "museum.example"}]
+                elif path in ("/videos/75/privacy/domains", "/videos/76/privacy/domains") and getattr(self.server, "privacy_fixture", None):
+                    values = [{"domain": self.server.privacy_domain}]
                 elif path.endswith("/texttracks"):
                     values = (
                         [
                             dict(
                                 uri=path + "/1",
                                 language="en",
+                                type="subtitles",
                                 link=origin + "/media/captions.vtt",
                             )
                         ]
@@ -127,7 +165,7 @@ def build_server(directory, port=0):
                 else:
                     return self.send_error(404)
                 data = json.dumps(
-                    dict(data=values, total=len(values), paging=dict(next=None))
+                    dict(data=values, total=len(values) if total is None else total, paging=dict(next=following))
                 ).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
