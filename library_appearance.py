@@ -137,7 +137,7 @@ def stored_image_blob(root, descriptor, digest):
 
 
 def brand_image(con, digest, *, root=None, work=None, surface=None):
-    if not digest:
+    if not isinstance(digest, str) or not digest:
         return None
     row = con.execute("SELECT mime,content FROM review_logo WHERE digest=?", (digest,)).fetchone()
     if row is not None:

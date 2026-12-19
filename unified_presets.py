@@ -202,6 +202,19 @@ def _upload_settings(con, settings):
     return result
 
 
+def _validate_registration(settings):
+    configured = library_registration.configured(settings)
+    if configured.get("attendance_analytics"):
+        return library_registration.validation(configured, "event")
+    try:
+        return library_registration.validation(configured, "video")
+    except HTTPException as video_error:
+        try:
+            return library_registration.validation(configured, "event")
+        except HTTPException:
+            raise video_error
+
+
 def _normalize(con, kind, settings):
     if kind in ("embed", "watch"):
         return library_appearance.validate(con, settings, kind)
@@ -220,8 +233,7 @@ def _normalize(con, kind, settings):
             abort(400, "Choose valid registration settings.")
         if not isinstance(settings.get("appearance", {}), dict):
             abort(400, "Choose valid registration settings.")
-        source = "event" if settings.get("attendance_analytics") else "video"
-        values = library_registration.validation(library_registration.configured(settings), source)
+        values = _validate_registration(settings)
         library_registration.check_images(con, values)
         return values
     if kind == "review":
@@ -360,7 +372,7 @@ def _sync_appearance_legacy_row(con, row):
         values = library_appearance.expanded_settings(surface, raw)
         return _sync_legacy_record(con, surface, name, values,
                                    _appearance_legacy_key(surface, name), 0) is not None
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError, RecursionError):
         return False
 
 
@@ -379,11 +391,14 @@ def _sync_registration_legacy_row(con, row):
         if not 1 <= len(name) <= 80:
             return False
         configured = library_registration.configured(raw)
-        source = "event" if configured.get("attendance_analytics") else "video"
-        values = library_registration.validation(configured, source)
+        appearance = configured["appearance"]
+        if any(appearance.get(field) is not None and not isinstance(appearance.get(field), str)
+               for field in ("logo", "background_image")):
+            return False
+        values = _validate_registration(configured)
         return _sync_legacy_record(con, "registration", name, values,
                                    _registration_legacy_key(name), 0) is not None
-    except (TypeError, ValueError, AttributeError, LookupError, HTTPException):
+    except (TypeError, ValueError, AttributeError, LookupError, RecursionError, HTTPException):
         return False
 
 

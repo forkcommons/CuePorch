@@ -18,6 +18,8 @@ import pytest
 from werkzeug.security import check_password_hash
 
 import institution
+import library_appearance
+import library_registration
 import unified_presets
 from export_institution import export
 from installed_brand_kits import FIXTURE_FONT
@@ -3014,6 +3016,142 @@ def test_unified_presets_startup_backfill_skips_malformed_registration_objects(w
         "settings": {"enabled": True, "heading": "Invalid", "appearance": 5},
     })
     assert rejected.status_code == 400, rejected.get_data(as_text=True)
+
+
+def test_unified_presets_backfill_and_api_accept_event_registration_labels(workspace):
+    ws = workspace
+    long_label = ("Event label " + "x" * 500)[:500]
+    assert len(long_label) == 500
+    event_settings = library_registration.validation(library_registration.configured({
+        "enabled": True,
+        "heading": "Event form with long labels",
+        "description": "Audience notes",
+        "first_name": "optional",
+        "last_name": "off",
+        "fields": [
+            {"id": "field_description", "type": "description", "label": long_label},
+            {"id": "field_question", "type": "text", "label": long_label, "required": True},
+            {"id": "field_consent", "type": "checkbox", "label": long_label},
+        ],
+        "attendance_analytics": False,
+        "layout": "steps",
+    }), "event")
+    assert event_settings["attendance_analytics"] is False
+    labels = [entry["label"] for entry in event_settings["fields"]]
+    assert labels == [long_label, long_label, long_label]
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            ("Event long labels", json.dumps(event_settings)),
+        )
+        unified_presets.backfill_legacy(db)
+        backed_up = db.execute(
+            """SELECT settings FROM workspace_preset
+               WHERE kind='registration' AND name='Event long labels'"""
+        ).fetchone()
+    assert backed_up is not None
+    assert json.loads(backed_up["settings"]) == event_settings
+
+    created = ws.client.post("/api/presets", headers=ws.mut, json={
+        "kind": "registration",
+        "name": "Event long labels API",
+        "settings": event_settings,
+    })
+    assert created.status_code == 201, created.get_data(as_text=True)
+    created_preset = created.get_json()
+    assert created_preset["settings"]["attendance_analytics"] is False
+    assert [entry["label"] for entry in created_preset["settings"]["fields"]] == labels
+
+    updated = ws.client.put(
+        "/api/presets/" + created_preset["id"], headers=ws.mut,
+        json={
+            "revision": created_preset["revision"],
+            "settings": event_settings | {"heading": "Updated event registration"},
+        },
+    )
+    assert updated.status_code == 200, updated.get_data(as_text=True)
+    updated_preset = updated.get_json()
+    assert updated_preset["settings"]["heading"] == "Updated event registration"
+    assert updated_preset["settings"]["attendance_analytics"] is False
+    assert [entry["label"] for entry in updated_preset["settings"]["fields"]] == labels
+
+    exported = ws.client.get(
+        "/api/presets/" + created_preset["id"] + "/export", headers=ws.auth
+    )
+    assert exported.status_code == 200, exported.get_data(as_text=True)
+    package = exported.get_json()
+    package["record"]["name"] = "Event long labels imported"
+    imported = ws.client.post("/api/presets/import", headers=ws.mut, json=package)
+    assert imported.status_code == 200, imported.get_data(as_text=True)
+    imported_preset = imported.get_json()["preset"]
+    assert imported_preset["settings"]["attendance_analytics"] is False
+    assert [entry["label"] for entry in imported_preset["settings"]["fields"]] == labels
+    fetched = ws.client.get("/api/presets/" + imported_preset["id"], headers=ws.auth)
+    assert fetched.status_code == 200, fetched.get_data(as_text=True)
+    assert fetched.get_json()["settings"] == imported_preset["settings"]
+
+
+def test_unified_presets_owner_sync_survives_deeply_nested_legacy_json(workspace):
+    ws = workspace
+    deep_json = "[" * 5000 + "]" * 5000
+    watch_settings = json.dumps({"theme": "dark", "background": "#224466"})
+    form_settings = json.dumps({"enabled": True, "heading": "Valid deep sync form"})
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.executemany(
+            "INSERT INTO video_appearance_preset(surface,name,settings) VALUES('watch',?,?)",
+            [("000 Deep watch", deep_json), ("Valid watch", watch_settings)],
+        )
+        db.executemany(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            [("000 Deep form", deep_json), ("Valid deep form", form_settings)],
+        )
+        unified_presets.sync_from_legacy(db, "operator")
+        rows = db.execute(
+            "SELECT kind,name FROM workspace_preset ORDER BY kind,name"
+        ).fetchall()
+    assert [(row["kind"], row["name"]) for row in rows] == [
+        ("registration", "Valid deep form"),
+        ("watch", "Valid watch"),
+    ]
+
+
+def test_unified_presets_registration_image_references_must_be_strings(workspace):
+    ws = workspace
+    malformed = [
+        ("Broken logo list", {"enabled": True, "heading": "Broken logo list",
+                              "appearance": {"logo": [1]}}),
+        ("Broken logo number", {"enabled": True, "heading": "Broken logo number",
+                                "appearance": {"logo": 7}}),
+        ("Broken background object", {
+            "enabled": True, "heading": "Broken background object",
+            "appearance": {"background_image": {"digest": "missing"}},
+        }),
+    ]
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.executemany(
+            "INSERT INTO viewer_form_preset(name,settings) VALUES(?,?)",
+            [(name, json.dumps(settings)) for name, settings in malformed],
+        )
+        unified_presets.backfill_legacy(db)
+        assert db.execute(
+            "SELECT count(*) FROM workspace_preset WHERE kind='registration'"
+        ).fetchone()[0] == 0
+        assert library_appearance.brand_image(db, [1]) is None
+        assert library_appearance.brand_image(db, {"digest": "missing"}) is None
+        assert library_appearance.brand_image(db, 7) is None
+        form = library_registration.configured({
+            "enabled": True,
+            "heading": "Unsafe legacy image",
+            "appearance": {"logo": [1], "background_image": {"digest": "missing"}},
+        })
+        with ws.app.test_request_context("/"):
+            rendered = library_registration.presentation(db, form)
+        assert rendered["logo_src"] is None
+        assert rendered["background_src"] is None
 
 
 def test_unified_presets_sharing_policy_withdrawal_resets_upload_presets(workspace):
