@@ -35,7 +35,8 @@ def apply_to_works(con, action, works, rule, enforce_sharing):
     affected = 0
     for work in works:
         if sharing.editable(work) and not sharing.protected_route(con, work["id"]):
-            enforce_sharing(con, settings=settings, prior=sharing.current_settings(con, work["id"]))
+            enforce_sharing(con, settings=settings, prior=sharing.current_settings(con, work["id"]),
+                            work=work["id"])
             sharing.apply_settings(con, action, work, settings, rule["password_hash"])
             affected += 1
     return affected
@@ -62,11 +63,14 @@ def sync_branch(con, action, folder, works, enforce_sharing, inherited=None):
     return count
 
 
-def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing):
+def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing, team_actor=None):
     @app.route("/api/library/folders/<folder>/privacy", methods=["GET", "PUT"])
     def folder_privacy(folder):
-        staff()
         with tx() as con:
+            if team_actor is not None:
+                team_actor(con, folder)
+            else:
+                staff()
             if hidden(con, "folder", folder) or not con.execute(
                 "SELECT 1 FROM library_folder WHERE id=?", (folder,)
             ).fetchone():
@@ -84,7 +88,8 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
                     upload_metadata.save_folder_defaults(con, folder, body[upload_metadata.FIELD])
                 if enabled:
                     settings, password = sharing.requested_settings(body, direct["password_hash"] if direct else None)
-                    enforce_sharing(con, settings=settings, prior=json.loads(direct["settings"]) if direct else None)
+                    enforce_sharing(con, settings=settings,
+                                    prior=json.loads(direct["settings"]) if direct else None, folder=folder)
                     con.execute(
                         """INSERT INTO library_folder_privacy VALUES(?,?,?) ON CONFLICT(folder) DO UPDATE SET
                            settings=excluded.settings,password_hash=excluded.password_hash""",
@@ -98,7 +103,7 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
             effective = closest(con, folder)
             own_metadata, inherited_metadata = upload_metadata.folder_defaults(con, folder)
             appearance_presets = upload_metadata.appearance_presets(con)
-            allowed = sharing_access(con)
+            allowed = sharing_access(con, folder=folder)
         return dict(
             enabled=bool(effective and effective["folder"] == folder),
             inherited=bool(effective and effective["folder"] != folder),

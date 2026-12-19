@@ -60,6 +60,12 @@
         <option value="view">Can view</option><option value="comment">Can comment</option>
         <option value="edit">Can edit</option>
       </select></label>
+      <fieldset id="teamWorkCapabilities">
+        <legend>Video capabilities</legend>
+        {% for key, label in capability_labels.items() if key != "folders" %}
+        <label><input type="checkbox" name="{{ key }}" value="{{ key }}"> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
       <button id="shareTeamVideo" type="button">Share video</button>
       <ul id="teamSharedVideos"></ul>
       <h3 id="teamFoldersTitle"></h3>
@@ -71,6 +77,12 @@
         <option value="edit">Can edit</option>
         <option value="manage">Can manage</option>
       </select></label>
+      <fieldset id="teamFolderCapabilities">
+        <legend>Folder capabilities</legend>
+        {% for key, label in capability_labels.items() %}
+        <label><input type="checkbox" name="{{ key }}" value="{{ key }}"> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
       <button id="shareTeamFolder" type="button">Share folder</button>
       <ul id="teamSharedFolders"></ul>
     </section>

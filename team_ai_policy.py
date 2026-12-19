@@ -4,8 +4,10 @@ import csv
 from datetime import datetime, timezone
 import io
 import json
+from pathlib import Path
 import re
 import secrets
+import threading
 import time
 
 from flask import abort, render_template, request
@@ -34,6 +36,119 @@ DEFAULTS = {
     "member_restrictions": {},
 }
 MAX_TERMS = 200
+_PROVIDERS = {}
+_PROVIDERS_LOCK = threading.Lock()
+
+
+def configure(database, provider):
+    """Remember the organization policy provider for this workspace database."""
+    try:
+        key = str(Path(database).resolve())
+    except OSError:
+        key = str(database)
+    with _PROVIDERS_LOCK:
+        if provider is None:
+            _PROVIDERS.pop(key, None)
+        else:
+            _PROVIDERS[key] = provider
+
+
+def _provider_for(con):
+    provider = None
+    try:
+        rows = con.execute("PRAGMA database_list").fetchall()
+        path = next((row[2] for row in rows if row[1] == "main" and row[2]), "")
+        if path:
+            try:
+                key = str(Path(path).resolve())
+            except OSError:
+                key = path
+            with _PROVIDERS_LOCK:
+                provider = _PROVIDERS.get(key)
+    except Exception:
+        provider = None
+    if provider is None:
+        try:
+            from flask import current_app, has_app_context
+            if has_app_context():
+                provider = current_app.extensions.get("organization_policy")
+        except Exception:
+            provider = None
+    return provider
+
+
+def _current_organization_policy(con):
+    provider = _provider_for(con)
+    if provider is None:
+        return None
+    try:
+        value = provider() if callable(provider) else provider
+        if hasattr(value, "current"):
+            current = value.current()
+        elif isinstance(value, dict):
+            current = value
+        else:
+            current = None
+    except Exception:
+        return None
+    if isinstance(current, dict) and current.get("decision") == "accepted":
+        ai = current.get("ai")
+        return ai if isinstance(ai, dict) else None
+    return None
+
+
+def organization_ai(con):
+    """Accepted organization-wide AI restrictions for this workspace, if any."""
+    ai = _current_organization_policy(con)
+    if not ai:
+        return None
+    disabled = ai.get("disabled_features")
+    disabled = {item for item in disabled if isinstance(item, str) and item in FEATURES} if isinstance(disabled, list) else set()
+    limit = ai.get("result_limit")
+    if type(limit) is not int or limit < 0:
+        limit = None
+    viewer_questions = ai.get("viewer_questions")
+    if not disabled and limit is None and viewer_questions is not False:
+        return None
+    return dict(disabled_features=disabled, result_limit=limit,
+                viewer_questions=viewer_questions is not False)
+
+
+def _stricter_limit(local, organization):
+    if organization is None:
+        return local
+    if local is None:
+        return organization
+    return min(local, organization)
+
+
+def validate_organization(settings):
+    """Validate the optional AI cap stored in an organization policy."""
+    if settings is None:
+        return dict(disabled_features=[], result_limit=None, viewer_questions=True)
+    if not isinstance(settings, dict) or settings.keys() - {
+        "disabled_features", "result_limit", "viewer_questions"
+    }:
+        abort(400, "Use the listed organization AI policy controls.")
+    disabled = settings.get("disabled_features", [])
+    if (not isinstance(disabled, list)
+            or any(not isinstance(item, str) or item not in FEATURES for item in disabled)
+            or len(disabled) != len(set(disabled))):
+        abort(400, "Choose listed AI workflows for the organization policy.")
+    limit = settings.get("result_limit")
+    if limit is not None and (type(limit) is not int or not 0 <= limit <= 1_000_000):
+        abort(400, "Enter an organization AI result limit between 0 and 1,000,000, or leave it blank.")
+    viewer_questions = settings.get("viewer_questions", True)
+    if type(viewer_questions) is not bool:
+        abort(400, "Choose whether organization viewers can ask video questions.")
+    return dict(disabled_features=sorted(disabled), result_limit=limit,
+                viewer_questions=viewer_questions)
+
+
+def viewer_questions(con):
+    local = load(con)[1]["viewer_questions"]
+    organization = organization_ai(con)
+    return bool(local and (organization is None or organization["viewer_questions"]))
 
 
 def load(con):
@@ -109,7 +224,14 @@ def restriction(con, feature, member, settings=None, *, job=None, check_capacity
             return "Your team role cannot run this workflow under workspace AI settings."
         if feature in settings["member_restrictions"].get(member, ()):
             return "This workflow is disabled for your account in workspace AI settings."
-    return ai_usage.limit_reason(con, settings["result_limit"], job) if check_capacity else None
+    organization = organization_ai(con)
+    if organization is not None:
+        if feature in organization["disabled_features"]:
+            return "This workflow is disabled by your organization policy."
+        limit = _stricter_limit(settings["result_limit"], organization["result_limit"])
+    else:
+        limit = settings["result_limit"]
+    return ai_usage.limit_reason(con, limit, job) if check_capacity else None
 
 
 def apply_dictionary(cues, language, entries):
@@ -232,8 +354,13 @@ def register(app, tx, origin, operator_name, team_member):
                     DO UPDATE SET revision=excluded.revision,settings=excluded.settings""",
                     (revision, json.dumps(settings)))
                 note(con, name, "ai_policy_changed", "workspace")
+            organization = organization_ai(con)
+            effective_limit = _stricter_limit(
+                settings["result_limit"],
+                organization["result_limit"] if organization is not None else None,
+            )
             return private(dict(revision=revision, settings=settings, members=members,
-                                usage=ai_usage.summary(con, settings["result_limit"])))
+                                usage=ai_usage.summary(con, effective_limit)))
 
     @app.get("/api/team/ai/usage")
     def team_ai_usage():

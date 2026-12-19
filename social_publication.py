@@ -192,9 +192,9 @@ class Publisher:
         if actor.startswith("team:"):
             row = con.execute(f"""SELECT m.id,{EFFECTIVE_ROLE} AS role FROM team_member m
                                   WHERE m.id=? AND m.removed IS NULL""", (actor[5:],)).fetchone()
-            if not self.can_edit(con, row, job["work"]):
+            if not row or not team_accounts.member_can(con, row, "publish", work_id=job["work"]):
                 abort(403, "The team member who queued this upload no longer has access.")
-            rules = self.sharing_access(con, row)
+            rules = self.sharing_access(con, row, work=job["work"])
             if not rules["outbound"] or visibility not in rules["modes"]:
                 abort(403, "The current workspace sharing policy prevents this upload.")
         work = self.find_work(job["work"])
@@ -646,7 +646,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
         actor = operator_name(con)
         if actor:
             return actor, None
-        authorize_editor(con, uid)
+        authorize_editor(con, uid, capability="publish")
         actor = team_accounts.actor_id(team_member(con))
         return actor, actor
 
@@ -700,7 +700,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                              requested_privacy=visibility_for(metadata),
                              privacy=job["remote_privacy"], error=job["error"], link=link,
                              remote_id=remote if provider in ("instagram", "tiktok", "shopify") else None))
-        policy = sharing_access(con)
+        policy = sharing_access(con, work=uid)
         modes = [mode for mode in youtube_upload.PRIVACY if mode in policy["modes"]]
         if provider == "youtube":
             allowed = policy["outbound"] and bool(modes)
@@ -729,7 +729,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
             item = find_work(uid)
             if item is None or item.get("asset_type", "video") != "video" or library_privacy.blocked(con, uid):
                 abort(404, "The selected video is unavailable.")
-            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"})
+            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": "public"},
+                            work=uid)
             connection.require_configured()
             revision = connection.authorize(con, request.args.get("revision"))["revision"]
         result = shopify_product_media.products(connection, revision, request.args.get("q", ""), request.args.get("cursor"))
@@ -756,7 +757,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
                 abort(409, "The publishing account changed. Reopen this video to confirm the destination.")
             metadata = metadata_for(body, provider, pages_for(con, connection))
             visibility = visibility_for(metadata)
-            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": visibility})
+            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": visibility},
+                            work=uid)
             connection.require_configured()
             grant = connection.connection(con)
             if not grant:
@@ -798,7 +800,7 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
             data = receipt(con, work_uid, item, connection, None)
         else:
             grant = connection.connection(con)
-            policy = sharing_access(con)
+            policy = sharing_access(con, work=work_uid)
             modes = [mode for mode in youtube_upload.PRIVACY if mode in policy["modes"]]
             allowed = policy["outbound"] and "public" in modes
             pages = pages_for(con, connection) if allowed else {}
@@ -913,7 +915,8 @@ def register(app, tx, database, root, origin, connections, read_works, title_for
             )
             metadata = metadata_for(meta_body, provider, pages)
             visibility = visibility_for(metadata)
-            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": visibility})
+            enforce_sharing(con, feature="outbound", settings=library_privacy.DEFAULTS | {"visibility": visibility},
+                            work=work_uid)
             connection.require_configured()
             grant = connection.connection(con)
             if not grant:

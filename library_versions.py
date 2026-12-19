@@ -16,11 +16,14 @@ from media_tools import prepare_hdr_playback, prepare_screening
 from team_audit import note
 
 
-def register(app, tx, staff, get_work, root, remember_work):
+def register(app, tx, staff, get_work, root, remember_work, authorize=None):
+    def actor_for(con, uid, capability="media"):
+        return authorize(con, uid, capability) if authorize is not None else staff()
+
     @app.get("/api/library/work/<uid>/versions")
     def video_versions(uid):
-        staff()
         with tx() as con:
+            actor_for(con, uid, "media")
             work = get_work(con, uid)
         versions = []
         seen = set()
@@ -106,11 +109,14 @@ def register(app, tx, staff, get_work, root, remember_work):
 
     @app.post("/api/library/work/<uid>/versions")
     def replace_work_video(uid):
-        return replace(uid, actor=staff())
+        with tx() as con:
+            actor = actor_for(con, uid, "media")
+        return replace(uid, actor=actor)
 
     @app.post("/api/library/work/<uid>/versions/restore")
     def restore_video_version(uid):
-        actor = staff()
+        with tx() as con:
+            actor = actor_for(con, uid, "media")
         body = request.get_json()
         if not isinstance(body, dict) or not all(
             isinstance(body.get(field), str) for field in ("current", "restore")
@@ -120,7 +126,8 @@ def register(app, tx, staff, get_work, root, remember_work):
 
     @app.post("/api/library/work/<uid>/versions/prepare-hdr")
     def prepare_hdr(uid):
-        staff()
+        with tx() as con:
+            actor_for(con, uid, "media")
         body = request.get_json()
         if not isinstance(body, dict) or not isinstance(body.get("current"), str):
             abort(400, "Choose the current video version.")

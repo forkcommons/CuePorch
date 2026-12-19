@@ -102,7 +102,17 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
             abort(404)
         return work
 
-    library_thumbnail.register(app, tx, staff, get_work, root)
+    def work_actor(con, uid, capability="details"):
+        actor = operator_name(con)
+        if actor:
+            return actor
+        authorize_editor(con, uid, capability=capability)
+        member = team_member(con)
+        if not member:
+            abort(403)
+        return "team:" + member["id"]
+
+    library_thumbnail.register(app, tx, staff, get_work, root, authorize=work_actor)
     library_appearance.register(app, tx, staff, get_work, read_works, title_for, root)
     library_details.register(app, tx, authorize_editor, root, get_work, title_for, save_title)
     start_file_links = library_file_links.register(app, tx, root, get_work, permits, operator_name,
@@ -112,8 +122,9 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
     library_ratings.register(app, tx, staff, get_work, read_works)
     library_registration.register(app, tx, staff, get_work, library_privacy.protected_route)
     library_analytics.register(app, tx, staff, get_work, title_for)
-    library_editing.register(app, tx, staff, get_work, root, remember_work, title_for, VIDEO_MIME)
-    library_timeline.register(app, tx, staff, get_work, root, signing_key)
+    library_editing.register(app, tx, staff, get_work, root, remember_work, title_for, VIDEO_MIME,
+                             authorize=work_actor)
+    library_timeline.register(app, tx, staff, get_work, root, signing_key, authorize=work_actor)
     team_brand_kits.register(app, tx, staff, team_origin, root, get_work, library_timeline.video_source)
     start_editor = timeline_jobs.register(app, tx, staff, get_work, root, remember_work)
     library_caption_jobs.register(app, tx, get_work, action, ai_actor)
@@ -123,13 +134,16 @@ def register(app, tx, staff, read_works, root, remember_work, permits, action, s
     library_languages.register(
         app, tx, staff, get_work, root, remember_work, title_for,
         lambda con, work: library_caption_jobs.queue(con, action, work, ai_actor(con), require_missing=True),
+        authorize=work_actor,
     )
-    library_audio.register(app, tx, staff, get_work, root, remember_work, library_privacy.playback)
+    library_audio.register(app, tx, staff, get_work, root, remember_work, library_privacy.playback,
+                           authorize=work_actor)
     library_share.register(
         app, tx, staff, get_work,
         lambda con, work: library_privacy.operator_sharing(con, work, permits),
     )
-    replace_video = library_versions.register(app, tx, staff, get_work, root, remember_work)
+    replace_video = library_versions.register(app, tx, staff, get_work, root, remember_work,
+                                              authorize=work_actor)
     review_links.register(app, tx, staff, get_work, title_for, root, replace_video, read_works, protection)
 
     @app.get("/api/library/work/<uid>")

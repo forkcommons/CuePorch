@@ -52,7 +52,10 @@ def clip_chapters(chapters, start_ms, end_ms):
     return list(retained.values())
 
 
-def register(app, tx, staff, get_work, root, remember_work, title_for, video_mime):
+def register(app, tx, staff, get_work, root, remember_work, title_for, video_mime, authorize=None):
+    def actor_for(con, uid, capability="media"):
+        return authorize(con, uid, capability) if authorize is not None else staff()
+
     def selection(con, uid):
         work = get_work(con, uid)
         if work.get("asset_type", "video") != "video":
@@ -77,8 +80,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
 
     @app.get("/api/library/work/<uid>/email-gifs")
     def video_email_gifs(uid):
-        staff()
         with tx() as con:
+            actor_for(con, uid, "media")
             work = get_work(con, uid)
             version = video_version_key(work)
             if request.args.get("all_versions") == "1":
@@ -100,8 +103,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
 
     @app.delete("/api/library/work/<uid>/email-gifs/<gid>")
     def video_email_gif_delete(uid, gid):
-        staff()
         with tx() as con:
+            actor_for(con, uid, "media")
             get_work(con, uid)
             cursor = con.execute(
                 "DELETE FROM library_email_gif WHERE id=? AND work=?", (gid, uid)
@@ -112,7 +115,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
 
     @app.post("/api/library/work/<uid>/editing/email-gif")
     def video_edit_email_gif(uid):
-        staff()
+        with tx() as con:
+            actor_for(con, uid, "media")
         request.max_content_length = 4096
         body = request.get_json()
         if not isinstance(body, dict):
@@ -157,8 +161,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
 
     @app.get("/api/library/work/<uid>/editing")
     def video_edit_source(uid):
-        staff()
         with tx() as con:
+            actor_for(con, uid, "media")
             work, _, duration = selection(con, uid)
             playable = [item for item in work["files"] if item["role"] in ("original", "playback")
                         and item["format"] in video_mime]
@@ -168,7 +172,8 @@ def register(app, tx, staff, get_work, root, remember_work, title_for, video_mim
 
     @app.post("/api/library/work/<uid>/editing/<operation>")
     def video_edit_action(uid, operation):
-        staff()
+        with tx() as con:
+            actor_for(con, uid, "media")
         if operation not in ("trim", "gif"):
             abort(404)
         request.max_content_length = 4096

@@ -35,6 +35,27 @@
     {% endfor %}
     <button>Save sharing restrictions</button>
   </form>
+  <form id="sharingPolicyScopeForm" hidden>
+    <h2>Folder sharing rules</h2>
+    <p>Folder rules narrow the workspace rules for videos in that folder and its subfolders. Clearing a folder's rules returns it to the workspace rules.</p>
+    <label>Folder <select id="sharingPolicyScopeFolder" name="folder"></select></label>
+    <div id="sharingPolicyScopeRoles">
+      {% for role, name in roles.items() %}
+        <fieldset data-scope-role="{{ role }}">
+          <legend>{{ name }}</legend>
+          {% for key, label in modes.items() %}
+            <label><input type="checkbox" name="{{ key }}"{% if key == "private" %} checked disabled{% endif %}> {{ label }}</label>
+          {% endfor %}
+          {% for key, label in features.items() %}
+            <label><input type="checkbox" name="{{ key }}"> {{ label }}</label>
+          {% endfor %}
+        </fieldset>
+      {% endfor %}
+    </div>
+    <button id="sharingPolicyScopeSave">Save folder rules</button>
+    <button type="button" id="clearSharingPolicyScope">Clear folder rules</button>
+    <ul id="sharingPolicyScopeList"></ul>
+  </form>
 </main>
 <script type="module" src="/static/ui/team_sharing_policy.js"></script>
 </html>

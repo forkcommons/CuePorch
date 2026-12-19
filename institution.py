@@ -386,7 +386,15 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     def team_contributor(con=None):
         member = team_member(con)
-        if not member or member["role"] not in (*team_accounts.CONTRIBUTORS, *team_accounts.MANAGERS):
+        if not member:
+            abort(403)
+        if con is not None:
+            allowed = team_accounts.member_can(con, member, "upload")
+        else:
+            role = member["role"]
+            allowed = (role in team_accounts.MANAGERS
+                       or "upload" in team_accounts.ROLE_CAPABILITIES.get(role, ()))
+        if not allowed:
             abort(403)
         return member
 
@@ -412,6 +420,29 @@ def create_app(root, database, operator, institution, simulation=None, *,
             abort(403)
         return actor
 
+    def live_actor():
+        actor = operator_name()
+        if actor:
+            return actor
+        member = team_member()
+        if member and "live" in team_accounts.ROLE_CAPABILITIES.get(member["role"], ()):
+            return team_accounts.actor_id(member)
+        abort(403)
+
+    def folder_privacy_actor(con, folder):
+        actor = operator_name(con)
+        if actor:
+            return actor
+        member = team_member(con)
+        if not member:
+            abort(403)
+        if request.method != "GET" and (
+                request.headers.get(team_accounts.MUTATION_HEADER) != "1" or not request.is_json):
+            abort(403)
+        if not team_accounts.member_can(con, member, "folders", folder=folder):
+            abort(404)
+        return team_accounts.actor_id(member)
+
     cloudfront_bandwidth.register(app, tx, staff)
 
     def credential_owner():
@@ -427,6 +458,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
     sharing_access, enforce_sharing = team_sharing_policy.register(
         app, tx, team_origin, team_member, operator_name, organization_policy,
     )
+    app.extensions["organization_policy"] = organization_policy
+    team_ai_policy.configure(database, organization_policy)
     workspace_preset_import.register(app, tx, staff, credential_owner, team_origin, enforce_sharing)
     workspace_help.register(app, tx, team_origin, team_member, operator_name,
                             os.environ.get("CUEPORCH_SUPPORT_CONTACT", "Institutional support inbox"),
@@ -2554,7 +2587,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
     workspace_activity.register(app, tx, team_origin, team_member, operator_name, team_works,
                                 library_actions.title_for)
     library_folders.register(app, tx, staff, action, read_library_works, enforce_sharing)
-    library_folder_privacy.register(app, tx, staff, action, read_library_works, sharing_access, enforce_sharing)
+    library_folder_privacy.register(app, tx, staff, action, read_library_works, sharing_access, enforce_sharing,
+                                    team_actor=folder_privacy_actor)
     library_trash.register(app, tx, staff, read_library_works)
     def remember_work(work):
         works[work["id"]] = work
@@ -2638,7 +2672,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     facebook_profile_live_connection = facebook_live.ProfileLiveConnection(tx, operator, sharing_access)
     linkedin_live_connection = linkedin_live.LiveConnection(tx, operator, sharing_access)
     linkedin_member_live_connection = linkedin_live.ProfileLiveConnection(tx, operator, sharing_access)
-    library_events.register(app, tx, staff, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
+    library_events.register(app, tx, live_actor, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
                             operator, root, read_library_works, institution, remember_work, sharing_access, enforce_sharing,
                             ai_actor, hubspot, marketo=marketo, mailchimp=mailchimp, salesforce=salesforce,
                             youtube_live_connection=youtube_live_connection, facebook_live_connection=facebook_live_connection,
@@ -2647,14 +2681,14 @@ def create_app(root, database, operator, institution, simulation=None, *,
                             linkedin_member_live_connection=linkedin_member_live_connection,
                             vimeo_event_source=vimeo_event_source,
                             vimeo_series_ready=vimeo_event_series.create_ready)
-    event_series_pages.register(app, tx, staff, action, operator, enforce_sharing, team_origin)
+    event_series_pages.register(app, tx, live_actor, action, operator, enforce_sharing, team_origin)
     event_series_translation.register(app, tx, ai_actor, action)
     event_api.register(app, tx, team_origin, credential_owner)
     organization_live_analytics.register(app, tx, team_origin, credential_owner, staff, operator)
     app.extensions["stop_event_webhooks"] = event_webhooks.register(app, tx, team_origin, credential_owner, database)
 
     def questions_enabled(con):
-        return team_ai_policy.load(con)[1]["viewer_questions"]
+        return team_ai_policy.viewer_questions(con)
 
     library_showcases.register(
         app, tx, staff, read_library_works, library_actions.title_for, root, operator,
@@ -2734,6 +2768,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
         hubspot_origins=hubspot_origins,
         current_viewer=current_viewer, protected_owner=protected_playback_owner, protection=protection,
         editor_actor=lambda con: team_accounts.actor_id(team_member(con)),
+        team_member=team_member,
     )
 
     @app.get("/api/library/header")

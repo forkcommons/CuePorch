@@ -513,7 +513,8 @@ def apply_settings(con, action, work, settings, password_hash, *, source=None):
 
 def register(app, tx, staff, action, read_works, root, title_for, operator, permits, details_for, creator_for_work,
              operator_name, authorize_editor, sharing_access, enforce_sharing, viewing_preferences, team_origin,
-             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection, editor_actor):
+             questions_enabled, *, hubspot, hubspot_origins, current_viewer, protected_owner, protection, editor_actor,
+             team_member=None):
     serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-view")
     hdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-hdr-view")
     sdr_serializer = URLSafeTimedSerializer(operator, salt="cueporch-library-sdr-view")
@@ -564,7 +565,6 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
 
     @app.put("/api/library/privacy")
     def bulk_privacy():
-        actor = staff()
         request.max_content_length = 2 * 1024 * 1024
         body = request.get_json()
         ids = body.get("works") if isinstance(body, dict) else None
@@ -574,6 +574,15 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         members = list(dict.fromkeys(ids))
         selected = set(members)
         with tx() as con:
+            actor = operator_name(con)
+            team_editor = not actor
+            if team_editor:
+                member = team_member(con) if team_member else None
+                if not member:
+                    abort(403)
+                for uid in members:
+                    authorize_editor(con, uid, capability="publish")
+                actor = editor_actor(con)
             works = [work for work in read_works() if work["id"] in selected]
             if len(works) != len(selected) or any(hidden(con, "work", uid) for uid in selected):
                 abort(404, "A selected work no longer exists.")
@@ -582,7 +591,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             for work in works:
                 uid = work["id"]
                 previous = current_settings(con, uid)
-                enforce_sharing(con, settings=settings, prior=previous)
+                enforce_sharing(con, settings=settings, prior=previous, work=uid)
                 apply_settings(con, action, work, settings, password_hash)
                 note_privacy(con, actor, uid, DEFAULTS | (previous or {}), settings)
             apply_pending(con)
@@ -595,7 +604,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         with tx() as con:
             actor = operator_name(con)
             team_editor = not actor
-            if team_editor and not authorize_editor(con, uid):
+            if team_editor and not authorize_editor(
+                    con, uid, capability="publish" if request.method == "PUT" else "details"):
                 abort(403)
             work = find_work(uid)
             if not work or hidden(con, "work", uid):
@@ -605,13 +615,13 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if protected_route(con, uid):
                 abort(409, "This institution has designated the video as a public record.")
             row = get_privacy(con, uid)
-            allowed = sharing_access(con)
+            allowed = sharing_access(con, work=uid)
             previous = json.loads(row["settings"]) if row else DEFAULTS
             if team_editor and (allowed["modes"] == ["private"] or previous["visibility"] not in allowed["modes"]):
                 abort(403, "This video’s sharing is managed by your workspace administrators.")
             if request.method == "PUT":
                 settings, password_hash = requested_settings(body, row["password_hash"] if row else None)
-                enforce_sharing(con, settings=settings, prior=previous)
+                enforce_sharing(con, settings=settings, prior=previous, work=uid)
                 apply_settings(con, action, work, settings, password_hash)
                 apply_pending(con)
                 note_privacy(con, actor or editor_actor(con), uid, DEFAULTS | previous, settings)
@@ -635,10 +645,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
 
     def _region_target(con, uid):
         team_editor = not operator_name(con)
-        if team_editor and not authorize_editor(con, uid):
+        if team_editor and not authorize_editor(con, uid, capability="publish"):
             abort(403)
         if team_editor:
-            modes = sharing_access(con)["modes"]
+            modes = sharing_access(con, work=uid)["modes"]
             if modes == ["private"] or current_settings(con, uid)["visibility"] not in modes:
                 abort(403)
         work = find_work(uid)
@@ -770,7 +780,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
     def publisher_group_playback(uid):
         with tx() as con:
             actor = operator_name(con)
-            if not actor and not authorize_editor(con, uid):
+            if not actor and not authorize_editor(con, uid, capability="publish"):
                 abort(403)
             if actor and actor.startswith("team:"):
                 secure = secure_site(team_origin)
@@ -783,7 +793,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 abort(404)
             row = get_privacy(con, uid)
             settings = json.loads(row["settings"]) if row else DEFAULTS
-            can_grant = group_asset_eligible(con, work, row) and "password" in sharing_access(con)["modes"]
+            can_grant = group_asset_eligible(con, work, row) and "password" in sharing_access(con, work=uid)["modes"]
             if request.method == "POST":
                 if (not isinstance(body, dict) or not isinstance(body.get("group"), str)
                         or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}[a-z0-9]", body["group"])
@@ -794,7 +804,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                         abort(409, "Save an eligible password-protected video before granting group access.")
                     if con.execute("SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)).fetchone():
                         abort(409, "Resolve the pending privacy change first.")
-                    enforce_sharing(con, settings=settings, prior=settings)
+                    enforce_sharing(con, settings=settings, prior=settings, work=uid)
                 group_protected.update_grant(con, uid, row, body, action)
             return private(group_protected.group_grants_state(con, uid, row, can_grant))
 

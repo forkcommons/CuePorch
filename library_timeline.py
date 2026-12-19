@@ -166,7 +166,10 @@ def project(con, root, work, actor, standalone=None):
     return result
 
 
-def register(app, tx, staff, get_work, root, signing_key):
+def register(app, tx, staff, get_work, root, signing_key, authorize=None):
+    def actor_for(con, uid, capability="media"):
+        return authorize(con, uid, capability) if authorize is not None else staff()
+
     signer = URLSafeTimedSerializer(signing_key, salt="cueporch-timeline-preview")
     timeline_templates.register_templates(app, tx, staff, SIZES)
     timeline_graphics.register_graphics(app, staff, SIZES)
@@ -174,7 +177,6 @@ def register(app, tx, staff, get_work, root, signing_key):
 
     @app.post("/api/library/timeline-stickers/preview")
     def preview_timeline_sticker():
-        staff()
         request.max_content_length = 4096
         body = request.get_json()
         if (not isinstance(body, dict) or not isinstance(body.get("ratio"), str)
@@ -184,6 +186,7 @@ def register(app, tx, staff, get_work, root, signing_key):
         with tx() as con:
             sticker = timeline_stickers.normalize_sticker(
                 body["sticker"], lambda uid: get_work(con, uid), find_cut)
+            actor_for(con, sticker["work"], "media")
             work = get_work(con, sticker["work"])
             cut = find_cut(work, sticker["cut"])
             try:
@@ -249,12 +252,12 @@ def register(app, tx, staff, get_work, root, signing_key):
 
     @app.post("/api/library/work/<uid>/timeline/preview")
     def issue_timeline_preview(uid):
-        staff()
         request.max_content_length = 4096
         body = request.get_json()
         if not isinstance(body, dict) or not isinstance(body.get("cut"), str):
             abort(422, "Choose a retained clip.")
         with tx() as con:
+            actor_for(con, uid, "media")
             preview = preview_for(con, uid, body["cut"])
         if preview is None:
             abort(422, "A browser-playable copy is unavailable for this cut.")
@@ -280,8 +283,8 @@ def register(app, tx, staff, get_work, root, signing_key):
 
     @app.get("/api/library/work/<uid>/timeline/transcript")
     def timeline_transcript(uid):
-        staff()
         with tx() as con:
+            actor_for(con, uid, "media")
             work = get_work(con, uid)
             cut = find_cut(work, request.args.get("cut"))
             choices = {track_language(track): track for track in tracks_for(work, cut, vtt_only=False)
@@ -301,8 +304,8 @@ def register(app, tx, staff, get_work, root, signing_key):
 
     @app.route("/api/library/work/<uid>/timeline", methods=["GET", "PUT", "DELETE"])
     def edit_project(uid):
-        actor = staff()
         with tx() as con:
+            actor = actor_for(con, uid, "media")
             work, draft = timeline_projects.target(con, uid, actor, get_work)
             if work.get("asset_type", "video") != "video":
                 abort(404)

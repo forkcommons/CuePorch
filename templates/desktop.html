@@ -69,12 +69,18 @@
             <label>Member name <input name="member" maxlength="80" required></label>
             <button>Create invitation</button>
           </form>
+          <label><input type="checkbox" id="organizationPropagateWorkspace"> Apply to linked workspace accounts</label>
           <ul id="organizationMembers" aria-label="Organization members"></ul>
           <div id="organizationInvitation" hidden>
             <p id="organizationInvitationHelp">Copy this single-use invitation. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer; it is not an invitation another person can use on a different device.</p>
             <label><span id="organizationInvitationLabel">Invitation link</span> <input id="organizationInvitationLink" readonly></label>
             <button type="button" id="copyOrganizationInvitation">Copy this-device link</button>
           </div>
+        </div>
+        <div id="organizationWorkspaceAccountsSection" hidden>
+          <h3>Workspace accounts</h3>
+          <p>Linked workspace accounts for organization members. Changing a role here updates only that workspace account; suspending or removing with propagation applies to linked accounts too.</p>
+          <ul id="organizationWorkspaceAccounts" aria-label="Linked workspace accounts"></ul>
         </div>
         <div id="organizationAccess">
           <h3>Workspace access</h3>

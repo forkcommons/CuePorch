@@ -1,6 +1,17 @@
 import { setupVimeoRoster } from "./team_roster_migration.js";
 import { refreshTeamNavigation } from "./operator_navigation.js";
 import { checked, roleLabels, sessionMarker, teamRequest } from "./team_api.js";
+const WORK_CAPABILITIES = ["upload", "details", "media", "publish", "live", "comment"];
+const FOLDER_CAPABILITIES = [...WORK_CAPABILITIES, "folders"];
+const CAPABILITY_LABELS = {
+    upload: "Upload videos",
+    details: "Edit video details",
+    media: "Edit media, timeline and versions",
+    publish: "Publish, schedule and change sharing",
+    live: "Produce live events",
+    comment: "Comment and moderate",
+    folders: "Manage folders and subfolders",
+};
 const access = document.querySelector("#teamManagementAccess");
 const credential = access.querySelector("input");
 const managerSession = access.hasAttribute("data-manager-session");
@@ -49,11 +60,13 @@ collect.onclick = () => {
 };
 const shareWork = document.querySelector("#teamShareWork");
 const workPermission = document.querySelector("#teamWorkPermission");
+const workCapabilities = document.querySelector("#teamWorkCapabilities");
 const shareButton = document.querySelector("#shareTeamVideo");
 const shared = document.querySelector("#teamSharedVideos");
 const folderTitle = document.querySelector("#teamFoldersTitle");
 const shareFolder = document.querySelector("#teamShareFolder");
 const folderPermission = document.querySelector("#teamFolderPermission");
+const folderCapabilities = document.querySelector("#teamFolderCapabilities");
 const shareFolderButton = document.querySelector("#shareTeamFolder");
 const sharedFolders = document.querySelector("#teamSharedFolders");
 const activity = document.querySelector("#teamMembershipActivity");
@@ -112,12 +125,53 @@ function permissionSelect(value, group = false, folder = false) {
     select.value = value;
     return select;
 }
+function defaultCapabilities(permission, folder = false) {
+    if (permission === "manage")
+        return folder ? [...FOLDER_CAPABILITIES] : [...WORK_CAPABILITIES];
+    if (permission === "edit")
+        return ["details", "publish", "comment"];
+    if (permission === "comment")
+        return ["comment"];
+    return [];
+}
+function capabilityFieldset(names, selected, legendText, subject) {
+    const group = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = legendText;
+    group.append(legend);
+    for (const name of names) {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.name = name;
+        input.value = name;
+        input.checked = selected.includes(name);
+        input.setAttribute("aria-label", `${CAPABILITY_LABELS[name]} for ${subject}`);
+        label.append(input, " ", CAPABILITY_LABELS[name]);
+        group.append(label);
+    }
+    return group;
+}
+function readCapabilities(container, names) {
+    return names.filter(name => container.querySelector(`input[type=checkbox][name="${name}"]`)?.checked);
+}
+function setCapabilities(container, names, selected) {
+    for (const name of names) {
+        const input = container.querySelector(`input[type=checkbox][name="${name}"]`);
+        if (input)
+            input.checked = selected.includes(name);
+    }
+}
 function shareRow(share, path, isFolder = false) {
     const row = document.createElement("li");
-    const select = permissionSelect(share.permission ?? "view", false, isFolder);
+    const names = isFolder ? FOLDER_CAPABILITIES : WORK_CAPABILITIES;
+    const permission = share.permission ?? "view";
+    const select = permissionSelect(permission, false, isFolder);
     select.setAttribute("aria-label", `Permission for ${share.title}`);
-    row.append(`${share.title} `, select, button("Save permission", () => void task(async () => {
-        await call(path, "PUT", { permission: select.value });
+    const capabilities = capabilityFieldset(names, share.capabilities?.length ? share.capabilities : defaultCapabilities(permission, isFolder), "Capabilities", share.title);
+    select.onchange = () => setCapabilities(capabilities, names, defaultCapabilities(select.value, isFolder));
+    row.append(`${share.title} `, select, capabilities, button("Save permission", () => void task(async () => {
+        await call(path, "PUT", { permission: select.value, capabilities: readCapabilities(capabilities, names) });
         await loadShares();
     }, "Permission saved.")), button(`Revoke ${isFolder ? "folder " : ""}${share.title}`, () => void task(async () => {
         await call(path, "DELETE");
@@ -157,17 +211,27 @@ async function loadShares() {
 shareButton.onclick = () => void task(async () => {
     if (!selected || !shareWork.value)
         return;
-    await call(`members/${selected.id}/works/${shareWork.value}`, "PUT", { permission: workPermission.value });
+    await call(`members/${selected.id}/works/${shareWork.value}`, "PUT", {
+        permission: workPermission.value,
+        capabilities: readCapabilities(workCapabilities, WORK_CAPABILITIES),
+    });
     workPermission.value = "view";
+    setCapabilities(workCapabilities, WORK_CAPABILITIES, defaultCapabilities("view"));
     await loadShares();
 }, "Video shared.");
 shareFolderButton.onclick = () => void task(async () => {
     if (!selected || !shareFolder.value)
         return;
-    await call(`members/${selected.id}/folders/${shareFolder.value}`, "PUT", { permission: folderPermission.value });
+    await call(`members/${selected.id}/folders/${shareFolder.value}`, "PUT", {
+        permission: folderPermission.value,
+        capabilities: readCapabilities(folderCapabilities, FOLDER_CAPABILITIES),
+    });
     folderPermission.value = "view";
+    setCapabilities(folderCapabilities, FOLDER_CAPABILITIES, defaultCapabilities("view", true));
     await loadShares();
 }, "Folder shared.");
+workPermission.onchange = () => setCapabilities(workCapabilities, WORK_CAPABILITIES, defaultCapabilities(workPermission.value));
+folderPermission.onchange = () => setCapabilities(folderCapabilities, FOLDER_CAPABILITIES, defaultCapabilities(folderPermission.value, true));
 function checkbox(name, value, label, selected, disabled = false) {
     const row = document.createElement("div");
     const caption = document.createElement("label");
@@ -211,7 +275,12 @@ function showGroup() {
         select.setAttribute("aria-label", folder.title);
         const label = document.createElement("label");
         label.append(folder.title, " ", select);
-        return label;
+        const capabilities = capabilityFieldset(FOLDER_CAPABILITIES, group?.folder_capabilities?.[folder.id] ?? defaultCapabilities(value, true), "Capabilities", folder.title);
+        select.onchange = () => setCapabilities(capabilities, FOLDER_CAPABILITIES, defaultCapabilities(select.value, true));
+        const row = document.createElement("div");
+        row.dataset.groupFolder = folder.id;
+        row.append(label, capabilities);
+        return row;
     }));
 }
 async function loadGroups(id = groupSelector.value) {
@@ -228,13 +297,22 @@ groupForm.onsubmit = event => {
     void task(async () => {
         const group = selectedGroup();
         const form = new FormData(groupForm);
-        const folders = Array.from(groupFolders.querySelectorAll("select"));
+        const rows = Array.from(groupFolders.querySelectorAll("[data-group-folder]"));
+        const folders = rows.map(row => row.querySelector("select")).filter(select => select.value);
+        const groupFolderCapabilities = {};
+        for (const row of rows) {
+            const select = row.querySelector("select");
+            if (!select.value)
+                continue;
+            groupFolderCapabilities[row.dataset.groupFolder] = readCapabilities(row, FOLDER_CAPABILITIES);
+        }
         const body = {
             name: groupName.value, members: form.getAll("members"),
             folders: folders.filter(folder => folder.value).map(folder => folder.name),
             comment_folders: folders.filter(folder => folder.value === "comment").map(folder => folder.name),
             edit_folders: folders.filter(folder => folder.value === "edit").map(folder => folder.name),
             manage_folders: folders.filter(folder => folder.value === "manage").map(folder => folder.name),
+            folder_capabilities: groupFolderCapabilities,
             revision: group?.revision,
             default_role: groupRole.value || null,
         };
@@ -307,6 +385,8 @@ async function loadMembers() {
     for (const member of roster.members) {
         const item = document.createElement("li");
         item.append(`${member.name} · ${member.email} · ${roleLabels[member.effective_role ?? member.role]} `);
+        if (member.suspended)
+            item.append("· Suspended ");
         if (member.removed)
             item.append("· Access removed ", button("Open retained My Library", () => void task(() => openRetainedLibrary(member))));
         else if (member.role !== "owner") {

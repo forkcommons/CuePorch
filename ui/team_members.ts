@@ -5,9 +5,21 @@ import {checked, type Member, type Role, roleLabels, sessionMarker, teamRequest}
 interface Invitation {id: string; email: string; role: Role; expires: number}
 interface CreatedInvitation {id: string; path: string; url: string | null; delivery: "accepted" | "failed" | null}
 type Permission = "view" | "comment" | "edit" | "manage";
-interface Share {id: string; title: string; shared: boolean; permission: Permission | null}
+type Capability = "upload" | "details" | "media" | "publish" | "live" | "comment" | "folders";
+const WORK_CAPABILITIES = ["upload", "details", "media", "publish", "live", "comment"] as const;
+const FOLDER_CAPABILITIES = [...WORK_CAPABILITIES, "folders"] as const;
+const CAPABILITY_LABELS: Record<Capability, string> = {
+  upload: "Upload videos",
+  details: "Edit video details",
+  media: "Edit media, timeline and versions",
+  publish: "Publish, schedule and change sharing",
+  live: "Produce live events",
+  comment: "Comment and moderate",
+  folders: "Manage folders and subfolders",
+};
+interface Share {id: string; title: string; shared: boolean; permission: Permission | null; capabilities?: string[]}
 interface Roster {
-  members: (Member & {removed: number | null; effective_role?: Role; role_override?: boolean})[];
+  members: (Member & {removed: number | null; effective_role?: Role; role_override?: boolean; suspended?: boolean})[];
   invitations: Invitation[];
   ownership: {owner: string | null; can_transfer: boolean};
 }
@@ -18,6 +30,7 @@ interface Group {
   managed?: boolean;
   workspace_managed?: boolean;
   default_role?: Role | null;
+  folder_capabilities?: Record<string, string[]>;
   unavailable_folders?: GroupFolder[];
 }
 interface GroupOptions {
@@ -76,11 +89,13 @@ collect.onclick = () => {
 };
 const shareWork = document.querySelector<HTMLSelectElement>("#teamShareWork")!;
 const workPermission = document.querySelector<HTMLSelectElement>("#teamWorkPermission")!;
+const workCapabilities = document.querySelector<HTMLElement>("#teamWorkCapabilities")!;
 const shareButton = document.querySelector<HTMLButtonElement>("#shareTeamVideo")!;
 const shared = document.querySelector<HTMLUListElement>("#teamSharedVideos")!;
 const folderTitle = document.querySelector<HTMLElement>("#teamFoldersTitle")!;
 const shareFolder = document.querySelector<HTMLSelectElement>("#teamShareFolder")!;
 const folderPermission = document.querySelector<HTMLSelectElement>("#teamFolderPermission")!;
+const folderCapabilities = document.querySelector<HTMLElement>("#teamFolderCapabilities")!;
 const shareFolderButton = document.querySelector<HTMLButtonElement>("#shareTeamFolder")!;
 const sharedFolders = document.querySelector<HTMLUListElement>("#teamSharedFolders")!;
 const activity = document.querySelector<HTMLDetailsElement>("#teamMembershipActivity")!;
@@ -140,12 +155,58 @@ function permissionSelect(value: Permission | "", group = false, folder = false)
   return select;
 }
 
+function defaultCapabilities(permission: string, folder = false) {
+  if (permission === "manage") return folder ? [...FOLDER_CAPABILITIES] : [...WORK_CAPABILITIES];
+  if (permission === "edit") return ["details", "publish", "comment"];
+  if (permission === "comment") return ["comment"];
+  return [];
+}
+
+function capabilityFieldset(names: readonly Capability[], selected: readonly string[], legendText: string, subject: string) {
+  const group = document.createElement("fieldset");
+  const legend = document.createElement("legend");
+  legend.textContent = legendText;
+  group.append(legend);
+  for (const name of names) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.name = name;
+    input.value = name;
+    input.checked = selected.includes(name);
+    input.setAttribute("aria-label", `${CAPABILITY_LABELS[name]} for ${subject}`);
+    label.append(input, " ", CAPABILITY_LABELS[name]);
+    group.append(label);
+  }
+  return group;
+}
+
+function readCapabilities(container: ParentNode, names: readonly Capability[]) {
+  return names.filter(name =>
+    container.querySelector<HTMLInputElement>(`input[type=checkbox][name="${name}"]`)?.checked);
+}
+
+function setCapabilities(container: ParentNode, names: readonly Capability[], selected: readonly string[]) {
+  for (const name of names) {
+    const input = container.querySelector<HTMLInputElement>(`input[type=checkbox][name="${name}"]`);
+    if (input) input.checked = selected.includes(name);
+  }
+}
+
 function shareRow(share: Share, path: string, isFolder = false) {
   const row = document.createElement("li");
-  const select = permissionSelect(share.permission ?? "view", false, isFolder);
+  const names = isFolder ? FOLDER_CAPABILITIES : WORK_CAPABILITIES;
+  const permission = share.permission ?? "view";
+  const select = permissionSelect(permission, false, isFolder);
   select.setAttribute("aria-label", `Permission for ${share.title}`);
-  row.append(`${share.title} `, select, button("Save permission", () => void task(async () => {
-    await call(path, "PUT", {permission: select.value});
+  const capabilities = capabilityFieldset(
+    names,
+    share.capabilities?.length ? share.capabilities : defaultCapabilities(permission, isFolder),
+    "Capabilities", share.title,
+  );
+  select.onchange = () => setCapabilities(capabilities, names, defaultCapabilities(select.value, isFolder));
+  row.append(`${share.title} `, select, capabilities, button("Save permission", () => void task(async () => {
+    await call(path, "PUT", {permission: select.value, capabilities: readCapabilities(capabilities, names)});
     await loadShares();
   }, "Permission saved.")), button(`Revoke ${isFolder ? "folder " : ""}${share.title}`, () => void task(async () => {
     await call(path, "DELETE");
@@ -181,17 +242,30 @@ async function loadShares() {
 
 shareButton.onclick = () => void task(async () => {
   if (!selected || !shareWork.value) return;
-  await call(`members/${selected.id}/works/${shareWork.value}`, "PUT", {permission: workPermission.value});
+  await call(`members/${selected.id}/works/${shareWork.value}`, "PUT", {
+    permission: workPermission.value,
+    capabilities: readCapabilities(workCapabilities, WORK_CAPABILITIES),
+  });
   workPermission.value = "view";
+  setCapabilities(workCapabilities, WORK_CAPABILITIES, defaultCapabilities("view"));
   await loadShares();
 }, "Video shared.");
 
 shareFolderButton.onclick = () => void task(async () => {
   if (!selected || !shareFolder.value) return;
-  await call(`members/${selected.id}/folders/${shareFolder.value}`, "PUT", {permission: folderPermission.value});
+  await call(`members/${selected.id}/folders/${shareFolder.value}`, "PUT", {
+    permission: folderPermission.value,
+    capabilities: readCapabilities(folderCapabilities, FOLDER_CAPABILITIES),
+  });
   folderPermission.value = "view";
+  setCapabilities(folderCapabilities, FOLDER_CAPABILITIES, defaultCapabilities("view", true));
   await loadShares();
 }, "Folder shared.");
+
+workPermission.onchange = () =>
+  setCapabilities(workCapabilities, WORK_CAPABILITIES, defaultCapabilities(workPermission.value));
+folderPermission.onchange = () =>
+  setCapabilities(folderCapabilities, FOLDER_CAPABILITIES, defaultCapabilities(folderPermission.value, true));
 
 function checkbox(name: string, value: string, label: string, selected: boolean, disabled = false) {
   const row = document.createElement("div");
@@ -235,7 +309,16 @@ function showGroup() {
     select.setAttribute("aria-label", folder.title);
     const label = document.createElement("label");
     label.append(folder.title, " ", select);
-    return label;
+    const capabilities = capabilityFieldset(
+      FOLDER_CAPABILITIES,
+      group?.folder_capabilities?.[folder.id] ?? defaultCapabilities(value, true),
+      "Capabilities", folder.title,
+    );
+    select.onchange = () => setCapabilities(capabilities, FOLDER_CAPABILITIES, defaultCapabilities(select.value, true));
+    const row = document.createElement("div");
+    row.dataset.groupFolder = folder.id;
+    row.append(label, capabilities);
+    return row;
   }));
 }
 
@@ -254,13 +337,21 @@ groupForm.onsubmit = event => {
   void task(async () => {
     const group = selectedGroup();
     const form = new FormData(groupForm);
-    const folders = Array.from(groupFolders.querySelectorAll("select"));
+    const rows = Array.from(groupFolders.querySelectorAll<HTMLElement>("[data-group-folder]"));
+    const folders = rows.map(row => row.querySelector<HTMLSelectElement>("select")!).filter(select => select.value);
+    const groupFolderCapabilities: Record<string, string[]> = {};
+    for (const row of rows) {
+      const select = row.querySelector<HTMLSelectElement>("select")!;
+      if (!select.value) continue;
+      groupFolderCapabilities[row.dataset.groupFolder!] = readCapabilities(row, FOLDER_CAPABILITIES);
+    }
     const body = {
       name: groupName.value, members: form.getAll("members"),
       folders: folders.filter(folder => folder.value).map(folder => folder.name),
       comment_folders: folders.filter(folder => folder.value === "comment").map(folder => folder.name),
       edit_folders: folders.filter(folder => folder.value === "edit").map(folder => folder.name),
       manage_folders: folders.filter(folder => folder.value === "manage").map(folder => folder.name),
+      folder_capabilities: groupFolderCapabilities,
       revision: group?.revision,
       default_role: groupRole.value || null,
     };
@@ -337,6 +428,7 @@ async function loadMembers() {
   for (const member of roster.members) {
     const item = document.createElement("li");
     item.append(`${member.name} · ${member.email} · ${roleLabels[member.effective_role ?? member.role]} `);
+    if (member.suspended) item.append("· Suspended ");
     if (member.removed) item.append("· Access removed ", button("Open retained My Library",
       () => void task(() => openRetainedLibrary(member))));
     else if (member.role !== "owner") {

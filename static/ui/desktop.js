@@ -152,6 +152,9 @@ const organizationName = document.getElementById("organizationName");
 const organizationCurrent = document.getElementById("organizationCurrent");
 const organizationWorkspaces = document.getElementById("organizationWorkspaces");
 const organizationRoster = document.getElementById("organizationRoster");
+const organizationPropagateWorkspace = document.getElementById("organizationPropagateWorkspace");
+const organizationWorkspaceAccountsSection = document.getElementById("organizationWorkspaceAccountsSection");
+const organizationWorkspaceAccounts = document.getElementById("organizationWorkspaceAccounts");
 const organizationPolicy = document.getElementById("organizationPolicy");
 const organizationPolicyEnabled = document.getElementById("organizationPolicyEnabled");
 const organizationPolicyStatus = document.getElementById("organizationPolicyStatus");
@@ -322,6 +325,48 @@ function memberStateLabel(member) {
     }
     return member.state;
 }
+const workspaceRoleLabels = {
+    admin: "Administrator",
+    contributor_plus: "Contributor Plus",
+    contributor: "Contributor",
+    viewer: "Viewer",
+};
+function propagationSummary(results) {
+    if (!results)
+        return "";
+    const updated = results.filter(item => item.status === "updated").length;
+    const skipped = results.length - updated;
+    return ` Linked workspace accounts updated: ${updated}${skipped ? `; skipped: ${skipped}` : ""}.`;
+}
+async function responsePropagation(response, propagate) {
+    if (!propagate)
+        return undefined;
+    try {
+        const payload = await response.json();
+        return payload.propagation;
+    }
+    catch {
+        return undefined;
+    }
+}
+async function saveOrganizationWorkspaceRole(account, role) {
+    try {
+        const response = await fetch("/desktop/api/organization/members/" + account.member + "/workspace-role", {
+            method: "POST",
+            headers: { ...ownerHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ workspace: account.workspace, role }),
+        });
+        if (!response.ok) {
+            message.textContent = await organizationError(response, "Could not change this workspace role.");
+            return;
+        }
+        message.textContent = "Workspace role saved.";
+        await refreshOrganization();
+    }
+    catch {
+        message.textContent = "Could not change this workspace role. Try again.";
+    }
+}
 function showOrganizationInvitation(url, purpose = "claim") {
     if (purpose === "reset") {
         organizationInvitationHelp.textContent = "Copy this single-use organization sign-in reset link. It expires in seven days and stops working when it is used, replaced or canceled. It opens only in a browser on this computer. It resets one active member's organization credential. Current organization sessions stay signed in until the link is redeemed; redeeming it ends all of that member's organization sessions. It does not create, link or change a workspace account, role, session or file.";
@@ -423,15 +468,21 @@ async function cancelOrganizationReset(member) {
     }
 }
 async function removeOrganizationMember(member) {
+    const propagate = organizationPropagateWorkspace.checked;
     try {
         const response = await fetch("/desktop/api/organization/members/" + member.id, {
-            method: "DELETE", headers: ownerHeaders(),
+            method: "DELETE",
+            headers: propagate ? { ...ownerHeaders(), "Content-Type": "application/json" } : ownerHeaders(),
+            ...(propagate ? { body: JSON.stringify({ propagate: true }) } : {}),
         });
         if (!response.ok) {
             message.textContent = await organizationError(response, "Could not remove this member.");
             return;
         }
-        message.textContent = "Member removed from the roster. Their workspace accounts and work are unchanged.";
+        const results = await responsePropagation(response, propagate);
+        message.textContent = propagate
+            ? "Member removed from the roster." + propagationSummary(results)
+            : "Member removed from the roster. Their workspace accounts and work are unchanged.";
         await refreshOrganization();
     }
     catch {
@@ -439,13 +490,20 @@ async function removeOrganizationMember(member) {
     }
 }
 async function setOrganizationMemberState(member, action) {
+    const propagate = organizationPropagateWorkspace.checked;
     try {
-        const response = await fetch("/desktop/api/organization/members/" + member.id + "/" + action, { method: "POST", headers: ownerHeaders() });
+        const response = await fetch("/desktop/api/organization/members/" + member.id + "/" + action, {
+            method: "POST",
+            headers: propagate ? { ...ownerHeaders(), "Content-Type": "application/json" } : ownerHeaders(),
+            ...(propagate ? { body: JSON.stringify({ propagate: true }) } : {}),
+        });
         if (!response.ok) {
             message.textContent = await organizationError(response, action === "suspend" ? "Could not suspend this member." : "Could not reactivate this member.");
             return;
         }
-        message.textContent = action === "suspend" ? "Member suspended." : "Member reactivated.";
+        const results = await responsePropagation(response, propagate);
+        const base = action === "suspend" ? "Member suspended." : "Member reactivated.";
+        message.textContent = propagate ? base + propagationSummary(results) : base;
         await refreshOrganization();
     }
     catch {
@@ -471,6 +529,7 @@ async function refreshOrganization() {
             : "No local organization is available. Create one from the primary workspace.";
         organizationReady.hidden = true;
         organizationRoster.hidden = true;
+        organizationWorkspaceAccountsSection.hidden = true;
         organizationAccess.hidden = true;
         createOrganization.hidden = !data.can_create;
         return;
@@ -582,6 +641,43 @@ async function refreshOrganization() {
         }
         organizationMembers.append(item);
     }
+    organizationWorkspaceAccountsSection.hidden = !data.owner_view;
+    organizationWorkspaceAccounts.replaceChildren();
+    if (data.owner_view) {
+        const accounts = data.workspace_accounts || [];
+        if (!accounts.length) {
+            const item = document.createElement("li");
+            item.textContent = "No linked workspace accounts.";
+            organizationWorkspaceAccounts.append(item);
+        }
+        for (const account of accounts) {
+            const item = document.createElement("li");
+            const name = account.account_name || account.account_email || account.account;
+            const role = account.role === "owner"
+                ? "Owner"
+                : account.role
+                    ? workspaceRoleLabels[account.role] || account.role
+                    : account.state;
+            const label = document.createElement("span");
+            label.textContent = `${name} · ${account.member_name} · ${account.workspace_name} · ${role}` +
+                (account.suspended ? " · suspended" : "");
+            item.append(label);
+            if (account.available && account.role && account.role !== "owner") {
+                const select = document.createElement("select");
+                select.setAttribute("aria-label", `Workspace role for ${name} in ${account.workspace_name}`);
+                for (const [value, text] of Object.entries(workspaceRoleLabels)) {
+                    select.append(new Option(text, value));
+                }
+                select.value = account.role;
+                const save = document.createElement("button");
+                save.type = "button";
+                save.textContent = "Save workspace role";
+                save.onclick = () => void saveOrganizationWorkspaceRole(account, select.value);
+                item.append(" ", select, " ", save);
+            }
+            organizationWorkspaceAccounts.append(item);
+        }
+    }
     organizationAccessHelp.textContent = data.owner_view
         ? "Propose member access for an active member. The destination workspace owner must approve it by creating a normal workspace invitation. The organization does not create, link or change workspace accounts, and it cannot propose administrator or owner access."
         : "A member of the organization asked for access to this workspace. Approving creates a normal workspace invitation; it does not link or change an existing account.";
@@ -683,35 +779,45 @@ async function refreshOrganization() {
                                     ? "Reactivated member"
                                     : event.action === "member_removed"
                                         ? "Removed member"
-                                        : event.action === "owner_registered"
-                                            ? "Registered owner"
-                                            : event.action === "access_proposed"
-                                                ? "Proposed workspace access"
-                                                : event.action === "access_invited"
-                                                    ? "Workspace invitation created"
-                                                    : event.action === "access_declined"
-                                                        ? "Workspace access declined"
-                                                        : event.action === "access_canceled"
-                                                            ? "Workspace access request canceled"
-                                                            : event.action === "policy_published"
-                                                                ? "Published sharing policy"
-                                                                : event.action === "policy_withdrawn"
-                                                                    ? "Withdrew sharing policy"
-                                                                    : event.action === "policy_accepted"
-                                                                        ? "Workspace accepted policy"
-                                                                        : event.action === "policy_declined"
-                                                                            ? "Workspace declined policy"
-                                                                            : event.action === "sign_in_setup_issued"
-                                                                                ? "Created sign-in setup link"
-                                                                                : event.action === "sign_in_setup"
-                                                                                    ? "Set up organization sign-in"
-                                                                                    : event.action === "sign_in_reset_issued"
-                                                                                        ? "Created sign-in reset link"
-                                                                                        : event.action === "sign_in_reset"
-                                                                                            ? "Reset organization sign-in"
-                                                                                            : event.action === "sign_in_reset_canceled"
-                                                                                                ? "Canceled sign-in reset link"
-                                                                                                : "Created organization";
+                                        : event.action === "workspace_member_suspended"
+                                            ? "Suspended linked workspace account"
+                                            : event.action === "workspace_member_reactivated"
+                                                ? "Reactivated linked workspace account"
+                                                : event.action === "workspace_member_removed"
+                                                    ? "Removed linked workspace account"
+                                                    : event.action === "workspace_propagation_skipped"
+                                                        ? "Skipped linked workspace account"
+                                                        : event.action === "workspace_role_changed"
+                                                            ? "Changed linked workspace role"
+                                                            : event.action === "owner_registered"
+                                                                ? "Registered owner"
+                                                                : event.action === "access_proposed"
+                                                                    ? "Proposed workspace access"
+                                                                    : event.action === "access_invited"
+                                                                        ? "Workspace invitation created"
+                                                                        : event.action === "access_declined"
+                                                                            ? "Workspace access declined"
+                                                                            : event.action === "access_canceled"
+                                                                                ? "Workspace access request canceled"
+                                                                                : event.action === "policy_published"
+                                                                                    ? "Published sharing policy"
+                                                                                    : event.action === "policy_withdrawn"
+                                                                                        ? "Withdrew sharing policy"
+                                                                                        : event.action === "policy_accepted"
+                                                                                            ? "Workspace accepted policy"
+                                                                                            : event.action === "policy_declined"
+                                                                                                ? "Workspace declined policy"
+                                                                                                : event.action === "sign_in_setup_issued"
+                                                                                                    ? "Created sign-in setup link"
+                                                                                                    : event.action === "sign_in_setup"
+                                                                                                        ? "Set up organization sign-in"
+                                                                                                        : event.action === "sign_in_reset_issued"
+                                                                                                            ? "Created sign-in reset link"
+                                                                                                            : event.action === "sign_in_reset"
+                                                                                                                ? "Reset organization sign-in"
+                                                                                                                : event.action === "sign_in_reset_canceled"
+                                                                                                                    ? "Canceled sign-in reset link"
+                                                                                                                    : "Created organization";
         item.textContent = action + " · " + new Date(event.at * 1000).toLocaleString();
         organizationEvents.append(item);
     }

@@ -246,7 +246,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 if import_settings:
                     upload_privacy(con, actor, folder, import_settings)
                 else:
-                    enforce_sharing(con, settings=DEFAULTS)
+                    enforce_sharing(con, settings=DEFAULTS, folder=folder)
         with tempfile.TemporaryDirectory(dir=database.parent) as tmp:
             scratch = Path(tmp)
             source = scratch / ("original." + fmt)
@@ -279,7 +279,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                         _, folder_metadata = library_upload_metadata.folder_defaults(con, folder)
                         keep_source = (defaults | folder_metadata | metadata).get("keep_source", True)
                     if stock_asset:
-                        enforce_sharing(con, settings=DEFAULTS)
+                        enforce_sharing(con, settings=DEFAULTS, folder=folder)
                     elif not member and not authorize_import and preparation is None:
                         upload_privacy(con, actor, folder, overrides)
 
@@ -332,7 +332,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 check_folder(con, folder)
                 if kind == "video":
                     if (authorize_import and not import_settings) or stock_asset:
-                        enforce_sharing(con, settings=DEFAULTS)
+                        enforce_sharing(con, settings=DEFAULTS, folder=folder)
                     if member or (authorize_import and not import_settings) or stock_asset:
                         choices, password = DEFAULTS, None
                     else:
@@ -386,7 +386,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             settings, password = json.loads(rule["settings"]), rule["password_hash"]
         elif overrides is not None:
             settings, password = requested_settings(overrides, password)
-        enforce_sharing(con, settings=settings)
+        enforce_sharing(con, settings=settings, folder=folder)
         return settings, password, metadata
 
     def prior_upload(con, uid, digest, stock_digest=None):

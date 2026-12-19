@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 from io import StringIO
+import json
 import secrets
 import time
 import uuid
@@ -59,6 +60,9 @@ CREATE TABLE IF NOT EXISTS team_invitation(
 CREATE TABLE IF NOT EXISTS team_session(token_hash TEXT PRIMARY KEY, member TEXT NOT NULL, expires REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS team_session_member ON team_session(member);
 CREATE INDEX IF NOT EXISTS team_session_expiry ON team_session(expires);
+CREATE TABLE IF NOT EXISTS team_member_suspension(
+ member TEXT PRIMARY KEY REFERENCES team_member(id) ON DELETE CASCADE,
+ reason TEXT NOT NULL DEFAULT '', at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS team_auth_attempt(bucket TEXT PRIMARY KEY, expires REAL NOT NULL, attempts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS team_auth_attempt_expiry ON team_auth_attempt(expires);
 CREATE TABLE IF NOT EXISTS team_work_grant(member TEXT NOT NULL, work TEXT NOT NULL, PRIMARY KEY(member,work));
@@ -84,6 +88,25 @@ CREATE TABLE IF NOT EXISTS team_membership_event(
 MANAGERS = ("owner", "admin")
 CONTRIBUTORS = ("contributor", "contributor_plus")
 ROLES = ("admin", *CONTRIBUTORS, "viewer")
+CAPABILITIES = ("upload", "details", "media", "publish", "live", "comment", "folders")
+WORK_CAPABILITIES = tuple(item for item in CAPABILITIES if item != "folders")
+CAPABILITY_LABELS = {
+    "upload": "Upload videos",
+    "details": "Edit video details",
+    "media": "Edit media, timeline and versions",
+    "publish": "Publish, schedule and change sharing",
+    "live": "Produce live events",
+    "comment": "Comment and moderate",
+    "folders": "Manage folders and subfolders",
+}
+ROLE_CAPABILITIES = {
+    "owner": CAPABILITIES,
+    "admin": CAPABILITIES,
+    "contributor_plus": ("upload", "details", "media", "publish", "live", "comment"),
+    "contributor": ("upload", "details", "publish", "comment"),
+    "viewer": (),
+}
+LEGACY_EDIT_CAPABILITIES = ("details", "publish", "comment")
 INVITE_SECONDS = 7 * 86400
 SESSION_MARKER = "team-session"
 MUTATION_HEADER = "X-CuePorch-Team"
@@ -99,6 +122,8 @@ def email_invitation(config, address, url, note):
 
 def initialize_permissions(con):
     reminders.initialize(con)
+    con.execute("""CREATE TABLE IF NOT EXISTS team_member_role_override(
+        member TEXT PRIMARY KEY REFERENCES team_member(id) ON DELETE CASCADE)""")
     for table in ("team_work_grant", "team_folder_grant", "team_group_folder"):
         columns = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
         if "permission" not in columns:
@@ -107,11 +132,79 @@ def initialize_permissions(con):
         if "can_comment" not in columns:
             con.execute(f"""ALTER TABLE {table} ADD COLUMN can_comment INTEGER NOT NULL
                 DEFAULT 0 CHECK(can_comment IN (0,1))""")
+        if "capabilities" not in columns:
+            con.execute(f"""ALTER TABLE {table} ADD COLUMN capabilities TEXT NOT NULL
+                DEFAULT ''""")
 
     for table in ("team_folder_grant", "team_group_folder"):
         if "can_manage" not in {row[1] for row in con.execute(f"PRAGMA table_info({table})")}:
             con.execute(f"""ALTER TABLE {table} ADD COLUMN can_manage INTEGER NOT NULL
                 DEFAULT 0 CHECK(can_manage IN (0,1))""")
+    initialize_suspension(con)
+
+
+def initialize_suspension(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS team_member_suspension(
+        member TEXT PRIMARY KEY REFERENCES team_member(id) ON DELETE CASCADE,
+        reason TEXT NOT NULL DEFAULT '', at REAL NOT NULL)""")
+
+
+def account_suspended(con, member_id):
+    initialize_suspension(con)
+    return con.execute("SELECT 1 FROM team_member_suspension WHERE member=?",
+                       (member_id,)).fetchone() is not None
+
+
+def suspend_account(con, member_id, reason="", at=None):
+    """Suspend a workspace account without changing its stored workspace role."""
+    initialize_suspension(con)
+    existed = con.execute("SELECT 1 FROM team_member WHERE id=? AND removed IS NULL",
+                          (member_id,)).fetchone() is not None
+    if not existed:
+        return False
+    con.execute("""INSERT INTO team_member_suspension(member,reason,at) VALUES(?,?,?)
+        ON CONFLICT(member) DO UPDATE SET reason=excluded.reason,at=excluded.at""",
+                (member_id, str(reason or "")[:240], time.time() if at is None else at))
+    con.execute("DELETE FROM team_session WHERE member=?", (member_id,))
+    return True
+
+
+def reactivate_account(con, member_id):
+    initialize_suspension(con)
+    return con.execute("DELETE FROM team_member_suspension WHERE member=?", (member_id,)).rowcount > 0
+
+
+def remove_account(con, member_id, at=None):
+    """Remove one workspace account and revoke its stored workspace access."""
+    initialize_suspension(con)
+    row = con.execute("SELECT 1 FROM team_member WHERE id=? AND removed IS NULL",
+                      (member_id,)).fetchone()
+    if not row:
+        return False
+    con.execute("UPDATE team_member SET removed=?,password_hash='' WHERE id=?",
+                (time.time() if at is None else at, member_id))
+    con.execute("DELETE FROM team_session WHERE member=?", (member_id,))
+    con.execute("DELETE FROM team_work_grant WHERE member=?", (member_id,))
+    con.execute("DELETE FROM team_folder_grant WHERE member=?", (member_id,))
+    con.execute("""UPDATE team_group SET revision=lower(hex(randomblob(16)))
+        WHERE id IN (SELECT team_group FROM team_group_member WHERE member=?)""", (member_id,))
+    con.execute("DELETE FROM team_group_member WHERE member=?", (member_id,))
+    con.execute("DELETE FROM team_member_role_override WHERE member=?", (member_id,))
+    con.execute("DELETE FROM team_member_suspension WHERE member=?", (member_id,))
+    return True
+
+
+def set_account_role(con, member_id, role):
+    """Change a workspace account role through an organization administrator."""
+    if role not in ROLES:
+        abort(400, "Choose Administrator, Contributor Plus, Contributor or Viewer.")
+    row = con.execute("SELECT role FROM team_member WHERE id=? AND removed IS NULL",
+                      (member_id,)).fetchone()
+    if row is None:
+        return None
+    con.execute("UPDATE team_member SET role=? WHERE id=?", (role, member_id))
+    team_group_roles.set_direct_role(con, member_id, True)
+    return row["role"]
 
 
 def permission_from(body, *, folder=False):
@@ -119,6 +212,124 @@ def permission_from(body, *, folder=False):
     if permission not in (("view", "comment", "edit", "manage") if folder else ("view", "comment", "edit")):
         abort(400, "Choose an available permission.")
     return permission
+
+
+def capabilities_from(body, *, folder=False):
+    """Read an optional explicit capability list, preserving legacy callers."""
+    if not isinstance(body, dict) or "capabilities" not in body:
+        return None
+    value = body["capabilities"]
+    available = CAPABILITIES if folder else WORK_CAPABILITIES
+    if (not isinstance(value, list)
+            or any(not isinstance(item, str) or item not in available for item in value)):
+        abort(400, "Choose the available folder capabilities." if folder
+              else "Choose the available video capabilities.")
+    selected = set(value)
+    return [item for item in available if item in selected]
+
+
+def _grant_capabilities(permission, can_comment, can_manage, raw, *, folder=False):
+    if raw not in (None, ""):
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            parsed = []
+        available = CAPABILITIES if folder else WORK_CAPABILITIES
+        if isinstance(parsed, list):
+            return {item for item in parsed if isinstance(item, str) and item in available}
+        return set()
+    if folder and can_manage:
+        return set(CAPABILITIES)
+    if permission == "edit":
+        return set(LEGACY_EDIT_CAPABILITIES)
+    if can_comment or permission == "comment":
+        return {"comment"}
+    return set()
+
+
+def _legacy_columns(capabilities, *, folder=False):
+    caps = set(capabilities)
+    can_comment = int("comment" in caps)
+    if folder:
+        can_manage = int("folders" in caps)
+        edit = can_manage or bool(caps & {"details", "publish", "media"})
+        return ("edit" if edit else "view", can_manage, can_comment)
+    edit = bool(caps & {"details", "publish", "media"})
+    return ("edit" if edit else "view", can_comment)
+
+
+def _viewer_grant_capabilities(permission, can_comment, can_manage, raw):
+    if raw not in (None, ""):
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            parsed = []
+        return {"comment"} if isinstance(parsed, list) and "comment" in parsed else set()
+    return {"comment"} if can_comment or permission == "comment" else set()
+
+
+def effective_role(con, member_id):
+    if not member_id:
+        return None
+    row = con.execute(f"""SELECT {team_group_roles.EFFECTIVE_ROLE} AS role
+        FROM team_member m WHERE m.id=? AND m.removed IS NULL""", (member_id,)).fetchone()
+    return row["role"] if row else None
+
+
+def effective_folder_grants(con, member_id, *, role=None):
+    """Folder id to the union of inherited capabilities for one member."""
+    if role is None:
+        role = effective_role(con, member_id)
+    rows = con.execute("SELECT id,parent FROM library_folder").fetchall()
+    parents = {}
+    for row in rows:
+        parents[row["id"]] = row["parent"]
+    deleted = {row[0] for row in con.execute(
+        "SELECT item FROM library_deleted_item WHERE kind='folder'")}
+    roots = {}
+    grants = list(con.execute("""SELECT folder,permission,can_comment,can_manage,capabilities
+        FROM team_folder_grant WHERE member=?""", (member_id,)))
+    grants.extend(con.execute("""SELECT f.folder,f.permission,f.can_comment,f.can_manage,f.capabilities
+        FROM team_group_folder f JOIN team_group_member m ON m.team_group=f.team_group
+        WHERE m.member=?""", (member_id,)))
+    for row in grants:
+        capabilities = (_viewer_grant_capabilities(row["permission"], row["can_comment"],
+                                                   row["can_manage"], row["capabilities"])
+                        if role == "viewer" else _grant_capabilities(
+                            row["permission"], row["can_comment"], row["can_manage"],
+                            row["capabilities"], folder=True))
+        roots.setdefault(row["folder"], set()).update(capabilities)
+    effective = {}
+    for folder in parents:
+        if folder in deleted:
+            continue
+        capabilities = set()
+        inherited = False
+        current_folder = folder
+        while current_folder is not None:
+            if current_folder in deleted:
+                break
+            if current_folder in roots:
+                inherited = True
+                capabilities.update(roots[current_folder])
+            current_folder = parents.get(current_folder)
+        if inherited:
+            effective[folder] = capabilities
+    return effective
+
+
+def _folder_matches(permission, capabilities):
+    if permission == "view":
+        return True
+    if permission == "manage":
+        return "folders" in capabilities
+    if permission == "edit":
+        return bool(capabilities & {"details", "publish", "media"})
+    if permission == "comment":
+        return "comment" in capabilities
+    if permission in CAPABILITIES:
+        return permission in capabilities
+    return False
 
 
 def current(con, secure):
@@ -133,6 +344,7 @@ def current_digest(con, digest, *, touch=True):
     row = con.execute(f"""SELECT m.id,m.name,m.email,{team_group_roles.EFFECTIVE_ROLE} AS role
         FROM team_session s JOIN team_member m ON m.id=s.member
         WHERE s.token_hash=? AND s.expires>? AND m.removed IS NULL AND
+        NOT EXISTS(SELECT 1 FROM team_member_suspension sp WHERE sp.member=m.id) AND
         (? IS NULL OR s.last_active>?) AND
         (m.role<>'owner' OR NOT EXISTS(SELECT 1 FROM team_saml_session f WHERE f.token_hash=s.token_hash))""",
         (digest, now, idle, idle)).fetchone()
@@ -181,7 +393,8 @@ def ownership(con, actor):
 def roster(con):
     members = [dict(row, role_override=bool(row["role_override"])) for row in con.execute(f"""
         SELECT m.id,m.email,m.name,m.role,m.joined,m.removed,{team_group_roles.EFFECTIVE_ROLE} AS effective_role,
-            EXISTS(SELECT 1 FROM team_member_role_override direct WHERE direct.member=m.id) AS role_override
+            EXISTS(SELECT 1 FROM team_member_role_override direct WHERE direct.member=m.id) AS role_override,
+            EXISTS(SELECT 1 FROM team_member_suspension suspended WHERE suspended.member=m.id) AS suspended
         FROM team_member m ORDER BY m.removed IS NOT NULL,m.name,m.email""")]
     invitations = [dict(row) for row in con.execute("SELECT id,email,role,expires FROM team_invitation ORDER BY email")]
     return members, invitations
@@ -206,44 +419,89 @@ def visible_folders(con):
     ) SELECT id,title FROM paths ORDER BY title COLLATE NOCASE,id""").fetchall()
 
 
-_GRANTED_FOLDERS = """roots(id) AS (
-        SELECT folder FROM team_folder_grant WHERE member=:member
-        AND (:permission='view' OR (:permission='edit' AND permission='edit')
-             OR (:permission='comment' AND can_comment=1) OR (:permission IN ('edit','manage') AND can_manage=1))
-        UNION
-        SELECT f.folder FROM team_group_folder f JOIN team_group_member m ON m.team_group=f.team_group
-        JOIN team_group g ON g.id=m.team_group WHERE m.member=:member
-        AND (:permission='view' OR (:permission='edit' AND f.permission='edit')
-             OR (:permission='comment' AND f.can_comment=1) OR (:permission IN ('edit','manage') AND f.can_manage=1))
-    ), granted(id) AS (
-        SELECT f.id FROM roots r JOIN library_folder f ON f.id=r.id
-        WHERE NOT EXISTS (
-            SELECT 1 FROM library_deleted_item d WHERE d.kind='folder' AND d.item=f.id)
-        UNION
-        SELECT f.id FROM library_folder f JOIN granted g ON f.parent=g.id
-        WHERE NOT EXISTS (SELECT 1 FROM library_deleted_item d WHERE d.kind='folder' AND d.item=f.id)
-    )"""
-
-
 def inherited_works(con, member, required="view"):
-    rows = con.execute(
-        "WITH RECURSIVE " + _GRANTED_FOLDERS
-        + " SELECT p.work FROM library_placement p JOIN granted g ON g.id=p.folder",
-        {"member": member, "permission": required},
-    )
-    return {row[0] for row in rows}
+    grants = effective_folder_grants(con, member, role=effective_role(con, member))
+    folders = {folder for folder, caps in grants.items() if _folder_matches(required, caps)}
+    if not folders:
+        return set()
+    return {work for work, folder in con.execute("SELECT work,folder FROM library_placement")
+            if folder in folders}
 
 
 def granted_folders(con, member, permission):
-    granted = {row[0] for row in con.execute(
-        "WITH RECURSIVE " + _GRANTED_FOLDERS + " SELECT id FROM granted",
-        {"member": member, "permission": permission},
-    )}
+    granted = {folder for folder, caps in effective_folder_grants(
+        con, member, role=effective_role(con, member)).items()
+               if _folder_matches(permission, caps)}
     return [dict(row) for row in visible_folders(con) if row["id"] in granted]
 
 
 def editable_folders(con, member):
     return granted_folders(con, member, "edit")
+
+
+def work_capabilities(con, member, work_id):
+    """Capabilities a member holds for one work, including inherited grants."""
+    role = effective_role(con, member["id"]) or member["role"]
+    if role in MANAGERS:
+        return set(CAPABILITIES)
+    if not grant_available(con, work_id):
+        return set()
+    capabilities = set()
+    if role in CONTRIBUTORS:
+        if con.execute("SELECT 1 FROM team_owned_work WHERE member=? AND work=?",
+                       (member["id"], work_id)).fetchone():
+            capabilities.update(ROLE_CAPABILITIES[role])
+    grant = con.execute("""SELECT permission,can_comment,capabilities FROM team_work_grant
+        WHERE member=? AND work=?""", (member["id"], work_id)).fetchone()
+    if grant:
+        values = (_viewer_grant_capabilities(grant["permission"], grant["can_comment"], 0, grant["capabilities"])
+                  if role == "viewer" else _grant_capabilities(
+                      grant["permission"], grant["can_comment"], 0, grant["capabilities"]))
+        capabilities.update(values)
+    placement = con.execute("SELECT folder FROM library_placement WHERE work=?", (work_id,)).fetchone()
+    if placement and placement["folder"]:
+        folder_caps = effective_folder_grants(con, member["id"], role=role).get(placement["folder"], set())
+        capabilities.update(folder_caps)
+    if role == "viewer":
+        capabilities &= {"comment"}
+    else:
+        capabilities &= set(WORK_CAPABILITIES)
+    return capabilities
+
+
+def member_can(con, member, capability, work_id=None, *, folder=None):
+    """Whether a team member can perform one creative capability."""
+    if not member or capability not in CAPABILITIES:
+        return False
+    role = effective_role(con, member["id"]) or member["role"]
+    if role in MANAGERS:
+        return True
+    if work_id is not None:
+        return capability in work_capabilities(con, member, work_id)
+    if folder is not None:
+        caps = effective_folder_grants(con, member["id"], role=role).get(folder, set())
+        return capability in caps
+    if role not in CONTRIBUTORS:
+        return False
+    return capability in ROLE_CAPABILITIES.get(role, ())
+
+
+def effective_member_capabilities(con, member):
+    """Workspace-level capabilities plus every capability granted on a grant."""
+    role = effective_role(con, member["id"]) or member["role"]
+    if role in MANAGERS:
+        return list(CAPABILITIES)
+    caps = set(ROLE_CAPABILITIES.get(role, ()))
+    for values in effective_folder_grants(con, member["id"], role=role).values():
+        caps.update(values)
+    for row in con.execute("""SELECT permission,can_comment,capabilities FROM team_work_grant
+        WHERE member=?""", (member["id"],)):
+        caps.update(_viewer_grant_capabilities(row["permission"], row["can_comment"], 0, row["capabilities"])
+                    if role == "viewer" else _grant_capabilities(
+                        row["permission"], row["can_comment"], 0, row["capabilities"]))
+    if role == "viewer":
+        caps &= {"comment"}
+    return [item for item in CAPABILITIES if item in caps]
 
 
 
@@ -416,6 +674,7 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     def revoke_member_access(con, uid):
         clear_local_credentials(con, uid)
         remove_member_connections(con, uid)
+        con.execute("DELETE FROM team_member_suspension WHERE member=?", (uid,))
         con.execute("DELETE FROM team_work_grant WHERE member=?", (uid,))
         con.execute("DELETE FROM team_folder_grant WHERE member=?", (uid,))
         con.execute("""UPDATE team_group SET revision=lower(hex(randomblob(16)))
@@ -447,25 +706,14 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     def can_edit(con, row, uid):
         if not row or not grant_available(con, uid):
             return False
-        if row["role"] in MANAGERS:
-            return True
-        if row["role"] not in CONTRIBUTORS:
-            return False
-        direct = con.execute("""SELECT 1 FROM team_owned_work WHERE member=? AND work=?
-            UNION ALL SELECT 1 FROM team_work_grant WHERE member=? AND work=? AND permission='edit'""",
-            (row["id"], uid, row["id"], uid)).fetchone()
-        return direct is not None or uid in inherited_works(con, row["id"], "edit")
+        return member_can(con, row, "details", work_id=uid)
 
     def can_comment(con, row, uid):
-        if can_edit(con, row, uid):
-            return True
-        direct = con.execute(
-            "SELECT 1 FROM team_work_grant WHERE member=? AND work=? AND can_comment=1",
-            (row["id"], uid),
-        ).fetchone()
-        return direct is not None or uid in inherited_works(con, row["id"], "comment")
+        if not row or not grant_available(con, uid):
+            return False
+        return member_can(con, row, "comment", work_id=uid)
 
-    def authorize_editor(con, uid, *, advanced=False):
+    def authorize_editor(con, uid, *, advanced=False, capability="details"):
         if operator_name(con):
             return False
         secure = secure_site(origin)
@@ -475,7 +723,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         if request.headers.get("Authorization") != "Bearer " + SESSION_MARKER:
             abort(403)
         row = current(con, secure)
-        if not can_edit(con, row, uid) or (advanced and row["role"] != "contributor_plus"):
+        if (not row or not member_can(con, row, capability, work_id=uid)
+                or (advanced and row["role"] != "contributor_plus")):
             abort(404)
         return True
 
@@ -511,7 +760,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 member = current_digest(con, digest)
                 manager_session = bool(member and member["role"] in MANAGERS)
         return private(render_template("team_members.html", brand=workspace_brand(),
-                                       manager_session=manager_session, invitation_mail=bool(invitation_mail)))
+                                       manager_session=manager_session, invitation_mail=bool(invitation_mail),
+                                       capability_labels=CAPABILITY_LABELS))
 
     @app.get("/api/team/account")
     def team_account():
@@ -519,7 +769,12 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         same_origin(secure)
         with tx() as con:
             row = member(con, secure)
-            return private(dict(row, workspaces=team_workspaces.linked_workspaces(con, row)))
+            return private(dict(
+                row,
+                capabilities=effective_member_capabilities(con, row),
+                role_capabilities=list(ROLE_CAPABILITIES.get(row["role"], ())),
+                workspaces=team_workspaces.linked_workspaces(con, row),
+            ))
 
     def account_editing(con, actor):
         from team_sharing_policy import account_editing_limited
@@ -606,13 +861,16 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         email, entered = email_key(body.get("email")), password(body)
         with tx() as con:
             limit(con, "sign-in", email)
-            row = con.execute("SELECT id,password_hash FROM team_member WHERE email=? AND removed IS NULL",
+            row = con.execute("""SELECT id,password_hash FROM team_member m
+                WHERE email=? AND removed IS NULL AND NOT EXISTS(
+                    SELECT 1 FROM team_member_suspension sp WHERE sp.member=m.id)""",
                               (email,)).fetchone()
         if not check_password_hash(row["password_hash"] if row and row["password_hash"] else dummy, entered) or row is None:
             abort(401, "The email or password did not match an active team member.")
         with tx() as con:
             logged_in = con.execute(f"""SELECT m.id,m.email,m.name,{team_group_roles.EFFECTIVE_ROLE} AS role FROM team_member m
-                WHERE m.id=? AND m.email=? AND m.password_hash=? AND m.removed IS NULL""",
+                WHERE m.id=? AND m.email=? AND m.password_hash=? AND m.removed IS NULL
+                AND NOT EXISTS(SELECT 1 FROM team_member_suspension sp WHERE sp.member=m.id)""",
                 (row["id"], email, row["password_hash"])).fetchone()
             if logged_in is None:
                 abort(401, "The email or password did not match an active team member.")
@@ -931,7 +1189,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 WHERE removed IS NULL ORDER BY name COLLATE NOCASE,email""")]
             folders = [dict(row) for row in visible_folders(con)]
             groups = {row["id"]: dict(row, managed=bool(row["managed"]), workspace_managed=bool(row["workspace_managed"]),
-                                      members=[], folders=[], comment_folders=[], edit_folders=[], manage_folders=[]) for row in con.execute(
+                                      members=[], folders=[], comment_folders=[], edit_folders=[], manage_folders=[],
+                                      folder_capabilities={}) for row in con.execute(
                 """SELECT g.id,g.name,g.revision,defaults.role AS default_role,
                            (scim.team_group IS NOT NULL OR saml.team_group IS NOT NULL OR grant.team_group IS NOT NULL) AS managed,
                            grant.team_group IS NOT NULL AS workspace_managed
@@ -943,9 +1202,12 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 if group_id in groups:
                     groups[group_id]["members"].append(member_id)
             available = {folder["id"] for folder in folders}
-            for group_id, folder_id, name, permission, can_manage, can_comment in con.execute("""SELECT g.team_group,g.folder,f.name,g.permission,g.can_manage,g.can_comment
+            for group_id, folder_id, name, permission, can_manage, can_comment, raw_caps in con.execute("""SELECT g.team_group,g.folder,f.name,g.permission,g.can_manage,g.can_comment,g.capabilities
                 FROM team_group_folder g JOIN library_folder f ON f.id=g.folder"""):
                 if group_id in groups:
+                    grants = _grant_capabilities(permission, can_comment, can_manage, raw_caps, folder=True)
+                    groups[group_id]["folder_capabilities"][folder_id] = [
+                        item for item in CAPABILITIES if item in grants]
                     groups[group_id]["folders"].append(folder_id)
                     if can_manage:
                         groups[group_id]["manage_folders"].append(folder_id)
@@ -999,6 +1261,17 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             commenters = group_selection(body.get("comment_folders", []), folders, "folders with comment access")
             editors = group_selection(body.get("edit_folders", []), folders, "folders with edit access")
             managers = group_selection(body.get("manage_folders", []), folders, "folders with manage access")
+            explicit_caps = body.get("folder_capabilities")
+            normalized_caps = {}
+            if explicit_caps is not None:
+                if not isinstance(explicit_caps, dict) or any(not isinstance(key, str) for key in explicit_caps):
+                    abort(400, "Choose the available folder capabilities.")
+                if set(explicit_caps) - folders:
+                    abort(409, "Reload the group. Some folders are unavailable.")
+                for folder in folders:
+                    if folder in explicit_caps:
+                        normalized_caps[folder] = capabilities_from(
+                            {"capabilities": explicit_caps[folder]}, folder=True)
             default_role = body.get("default_role")
             if default_role is not None and default_role not in team_group_roles.ROLES:
                 abort(400, "Choose a valid group role.")
@@ -1010,12 +1283,24 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
                 con.executemany("INSERT INTO team_group_member VALUES(?,?)", [(uid, member) for member in members])
             commenters -= editors | managers
             con.execute("DELETE FROM team_group_folder WHERE team_group=?", (uid,))
-            con.executemany("""INSERT INTO team_group_folder(team_group,folder,permission,can_manage,can_comment)
-                VALUES(?,?,?,?,?)""", [
-                (uid, folder, "edit" if folder in editors or folder in managers else "view",
-                 folder in managers, folder in commenters)
-                for folder in folders
-            ])
+            folder_rows = []
+            for folder in folders:
+                if folder in normalized_caps:
+                    capabilities = set(normalized_caps[folder])
+                elif folder in managers:
+                    capabilities = set(CAPABILITIES)
+                elif folder in editors:
+                    capabilities = set(LEGACY_EDIT_CAPABILITIES)
+                elif folder in commenters:
+                    capabilities = {"comment"}
+                else:
+                    capabilities = set()
+                permission, can_manage, can_comment = _legacy_columns(capabilities, folder=True)
+                folder_rows.append((uid, folder, permission, can_manage, can_comment,
+                                    json.dumps([item for item in CAPABILITIES if item in capabilities])))
+            con.executemany("""INSERT INTO team_group_folder(
+                team_group,folder,permission,can_manage,can_comment,capabilities)
+                VALUES(?,?,?,?,?,?)""", folder_rows)
             if "default_role" in body:
                 previous_role = con.execute("SELECT role FROM team_group_role WHERE team_group=?", (uid,)).fetchone()
                 if default_role:
@@ -1033,14 +1318,30 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         with tx() as con:
             manager(con)
             member_role(con, uid)
-            shared = dict(con.execute("""SELECT work,CASE WHEN can_comment THEN 'comment' ELSE permission END
+            shared = dict(con.execute("""SELECT work,CASE WHEN permission='edit' THEN 'edit'
+                WHEN can_comment THEN 'comment' ELSE permission END
                 FROM team_work_grant WHERE member=?""", (uid,)))
+            work_capabilities_map = {
+                work_id: [item for item in WORK_CAPABILITIES
+                          if item in _grant_capabilities(permission, can_comment, 0, raw, folder=False)]
+                for work_id, permission, can_comment, raw in con.execute(
+                    "SELECT work,permission,can_comment,capabilities FROM team_work_grant WHERE member=?", (uid,))
+            }
             rows = [dict(id=work_id, title=title_for(con, work), shared=work_id in shared,
-                         permission=shared.get(work_id))
+                         permission=shared.get(work_id), capabilities=work_capabilities_map.get(work_id, []))
                     for work_id, work in eligible_works(con).items()]
             folders_shared = dict(con.execute("""SELECT folder,CASE WHEN can_manage THEN 'manage'
+                WHEN permission='edit' THEN 'edit'
                 WHEN can_comment THEN 'comment' ELSE permission END FROM team_folder_grant WHERE member=?""", (uid,)))
-            folders = [dict(row, shared=row["id"] in folders_shared, permission=folders_shared.get(row["id"]))
+            folder_capabilities_map = {
+                folder_id: [item for item in CAPABILITIES
+                            if item in _grant_capabilities(permission, can_comment, can_manage, raw, folder=True)]
+                for folder_id, permission, can_comment, can_manage, raw in con.execute(
+                    """SELECT folder,permission,can_comment,can_manage,capabilities
+                       FROM team_folder_grant WHERE member=?""", (uid,))
+            }
+            folders = [dict(row, shared=row["id"] in folders_shared, permission=folders_shared.get(row["id"]),
+                            capabilities=folder_capabilities_map.get(row["id"], []))
                        for row in visible_folders(con)]
         return private(dict(works=sorted(rows, key=lambda row: row["title"].casefold()), folders=folders))
 
@@ -1050,20 +1351,39 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         uid = str(account)
         with tx() as con:
             actor = manager(con)
-            role = member_role(con, uid)
+            role = effective_role(con, uid) or member_role(con, uid)
             if request.method == "PUT":
                 if not any(row["id"] == folder for row in visible_folders(con)):
                     abort(404, "This folder is unavailable for team viewing.")
+                explicit = capabilities_from(body, folder=True)
                 permission = permission_from(body, folder=True)
-                if permission == "manage" and role not in (*CONTRIBUTORS, *MANAGERS):
-                    abort(400, "Only contributors or administrators can manage folders.")
-                result = con.execute("""INSERT INTO team_folder_grant(member,folder,permission,can_manage,can_comment)
-                    VALUES(?,?,?,?,?) ON CONFLICT(member,folder) DO UPDATE SET
-                    permission=excluded.permission,can_manage=excluded.can_manage,can_comment=excluded.can_comment
+                if explicit is None:
+                    if permission == "manage" and role not in (*CONTRIBUTORS, *MANAGERS):
+                        abort(400, "Only contributors or administrators can manage folders.")
+                    if permission == "manage":
+                        capabilities = set(CAPABILITIES)
+                    elif permission == "edit":
+                        capabilities = set(LEGACY_EDIT_CAPABILITIES)
+                    elif permission == "comment":
+                        capabilities = {"comment"}
+                    else:
+                        capabilities = set()
+                else:
+                    capabilities = set(explicit)
+                    if role == "viewer" and capabilities - {"comment"}:
+                        abort(400, "Viewers can only be granted comment access.")
+                    if role == "viewer" and permission == "manage":
+                        abort(400, "Only contributors or administrators can manage folders.")
+                legacy_permission, can_manage, can_comment = _legacy_columns(capabilities, folder=True)
+                stored_caps = json.dumps([item for item in CAPABILITIES if item in capabilities])
+                result = con.execute("""INSERT INTO team_folder_grant(
+                    member,folder,permission,can_manage,can_comment,capabilities)
+                    VALUES(?,?,?,?,?,?) ON CONFLICT(member,folder) DO UPDATE SET
+                    permission=excluded.permission,can_manage=excluded.can_manage,
+                    can_comment=excluded.can_comment,capabilities=excluded.capabilities
                     WHERE permission<>excluded.permission OR can_manage<>excluded.can_manage
-                       OR can_comment<>excluded.can_comment""",
-                    (uid, folder, "edit" if permission in ("edit", "manage") else "view",
-                     permission == "manage", permission == "comment"))
+                       OR can_comment<>excluded.can_comment OR capabilities<>excluded.capabilities""",
+                    (uid, folder, legacy_permission, can_manage, can_comment, stored_caps))
                 event = "folder_shared"
             else:
                 result = con.execute("DELETE FROM team_folder_grant WHERE member=? AND folder=?", (uid, folder))
@@ -1078,16 +1398,29 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         uid, work_id = str(account), str(work)
         with tx() as con:
             actor = manager(con)
-            member_role(con, uid)
+            role = effective_role(con, uid) or member_role(con, uid)
             if request.method == "PUT":
                 if work_id not in eligible_works(con, {work_id}):
                     abort(404, "This video is unavailable for team viewing.")
+                explicit = capabilities_from(body, folder=False)
                 permission = permission_from(body)
-                result = con.execute("""INSERT INTO team_work_grant(member,work,permission,can_comment)
-                    VALUES(?,?,?,?) ON CONFLICT(member,work) DO UPDATE SET
-                    permission=excluded.permission,can_comment=excluded.can_comment
-                    WHERE permission<>excluded.permission OR can_comment<>excluded.can_comment""",
-                    (uid, work_id, "edit" if permission == "edit" else "view", permission == "comment"))
+                if explicit is None:
+                    capabilities = (set(LEGACY_EDIT_CAPABILITIES) if permission == "edit"
+                                    else {"comment"} if permission == "comment" else set())
+                else:
+                    capabilities = set(explicit)
+                    if role == "viewer" and capabilities - {"comment"}:
+                        abort(400, "Viewers can only be granted comment access.")
+                legacy_permission, can_comment = _legacy_columns(capabilities, folder=False)
+                stored_caps = json.dumps([item for item in WORK_CAPABILITIES if item in capabilities])
+                result = con.execute("""INSERT INTO team_work_grant(
+                    member,work,permission,can_comment,capabilities)
+                    VALUES(?,?,?,?,?) ON CONFLICT(member,work) DO UPDATE SET
+                    permission=excluded.permission,can_comment=excluded.can_comment,
+                    capabilities=excluded.capabilities
+                    WHERE permission<>excluded.permission OR can_comment<>excluded.can_comment
+                       OR capabilities<>excluded.capabilities""",
+                    (uid, work_id, legacy_permission, can_comment, stored_caps))
                 event = "video_shared"
             else:
                 result = con.execute("DELETE FROM team_work_grant WHERE member=? AND work=?", (uid, work_id))
@@ -1364,10 +1697,11 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             available = eligible_works(con, {uid}).get(uid)
             if not available or not can_edit(con, actor, uid):
                 abort(404)
-            allowed = sharing_access(con, actor)
+            allowed = sharing_access(con, actor, work=uid)
             mode = current_settings(con, uid)["visibility"]
-            privacy_editor = (editable(available) and not protected_route(con, uid) and len(allowed["modes"]) > 1
-                              and mode in allowed["modes"])
+            privacy_editor = (editable(available) and not protected_route(con, uid)
+                              and member_can(con, actor, "publish", work_id=uid)
+                              and len(allowed["modes"]) > 1 and mode in allowed["modes"])
         return private(render_template("video_details.html", work=uid, public_url="", team_editor=True,
                                        team_preview=url_for("team_video", work=work), team_privacy=privacy_editor,
                                        team_file_links=allowed["file_links"], team_social=allowed["outbound"]))

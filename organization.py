@@ -60,6 +60,70 @@ POLICY_RULES = {
         "file_links": False,
     },
 }
+
+
+def _policy_document(raw):
+    """Read a stored organization policy as rules, folder scopes and AI caps."""
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return dict(rules=POLICY_RULES, scopes={}, ai={})
+    if not isinstance(parsed, dict):
+        return dict(rules=POLICY_RULES, scopes={}, ai={})
+    if any(key in parsed for key in ("rules", "scopes", "ai")):
+        rules = parsed.get("rules")
+        scopes = parsed.get("scopes")
+        ai = parsed.get("ai")
+        return dict(
+            rules=rules if isinstance(rules, dict) else POLICY_RULES,
+            scopes=scopes if isinstance(scopes, dict) else {},
+            ai=ai if isinstance(ai, dict) else {},
+        )
+    return dict(rules=parsed, scopes={}, ai={})
+
+
+def _validate_organization_rules(rules):
+    import team_sharing_policy as sharing_policy
+
+    if (not isinstance(rules, dict) or not rules
+            or any(role not in sharing_policy.VALID_ROLES for role in rules)):
+        abort(400, "Choose organization sharing rules for the listed team roles.")
+    normalized = {role: sharing_policy._validate_rule(value) for role, value in rules.items()}
+    checks = (
+        ("contributor", "admin", "A Contributor cannot have sharing options that an Administrator lacks."),
+        ("contributor_plus", "admin", "A Contributor Plus cannot have sharing options that an Administrator lacks."),
+        ("contributor", "contributor_plus", "A Contributor cannot have sharing options that a Contributor Plus lacks."),
+        ("viewer", "contributor", "A Viewer cannot have sharing options that a Contributor lacks."),
+        ("viewer", "contributor_plus", "A Viewer cannot have sharing options that a Contributor Plus lacks."),
+    )
+    for lower, upper, message in checks:
+        if lower in normalized and upper in normalized:
+            sharing_policy._hierarchy_error(normalized[lower], normalized[upper], message)
+    return normalized
+
+
+def _validate_organization_scopes(scopes):
+    import team_sharing_policy as sharing_policy
+
+    if scopes is None:
+        return {}
+    return sharing_policy.validate_scopes(scopes)
+
+
+def _validate_organization_ai(ai):
+    import team_ai_policy
+
+    normalized = team_ai_policy.validate_organization(ai)
+    if not normalized["disabled_features"] and normalized["result_limit"] is None \
+            and normalized["viewer_questions"]:
+        return {}
+    return normalized
+
+
+def _serialize_organization_policy(rules, scopes, ai):
+    if scopes or ai:
+        return json.dumps(dict(rules=rules, scopes=scopes, ai=ai))
+    return json.dumps(rules)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organization(
  id TEXT PRIMARY KEY,
@@ -354,13 +418,11 @@ def _policy(con, organization):
         (organization,),
     ).fetchone()
     if row is None:
-        return dict(enabled=False, revision="", rules=POLICY_RULES)
-    try:
-        rules = json.loads(row["rules"])
-    except (TypeError, ValueError):
-        rules = POLICY_RULES
+        return dict(enabled=False, revision="", rules=POLICY_RULES, scopes={}, ai={})
+    document = _policy_document(row["rules"])
     return dict(enabled=bool(row["enabled"]), revision=row["revision"],
-                rules=rules, updated=row["updated"])
+                rules=document["rules"], scopes=document["scopes"],
+                ai=document["ai"], updated=row["updated"])
 
 
 def _policy_decision(con, organization, workspace, policy_revision,
@@ -656,9 +718,16 @@ def _team_account_state(workspace, identifier):
             row = con.execute(
                 "SELECT removed FROM team_member WHERE id=?", (identifier,)
             ).fetchone()
+            suspended = False
+            try:
+                suspended = con.execute(
+                    "SELECT 1 FROM team_member_suspension WHERE member=?", (identifier,)
+                ).fetchone() is not None
+            except sqlite3.Error:
+                suspended = False
     except sqlite3.Error:
         return False, False
-    return bool(row is not None and row["removed"] is None), True
+    return bool(row is not None and row["removed"] is None and not suspended), True
 
 
 def _link_workspace(con, organization, workspace):
@@ -989,6 +1058,7 @@ def _payload(con, root, workspace, owner_view):
             ),
             members=[],
             workspaces=[],
+            workspace_accounts=[],
             access=[],
             events=[],
             policy=None,
@@ -1036,6 +1106,9 @@ def _payload(con, root, workspace, owner_view):
         ),
         workspaces=entries if owner_view else [],
         members=_members(con, organization["id"]) if owner_view else [],
+        workspace_accounts=(
+            _workspace_accounts_payload(root, con, organization["id"]) if owner_view else []
+        ),
         access=(
             _access_rows(con, organization["id"])
             if owner_view
@@ -1069,6 +1142,7 @@ def _empty_payload(root, workspace):
         ),
         members=[],
         workspaces=[],
+        workspace_accounts=[],
         access=[],
         events=[],
         policy=None,
@@ -1091,6 +1165,303 @@ def _name(body):
     if not 1 <= len(name) <= NAME_LIMIT or any(ord(character) < 32 for character in name):
         abort(400, "Enter an organization name of up to 80 characters.")
     return name
+
+
+def _workspace_accounts_payload(root, con, organization_id, member_ids=None):
+    """Linked workspace accounts with their current destination account state."""
+    values = [organization_id]
+    clause = ""
+    if member_ids is not None:
+        selected = list(dict.fromkeys(member_ids))
+        if not selected:
+            return []
+        clause = " AND l.member IN (" + ",".join("?" for _ in selected) + ")"
+        values.extend(selected)
+    rows = con.execute(
+        f"""SELECT l.id AS link,l.member,l.workspace,l.team_account,
+                   m.name AS member_name,w.name AS workspace_name
+            FROM organization_link l
+            JOIN organization_member m ON m.id=l.member AND m.organization=l.organization
+            JOIN organization_workspace w
+              ON w.organization=l.organization AND w.workspace=l.workspace
+            WHERE l.organization=? AND l.state='active' AND w.state='active'{clause}
+            ORDER BY w.name COLLATE NOCASE,l.requested,l.id""",
+        values,
+    ).fetchall()
+    if not rows:
+        return []
+    inventory, conflicts = _inventory(root, {row["workspace"] for row in rows})
+    result = []
+    for row in rows:
+        entry = inventory.get(row["workspace"])
+        account = dict(
+            member=row["member"],
+            member_name=row["member_name"],
+            workspace=row["workspace"],
+            workspace_name=row["workspace_name"] or "Workspace",
+            account=row["team_account"],
+            account_name="",
+            account_email="",
+            role=None,
+            suspended=False,
+            available=False,
+            link=row["link"],
+            state="conflict" if row["workspace"] in conflicts else ("active" if entry else "missing"),
+        )
+        if entry is not None:
+            database = entry["directory"] / "institution.sqlite"
+            if database.is_file():
+                try:
+                    with closing(sqlite3.connect(
+                            database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as wc:
+                        wc.row_factory = sqlite3.Row
+                        found = wc.execute(
+                            "SELECT id,name,email,role,removed FROM team_member WHERE id=?",
+                            (row["team_account"],),
+                        ).fetchone()
+                        if found is not None:
+                            account.update(
+                                account_name=found["name"],
+                                account_email=found["email"],
+                                role=found["role"],
+                                available=found["removed"] is None,
+                            )
+                            try:
+                                account["suspended"] = wc.execute(
+                                    "SELECT 1 FROM team_member_suspension WHERE member=?",
+                                    (row["team_account"],),
+                                ).fetchone() is not None
+                            except sqlite3.Error:
+                                account["suspended"] = False
+                except sqlite3.Error:
+                    pass
+        result.append(account)
+    return result
+
+
+def _member_link_targets(con, organization_id, member_id, *, include_revoked=False):
+    states = "l.state IN ('active','revoked')" if include_revoked else "l.state='active'"
+    rows = con.execute(
+        f"""SELECT l.id AS link,l.member,l.workspace,l.team_account,
+                   w.name AS workspace_name
+            FROM organization_link l
+            JOIN organization_workspace w
+              ON w.organization=l.organization AND w.workspace=l.workspace
+            WHERE l.organization=? AND l.member=? AND {states} AND w.state='active'
+            ORDER BY CASE l.state WHEN 'active' THEN 0 ELSE 1 END,l.requested DESC,l.id""",
+        (organization_id, member_id),
+    ).fetchall()
+    targets = {}
+    for row in rows:
+        key = (row["workspace"], row["team_account"])
+        targets.setdefault(key, dict(
+            workspace=row["workspace"],
+            workspace_name=row["workspace_name"] or "Workspace",
+            account=row["team_account"],
+            member=row["member"],
+            link=row["link"],
+        ))
+    return list(targets.values())
+
+
+def _propagate_member_change(root, organization_id, targets, action, actor):
+    """Apply a roster suspend, reactivate or remove to linked workspace accounts."""
+    labels = {"suspend": "suspended", "reactivate": "reactivated", "remove": "removed"}
+    if action not in labels:
+        abort(400)
+    results = []
+    if not targets:
+        return results
+    inventory, conflicts = _inventory(root, {item["workspace"] for item in targets})
+    for target in targets:
+        base = dict(
+            workspace=target["workspace"],
+            workspace_name=target["workspace_name"],
+            account=target["account"],
+        )
+        workspace_id = target["workspace"]
+        entry = inventory.get(workspace_id)
+        if entry is None:
+            results.append(dict(
+                base,
+                status="skipped",
+                reason="conflict" if workspace_id in conflicts else "workspace_unavailable",
+            ))
+            continue
+        database = entry["directory"] / "institution.sqlite"
+        if not database.is_file():
+            results.append(dict(base, status="skipped", reason="workspace_unavailable"))
+            continue
+        try:
+            with closing(sqlite3.connect(database, timeout=30)) as con:
+                con.row_factory = sqlite3.Row
+                con.execute("PRAGMA busy_timeout=30000")
+                con.execute("PRAGMA foreign_keys=ON")
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    import team_accounts
+                    team_accounts.initialize_permissions(con)
+                    row = con.execute(
+                        "SELECT id,role,removed FROM team_member WHERE id=?",
+                        (target["account"],),
+                    ).fetchone()
+                    if row is None or row["removed"] is not None:
+                        con.rollback()
+                        results.append(dict(base, status="skipped", reason="account_unavailable"))
+                        continue
+                    if row["role"] == "owner":
+                        con.rollback()
+                        results.append(dict(base, status="skipped", reason="workspace_owner"))
+                        continue
+                    if action == "suspend":
+                        existing = con.execute(
+                            "SELECT reason FROM team_member_suspension WHERE member=?",
+                            (target["account"],),
+                        ).fetchone()
+                        if (existing is not None and existing["reason"]
+                                and not existing["reason"].startswith("organization:")):
+                            con.rollback()
+                            results.append(dict(base, status="skipped", reason="other_suspension"))
+                            continue
+                        changed = team_accounts.suspend_account(
+                            con, target["account"], "organization:" + organization_id,
+                        )
+                    elif action == "reactivate":
+                        if not team_accounts.account_suspended(con, target["account"]):
+                            con.rollback()
+                            results.append(dict(base, status="skipped", reason="no_change"))
+                            continue
+                        suspension = con.execute(
+                            "SELECT reason FROM team_member_suspension WHERE member=?",
+                            (target["account"],),
+                        ).fetchone()
+                        if (suspension is not None and suspension["reason"]
+                                and not suspension["reason"].startswith("organization:")):
+                            con.rollback()
+                            results.append(dict(base, status="skipped", reason="other_suspension"))
+                            continue
+                        changed = team_accounts.reactivate_account(con, target["account"])
+                    else:
+                        changed = team_accounts.remove_account(con, target["account"])
+                    if not changed:
+                        con.rollback()
+                        results.append(dict(base, status="skipped", reason="no_change"))
+                        continue
+                    team_accounts.note(
+                        con, actor, "organization_member_" + labels[action],
+                        target["account"], organization_id,
+                    )
+                    con.commit()
+                    results.append(dict(base, status="updated", reason=""))
+                except Exception:
+                    con.rollback()
+                    raise
+        except sqlite3.Error:
+            results.append(dict(base, status="failed", reason="workspace_error"))
+    return results
+
+
+def _audit_propagation(root, organization_id, actor, member_id, action, results):
+    if not results:
+        return
+    labels = {"suspend": "suspended", "reactivate": "reactivated", "remove": "removed"}
+    try:
+        with closing(_connect(root)) as con:
+            con.execute("BEGIN IMMEDIATE")
+            for item in results:
+                detail = f"member:{member_id}:account:{item['account']}"
+                if item["status"] == "updated":
+                    _audit(con, organization_id, actor,
+                           "workspace_member_" + labels.get(action, action),
+                           item["workspace"], detail)
+                else:
+                    _audit(con, organization_id, actor, "workspace_propagation_skipped",
+                           item["workspace"], detail + ":" + item["reason"])
+            con.commit()
+    except sqlite3.Error:
+        pass
+
+
+def _workspace_role_target(con, organization, member, workspace_id):
+    if (not isinstance(workspace_id, str)
+            or desktop_workspaces.WORKSPACE_ID.fullmatch(workspace_id) is None):
+        abort(400, "Choose an enrolled workspace.")
+    if _link_workspace(con, organization["id"], workspace_id) is None:
+        abort(409, "Enroll the destination workspace first.")
+    link = con.execute(
+        """SELECT * FROM organization_link
+           WHERE organization=? AND member=? AND workspace=? AND state='active'""",
+        (organization["id"], member["id"], workspace_id),
+    ).fetchone()
+    if link is None:
+        abort(409, "Link this member's workspace account before changing its role.")
+    return link
+
+
+def _propagate_value(body):
+    if body is None:
+        return False
+    if not isinstance(body, dict):
+        abort(400, "Choose whether to apply this change to linked workspace accounts.")
+    propagate = body.get("propagate", False)
+    if type(propagate) is not bool:
+        abort(400, "Choose whether to apply this change to linked workspace accounts.")
+    return propagate
+
+
+def _propagate_flag():
+    return _propagate_value(request.get_json(silent=True))
+
+
+def _change_workspace_account_role(root, workspace_id, account_id, role, actor):
+    import team_accounts
+
+    if role not in team_accounts.ROLES:
+        abort(400, "Choose Administrator, Contributor Plus, Contributor or Viewer.")
+    inventory, conflicts = _inventory(root, {workspace_id})
+    if workspace_id in conflicts:
+        abort(409, "This workspace has conflicting local identities. Resolve the conflict first.")
+    entry = inventory.get(workspace_id)
+    if entry is None:
+        abort(409, "The destination workspace is unavailable.")
+    database = entry["directory"] / "institution.sqlite"
+    if not database.is_file():
+        abort(409, "Set up the destination workspace before changing its role.")
+    try:
+        with closing(sqlite3.connect(database, timeout=30)) as con:
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA busy_timeout=30000")
+            con.execute("PRAGMA foreign_keys=ON")
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                team_accounts.initialize_permissions(con)
+                found = con.execute(
+                    "SELECT role,removed FROM team_member WHERE id=?", (account_id,),
+                ).fetchone()
+                if found is None or found["removed"] is not None:
+                    con.rollback()
+                    abort(409, "The linked workspace account is unavailable.")
+                if found["role"] == "owner":
+                    con.rollback()
+                    abort(409, "The workspace Owner role is managed in the destination workspace.")
+                previous = team_accounts.set_account_role(con, account_id, role)
+                if previous is None:
+                    con.rollback()
+                    abort(409, "The linked workspace account is unavailable.")
+                team_accounts.note(
+                    con, actor, "organization_role_changed", account_id,
+                    previous + " -> " + role,
+                )
+                con.commit()
+                return previous
+            except Exception:
+                try:
+                    con.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
+    except sqlite3.Error:
+        abort(503, "Could not change this workspace account role. Try again.")
 
 
 def sharing_policy(root, workspace):
@@ -1127,19 +1498,21 @@ def sharing_policy(root, workspace):
                 con, organization["id"], workspace, policy_row["revision"],
                 workspace_row["revision"],
             )
-            try:
-                rules = json.loads(policy_row["rules"])
-            except (TypeError, ValueError):
-                return None
-            return dict(
+            document = _policy_document(policy_row["rules"])
+            result = dict(
                 enabled=True,
                 revision=policy_row["revision"],
-                rules=rules,
+                rules=document["rules"],
                 decision=decision,
                 workspace_revision=workspace_row["revision"],
                 title=POLICY_TITLE,
                 description=POLICY_DESCRIPTION,
             )
+            if document["scopes"]:
+                result["scopes"] = document["scopes"]
+            if document["ai"]:
+                result["ai"] = document["ai"]
+            return result
     except sqlite3.Error:
         return None
 
@@ -1534,6 +1907,20 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                 if revision != current_revision:
                     con.rollback()
                     abort(409, "The organization sharing policy changed. Reload before saving.")
+                previous = (_policy_document(current["rules"]) if current
+                            else dict(rules=POLICY_RULES, scopes={}, ai={}))
+                candidate_rules = (
+                    _validate_organization_rules(body["rules"]) if "rules" in body
+                    else previous["rules"]
+                )
+                candidate_scopes = (
+                    _validate_organization_scopes(body["scopes"]) if "scopes" in body
+                    else previous["scopes"]
+                )
+                candidate_ai = (
+                    _validate_organization_ai(body["ai"]) if "ai" in body
+                    else previous["ai"]
+                )
                 identifier = uuid4().hex
                 con.execute(
                     """INSERT INTO organization_policy
@@ -1544,7 +1931,8 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                        rules=excluded.rules,updated_by=excluded.updated_by,
                        updated=excluded.updated""",
                     (organization["id"], identifier, int(body["enabled"]),
-                     json.dumps(POLICY_RULES), actor, time.time()),
+                     _serialize_organization_policy(candidate_rules, candidate_scopes, candidate_ai),
+                     actor, time.time()),
                 )
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
@@ -1942,6 +2330,9 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
             abort(403, "Manage organization members from the primary workspace.")
         if not _database(root).is_file():
             abort(404)
+        propagate = _propagate_flag()
+        organization_id = owner_actor = member_id = None
+        targets = []
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -1970,26 +2361,40 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     (member["id"],),
                 )
                 owner = _ensure_owner(con, organization, workspace)
+                organization_id = organization["id"]
+                owner_actor = "member:" + owner["id"]
+                member_id = member["id"]
+                if propagate:
+                    targets = _member_link_targets(con, organization_id, member_id)
                 con.execute(
                     """UPDATE organization_access
                        SET state='canceled',decided_by=?,decided=?,revision=?
                        WHERE organization=? AND member=? AND state='proposed'""",
-                    ("member:" + owner["id"], time.time(), uuid4().hex,
+                    (owner_actor, time.time(), uuid4().hex,
                      organization["id"], member["id"]),
                 )
-                _revoke_links(con, organization["id"], "member:" + owner["id"],
+                _revoke_links(con, organization_id, owner_actor,
                               member=member["id"])
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
-                _audit(con, organization["id"], "member:" + owner["id"],
+                _audit(con, organization_id, owner_actor,
                        "member_suspended", None, "member")
                 con.commit()
         except sqlite3.Error:
             abort(503, "Could not suspend this member. Try again.")
+        results = []
+        if propagate and targets:
+            results = _propagate_member_change(
+                root, organization_id, targets, "suspend", owner_actor,
+            )
+            _audit_propagation(root, organization_id, owner_actor, member_id, "suspend", results)
         with closing(_connect(root)) as con:
-            return jsonify(_payload(con, root, workspace, True))
+            payload = _payload(con, root, workspace, True)
+        if propagate:
+            payload["propagation"] = results
+        return jsonify(payload)
 
     @shell.post("/desktop/api/organization/members/<string:target>/reactivate")
     def reactivate_organization_member(target):
@@ -1999,6 +2404,9 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
             abort(403, "Manage organization members from the primary workspace.")
         if not _database(root).is_file():
             abort(404)
+        propagate = _propagate_flag()
+        organization_id = owner_actor = member_id = None
+        targets = []
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2020,17 +2428,33 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     (uuid4().hex, organization["id"], member["id"]),
                 )
                 owner = _ensure_owner(con, organization, workspace)
+                organization_id = organization["id"]
+                owner_actor = "member:" + owner["id"]
+                member_id = member["id"]
+                if propagate:
+                    targets = _member_link_targets(
+                        con, organization_id, member_id, include_revoked=True,
+                    )
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
-                _audit(con, organization["id"], "member:" + owner["id"],
+                _audit(con, organization_id, owner_actor,
                        "member_reactivated", None, "member")
                 con.commit()
         except sqlite3.Error:
             abort(503, "Could not reactivate this member. Try again.")
+        results = []
+        if propagate and targets:
+            results = _propagate_member_change(
+                root, organization_id, targets, "reactivate", owner_actor,
+            )
+            _audit_propagation(root, organization_id, owner_actor, member_id, "reactivate", results)
         with closing(_connect(root)) as con:
-            return jsonify(_payload(con, root, workspace, True))
+            payload = _payload(con, root, workspace, True)
+        if propagate:
+            payload["propagation"] = results
+        return jsonify(payload)
 
     @shell.delete("/desktop/api/organization/members/<string:target>")
     def remove_organization_member(target):
@@ -2040,6 +2464,9 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
             abort(403, "Manage organization members from the primary workspace.")
         if not _database(root).is_file():
             abort(404)
+        propagate = _propagate_flag()
+        organization_id = owner_actor = member_id = None
+        targets = []
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -2065,24 +2492,82 @@ def register(shell, root, workspace, initialized, owner, save, same_origin):
                     "DELETE FROM organization_session WHERE member=?", (member["id"],)
                 )
                 owner = _ensure_owner(con, organization, workspace)
+                organization_id = organization["id"]
+                owner_actor = "member:" + owner["id"]
+                member_id = member["id"]
+                if propagate:
+                    targets = _member_link_targets(
+                        con, organization_id, member_id, include_revoked=True,
+                    )
                 con.execute(
                     """UPDATE organization_access
                        SET state='canceled',decided_by=?,decided=?,revision=?
                        WHERE organization=? AND member=? AND state='proposed'""",
-                    ("member:" + owner["id"], time.time(), uuid4().hex,
+                    (owner_actor, time.time(), uuid4().hex,
                      organization["id"], member["id"]),
                 )
-                _revoke_links(con, organization["id"], "member:" + owner["id"],
+                _revoke_links(con, organization_id, owner_actor,
                               member=member["id"])
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
-                _audit(con, organization["id"], "member:" + owner["id"],
+                _audit(con, organization_id, owner_actor,
                        "member_removed", None, "member")
                 con.commit()
         except sqlite3.Error:
             abort(503, "Could not remove this member. Try again.")
+        results = []
+        if propagate and targets:
+            results = _propagate_member_change(
+                root, organization_id, targets, "remove", owner_actor,
+            )
+            _audit_propagation(root, organization_id, owner_actor, member_id, "remove", results)
+        with closing(_connect(root)) as con:
+            payload = _payload(con, root, workspace, True)
+        if propagate:
+            payload["propagation"] = results
+        return jsonify(payload)
+
+    @shell.post("/desktop/api/organization/members/<string:target>/workspace-role")
+    def change_desktop_workspace_role(target):
+        same_origin(False)
+        authorized()
+        if root != workspace:
+            abort(403, "Manage organization members from the primary workspace.")
+        if not _database(root).is_file():
+            abort(404)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            abort(400, "Choose an enrolled workspace and a workspace role.")
+        workspace_id, role = body.get("workspace"), body.get("role")
+        try:
+            with closing(_connect(root)) as con:
+                organization = _organization(con)
+                if organization is None:
+                    abort(404)
+                member = _member(con, organization, target)
+                if member["state"] != "active":
+                    abort(409, "Only an active organization member can change a workspace role.")
+                owner = _ensure_owner(con, organization, workspace)
+                link = _workspace_role_target(con, organization, member, workspace_id)
+                actor = "member:" + owner["id"]
+                organization_id = organization["id"]
+                member_id = member["id"]
+                account_id = link["team_account"]
+        except sqlite3.Error:
+            abort(503, "Could not change this workspace role. Try again.")
+        previous = _change_workspace_account_role(root, workspace_id, account_id, role, actor)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                _audit(
+                    con, organization_id, actor, "workspace_role_changed", workspace_id,
+                    f"member:{member_id}:account:{account_id}:{previous}->{role}",
+                )
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not record this workspace role change. Try again.")
         with closing(_connect(root)) as con:
             return jsonify(_payload(con, root, workspace, True))
 
@@ -2942,6 +3427,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 can_create=identity is not None,
                 organization=None,
                 members=[],
+                workspace_accounts=[],
             )
         if identity is None or organization["anchor_workspace"] != identity["id"]:
             return dict(
@@ -2952,6 +3438,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                     revision=organization["revision"], created=organization["created"],
                 ),
                 members=[],
+                workspace_accounts=[],
                 mismatch=True,
             )
         with closing(_connect(root)) as con:
@@ -2961,6 +3448,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 (organization["id"], identity["id"]),
             ).fetchone() is not None
             members = _members(con, organization["id"])
+            workspace_accounts = _workspace_accounts_payload(root, con, organization["id"])
         return dict(
             workspace=dict(current, enrolled=enrolled),
             can_create=False,
@@ -2969,6 +3457,7 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 revision=organization["revision"], created=organization["created"],
             ),
             members=members,
+            workspace_accounts=workspace_accounts,
         )
 
     @app.get("/team/organization")
@@ -3142,9 +3631,13 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
     @app.post("/api/team/organization/members/<string:target>/suspend")
     def suspend_server_organization_member(target):
         secured = secure()
-        json_mutation(secured, team_header)
+        body = json_mutation(secured, team_header)
+        propagate = _propagate_value(body)
         with tx() as con:
             actor = owner(con, secured)
+        actor_name = "team:" + actor["id"]
+        organization_id = member_id = None
+        targets = []
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -3156,6 +3649,10 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 if row["state"] != "active":
                     con.rollback()
                     abort(409, "Only active members can be suspended.")
+                organization_id = organization["id"]
+                member_id = row["id"]
+                if propagate:
+                    targets = _member_link_targets(con, organization_id, member_id)
                 con.execute(
                     """UPDATE organization_member
                        SET state='suspended',revision=?
@@ -3163,25 +3660,38 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                     (uuid4().hex, organization["id"], row["id"]),
                 )
                 _revoke_member_authority(
-                    con, organization["id"], row["id"], "team:" + actor["id"],
+                    con, organization["id"], row["id"], actor_name,
                 )
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
-                _audit(con, organization["id"], "team:" + actor["id"],
+                _audit(con, organization["id"], actor_name,
                        "member_suspended", identity["id"], "member")
                 con.commit()
         except sqlite3.Error:
             abort(503, "Could not suspend this member. Try again.")
-        return private(jsonify(snapshot()))
+        results = []
+        if propagate and targets:
+            results = _propagate_member_change(
+                root, organization_id, targets, "suspend", actor_name,
+            )
+            _audit_propagation(root, organization_id, actor_name, member_id, "suspend", results)
+        payload = snapshot()
+        if propagate:
+            payload["propagation"] = results
+        return private(jsonify(payload))
 
     @app.post("/api/team/organization/members/<string:target>/reactivate")
     def reactivate_server_organization_member(target):
         secured = secure()
-        json_mutation(secured, team_header)
+        body = json_mutation(secured, team_header)
+        propagate = _propagate_value(body)
         with tx() as con:
             actor = owner(con, secured)
+        actor_name = "team:" + actor["id"]
+        organization_id = member_id = None
+        targets = []
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -3193,6 +3703,12 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 if row["state"] != "suspended":
                     con.rollback()
                     abort(409, "Only suspended members can be reactivated.")
+                organization_id = organization["id"]
+                member_id = row["id"]
+                if propagate:
+                    targets = _member_link_targets(
+                        con, organization_id, member_id, include_revoked=True,
+                    )
                 con.execute(
                     """UPDATE organization_member
                        SET state='active',revision=?
@@ -3204,12 +3720,21 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
-                _audit(con, organization["id"], "team:" + actor["id"],
+                _audit(con, organization["id"], actor_name,
                        "member_reactivated", identity["id"], "member")
                 con.commit()
         except sqlite3.Error:
             abort(503, "Could not reactivate this member. Try again.")
-        return private(jsonify(snapshot()))
+        results = []
+        if propagate and targets:
+            results = _propagate_member_change(
+                root, organization_id, targets, "reactivate", actor_name,
+            )
+            _audit_propagation(root, organization_id, actor_name, member_id, "reactivate", results)
+        payload = snapshot()
+        if propagate:
+            payload["propagation"] = results
+        return private(jsonify(payload))
 
     @app.post("/api/team/organization/members/<string:target>/sign-in/reset")
     def reset_server_organization_sign_in(target):
@@ -3327,9 +3852,13 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
     @app.post("/api/team/organization/members/<string:target>/remove")
     def remove_server_organization_member(target):
         secured = secure()
-        json_mutation(secured, team_header)
+        body = json_mutation(secured, team_header)
+        propagate = _propagate_value(body)
         with tx() as con:
             actor = owner(con, secured)
+        actor_name = "team:" + actor["id"]
+        organization_id = member_id = None
+        targets = []
         try:
             with closing(_connect(root)) as con:
                 con.execute("BEGIN IMMEDIATE")
@@ -3341,6 +3870,12 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                 if row["state"] not in ("active", "suspended"):
                     con.rollback()
                     abort(409, "Only an active or suspended member can be removed.")
+                organization_id = organization["id"]
+                member_id = row["id"]
+                if propagate:
+                    targets = _member_link_targets(
+                        con, organization_id, member_id, include_revoked=True,
+                    )
                 con.execute(
                     """UPDATE organization_member
                        SET state='removed',removed=?,revision=?
@@ -3348,18 +3883,60 @@ def register_server(app, tx, origin, collection, member, brand, same_origin,
                     (time.time(), uuid4().hex, organization["id"], row["id"]),
                 )
                 _revoke_member_authority(
-                    con, organization["id"], row["id"], "team:" + actor["id"],
+                    con, organization["id"], row["id"], actor_name,
                 )
                 _ensure_owner(con, organization, workspace)
                 con.execute(
                     "UPDATE organization SET revision=? WHERE id=?",
                     (uuid4().hex, organization["id"]),
                 )
-                _audit(con, organization["id"], "team:" + actor["id"],
+                _audit(con, organization["id"], actor_name,
                        "member_removed", identity["id"], "member")
                 con.commit()
         except sqlite3.Error:
             abort(503, "Could not remove this member. Try again.")
+        results = []
+        if propagate and targets:
+            results = _propagate_member_change(
+                root, organization_id, targets, "remove", actor_name,
+            )
+            _audit_propagation(root, organization_id, actor_name, member_id, "remove", results)
+        payload = snapshot()
+        if propagate:
+            payload["propagation"] = results
+        return private(jsonify(payload))
+
+    @app.post("/api/team/organization/members/<string:target>/workspace-role")
+    def change_server_workspace_role(target):
+        secured = secure()
+        body = json_mutation(secured, team_header)
+        with tx() as con:
+            actor = owner(con, secured)
+        workspace_id, role = body.get("workspace"), body.get("role")
+        try:
+            with closing(_connect(root)) as con:
+                identity, organization = anchor(con)
+                row = _member(con, organization, target)
+                if row["state"] != "active":
+                    abort(409, "Only an active organization member can change a workspace role.")
+                link = _workspace_role_target(con, organization, row, workspace_id)
+                actor_name = "team:" + actor["id"]
+                organization_id = organization["id"]
+                member_id = row["id"]
+                account_id = link["team_account"]
+        except sqlite3.Error:
+            abort(503, "Could not change this workspace role. Try again.")
+        previous = _change_workspace_account_role(root, workspace_id, account_id, role, actor_name)
+        try:
+            with closing(_connect(root)) as con:
+                con.execute("BEGIN IMMEDIATE")
+                _audit(
+                    con, organization_id, actor_name, "workspace_role_changed", workspace_id,
+                    f"member:{member_id}:account:{account_id}:{previous}->{role}",
+                )
+                con.commit()
+        except sqlite3.Error:
+            abort(503, "Could not record this workspace role change. Try again.")
         return private(jsonify(snapshot()))
 
     return True
