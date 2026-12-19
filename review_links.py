@@ -1,6 +1,7 @@
 """Expiring account-free review links for an institution's retained video versions."""
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -12,10 +13,14 @@ from flask import Response, abort, redirect, render_template, request, send_file
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import folder_reviews
+import creator_private_mode
+import library_peer_handoff
 import library_analytics
 import library_privacy
 import library_protected_media
+import library_registration
 import review_feedback
+import vimeo_privacy
 from library_trash import hidden
 from library_languages import tracks_for
 import media_bandwidth
@@ -180,6 +185,11 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                         (int(body["enabled"]), uid))
             if not body["enabled"]:
                 con.execute("DELETE FROM review_session WHERE link=?", (uid,))
+                review_push.forget(con, uid)
+                for child, in con.execute(
+                    "SELECT link FROM review_folder_item WHERE parent=?", (uid,)
+                ):
+                    review_push.forget(con, child)
             return project(con, locate(con, "", uid))
 
     @app.get("/api/library/work/<work>/review-links")
@@ -314,6 +324,8 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
             if not enabled or "password" in body:
                 con.execute("DELETE FROM review_session WHERE link=?", (uid,))
                 con.execute("DELETE FROM review_preview WHERE link=?", (uid,))
+            if not enabled:
+                review_push.forget(con, uid)
             return project(con, locate(con, work, uid))
 
     @app.post("/api/library/work/<work>/review-links/<uid>/copy")
@@ -444,10 +456,42 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
         page = app.make_response(response)
         page.headers["Referrer-Policy"] = "no-referrer"
         page.headers["X-Content-Type-Options"] = "nosniff"
+        page.headers["X-Robots-Tag"] = "noindex, nofollow"
         page.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
-        page.cache_control.no_store = True
         page.cache_control.private = True
+        page.cache_control.no_store = True
         return page
+
+    def review_recommendation_eligible(con, slug, works_by_id):
+        if library_privacy.blocked(con, slug) or creator_private_mode.restricted(con, slug):
+            return False
+        if con.execute("SELECT 1 FROM library_privacy_change WHERE work=?", (slug,)).fetchone():
+            return False
+        if library_privacy.protected_route(con, slug) or library_protected_media.managed(con, slug):
+            return False
+        if not library_privacy.can_view_region(con, slug, proxies):
+            return False
+        if library_registration.active(con, "video", slug) is not None:
+            return False
+        handoff = library_peer_handoff.get(con, slug)
+        work = works_by_id.get(slug)
+        if work is None:
+            return False
+        if handoff and handoff["state"] == "pending":
+            return False
+        if work.get("asset_type", "video") != "video" or library_privacy.playback(work) is None:
+            return False
+        privacy_row = library_privacy.get_privacy(con, slug)
+        if privacy_row is not None:
+            settings = json.loads(privacy_row["settings"])
+            if settings["visibility"] != "public" or not vimeo_privacy.permits(work, settings):
+                return False
+        elif handoff is not None or (
+            isinstance(work.get("source_privacy"), str)
+            and work["source_privacy"] not in ("public", "anybody")
+        ):
+            return False
+        return True
 
     def set_review_cookie(response, name, token, uid, seconds, *, path=None):
         response.set_cookie(
@@ -670,16 +714,18 @@ def register(app, tx, staff, get_work, title_for, root, replace_video, read_work
                     return confidential(render_template("video_protected_unavailable.html", title=title)), 503
             is_preview = preview_session(con, uid)
             appearance = review_settings.appearance(con, uid)
-            recommendations = (
-                con.execute(
+            recommendations = []
+            if appearance["show_other_videos"]:
+                works_by_id = {work["id"]: work for work in read_works()}
+                for candidate in con.execute(
                     """SELECT kind,slug,description FROM route r WHERE kind='work' AND slug<>?
-                   AND NOT EXISTS (SELECT 1 FROM library_deleted_item d WHERE d.kind='work' AND d.item=r.slug)
-                   ORDER BY description,slug LIMIT 3""",
+                   ORDER BY description,slug""",
                     (row["work"],),
-                ).fetchall()
-                if appearance["show_other_videos"]
-                else []
-            )
+                ):
+                    if review_recommendation_eligible(con, candidate["slug"], works_by_id):
+                        recommendations.append(candidate)
+                        if len(recommendations) == 3:
+                            break
         tracks = []
         renditions = []
         if selected:

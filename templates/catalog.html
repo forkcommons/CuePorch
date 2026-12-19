@@ -9,22 +9,11 @@
 </head>
 <body class="watch-catalog">
   {% include "skip_link.html" %}
-  {% set sections = [('explore', viewer_labels.explore), ('picks', viewer_labels.staff_picks),
-                     ('categories', viewer_labels.categories), ('channels', viewer_labels.channels)] %}
+  {% set watch_nav_section = section %}
   <header class="watch-banner">
     {% include "workspace_mark.html" %}
     <h1>{{ viewer_labels.watch }}</h1>
-    <nav aria-label="{{ viewer_labels.watch }}">
-      {% for key, label in sections %}
-        <a href="{{ url_for('catalog', section=key if key != 'explore' else none) }}"{% if section == key %} aria-current="page"{% endif %}>{{ label }}</a>
-      {% endfor %}
-      <a href="{{ url_for('viewer_feed') }}">{{ viewer_labels.feed }}</a>
-      <a href="{{ url_for('watch_later_page') }}">{{ viewer_labels.watch_later }}</a>
-      <a href="{{ url_for('liked_videos_page') }}">{{ viewer_labels.liked_videos }}</a>
-      <a href="{{ url_for('viewer_collections_page') }}">{{ viewer_labels.collections }}</a>
-      <a href="{{ url_for('viewer_account_page') }}">{{ viewer_labels.viewer_account }}</a>
-      {% include "interface_theme.html" %}
-    </nav>
+    {% include "viewer_watch_nav.html" %}
   </header>
   <main id="main-content" tabindex="-1">
     {% include "watch_featured.html" %}

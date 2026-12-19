@@ -318,9 +318,9 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
 
     @app.get("/watch/later")
     def watch_later_page():
-        secure = scheme()
+        secure = secure_site(public_origin, required=False)
         with tx() as con:
-            account = current(con, browser_session(secure), required=False)
+            account = current(con, browser_session(secure), required=False) if secure is not None else None
             available = listing(con) if account else {}
             rows = []
             if account:
@@ -356,7 +356,12 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
             return private(dict(saved=bool(saved)))
 
     def viewer(con, required=True):
-        return current(con, browser_session(scheme()), required)
+        secure = secure_site(public_origin, required=False)
+        if secure is None:
+            if required:
+                abort(403)
+            return None
+        return current(con, browser_session(secure), required)
 
     audience_library.register(app, tx, viewer, lambda: mutation(scheme()), listing, private)
     audience_groups.register(app, tx, viewer, lambda: mutation(scheme()), listing, private,

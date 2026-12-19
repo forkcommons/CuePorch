@@ -1,15 +1,25 @@
+{% set watch_nav_section = watch_nav_section if watch_nav_section is defined else '' %}
+{% set watch_nav_path = request.path if request is defined else '' %}
 <nav class="viewer-watch-nav" aria-label="{{ viewer_labels.watch if viewer_labels is defined else 'Watch' }}"{% if viewer_language is defined %} lang="{{ viewer_language }}"{% endif %}>
-  <a href="{{ url_for('catalog') }}">{{ viewer_labels.explore if viewer_labels is defined else "Explore" }}</a>
-  <a href="{{ url_for('catalog', section='picks') }}">{{ viewer_labels.staff_picks if viewer_labels is defined else "Staff Picks" }}</a>
-  <a href="{{ url_for('catalog', section='categories') }}">{{ viewer_labels.categories if viewer_labels is defined else "Categories" }}</a>
-  <a href="{{ url_for('catalog', section='channels') }}">{{ viewer_labels.channels if viewer_labels is defined else "Channels" }}</a>
-  <a href="{{ url_for('viewer_feed') }}">{{ viewer_labels.feed if viewer_labels is defined else "Feed" }}</a>
-  <a href="{{ url_for('watch_later_page') }}">{{ viewer_labels.watch_later if viewer_labels is defined else "Watch Later" }}</a>
-  <a href="{{ url_for('liked_videos_page') }}">{{ viewer_labels.liked_videos if viewer_labels is defined else "Liked videos" }}</a>
-  <a href="{{ url_for('viewer_collections_page') }}">{{ viewer_labels.collections if viewer_labels is defined else "Collections" }}</a>
-  <a href="{{ url_for('community_groups_page') }}">{{ viewer_labels.groups if viewer_labels is defined else "Groups" }}</a>
-  <a href="{{ url_for('viewer_account_page') }}">{{ viewer_labels.viewer_account if viewer_labels is defined else "Viewer account" }}</a>
-  {% set policies = brand.policy_links if brand is defined and brand.policy_links is defined else workspace_policy_links() %}
+  <a href="{{ url_for('catalog') }}"{% if watch_nav_section == 'explore' %} aria-current="page"{% endif %}>{{ viewer_labels.explore if viewer_labels is defined else "Explore" }}</a>
+  <a href="{{ url_for('catalog', section='picks') }}"{% if watch_nav_section == 'picks' %} aria-current="page"{% endif %}>{{ viewer_labels.staff_picks if viewer_labels is defined else "Staff Picks" }}</a>
+  <a href="{{ url_for('catalog', section='categories') }}"{% if watch_nav_section == 'categories' %} aria-current="page"{% endif %}>{{ viewer_labels.categories if viewer_labels is defined else "Categories" }}</a>
+  <a href="{{ url_for('catalog', section='channels') }}"{% if watch_nav_section == 'channels' %} aria-current="page"{% endif %}>{{ viewer_labels.channels if viewer_labels is defined else "Channels" }}</a>
+  <a href="{{ url_for('viewer_feed') }}"{% if watch_nav_path == url_for('viewer_feed') %} aria-current="page"{% endif %}>{{ viewer_labels.feed if viewer_labels is defined else "Feed" }}</a>
+  <a href="{{ url_for('watch_later_page') }}"{% if watch_nav_path == url_for('watch_later_page') %} aria-current="page"{% endif %}>{{ viewer_labels.watch_later if viewer_labels is defined else "Watch Later" }}</a>
+  <a href="{{ url_for('liked_videos_page') }}"{% if watch_nav_path == url_for('liked_videos_page') %} aria-current="page"{% endif %}>{{ viewer_labels.liked_videos if viewer_labels is defined else "Liked videos" }}</a>
+  <a href="{{ url_for('viewer_collections_page') }}"{% if watch_nav_path == url_for('viewer_collections_page') or watch_nav_path.startswith(url_for('viewer_collections_page') ~ '/') %} aria-current="page"{% endif %}>{{ viewer_labels.collections if viewer_labels is defined else "Collections" }}</a>
+  <a href="{{ url_for('community_groups_page') }}"{% if watch_nav_path == url_for('community_groups_page') or watch_nav_path.startswith('/groups/') %} aria-current="page"{% endif %}>{{ viewer_labels.groups if viewer_labels is defined else "Groups" }}</a>
+  <a href="{{ url_for('viewer_account_page') }}"{% if watch_nav_path == url_for('viewer_account_page') or watch_nav_path.startswith(url_for('viewer_account_page') ~ '/') %} aria-current="page"{% endif %}>{{ viewer_labels.viewer_account if viewer_labels is defined else "Viewer account" }}</a>
+  {% if policy_links is not defined %}
+  {% if brand is defined and brand.policy_links is defined %}
+    {% set policies = brand.policy_links %}
+  {% elif workspace_policy_links is defined %}
+    {% set policies = workspace_policy_links() %}
+  {% else %}
+    {% set policies = {} %}
+  {% endif %}
   {% include "workspace_policy_links.html" %}
+  {% endif %}
   {% include "interface_theme.html" %}
 </nav>

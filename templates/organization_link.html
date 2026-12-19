@@ -7,9 +7,13 @@
       data-link-api="{{ link_api if link_api is defined else '/api/team/organization-link' }}"
       data-link-base="{{ link_base if link_base is defined else '/api/team/organization-links/' }}"
       data-grant-api="{{ grant_api if grant_api is defined else '/api/team/organization-grants' }}">
+  {% if workspace_policy_links is defined %}
+  {% include "team_navigation.html" %}
+  {% else %}
   <nav aria-label="Workspace navigation">
     <a href="/team">Team workspace</a>
   </nav>
+  {% endif %}
   <h1>{% if remote %}Organization account link{% else %}Organization identity{% endif %}</h1>
   {% if remote %}
   <p>This link records that an organization member and this workspace account belong to the same person on this CuePorch server. It does not grant workspace access, change a role, session or file permission, or prove an email address or an external identity. The destination workspace Owner must approve each link.</p>
