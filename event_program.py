@@ -17,10 +17,12 @@ from werkzeug.exceptions import HTTPException
 from catalog import video_version_key
 import creator_private_mode
 from event_capture import BusyError, CapacityError
-from library_privacy import blocked, get_privacy, protected_route
+import event_settings
+from library_privacy import blocked, decode_settings, get_privacy, protected_route
 from library_protected_media import managed as protected_media_managed
 from library_timeline import find_cut, video_source
 import local_model
+import safe_json
 from timeline_render import Clip, render
 
 
@@ -39,10 +41,28 @@ def program(con, uid, opens):
     return con.execute("SELECT * FROM live_program WHERE event=? AND opens=?", (uid, opens)).fetchone()
 
 
+def decode_sources(raw):
+    sources = safe_json.loads(raw)
+    if (not isinstance(sources, list) or len(sources) > MAX_SOURCES or any(
+            not isinstance(item, dict) or set(item) != {"work", "cut"} or
+            any(not isinstance(value, str) or len(value) > 128 for value in item.values())
+            for item in sources)):
+        return None
+    return sources
+
+
+def stored_sources(row):
+    sources = decode_sources(row["sources"])
+    if sources is None:
+        raise ValueError("The prepared program's sources are unavailable.")
+    return sources
+
+
 def export(row):
     if row is None:
         return dict(revision=None, state="manual", sources=[], error=None)
-    return dict(revision=row["revision"], state=row["state"], sources=json.loads(row["sources"]), error=row["error"])
+    sources = decode_sources(row["sources"])
+    return dict(revision=row["revision"], state=row["state"], sources=sources or [], error=row["error"])
 
 
 def permitted(con, work, visibility):
@@ -58,7 +78,8 @@ def permitted(con, work, visibility):
         return False
     policy = get_privacy(con, uid)
     if policy:
-        return json.loads(policy["settings"])["visibility"] == "public"
+        settings = decode_settings(policy["settings"])
+        return settings is not None and settings["visibility"] == "public"
     return protected_route(con, uid) or work.get("source_privacy") in ("public", "anybody")
 
 
@@ -100,7 +121,7 @@ class Programs:
                 not isinstance(item, dict) or set(item) != {"work", "cut"} or
                 any(not isinstance(value, str) or len(value) > 128 for value in item.values()) for item in sources)):
             raise ValueError(f"Choose up to {MAX_SOURCES} retained videos in playback order.")
-        if row and row["state"] in PENDING and json.loads(row["sources"]) == sources:
+        if row and row["state"] in PENDING and decode_sources(row["sources"]) == sources:
             return export(row), None
         if sources:
             self.load(con, sources, visibility)
@@ -126,7 +147,10 @@ class Programs:
             con.execute("UPDATE live_program SET state='preparing' WHERE revision=?", (row["revision"],))
         try:
             with self.tx() as con:
-                cuts = self.load(con, json.loads(row["sources"]), json.loads(row["settings"])["visibility"])
+                event = event_settings.decode(row["settings"])
+                if event is None:
+                    raise ValueError("The event settings are unavailable.")
+                cuts = self.load(con, stored_sources(row), event["visibility"])
             clips = []
             for cut in cuts:
                 source, info = video_source(self.root, cut, stopping=self.stopping)
@@ -189,7 +213,11 @@ class Programs:
                         if row["state"] != "scheduled" or not qualify(con, uid, opens):
                             continue
                         settings = con.execute("SELECT settings FROM live_event WHERE id=?", (uid,)).fetchone()[0]
-                        self.load(con, json.loads(row["sources"]), json.loads(settings)["visibility"])
+                        event = event_settings.decode(settings)
+                        if event is None:
+                            raise ValueError("The event settings are unavailable.")
+                        sources = stored_sources(row)
+                        self.load(con, sources, event["visibility"])
                     if not self.path(row).is_file():
                         self.set_state(row, "queued")
                         continue
@@ -198,7 +226,7 @@ class Programs:
                         if self.stopping.is_set():
                             return
                         with self.tx() as con:
-                            self.load(con, json.loads(row["sources"]), json.loads(settings)["visibility"])
+                            self.load(con, sources, event["visibility"])
                         if not self.set_state(row, "starting"):
                             continue
                         room = self.studio.program(uid, opens, slot, encoder, self.path(row))

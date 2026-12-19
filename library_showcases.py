@@ -6,6 +6,7 @@ from io import StringIO
 import json
 import math
 import re
+import safe_json
 from secrets import token_urlsafe
 from time import time
 from urllib.parse import urlsplit
@@ -82,6 +83,37 @@ def membership_complete(record):
     return not any(issue.startswith("Video list returned HTTP ") for issue in record.get("issues", []))
 
 
+def decode_settings(raw):
+    saved = safe_json.loads(raw)
+    if not isinstance(saved, dict):
+        saved = {}
+    values = DEFAULTS | saved
+    for key, default in DEFAULTS.items():
+        value = saved.get(key, default)
+        if default is None:
+            valid = value is None or isinstance(value, str)
+        elif isinstance(default, bool):
+            valid = type(value) is bool
+        elif isinstance(default, list):
+            valid = isinstance(value, list) and all(isinstance(item, str) for item in value)
+            value = list(value) if valid else []
+        else:
+            valid = isinstance(value, str)
+        values[key] = value if valid else ([] if isinstance(default, list) else default)
+    if values["visibility"] not in VISIBILITIES:
+        values["visibility"] = DEFAULTS["visibility"]
+    for key, allowed in (
+        ("layout", ("grid", "featured")),
+        ("size", ("small", "medium", "large", "extra-large")),
+        ("feature_alignment", ("start", "center", "end")),
+        ("grid_media", ("thumbnails", "players")),
+        ("channel_access", ("public", "moderators", "invited")),
+    ):
+        if values[key] not in allowed:
+            values[key] = DEFAULTS[key]
+    return values
+
+
 def import_showcases(con, records, transfer_root):
     for record in records:
         prior = con.execute("""SELECT m.inventory, s.id, s.revision, s.settings FROM video_showcase_migration m
@@ -89,13 +121,16 @@ def import_showcases(con, records, transfer_root):
         uid = record["id"]
         snapshot = dict(record)
         if prior:
-            pending = json.loads(prior["inventory"]).get("pending_members_revision")
+            inventory = safe_json.loads(prior["inventory"])
+            pending = inventory.get("pending_members_revision") if isinstance(inventory, dict) else None
             if pending and pending == prior["revision"]:
                 if not membership_complete(record):
                     snapshot["pending_members_revision"] = pending
                 else:
-                    settings = json.loads(prior["settings"])
-                    if settings["visibility"] == "private" and settings["videos"] != record["members"]:
+                    saved = safe_json.loads(prior["settings"])
+                    settings = decode_settings(prior["settings"])
+                    if (isinstance(saved, dict) and settings["visibility"] == "private"
+                            and settings["videos"] != record["members"]):
                         settings["videos"] = record["members"]
                         con.execute("UPDATE video_showcase SET settings=?,revision=? WHERE id=?",
                                     (json.dumps(settings), uuid.uuid4().hex, prior["id"]))
@@ -142,9 +177,12 @@ def import_showcases(con, records, transfer_root):
 
 
 def imported_collections(con):
-    return {source: (uid, json.loads(settings)["videos"]) for source, uid, settings in con.execute("""
-        SELECT m.source, s.id, s.settings FROM video_showcase_migration m JOIN video_showcase s ON s.id=m.showcase
-    """)}
+    result = {}
+    for source, uid, raw in con.execute("""
+            SELECT m.source, s.id, s.settings FROM video_showcase_migration m JOIN video_showcase s ON s.id=m.showcase
+    """):
+        result[source] = (uid, decode_settings(raw)["videos"])
+    return result
 
 
 def get_showcase(con, value, by_slug=False):
@@ -156,7 +194,7 @@ def get_showcase(con, value, by_slug=False):
 
 
 def state(row):
-    return DEFAULTS | json.loads(row["settings"])
+    return decode_settings(row["settings"])
 
 
 def roku_visible(con, row, settings):
@@ -278,7 +316,12 @@ def content_policy(con, work, permits, showcase, embed, ancestor, internal, *, c
     if pending or (handoff and handoff["state"] == "pending"):
         return None
     row = privacy.get_privacy(con, uid)
-    policy = json.loads(row["settings"]) if row else privacy.DEFAULTS
+    if row:
+        policy = privacy.decode_settings(row["settings"])
+        if policy is None:
+            return None
+    else:
+        policy = privacy.DEFAULTS
     public_route = con.execute("SELECT 1 FROM route WHERE slug=? AND kind IN ('work','meeting')", (uid,)).fetchone()
     if not row and public_route:
         policy = (target_settings(work)[0] if work["provider"] == "vimeo"
@@ -309,7 +352,7 @@ def content_policy(con, work, permits, showcase, embed, ancestor, internal, *, c
     return file, policy
 
 
-def register(app, tx, staff, read_works, title_for, root, operator, permits, public_url, questions_enabled,
+def register(app, tx, staff, credential_owner, read_works, title_for, root, operator, permits, public_url, questions_enabled,
              viewing_preferences, team_origin, operator_name, team_member, can_edit, action):
     access = URLSafeTimedSerializer(operator, salt="cueporch-showcase-access")
     media = URLSafeTimedSerializer(operator, salt="cueporch-showcase-media")
@@ -607,6 +650,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
             password = body.get("password", "")
             if not isinstance(password, str) or len(password) > 256:
                 abort(422, "Enter a password of up to 256 characters.")
+            if not password.strip():
+                password = ""
             hashed = (generate_password_hash(password) if password else row["password"]) if values["visibility"] == "password" else None
             if values["visibility"] == "password" and not hashed:
                 abort(422, "Set a password for this showcase.")
@@ -678,7 +723,8 @@ def register(app, tx, staff, read_works, title_for, root, operator, permits, pub
             get_showcase(con, uid)
             source = con.execute("SELECT source FROM video_showcase_migration WHERE showcase=?", (uid,)).fetchone()
             return private(library_registration.operator_form(con, "showcase", uid,
-                                                              vimeo_source=source["source"] if source else None))
+                                                              vimeo_source=source["source"] if source else None,
+                                                              credential_owner=credential_owner))
 
     @app.post("/api/showcases/<uid>/registration/import")
     def import_showcase_registrants(uid):

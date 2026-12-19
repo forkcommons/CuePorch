@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from institution import create_app
+import unified_presets
 
 EVENT_REGISTRANT = "INSERT INTO live_event_registrant VALUES(?,?,?,?,?,?,?,?)"
 
@@ -207,3 +208,53 @@ def test_attendance_scope_returns_aggregate_counts_only(monkeypatch, tmp_path):
         owned = _call(client, origin, "GET", path.replace("/api/v1", "/api"), headers=owner)
         assert owned.status_code == 200, (owned.status_code, owned.get_data(as_text=True))
         assert owned.get_json()["attendance"]["registered"] == 2, owned.get_data(as_text=True)
+
+
+def test_event_api_registration_scope_cannot_save_workspace_presets(monkeypatch, tmp_path):
+    origin = "https://events.test"
+    monkeypatch.setenv("CUEPORCH_PUBLIC_URL", origin)
+    app, client, operator, database = _workspace(tmp_path, monkeypatch, origin, "event-preset-boundary")
+    with ExitStack() as stack:
+        for label, stop in app.extensions.items():
+            if label.startswith("stop_") and callable(stop):
+                stack.callback(stop)
+        scheduler = _credential(client, origin, operator, ["read", "schedule"])
+        registrar = _credential(client, origin, operator, ["registrations"])
+        event = _event(client, origin, scheduler["token"], "preset-boundary-" + secrets.token_hex(3))
+        path = f"/api/v1/live-events/{event['id']}/registration"
+        headers = {"Authorization": "Bearer " + registrar["token"]}
+
+        current = _call(client, origin, "GET", path, headers=headers)
+        assert current.status_code == 200, current.get_data(as_text=True)
+        payload = current.get_json()
+        payload["settings"].update(enabled=True, heading="Scoped API form")
+        allowed = _call(client, origin, "PUT", path, headers=headers, json=payload)
+        assert allowed.status_code == 200, allowed.get_data(as_text=True)
+        updated = _call(client, origin, "GET", path, headers=headers)
+        assert updated.status_code == 200, updated.get_data(as_text=True)
+        updated = updated.get_json()
+        assert updated["settings"]["enabled"] is True
+        assert updated["settings"]["heading"] == "Scoped API form"
+
+        denied = _call(
+            client, origin, "PUT", path, headers=headers,
+            json={
+                "revision": updated["revision"],
+                "settings": updated["settings"] | {"heading": "Blocked preset save"},
+                "preset_name": "Event API preset",
+            },
+        )
+        assert denied.status_code == 403, denied.get_data(as_text=True)
+        unchanged = _call(client, origin, "GET", path, headers=headers)
+        assert unchanged.status_code == 200, unchanged.get_data(as_text=True)
+        assert unchanged.get_json()["settings"]["heading"] == "Scoped API form"
+
+        with closing(sqlite3.connect(database)) as con, con:
+            assert con.execute(
+                "SELECT count(*) FROM viewer_form_preset WHERE name=?", ("Event API preset",)
+            ).fetchone()[0] == 0
+            assert con.execute(
+                "SELECT count(*) FROM workspace_preset WHERE kind='registration' AND name=?",
+                ("Event API preset",),
+            ).fetchone()[0] == 0
+            assert unified_presets._workspace_owner(con, "event-api:test") is False

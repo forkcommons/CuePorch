@@ -21,6 +21,7 @@ CASES = {
     'visual-highlights': ['--visual-highlights-only'],
     'ai-usage': ['--ai-usage-only'],
     'portable-presets': ['--portable-presets-only'],
+    'unified-presets': ['--unified-presets-only'],
 }
 
 

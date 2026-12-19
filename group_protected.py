@@ -22,7 +22,9 @@ ACTIVE = (
     "FROM audience_group_playback_grant r "
     "JOIN audience_group g ON g.id=r.group_id "
     "JOIN library_privacy p ON p.work=r.work AND p.revision=r.privacy_revision "
-    "    AND json_extract(p.settings,'$.visibility')='password' "
+    "    AND (CASE WHEN json_valid(p.settings) THEN "
+    "        CASE WHEN json_type(p.settings)='object' THEN json_extract(p.settings,'$.visibility') END "
+    "    END)='password' "
     "JOIN action a ON a.id=r.approval AND a.status='eligible'"
 )
 

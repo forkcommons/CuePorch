@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from flask import (
     Flask,
+    Request,
     Response,
     abort,
     g,
@@ -40,6 +41,7 @@ from flask import (
 from waitress import serve
 
 import network_runtime
+import safe_json
 
 from cueporch import dump, verify
 from catalog import video_version_key
@@ -151,6 +153,7 @@ import team_workspaces
 import timeline_jobs
 import vimeo_analytics_history
 import vimeo_privacy
+import unified_presets
 import workspace_preset_import
 import workspace_activity
 import workspace_help
@@ -196,6 +199,21 @@ CREATE TABLE IF NOT EXISTS case_event(id INTEGER PRIMARY KEY,case_id TEXT,kind T
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+class _JSONRequest(Request):
+    def get_json(self, force=False, silent=False, cache=True):
+        try:
+            value = super().get_json(force=force, silent=silent, cache=cache)
+        except RecursionError as error:
+            if silent:
+                return None
+            return self.on_json_loading_failed(error)
+        if not safe_json.within_depth(value):
+            if silent:
+                return None
+            return self.on_json_loading_failed(ValueError("JSON is nested too deeply."))
+        return value
 
 
 def auto_caption_work(tx, work, collection, *, actor=None, member=None):
@@ -337,6 +355,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             + library_upload.SCHEMA
             + library_peer_handoff.SCHEMA
             + library_privacy.SCHEMA
+            + unified_presets.SCHEMA
             + library_protected_media.SCHEMA
             + library_share.SCHEMA
             + library_trash.SCHEMA
@@ -427,11 +446,14 @@ def create_app(root, database, operator, institution, simulation=None, *,
         intake_watch.migrate(db)
         folder_slack.migrate(db)
         vimeo_analytics_history.initialize(db)
+        db.row_factory = sqlite3.Row
+        unified_presets.backfill_legacy(db)
         SCHEMA_VERSION = 1
         current_schema = db.execute("PRAGMA user_version").fetchone()[0]
         if current_schema < SCHEMA_VERSION:
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     app = Flask(__name__)
+    app.request_class = _JSONRequest
     app.extensions["account_reset_delivery"] = account_recovery.ResetDelivery()
     app.config["MAX_CONTENT_LENGTH"] = 65536
     app.config["WORKSPACE_COOKIE_SCOPE"] = hmac.digest(
@@ -496,25 +518,25 @@ def create_app(root, database, operator, institution, simulation=None, *,
         tx, operator, team_origin, app.extensions["account_reset_delivery"],
     )
 
-    def team_member(con=None):
+    def team_member(con=None, *, touch=True):
         if not has_request_context() or request.headers.get("Authorization") != "Bearer " + team_accounts.SESSION_MARKER:
             return None
         secure = secure_site(team_origin)
         same_origin(secure)
         if con is not None:
-            return team_accounts.current(con, secure)
+            return team_accounts.current(con, secure, touch=touch)
         with closing(sqlite3.connect(database, timeout=30)) as lookup:
             lookup.row_factory = sqlite3.Row
             with lookup:
-                return team_accounts.current(lookup, secure)
+                return team_accounts.current(lookup, secure, touch=touch)
 
-    def team_contributor(con=None):
-        member = team_member(con)
+    def team_contributor(con=None, *, touch=True):
+        member = team_member(con, touch=touch)
         if not member or member["role"] not in (*team_accounts.CONTRIBUTORS, *team_accounts.MANAGERS):
             abort(403)
         return member
 
-    def operator_name(con=None):
+    def operator_name(con=None, *, touch=True):
         if actor := g.get("event_api_actor"):
             return actor
         actor = next(
@@ -527,20 +549,22 @@ def create_app(root, database, operator, institution, simulation=None, *,
         )
         if actor is not None:
             return actor
-        member = team_member(con)
+        member = team_member(con, touch=touch)
         return team_accounts.actor_id(member) if member and member["role"] in team_accounts.MANAGERS else None
 
-    def staff():
-        actor = operator_name()
+    def staff(con=None, *, touch=True):
+        actor = operator_name(con, touch=touch)
         if not actor:
             abort(403)
         return actor
 
     cloudfront_bandwidth.register(app, tx, staff)
 
-    def credential_owner():
-        actor = staff()
-        member = team_member()
+    def credential_owner(con=None, *, touch=True):
+        if g.get("event_api_actor"):
+            abort(403, "Only the workspace Owner can manage these credentials.")
+        actor = staff(con, touch=touch)
+        member = team_member(con, touch=touch)
         if member and member["role"] != "owner":
             abort(403, "Only the workspace Owner can manage these credentials.")
         return actor
@@ -882,7 +906,9 @@ def create_app(root, database, operator, institution, simulation=None, *,
         snapshot = transfer_snapshot(state)
         if snapshot is not None:
             try:
-                data = json.loads(snapshot.read_text(encoding="utf8"))
+                data = safe_json.loads(snapshot.read_text(encoding="utf8"))
+                if not isinstance(data, dict):
+                    raise ValueError("The migration snapshot is invalid.")
                 showcases = data.get("showcases", [])
                 channels = data.get("channels", [])
                 if state == "transferred" and (showcases or channels):
@@ -981,7 +1007,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @app.route("/api/migration/account-form", methods=["GET", "POST"])
     def migration_account_form():
-        staff()
+        if request.method == "POST":
+            actor = credential_owner()
+        else:
+            actor = None
+            staff()
         account = migration_account()
         if not account:
             abort(409, "Preview the Vimeo account before importing its lead-capture form.")
@@ -991,6 +1021,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
             with tx() as con:
                 saved = library_registration.save_vimeo_account_form(
                     con, account, source, document["settings"], document["source_enabled"])
+                try:
+                    import unified_presets
+                    unified_presets.sync_from_legacy(con, actor)
+                except sqlite3.OperationalError:
+                    pass
             return private(saved, 201)
         with tx() as con:
             saved = migration_account_form_snapshot(con, account)
@@ -2681,7 +2716,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
             manifest_cache["sig"] = None
 
     start_editor, start_file_links, start_ai_drafts, replace_video = library_actions.register(
-        app, tx, staff, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
+        app, tx, staff, credential_owner, read_library_works, root, remember_work, vimeo_privacy.permits, action, operator,
         authorize_editor, operator_name, enforce_sharing, team_origin, ai_actor, protection,
         team_member, recommendation_viewer,
     )
@@ -2757,7 +2792,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     facebook_profile_live_connection = facebook_live.ProfileLiveConnection(tx, operator, sharing_access)
     linkedin_live_connection = linkedin_live.LiveConnection(tx, operator, sharing_access)
     linkedin_member_live_connection = linkedin_live.ProfileLiveConnection(tx, operator, sharing_access)
-    library_events.register(app, tx, staff, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
+    library_events.register(app, tx, staff, credential_owner, action, database, os.environ.get("CUEPORCH_PUBLIC_URL", ""),
                             operator, root, read_library_works, institution, remember_work, sharing_access, enforce_sharing,
                             ai_actor, hubspot, marketo=marketo, mailchimp=mailchimp, salesforce=salesforce,
                             youtube_live_connection=youtube_live_connection, facebook_live_connection=facebook_live_connection,
@@ -2776,7 +2811,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
         return team_ai_policy.load(con)[1]["viewer_questions"]
 
     library_showcases.register(
-        app, tx, staff, read_library_works, library_actions.title_for, root, operator,
+        app, tx, staff, credential_owner, read_library_works, library_actions.title_for, root, operator,
         vimeo_privacy.permits, os.environ.get("CUEPORCH_PUBLIC_URL", ""), questions_enabled, viewing_preferences,
         team_origin, operator_name, team_member, can_edit, action,
     )
@@ -2854,6 +2889,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
         current_viewer=current_viewer, protected_owner=protected_playback_owner, protection=protection,
         editor_actor=lambda con: team_accounts.actor_id(team_member(con)),
     )
+    unified_presets.register(
+        app, tx, staff, credential_owner, team_origin, enforce_sharing,
+        read_library_works, action,
+    )
 
     @app.get("/api/library/header")
     def library_header():
@@ -2885,10 +2924,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 "SELECT j.work,j.status,j.remote,j.error,r.kind AS route_kind FROM publication_job j LEFT JOIN route r ON r.slug=j.work AND r.kind=j.kind ORDER BY j.rowid"
             ).fetchall()
             placement = dict(con.execute("SELECT work,folder FROM library_placement"))
-            visibility = {
-                row["work"]: json.loads(row["settings"])["visibility"]
-                for row in con.execute("SELECT work,settings FROM library_privacy")
-            }
+            visibility = {}
+            for row in con.execute("SELECT work,settings FROM library_privacy"):
+                settings = library_privacy.decode_settings(row["settings"])
+                visibility[row["work"]] = settings["visibility"] if settings is not None else "private"
             protected = {row[0] for row in con.execute("SELECT slug FROM route WHERE public_record=1")}
             local_delivery = {row[0] for row in con.execute(
                 "SELECT work FROM library_privacy UNION SELECT work FROM library_privacy_change "
@@ -2995,8 +3034,11 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 if not library_privacy.blocked(con, row["work"])
                 and not library_privacy.protected_route(con, row["work"])
             }
-            embed_pages = {row["work"]: json.loads(row["pages"])
-                           for row in con.execute("SELECT work,pages FROM library_embed_pages")}
+            embed_pages = {}
+            for row in con.execute("SELECT work,pages FROM library_embed_pages"):
+                pages = safe_json.loads(row["pages"])
+                if isinstance(pages, list) and all(isinstance(page, str) for page in pages):
+                    embed_pages[row["work"]] = pages
         buf = io.StringIO(newline="")
         csvout = csv.writer(buf)
         csvout.writerow(
@@ -3015,7 +3057,10 @@ def create_app(root, database, operator, institution, simulation=None, *,
             kind = routes.get(w["id"])
             prefix = kind + "/" + w["id"] if kind else ""
             local = local_routes.get(w["id"])
-            if local and vimeo_privacy.permits(w, json.loads(local["settings"])):
+            local_settings = library_privacy.decode_settings(local["settings"]) if local is not None else None
+            if local is not None and local_settings is None:
+                paths = dict(watch=None, embed_url=None)
+            elif local is not None and vimeo_privacy.permits(w, local_settings):
                 paths = library_privacy.share_paths(w["id"], local, w["id"] in creator_private)
             elif w["id"] in creator_private:
                 paths = dict(watch=None, embed_url=None)

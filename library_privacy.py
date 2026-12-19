@@ -8,6 +8,7 @@ import ipaddress
 import json
 import re
 import secrets
+import sqlite3
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -33,6 +34,7 @@ import library_upload_metadata
 import library_registration
 import library_analytics
 import regional_availability
+import safe_json
 import library_salesforce_video_engagement as video_reports
 import library_hubspot_media_events as media_events
 from browser_account_security import json_mutation, private, same_origin, secure_site
@@ -79,6 +81,32 @@ DEFAULTS = dict(visibility="private", embed="disabled", domains=[], download=Fal
 DOMAIN_PATTERN = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")
 
 
+def decode_settings(raw, default=None):
+    settings = safe_json.loads(raw)
+    if not isinstance(settings, dict):
+        return default
+    visibility = settings.get("visibility")
+    if (
+        not isinstance(visibility, str) or visibility not in MODES
+        or settings.get("embed") not in ("disabled", "anywhere", "domains")
+        or not isinstance(settings.get("domains"), list)
+        or not all(isinstance(domain, str) for domain in settings["domains"])
+        or type(settings.get("download")) is not bool
+    ):
+        return default
+    return settings
+
+
+def decode_region_policy(raw, default=None):
+    policy = safe_json.loads(raw)
+    if not isinstance(policy, dict):
+        return default
+    try:
+        return regional_availability.validated(policy)
+    except (TypeError, ValueError, KeyError):
+        return default
+
+
 def can_view_region(con, uid, proxies):
     row = con.execute(
         "SELECT policy FROM library_regional_availability WHERE work=?",
@@ -88,14 +116,10 @@ def can_view_region(con, uid, proxies):
         return True
     if not row[0]:
         return False
-    try:
-        parsed = json.loads(row[0])
-    except (TypeError, ValueError):
-        return False
-    if not parsed:
+    policy = decode_region_policy(row[0])
+    if not policy:
         return False
     try:
-        policy = regional_availability.validated(parsed)
         return regional_availability.permits(policy, proxies)
     except (TypeError, ValueError, KeyError):
         return False
@@ -156,6 +180,8 @@ def requested_settings(body, previous_hash=None):
     embed = body.get("embed")
     domains = body.get("domains", [])
     password = body.get("password", "")
+    if password is None:
+        password = ""
     download = body.get("download", False)
     if not isinstance(visibility, str) or visibility not in MODES:
         abort(400, "Choose a visibility setting.")
@@ -165,6 +191,8 @@ def requested_settings(body, previous_hash=None):
         abort(400, "Use valid embed and download settings.")
     if not isinstance(password, str) or len(password) > 256:
         abort(400, "Enter a password of up to 256 characters.")
+    if not password.strip():
+        password = ""
     if visibility == "private":
         return DEFAULTS, None
     if visibility == "embed_only" and embed == "disabled":
@@ -195,7 +223,10 @@ def get_privacy(con, uid):
 
 def current_settings(con, uid):
     row = get_privacy(con, uid)
-    return json.loads(row["settings"]) if row else DEFAULTS
+    if not row:
+        return DEFAULTS
+    settings = decode_settings(row["settings"])
+    return settings if settings is not None else DEFAULTS
 
 
 def try_password(con, operator, uid, value, password_hash):
@@ -242,9 +273,8 @@ def _apply_region_pending(con):
             continue
         if row["approval_status"] != "eligible":
             continue
-        try:
-            policy = regional_availability.validated(json.loads(row["policy"]))
-        except (TypeError, ValueError, KeyError):
+        policy = decode_region_policy(row["policy"])
+        if policy is None:
             con.execute("UPDATE action SET status='rejected',decision='invalid' WHERE id=? AND status='eligible'", (approval,))
             con.execute("DELETE FROM library_regional_availability_change WHERE work=? AND approval=?", (uid, approval))
             continue
@@ -294,12 +324,15 @@ def apply_pending(con):
 
 
 def save(con, uid, settings, password_hash, revision, share_key):
-    choices = json.loads(settings)
+    choices = decode_settings(settings)
+    if choices is None:
+        choices = DEFAULTS.copy()
+        settings = json.dumps(choices)
     if choices["visibility"] == "public" and creator_private_mode.restricted(con, uid):
         choices["visibility"] = "embed_only"
         settings = json.dumps(choices)
     previous = get_privacy(con, uid)
-    prior_settings = json.loads(previous["settings"]) if previous else DEFAULTS
+    prior_settings = decode_settings(previous["settings"], DEFAULTS) if previous else DEFAULTS
     prior_password = previous["password_hash"] if previous else None
     con.execute(
         """INSERT INTO library_privacy VALUES(?,?,?,?,?) ON CONFLICT(work) DO UPDATE SET
@@ -334,10 +367,12 @@ def withdraw_creator_publication(con, member):
                 WHERE id=? AND status='waiting'""", (action_id,))
             con.execute("DELETE FROM pending_route WHERE kind=? AND slug=?", (kind, uid))
         pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
-        if pending and json.loads(pending["settings"])["visibility"] == "public":
+        pending_settings = decode_settings(pending["settings"]) if pending else None
+        if pending_settings and pending_settings["visibility"] == "public":
             cancel_pending(con, pending)
         row = get_privacy(con, uid)
-        if row and json.loads(row["settings"])["visibility"] in ("public", "password", "unlisted"):
+        row_settings = decode_settings(row["settings"]) if row else None
+        if row_settings and row_settings["visibility"] in ("public", "password", "unlisted"):
             # Rotate old Watch grants and persist the public-to-embed-only transition.
             save(con, uid, row["settings"], row["password_hash"], secrets.token_hex(16), row["share_key"])
         elif row is None and con.execute("SELECT 1 FROM route WHERE kind='work' AND slug=?", (uid,)).fetchone():
@@ -346,12 +381,13 @@ def withdraw_creator_publication(con, member):
 
 
 def share_paths(uid, row, private_mode=False):
-    settings = json.loads(row["settings"])
+    settings = decode_settings(row["settings"], DEFAULTS)
     mode = settings["visibility"]
+    embed = settings.get("embed")
     query = "?" + urlencode({"key": row["share_key"]}) if row["share_key"] else ""
     return {
         "watch": f"/watch/work/{uid}{query}" if not private_mode and mode in {"public", "password", "unlisted"} else None,
-        "embed_url": f"/embed/work/{uid}{query}" if settings["embed"] != "disabled" else None,
+        "embed_url": f"/embed/work/{uid}{query}" if embed in ("anywhere", "domains") else None,
     }
 
 
@@ -420,7 +456,9 @@ def public_embed_eligible(con, work, permits, *, publisher=None):
         return False
     if library_registration.active(con, "video", uid):
         return False
-    settings = json.loads(row["settings"])
+    settings = decode_settings(row["settings"])
+    if settings is None:
+        return False
     embed = settings.get("embed")
     if settings.get("visibility") != "public" or not (
         embed == "anywhere" or embed == "domains" and publisher and allowed_ancestor(publisher, settings["domains"])
@@ -438,10 +476,11 @@ def public_oembed_eligible(con, work, permits):
 def operator_sharing(con, work, permits):
     uid = work["id"]
     row = get_privacy(con, uid)
+    settings = decode_settings(row["settings"]) if row is not None else None
     handoff = library_peer_handoff.get(con, uid)
-    if (row is None or protected_route(con, uid) or blocked(con, uid)
+    if (row is None or settings is None or protected_route(con, uid) or blocked(con, uid)
             or (handoff and handoff["state"] == "pending")
-            or not permits(work, json.loads(row["settings"]))):
+            or not permits(work, settings)):
         return dict(watch=None, embed_url=None), None
     return share_paths(uid, row, creator_private_mode.restricted(con, uid)), row["share_key"]
 
@@ -455,9 +494,30 @@ def actor_upload_defaults(con, actor):
     row = con.execute(
         "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
     ).fetchone()
-    settings = json.loads(row["settings"]) if row else DEFAULTS.copy()
-    metadata = settings.pop(library_upload_metadata.FIELD, {})
-    return settings, row["password_hash"] if row else None, metadata
+    if row:
+        settings = safe_json.loads(row["settings"])
+        if not isinstance(settings, dict):
+            return DEFAULTS.copy(), row["password_hash"], {}
+        metadata = settings.pop(library_upload_metadata.FIELD, {})
+        if not isinstance(metadata, dict):
+            metadata = {}
+        validated = decode_settings(json.dumps(settings))
+        if validated is None:
+            return DEFAULTS.copy(), row["password_hash"], metadata
+        return validated, row["password_hash"], metadata
+    try:
+        import unified_presets
+        fallback = unified_presets.upload_workspace_default(con)
+        password_hash = unified_presets.upload_workspace_password_hash(con)
+    except sqlite3.OperationalError:
+        fallback, password_hash = None, None
+    if fallback is not None:
+        settings = DEFAULTS | {
+            key: fallback.get(key, default) for key, default in DEFAULTS.items()
+        }
+        metadata = fallback.get(library_upload_metadata.FIELD, {})
+        return settings, password_hash, metadata if isinstance(metadata, dict) else {}
+    return DEFAULTS.copy(), None, {}
 
 
 def save_upload_defaults(con, actor, body, enforce_sharing):
@@ -484,7 +544,7 @@ def apply_settings(con, action, work, settings, password_hash, *, source=None):
         settings = settings | {"visibility": "embed_only"}
     row = get_privacy(con, uid)
     pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
-    previous = json.loads(row["settings"]) if row else DEFAULTS
+    previous = decode_settings(row["settings"], DEFAULTS) if row else DEFAULTS
     if pending:
         cancel_pending(con, pending)
     if settings == previous and password_hash == (row["password_hash"] if row else None):
@@ -550,6 +610,11 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         with tx() as con:
             if request.method == "PUT":
                 settings, password, metadata = save_upload_defaults(con, actor, request.get_json(), enforce_sharing)
+                try:
+                    import unified_presets
+                    unified_presets.sync_from_legacy(con, actor)
+                except sqlite3.OperationalError:
+                    pass
             else:
                 settings, password, metadata = actor_upload_defaults(con, actor)
             allowed = sharing_access(con)
@@ -606,7 +671,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 abort(409, "This institution has designated the video as a public record.")
             row = get_privacy(con, uid)
             allowed = sharing_access(con)
-            previous = json.loads(row["settings"]) if row else DEFAULTS
+            previous = decode_settings(row["settings"], DEFAULTS) if row else DEFAULTS
             if team_editor and (allowed["modes"] == ["private"] or previous["visibility"] not in allowed["modes"]):
                 abort(403, "This video’s sharing is managed by your workspace administrators.")
             if request.method == "PUT":
@@ -619,11 +684,12 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             pending = con.execute("SELECT * FROM library_privacy_change WHERE work=?", (uid,)).fetchone()
             private_mode = creator_private_mode.restricted(con, uid)
             paths = share_paths(uid, row, private_mode) if row else dict(watch=None, embed_url=None)
+            row_settings = decode_settings(row["settings"], DEFAULTS) if row else DEFAULTS
         return dict(
-            **(json.loads(row["settings"]) if row else DEFAULTS),
+            **row_settings,
             **paths,
             has_password=bool(row and row["password_hash"]),
-            pending=json.loads(pending["settings"]) if pending else None,
+            pending=decode_settings(pending["settings"]) if pending else None,
             private_mode=private_mode,
             allowed=allowed,
         )
@@ -693,9 +759,12 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                         waiting_flag = True
             current = con.execute("SELECT policy FROM library_regional_availability WHERE work=?", (uid,)).fetchone()
             pending = con.execute("SELECT policy FROM library_regional_availability_change WHERE work=?", (uid,)).fetchone()
+            current_policy = decode_region_policy(current["policy"]) if current else regional_availability.DEFAULT
+            if current is not None and current_policy is None:
+                abort(409, "The saved regional policy is corrupt.")
             result = dict(
-                current=json.loads(current["policy"]) if current else regional_availability.DEFAULT,
-                pending=json.loads(pending["policy"]) if pending else None,
+                current=current_policy,
+                pending=decode_region_policy(pending["policy"]) if pending else None,
             )
             if waiting_flag:
                 result["waiting"] = "managed_handoff"
@@ -718,13 +787,9 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         with tx() as con:
             _region_target(con, uid)
             current = con.execute("SELECT policy FROM library_regional_availability WHERE work=?", (uid,)).fetchone()
-            if current:
-                try:
-                    policy = regional_availability.validated(json.loads(current["policy"]))
-                except (TypeError, ValueError, KeyError):
-                    abort(409, "The saved regional policy is corrupt.")
-            else:
-                policy = regional_availability.DEFAULT
+            policy = decode_region_policy(current["policy"]) if current else regional_availability.DEFAULT
+            if policy is None:
+                abort(409, "The saved regional policy is corrupt.")
             response = make_response(regional_availability.csv_text(policy))
         response.mimetype = "text/csv"
         response.headers["Content-Disposition"] = 'attachment; filename="cueporch-work-regions.csv"'
@@ -739,8 +804,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         handoff = library_peer_handoff.get(con, uid)
         if handoff and handoff["state"] == "pending":
             return False
-        settings = json.loads(row["settings"])
-        return (settings["visibility"] == "password" and playback(work) is not None
+        settings = decode_settings(row["settings"])
+        return (settings is not None and settings["visibility"] == "password" and playback(work) is not None
                 and permits(work, settings))
 
     def protected_group_entries(con, group, uid=None):
@@ -782,7 +847,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             if not work or hidden(con, "work", uid):
                 abort(404)
             row = get_privacy(con, uid)
-            settings = json.loads(row["settings"]) if row else DEFAULTS
+            settings = decode_settings(row["settings"], DEFAULTS) if row else DEFAULTS
             can_grant = group_asset_eligible(con, work, row) and "password" in sharing_access(con)["modes"]
             if request.method == "POST":
                 if (not isinstance(body, dict) or not isinstance(body.get("group"), str)
@@ -965,7 +1030,9 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 group_scope = group_protected.scope(con, group["id"], uid, viewer["id"] if viewer else None)
                 if group_scope is None:
                     abort(404)
-            settings = json.loads(row["settings"])
+            settings = decode_settings(row["settings"])
+            if settings is None:
+                abort(404)
             mode = settings["visibility"]
             if mode == "private" or (mode == "embed_only" and not embed):
                 abort(404)
@@ -1299,8 +1366,8 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
             abort(404)
         work = find_work(uid)
         video = playback(work) if work else None
-        settings = json.loads(row["settings"])
-        if video is None or video["sha256"] != digest or not permits(work, settings):
+        settings = decode_settings(row["settings"])
+        if settings is None or video is None or video["sha256"] != digest or not permits(work, settings):
             abort(404)
         if "group" in extra and not group_asset_eligible(con, work, row):
             abort(404)

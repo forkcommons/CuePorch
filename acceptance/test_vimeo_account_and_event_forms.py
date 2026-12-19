@@ -1,6 +1,6 @@
 """Verify Vimeo account/video form definitions and remaining event settings."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import csv
 import io
 import json
@@ -68,6 +68,74 @@ def account_definition(fields=None):
             ],
         },
     }
+
+
+def test_account_form_import_requires_owner_and_promotes_in_transaction(tmp_path, monkeypatch):
+    app, database, operator, auth = build_workspace(tmp_path, monkeypatch)
+    with ExitStack() as cleanup:
+        for name, stop in app.extensions.items():
+            if name.startswith("stop_") and callable(stop):
+                cleanup.callback(stop)
+        client = app.test_client()
+        invitation = client.post(
+            "/api/team/invitations",
+            headers=auth | {"X-CuePorch-Team": "1"},
+            json={"email": "account-form-admin@example.test", "role": "admin"},
+        )
+        assert invitation.status_code == 201, invitation.get_data(as_text=True)
+        admin = app.test_client()
+        joined = admin.post(
+            "/api/team/join",
+            headers={"X-CuePorch-Team": "1"},
+            json={
+                "invitation": invitation.get_json()["path"].split("#", 1)[1],
+                "name": "Account form administrator",
+                "password": "Testing account form ownership",
+            },
+        )
+        assert joined.status_code == 201, joined.get_data(as_text=True)
+        admin_headers = {
+            "X-CuePorch-Team": "1",
+            "Authorization": "Bearer team-session",
+        }
+        assert admin.get("/api/migration/account-form", headers=admin_headers).status_code == 200
+        denied = admin.post(
+            "/api/migration/account-form",
+            headers=admin_headers,
+            json=account_definition(),
+        )
+        assert denied.status_code == 403
+        with closing(sqlite3.connect(database)) as db:
+            assert db.execute("SELECT count(*) FROM vimeo_account_form").fetchone()[0] == 0
+            assert db.execute("SELECT count(*) FROM viewer_form_preset").fetchone()[0] == 0
+            assert db.execute(
+                "SELECT count(*) FROM workspace_preset WHERE kind='registration'"
+            ).fetchone()[0] == 0
+
+        loaded = client.post(
+            "/api/migration/account-form",
+            headers=auth,
+            json=account_definition(),
+        )
+        assert loaded.status_code == 201, loaded.get_data(as_text=True)
+        expected = library_registration.vimeo_account_form_preset_name("/users/10")
+        assert loaded.get_json()["preset_name"] == expected
+        with closing(sqlite3.connect(database)) as db:
+            db.row_factory = sqlite3.Row
+            assert db.execute("SELECT count(*) FROM vimeo_account_form").fetchone()[0] == 1
+            legacy = db.execute(
+                "SELECT settings FROM viewer_form_preset WHERE name=?", (expected,)
+            ).fetchone()
+            assert legacy is not None
+            assert json.loads(legacy["settings"])["heading"] == "Council updates"
+            unified = db.execute(
+                """SELECT settings,legacy_key FROM workspace_preset
+                   WHERE kind='registration' AND name=?""",
+                (expected,),
+            ).fetchone()
+            assert unified is not None
+            assert unified["legacy_key"] == "registration:" + expected
+            assert json.loads(unified["settings"])["heading"] == "Council updates"
 
 
 def test_account_lead_capture_form_import_preset_and_reconciliation(tmp_path, monkeypatch):

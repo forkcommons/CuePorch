@@ -33,10 +33,10 @@ def expected_navigation_label(href):
     parts = urlsplit(href)
     path = parts.path or "/"
     team = parse_qs(parts.query).get("team", [None])[0] == "1"
+    if path in ("/operator/presets", "/operator/brand-kits", "/team/presets"):
+        return "Team workspace navigation" if team else "Operator workspace"
     if path == "/team" or path.startswith("/team/"):
         return "Team workspace navigation"
-    if path in ("/operator/presets", "/operator/brand-kits"):
-        return "Team workspace navigation" if team else "Operator workspace"
     if path == "/operator" or path.startswith("/operator/"):
         return "Operator workspace"
     if path in ("/help", "/help/requests", "/whats-new") or path.startswith(("/help/", "/whats-new/")):

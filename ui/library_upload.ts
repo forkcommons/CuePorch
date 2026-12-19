@@ -23,7 +23,7 @@ export interface UploadMetadata {
   theme_preset?: string | null;
 }
 
-export interface AppearancePresets {watch: string[]; embed: string[]}
+export interface AppearancePresets {watch: string[]; embed: string[]; theme: string[]}
 
 interface UploadDefaults extends Sharing {
   upload_metadata?: UploadMetadata;
@@ -43,10 +43,10 @@ export function uploadMetadataFields(container: HTMLElement) {
   const expiry = select("link_expiry_days");
   const caption = select("caption_mode");
   const language = container.querySelector<HTMLInputElement>("[name=auto_caption_language]")!;
-  const presetFields = {embed_preset: "embed", page_preset: "watch", theme_preset: "watch"} as const;
+  const presetFields = {embed_preset: "embed", page_preset: "watch", theme_preset: "theme"} as const;
   const inherit = "inherit";
   const presetValue = (name: string) => "preset:" + name;
-  const presetEntries = () => Object.entries(presetFields) as [keyof typeof presetFields, "embed" | "watch"][];
+  const presetEntries = () => Object.entries(presetFields) as [keyof typeof presetFields, "embed" | "watch" | "theme"][];
   function captionMode() {
     const enabled = caption.value === "language";
     language.closest("label")!.hidden = !enabled;

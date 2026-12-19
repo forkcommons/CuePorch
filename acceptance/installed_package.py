@@ -98,6 +98,8 @@ focused.add_argument("--organization-flows-only", action="store_true",
                      help="Check organization claim, sign-in, account link and grant withdrawal")
 focused.add_argument("--portable-presets-only", action="store_true",
                      help="Move appearance, registration and defaults between installed workspaces")
+focused.add_argument("--unified-presets-only", action="store_true",
+                     help="Exercise the six-kind unified preset lifecycle and management UI")
 focused.add_argument("--visual-highlights-only", action="store_true",
                      help="Generate and render a private reel through a controlled visual model")
 focused.add_argument("--ai-usage-only", action="store_true",
@@ -128,6 +130,8 @@ if args.organization_flows_only and args.only != "fresh":
     p.error("--organization-flows-only requires --only fresh")
 if args.portable_presets_only and args.only != "fresh":
     p.error("--portable-presets-only requires --only fresh")
+if args.unified_presets_only and args.only != "fresh":
+    p.error("--unified-presets-only requires --only fresh")
 if args.visual_highlights_only and args.only != "fresh":
     p.error("--visual-highlights-only requires --only fresh")
 if args.ai_usage_only and args.only != "fresh":
@@ -554,7 +558,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
             or args.team_only or args.cutover_only or args.library_batch_only or args.panorama_only
             or args.event_setup_only or args.caption_generation_only or args.parity_journeys_only
             or args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only
-            or args.portable_presets_only or args.organization_flows_only or args.ai_usage_only):
+            or args.portable_presets_only or args.unified_presets_only or args.organization_flows_only or args.ai_usage_only):
         editor_master = root / "editor-master.mp4"
         editor_fixture(editor_master)
         timeline_green, timeline_music = timeline_fixtures(root)
@@ -626,7 +630,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         page.get_by_role("link", name="Open operator console").click()
                         page.get_by_role("main").get_by_role("link", name="Move from Vimeo", exact=True).click()
                     if (args.webinar_mail_only or args.organization_analytics_only or args.visual_highlights_only
-                            or args.portable_presets_only or args.organization_flows_only or args.ai_usage_only):
+                            or args.portable_presets_only or args.unified_presets_only or args.organization_flows_only or args.ai_usage_only):
                         keys = json.loads((home / "operator.json").read_text(encoding="utf8"))
                         if args.webinar_mail_only:
                             results.append(dict(webinar_mail=check_webinar_mail(browser, base, keys["operator"], mail_relay)))
@@ -646,6 +650,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                         elif args.portable_presets_only:
                             results.append(dict(portable_presets=rehearse_portable_presets(
                                 browser, base, home, candidate_env, keys["operator"])))
+                        elif args.unified_presets_only:
+                            from installed_unified_presets import check_unified_presets
+
+                            results.append(dict(unified_presets=check_unified_presets(
+                                browser, base, {"Authorization": "Bearer " + keys["operator"]})))
                         elif args.ai_usage_only:
                             from installed_ai_usage import check_ai_usage
 
@@ -1045,6 +1054,9 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                     section2_navigation_help_activity = check_section2_navigation_activity(
                         pw, browser, base, home, auth, root,
                     )
+                    from installed_unified_presets import check_unified_presets
+
+                    unified_presets = check_unified_presets(browser, base, auth)
                     with replacement.open("rb") as stream:
                         tour_upload = requests.post(
                             base + "/api/library/uploads",
@@ -1097,6 +1109,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as setup:
                             event_regions=event_regions,
                             installed_four_role_journey=installed_four_role_journey,
                             section2_navigation_help_activity=section2_navigation_help_activity,
+                            unified_presets=unified_presets,
                             workspace_tours=workspace_tours,
                         )
                     )

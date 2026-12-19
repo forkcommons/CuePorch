@@ -3,8 +3,8 @@
 import base64
 import binascii
 import hashlib
-import json
 import re
+import sqlite3
 
 from flask import abort, render_template, request
 from werkzeug.exceptions import Forbidden
@@ -15,6 +15,7 @@ import library_privacy
 import library_registration
 import library_upload_metadata
 import review_settings
+import safe_json
 from team_brand_kits import FONT_BYTES, validate_font
 
 
@@ -112,16 +113,22 @@ def import_defaults(con, actor, kind, record, settings, body, replace, enforce_s
     requires_password = record.get("requires_new_password")
     if type(requires_password) is not bool:
         abort(400, "Include the preset's password requirement.")
-    password = body.get("password")
-    if (requires_password or (not review and settings.get("visibility") == "password")) and not password:
+    password, remove_password = review_settings.requested_password(body)
+    protected = requires_password or (
+        not review and settings.get("visibility") == "password"
+    )
+    if protected and password is None:
         abort(400, "Enter a new password to import this protected preset.")
-    if "password" in body:
-        settings = settings | {"password": password}
+    payload = dict(settings)
+    if password is not None:
+        payload["password"] = password
 
     if review:
-        review_settings.save_defaults(con, settings)
+        if remove_password:
+            payload["remove_password"] = True
+        review_settings.save_defaults(con, payload)
     else:
-        library_privacy.save_upload_defaults(con, actor, settings, enforce_sharing)
+        library_privacy.save_upload_defaults(con, actor, payload, enforce_sharing)
 
 
 def appearance_settings(con, record, replace, package=None):
@@ -141,14 +148,14 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
 
     @app.get("/api/team/presets")
     def list_presets():
-        actor = staff()
         same_origin(secure_site(origin))
-        try:
-            credential_owner()
-            owner = True
-        except Forbidden:
-            owner = False
-        with tx() as con:
+        with tx(write=False) as con:
+            actor = staff(con, touch=False)
+            try:
+                credential_owner(con, touch=False)
+                owner = True
+            except Forbidden:
+                owner = False
             entries = []
             if owner:
                 entries.extend(dict(row, kind=APPEARANCE) for row in con.execute(
@@ -163,12 +170,12 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
 
     @app.get("/api/team/presets/export")
     def export_preset():
-        actor = staff()
         same_origin(secure_site(origin))
         kind, name, surface = (request.args.get(field) for field in ("kind", "name", "surface"))
-        if kind != UPLOAD:
-            credential_owner()
-        with tx() as con:
+        with tx(write=False) as con:
+            actor = staff(con, touch=False)
+            if kind != UPLOAD:
+                credential_owner(con, touch=False)
             if kind == APPEARANCE:
                 row = con.execute("SELECT name,surface,settings FROM video_appearance_preset WHERE surface=? AND name=?",
                                   (surface, name)).fetchone()
@@ -180,36 +187,44 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                 abort(400, "Choose an appearance, registration, review or upload preset.")
             if row is None:
                 abort(404, "Choose a saved preset.")
-            record = dict(row, settings=json.loads(row["settings"]))
+            raw = safe_json.loads(row["settings"])
+            record = dict(row, settings=raw if isinstance(raw, dict) else {})
             if "requires_new_password" in record:
                 record["requires_new_password"] = bool(record["requires_new_password"])
             return private(package_for(con, kind, record))
 
     @app.get("/api/team/presets/appearance")
     def export_appearance_preset():
-        credential_owner()
         same_origin(secure_site(origin))
         surface, name = request.args.get("surface"), request.args.get("name")
-        if surface is None and name is None:
-            return private("", 204)
-        with tx() as con:
+        with tx(write=False) as con:
+            credential_owner(con, touch=False)
+            if surface is None and name is None:
+                return private("", 204)
             row = con.execute("""SELECT name,settings FROM video_appearance_preset
                               WHERE surface=? AND name=?""", (surface, name)).fetchone()
             if row is None:
                 abort(404, "Choose a saved appearance preset to export.")
+            raw = safe_json.loads(row["settings"])
             return private(package_for(con, APPEARANCE, dict(surface=surface, name=row["name"],
-                                                            settings=json.loads(row["settings"]))))
+                                                            settings=raw if isinstance(raw, dict) else {})))
 
     @app.post("/api/team/presets/appearance")
     def import_appearance_preset():
-        credential_owner()
+        actor = credential_owner()
         request.max_content_length = PRESET_BYTES
         body = json_mutation(secure_site(origin), "X-CuePorch-Team")
         record, replace = body.get("record"), body.get("replace", False)
-        if body.get("kind") != APPEARANCE or not isinstance(record, dict) or type(replace) is not bool:
+        if (body.get("kind") != APPEARANCE or not isinstance(record, dict) or type(replace) is not bool
+                or not safe_json.within_depth(record.get("settings"))):
             abort(400, "Choose a CuePorch appearance preset file.")
         with tx() as con:
             appearance_settings(con, record, replace, package=body)
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, actor)
+            except sqlite3.OperationalError:
+                pass
             surface = record["surface"]
             name = con.execute("SELECT name FROM video_appearance_preset WHERE surface=? AND name=?",
                                (surface, record["name"].strip())).fetchone()["name"]
@@ -223,7 +238,8 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
         kind, record, replace = body.get("kind"), body.get("record"), body.get("replace", False)
         if kind != UPLOAD:
             credential_owner()
-        if not isinstance(record, dict) or not isinstance(record.get("settings"), dict) or type(replace) is not bool:
+        if (not isinstance(record, dict) or not isinstance(record.get("settings"), dict)
+                or type(replace) is not bool or not safe_json.within_depth(record.get("settings"))):
             abort(400, "Choose a portable preset record and whether to replace existing settings.")
         # A portable settings object never supplies a password or password hash.
         settings = {key: value for key, value in record["settings"].items() if key not in ("password", "password_hash")}
@@ -233,8 +249,7 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                 appearance_settings(con, record | {"settings": settings}, replace, package=package)
             elif kind == REGISTRATION:
                 name = library_registration.text_field(record.get("name"), "a registration preset name", 80, True)
-                source = "event" if settings.get("attendance_analytics") else "video"
-                values = library_registration.validation(library_registration.DEFAULT | settings, source)
+                values = library_registration.validate_preset(settings)
                 if package is not None:
                     restore_assets(con, kind, values, package)
                 library_registration.check_images(con, values)
@@ -246,9 +261,19 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                         settings = review_settings.DEFAULTS | settings
                     else:
                         settings.setdefault(library_upload_metadata.FIELD, {})
-                    if record.get("requires_new_password") is False and settings.get("visibility") != "password":
-                        body = body | {"password": ""}
+                if (record.get("requires_new_password") is False
+                        and settings.get("visibility") != "password"):
+                    supplied, _ = review_settings.requested_password(body)
+                    if supplied is None:
+                        body = {
+                            key: value for key, value in body.items() if key != "password"
+                        } | {"remove_password": True}
                 import_defaults(con, actor, kind, record, settings, body, replace, enforce_sharing)
             else:
                 abort(400, "Choose an appearance, registration, review or upload preset.")
+            try:
+                import unified_presets
+                unified_presets.sync_from_legacy(con, actor)
+            except sqlite3.OperationalError:
+                pass
         return private({"imported": kind})

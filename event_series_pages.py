@@ -1,17 +1,19 @@
 """Operator-managed landing pages for programs of related live events."""
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import os
 import uuid
 from urllib.parse import urlencode
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import abort, make_response, redirect, render_template, request, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import event_schedule
+import event_settings
 import event_series_collections
 import event_series_hosts
 import event_series_locale
@@ -21,6 +23,7 @@ import library_events
 from library_folders import visible_folders
 import library_privacy
 import public_search_metadata
+import safe_json
 from browser_account_security import private, secure_site, workspace_session
 from library_analytics import source_origin
 from library_interactivity import text_field
@@ -58,6 +61,130 @@ VISIBILITIES = ("private", "public", "team", "password")
 UPCOMING_MODES = ("all", "next", "grouped")
 
 
+def decode_localization(raw):
+    localization = deepcopy(event_series_locale.DEFAULTS)
+    if not isinstance(raw, dict):
+        return localization
+    base = raw.get("base")
+    if isinstance(base, str) and base in event_series_locale.LANGUAGES:
+        localization["base"] = base
+    translations = raw.get("translations")
+    if not isinstance(translations, dict):
+        return localization
+    for language, entry in translations.items():
+        if len(localization["translations"]) >= 6:
+            break
+        if (not isinstance(language, str) or language not in event_series_locale.LANGUAGES
+                or language == localization["base"] or not isinstance(entry, dict)):
+            continue
+        published = entry.get("published", False)
+        if type(published) is not bool:
+            published = False
+        item = {"published": published}
+        for key, limit in (("title", 128), ("description", 5000),
+                           ("date_label", 100), ("timezone_label", 100)):
+            value = entry.get(key, "")
+            item[key] = value if isinstance(value, str) and len(value.strip()) <= limit else ""
+        content = {}
+        raw_content = entry.get("content")
+        if isinstance(raw_content, dict):
+            for group, (_, _, limit) in event_series_locale.CONTENT_FIELDS.items():
+                rows = raw_content.get(group)
+                if not isinstance(rows, list):
+                    continue
+                cleaned = []
+                for row in rows:
+                    if (isinstance(row, dict) and set(row) == {"source", "text"}
+                            and isinstance(row["source"], str) and isinstance(row["text"], str)
+                            and 0 < len(row["source"].strip()) <= limit
+                            and len(row["text"].strip()) <= limit):
+                        if row["text"].strip():
+                            cleaned.append({"source": row["source"].strip(), "text": row["text"].strip()})
+                if cleaned:
+                    content[group] = cleaned
+        item["content"] = content
+        localization["translations"][language] = item
+    return localization
+
+
+def decode_presentation_settings(raw):
+    presentation = deepcopy(event_series_presentation.DEFAULTS)
+    if not isinstance(raw, dict):
+        return presentation
+    blocks = raw.get("blocks")
+    if (isinstance(blocks, list)
+            and all(isinstance(block, str) and block in event_series_presentation.BLOCKS for block in blocks)
+            and len(set(blocks)) == len(blocks)):
+        presentation["blocks"] = list(blocks)
+    accent = raw.get("accent")
+    if (isinstance(accent, str) and len(accent) == 7 and accent[0] == "#"
+            and all(char in "0123456789abcdefABCDEF" for char in accent[1:])):
+        presentation["accent"] = accent.lower()
+    if type(raw.get("dark")) is bool:
+        presentation["dark"] = raw["dark"]
+    for key in ("logo", "hero_image"):
+        value = raw.get(key)
+        if value is None or isinstance(value, str):
+            presentation[key] = value
+    for key, limit in (("date_label", 100), ("timezone_label", 100)):
+        value = raw.get(key)
+        if isinstance(value, str) and len(value.strip()) <= limit:
+            presentation[key] = value.strip()
+    navigation = raw.get("navigation")
+    if isinstance(navigation, list):
+        presentation["navigation"] = [
+            {"label": item["label"].strip(), "href": item["href"]}
+            for item in navigation
+            if isinstance(item, dict) and set(item) == {"label", "href"}
+            and isinstance(item["label"], str) and isinstance(item["href"], str)
+            and item["label"].strip()
+        ]
+    faq = raw.get("faq")
+    if isinstance(faq, list):
+        presentation["faq"] = [
+            {"question": item["question"].strip(), "answer": item["answer"].strip()}
+            for item in faq[:20]
+            if isinstance(item, dict) and set(item) == {"question", "answer"}
+            and isinstance(item["question"], str) and isinstance(item["answer"], str)
+            and item["question"].strip() and item["answer"].strip()
+        ]
+    return presentation
+
+
+def decode_settings(raw):
+    settings = deepcopy(DEFAULTS)
+    saved = safe_json.loads(raw)
+    if not isinstance(saved, dict):
+        return settings
+    title = saved.get("title")
+    if isinstance(title, str) and len(title) <= 128:
+        settings["title"] = title
+    description = saved.get("description")
+    if isinstance(description, str) and len(description) <= 5000:
+        settings["description"] = description
+    if saved.get("visibility") in VISIBILITIES:
+        settings["visibility"] = saved["visibility"]
+    custom_host = saved.get("custom_host")
+    if isinstance(custom_host, str) and len(custom_host) <= 253:
+        settings["custom_host"] = custom_host
+    if saved.get("upcoming_mode") in UPCOMING_MODES:
+        settings["upcoming_mode"] = saved["upcoming_mode"]
+    events = saved.get("events")
+    if isinstance(events, list):
+        settings["events"] = list(dict.fromkeys(item for item in events if isinstance(item, str)))
+    hidden = saved.get("hidden_recordings")
+    if isinstance(hidden, list):
+        settings["hidden_recordings"] = [
+            {"event": item["event"], "opens": item["opens"]}
+            for item in hidden
+            if isinstance(item, dict) and set(item) == {"event", "opens"}
+            and isinstance(item.get("event"), str) and type(item.get("opens")) is int
+        ]
+    settings["localization"] = decode_localization(saved.get("localization"))
+    settings["presentation"] = decode_presentation_settings(saved.get("presentation"))
+    return settings
+
+
 def password_hash(con, uid):
     row = con.execute(
         "SELECT password_hash FROM live_series_access WHERE series=?", (uid,)
@@ -69,6 +196,8 @@ def requested_password(body, values, previous=None):
     password = body.get("view_password", "")
     if not isinstance(password, str) or len(password) > 256:
         abort(422, "Enter a password of up to 256 characters.")
+    if not password.strip():
+        password = ""
     if values["visibility"] != "password":
         return None
     if not (password or previous):
@@ -236,7 +365,9 @@ def validate(con, body, prior, allowed_hosts):
 def choice_list(con):
     items = []
     for row in con.execute("SELECT id, settings FROM live_event ORDER BY id").fetchall():
-        settings = json.loads(row["settings"])
+        settings = event_settings.decode(row["settings"])
+        if settings is None:
+            continue
         items.append(dict(id=row["id"], title=settings["title"], visibility=settings["visibility"]))
     items.sort(key=lambda item: (item["title"], item["id"]))
     return items
@@ -251,8 +382,13 @@ def replay_choices(con):
         "ORDER BY o.opens DESC, e.id"
     ).fetchall()
     for row in rows:
-        settings = json.loads(row["settings"])
-        tz = ZoneInfo(settings["schedule"]["timezone"])
+        settings = event_settings.decode(row["settings"])
+        if settings is None or not isinstance(settings.get("schedule"), dict):
+            continue
+        try:
+            tz = ZoneInfo(settings["schedule"]["timezone"])
+        except (TypeError, ValueError, KeyError, ZoneInfoNotFoundError):
+            continue
         opens = row["opens"]
         items.append(dict(
             event=row["id"],
@@ -264,25 +400,20 @@ def replay_choices(con):
 
 
 def read_alias(con, hostname):
-    row = con.execute(
-        "SELECT * FROM live_series_page WHERE json_extract(settings,'$.custom_host')=?",
-        (hostname,),
-    ).fetchone()
-    if row is None:
+    if not hostname:
         abort(404)
-    return row
+    for row in con.execute("SELECT * FROM live_series_page"):
+        if decode_settings(row["settings"])["custom_host"] == hostname:
+            return row
+    abort(404)
 
 
 def require_unique_host(con, uid, custom_host):
     if not custom_host:
         return
-    dup = con.execute(
-        "SELECT 1 FROM live_series_page AS same "
-        "WHERE json_extract(same.settings,'$.custom_host')=? AND same.id <> ?",
-        (custom_host, uid),
-    ).fetchone()
-    if dup:
-        abort(409)
+    for row in con.execute("SELECT id,settings FROM live_series_page WHERE id<>?", (uid,)):
+        if decode_settings(row["settings"])["custom_host"] == custom_host:
+            abort(409)
 
 
 def watch_url(row, settings, status, allowed_hosts):
@@ -296,7 +427,7 @@ def watch_url(row, settings, status, allowed_hosts):
 
 
 def summary(con, row, allowed_hosts):
-    settings = DEFAULTS | json.loads(row["settings"])
+    settings = decode_settings(row["settings"])
     status = series_status(con, row, settings)
     return dict(
         id=row["id"],
@@ -326,7 +457,9 @@ def page_events(con, settings, preview=False, audience="public", link_origin="")
         f"SELECT * FROM live_event WHERE id IN ({marks})", tuple(ids)
     ).fetchall()
     for row in rows:
-        event = json.loads(row["settings"])
+        event = event_settings.decode(row["settings"])
+        if event is None or not isinstance(event.get("schedule"), dict):
+            continue
         mode = event["visibility"]
         visible = library_events.publication(con, row, event)
         can_link = (
@@ -461,7 +594,7 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
                 event_series_collections.set_folder(con, uid, None)
                 con.execute("DELETE FROM live_series_page WHERE id=?", (row["id"],))
                 return ("", 204)
-            prior = DEFAULTS | json.loads(row["settings"])
+            prior = decode_settings(row["settings"])
             values = validate(con, body.get("settings"), prior, allowed_hosts)
             require_unique_host(con, uid, values["custom_host"])
             previous_digest = password_hash(con, uid)
@@ -507,7 +640,7 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
 
         with tx() as con:
             row = read_alias(con, alias)
-            settings = DEFAULTS | json.loads(row["settings"])
+            settings = decode_settings(row["settings"])
             if (
                 series_status(con, row, settings) != "eligible"
                 or settings["visibility"] != "team"
@@ -551,7 +684,7 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
             abort(404)
         with tx() as con:
             row = read_alias(con, alias) if alias else series_row(con, slug, by_slug=True)
-            settings = DEFAULTS | json.loads(row["settings"])
+            settings = decode_settings(row["settings"])
             token = request.args.get("preview")
             if alias and token is not None:
                 abort(404)
