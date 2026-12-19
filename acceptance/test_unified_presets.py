@@ -20,6 +20,7 @@ from werkzeug.security import check_password_hash
 import institution
 import library_appearance
 import library_registration
+import review_settings
 import unified_presets
 from export_institution import export
 from installed_brand_kits import FIXTURE_FONT
@@ -3325,6 +3326,314 @@ def test_unified_presets_deep_legacy_upload_guards_skip_corrupt_rows(workspace):
         ).fetchone()["settings"] == deep_json
 
 
+def test_unified_presets_deep_parsed_json_api_inputs_are_rejected(workspace):
+    ws = workspace
+    deep_arrays = {
+        depth: "[" * depth + "]" * depth for depth in (1000, 1100, 1200, 1500)
+    }
+    for depth, deep_array in deep_arrays.items():
+        deep_settings = '{"theme":"dark","background":"#224466","logo":' + deep_array + "}"
+        create_raw = (
+            '{"kind":"watch","name":"Deep parsed watch ' + str(depth) + '","settings":'
+            + deep_settings + "}"
+        )
+        assert isinstance(json.loads(create_raw), dict)
+        created = ws.client.post(
+            "/api/presets", headers=ws.mut, data=create_raw, content_type="application/json"
+        )
+        assert created.status_code == 400, created.get_data(as_text=True)
+    unparseable = "[" * 5000 + "]" * 5000
+    for endpoint, raw in (
+        (
+            "/api/presets",
+            '{"kind":"watch","name":"Deep unparseable watch","settings":' + unparseable + "}",
+        ),
+        (
+            "/api/presets/import",
+            '{"kind":"watch","replace":false,"record":{"name":"Deep unparseable watch",'
+            '"settings":' + unparseable + "}}",
+        ),
+        (
+            "/api/team/presets/import",
+            '{"kind":"video_appearance_preset","replace":false,"record":{"surface":"watch",'
+            '"name":"Deep unparseable appearance","settings":' + unparseable + "}}",
+        ),
+        (
+            "/api/team/presets/appearance",
+            '{"kind":"video_appearance_preset","replace":false,"record":{"surface":"watch",'
+            '"name":"Deep unparseable appearance","settings":' + unparseable + "}}",
+        ),
+    ):
+        response = ws.client.post(
+            endpoint, headers=ws.mut, data=raw, content_type="application/json"
+        )
+        assert response.status_code == 400, response.get_data(as_text=True)
+    deep_settings = '{"theme":"dark","background":"#224466","logo":' + deep_arrays[1500] + "}"
+
+    base = ws.client.post("/api/presets", headers=ws.mut, json={
+        "kind": "watch", "name": "Shallow watch",
+        "settings": {"theme": "dark", "background": "#224466"},
+    })
+    assert base.status_code == 201, base.get_data(as_text=True)
+    base = base.get_json()
+    base_settings = base["settings"]
+    update_raw = (
+        '{"revision":' + json.dumps(base["revision"]) + ',"settings":' + deep_settings + "}"
+    )
+    assert isinstance(json.loads(update_raw), dict)
+    updated = ws.client.put(
+        f"/api/presets/{base['id']}", headers=ws.mut,
+        data=update_raw, content_type="application/json",
+    )
+    assert updated.status_code == 400, updated.get_data(as_text=True)
+
+    import_raw = (
+        '{"kind":"watch","replace":false,"record":{"name":"Deep imported watch","settings":'
+        + deep_settings + "}}"
+    )
+    assert isinstance(json.loads(import_raw), dict)
+    imported = ws.client.post(
+        "/api/presets/import", headers=ws.mut, data=import_raw, content_type="application/json"
+    )
+    assert imported.status_code == 400, imported.get_data(as_text=True)
+
+    portable_raw = (
+        '{"kind":"video_appearance_preset","replace":false,"record":{"surface":"watch",'
+        '"name":"Deep portable appearance","settings":' + deep_settings + "}}"
+    )
+    assert isinstance(json.loads(portable_raw), dict)
+    for endpoint in ("/api/team/presets/import", "/api/team/presets/appearance"):
+        response = ws.client.post(
+            endpoint, headers=ws.mut, data=portable_raw, content_type="application/json"
+        )
+        assert response.status_code == 400, response.get_data(as_text=True)
+
+    with closing(sqlite3.connect(ws.db)) as db:
+        stored = db.execute(
+            "SELECT settings,revision FROM workspace_preset WHERE id=?", (base["id"],)
+        ).fetchone()
+        assert stored[1] == base["revision"]
+        assert json.loads(stored[0]) == base_settings
+        for name in (
+            *(f"Deep parsed watch {depth}" for depth in deep_arrays),
+            "Deep unparseable watch", "Deep unparseable appearance",
+            "Deep imported watch", "Deep portable appearance",
+        ):
+            assert db.execute(
+                "SELECT 1 FROM workspace_preset WHERE name=?", (name,)
+            ).fetchone() is None
+            assert db.execute(
+                "SELECT 1 FROM video_appearance_preset WHERE name=?", (name,)
+            ).fetchone() is None
+
+
+def test_unified_presets_deep_parsed_legacy_reads_and_promotion_stay_available(workspace):
+    ws = workspace
+    client = ws.client
+    nested = {depth: "[" * depth + "]" * depth for depth in (1000, 1100, 1200, 1500)}
+    deep_watch = '{"theme":"dark","background":"#224466","logo":' + nested[1500] + "}"
+    deep_form = '{"enabled":true,"heading":"Deep form","appearance":{"logo":' + nested[1000] + "}}"
+    deep_review = '{"auto_create":true,"dark":true,"logo":' + nested[1200] + "}"
+    deep_upload = (
+        '{"visibility":"public","embed":"domains","domains":[' + nested[1500] + '],'
+        '"download":true,"upload_metadata":{"embed_preset":' + nested[1100] + "}}"
+    )
+    deep_preset = (
+        '{"visibility":"public","embed":"disabled","domains":[],"download":false,'
+        '"upload_metadata":{"embed_preset":' + nested[1200] + "}}"
+    )
+    for raw in (deep_watch, deep_form, deep_review, deep_upload, deep_preset):
+        assert isinstance(json.loads(raw), dict)
+
+    work = upload_video(ws, "Deep legacy read work")
+    folder = create_folder(ws, "Deep legacy folder")
+    opens = datetime.now(timezone.utc) + timedelta(days=2)
+    event = client.post("/api/live-events", headers=ws.mut, json={
+        "title": "Deep legacy read event",
+        "schedule": {
+            "start": opens.strftime("%Y-%m-%dT%H:%M"),
+            "end": (opens + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"),
+            "repeat": "none", "timezone": "UTC",
+        },
+        "visibility": "public", "type": "live", "latency": "standard",
+        "save_replay": True, "slug": "deep-legacy-read-event",
+    })
+    assert event.status_code == 201, event.get_data(as_text=True)
+    event_id = event.get_json()["id"]
+    shallow = client.post("/api/presets", headers=ws.mut, json={
+        "kind": "watch", "name": "Shallow watch",
+        "settings": {"theme": "dark", "background": "#224466"},
+    })
+    assert shallow.status_code == 201, shallow.get_data(as_text=True)
+    deep_id = uuid.uuid4().hex
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute("INSERT INTO video_appearance_preset VALUES('watch','DeepAppearance',?)", (deep_watch,))
+        db.execute("INSERT INTO viewer_form_preset VALUES('DeepRegistration',?)", (deep_form,))
+        db.execute("INSERT OR REPLACE INTO review_defaults VALUES(1,?,?)", (deep_review, "stored-hash"))
+        db.execute(
+            "INSERT OR REPLACE INTO library_upload_defaults VALUES('operator',?,?)",
+            (deep_upload, "stored-hash"),
+        )
+        db.execute("INSERT INTO video_appearance VALUES(?,'watch',?)", (work, deep_watch))
+        db.execute(
+            "INSERT INTO viewer_form VALUES('video',?,'deep-revision',?)", (work, deep_form)
+        )
+        db.execute(
+            "INSERT INTO viewer_form VALUES('event',?,'deep-revision',?)", (event_id, deep_form)
+        )
+        db.execute("INSERT INTO library_folder_upload_metadata VALUES(?,?)", (folder, deep_form))
+        db.execute("INSERT INTO library_folder_privacy VALUES(?,?,NULL)", (folder, deep_watch))
+        db.execute(
+            """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
+               requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (deep_id, "upload", "Deep stored upload", deep_preset, "deep-revision", None, 0, 0.0, 0.0),
+        )
+
+    review_defaults = client.get("/api/review-defaults", headers=ws.auth)
+    assert review_defaults.status_code == 200, review_defaults.get_data(as_text=True)
+    review_defaults = review_defaults.get_json()
+    assert review_defaults["logo"] is None
+    assert review_defaults["auto_create"] is False and review_defaults["dark"] is False
+    assert review_defaults["lifetime_seconds"] == review_settings.LIFETIME
+    assert review_defaults["password"] is True
+
+    upload_defaults = client.get("/api/library/upload-defaults", headers=ws.auth)
+    assert upload_defaults.status_code == 200, upload_defaults.get_data(as_text=True)
+    upload_defaults = upload_defaults.get_json()
+    assert upload_defaults["visibility"] == "private"
+    assert upload_defaults["embed"] == "disabled" and upload_defaults["domains"] == []
+    assert upload_defaults["upload_metadata"] == {} and upload_defaults["has_password"] is True
+
+    video_form = client.get(f"/api/library/work/{work}/registration", headers=ws.auth)
+    assert video_form.status_code == 200, video_form.get_data(as_text=True)
+    assert video_form.get_json()["presets"] == {}
+    event_form = client.get(f"/api/live-events/{event_id}/registration", headers=ws.auth)
+    assert event_form.status_code == 200, event_form.get_data(as_text=True)
+    assert event_form.get_json()["presets"] == {}
+
+    appearance = client.get(f"/api/library/work/{work}/appearance/watch", headers=ws.auth)
+    assert appearance.status_code == 200, appearance.get_data(as_text=True)
+    appearance = appearance.get_json()
+    assert appearance["is_default"] is True
+    assert "DeepAppearance" not in [preset["name"] for preset in appearance["presets"]]
+
+    folder_privacy = client.get(f"/api/library/folders/{folder}/privacy", headers=ws.auth)
+    assert folder_privacy.status_code == 200, folder_privacy.get_data(as_text=True)
+    folder_privacy = folder_privacy.get_json()
+    assert folder_privacy["settings"] is None
+    assert folder_privacy["upload_metadata"] == {}
+    assert folder_privacy["effective_upload_metadata"] == {}
+
+    legacy_exports = (
+        {"kind": "video_appearance_preset", "surface": "watch", "name": "DeepAppearance"},
+        {"kind": "viewer_form_preset", "name": "DeepRegistration"},
+        {"kind": "review_defaults"},
+        {"kind": "library_upload_defaults"},
+        {"surface": "watch", "name": "DeepAppearance"},
+    )
+    for index, query in enumerate(legacy_exports):
+        endpoint = "/api/team/presets/appearance" if index == 4 else "/api/team/presets/export"
+        exported = client.get(endpoint, headers=ws.auth, query_string=query)
+        assert exported.status_code == 200, exported.get_data(as_text=True)
+
+    listed = client.get("/api/presets", headers=ws.auth)
+    assert listed.status_code == 200, listed.get_data(as_text=True)
+    deep_listed = next(preset for preset in listed.get_json()["presets"] if preset["id"] == deep_id)
+    assert deep_listed["settings"] == {}
+    detail = client.get(f"/api/presets/{deep_id}", headers=ws.auth)
+    assert detail.status_code == 200, detail.get_data(as_text=True)
+    assert detail.get_json()["settings"] == {}
+    exported = client.get(f"/api/presets/{deep_id}/export", headers=ws.auth)
+    assert exported.status_code == 200, exported.get_data(as_text=True)
+    assert exported.get_json()["record"]["settings"] == {}
+
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        unified_presets.sync_from_legacy(db, "operator")
+
+    for kind in ("review", "upload"):
+        listed = client.get(f"/api/presets?kind={kind}", headers=ws.auth)
+        assert listed.status_code == 200, listed.get_data(as_text=True)
+        for preset in listed.get_json()["presets"]:
+            exported = client.get(f"/api/presets/{preset['id']}/export", headers=ws.auth)
+            assert exported.status_code == 200, exported.get_data(as_text=True)
+    review_presets = client.get("/api/presets?kind=review", headers=ws.auth).get_json()["presets"]
+    assert len(review_presets) == 1
+    assert review_presets[0]["name"] == "Workspace review defaults"
+    assert review_presets[0]["settings"] == review_settings.DEFAULTS
+    assert review_presets[0]["requires_new_password"] is True
+    upload_presets = client.get("/api/presets?kind=upload", headers=ws.auth).get_json()["presets"]
+    promoted_upload = next(
+        preset for preset in upload_presets if preset["name"] == "Workspace upload defaults"
+    )
+    assert promoted_upload["settings"] == {
+        "visibility": "private", "embed": "disabled", "domains": [], "download": False,
+    }
+    assert promoted_upload["requires_new_password"] is True
+
+
+def test_unified_presets_institution_export_skips_deep_parsed_rows(workspace):
+    ws = workspace
+    nested = {depth: "[" * depth + "]" * depth for depth in (1000, 1100, 1200, 1500)}
+    parsed_deep = '{"theme":"dark","background":"#224466","logo":' + nested[1200] + "}"
+    parsed_deep_upload = '{"visibility":"public","embed":"disabled","logo":' + nested[1500] + "}"
+    parsed_deep_registration = (
+        '{"enabled":true,"heading":"Deep","appearance":{"logo":' + nested[1000] + "}}"
+    )
+    unparseable_deep = "[" * 5000 + "]" * 5000
+    for raw in (parsed_deep, parsed_deep_upload, parsed_deep_registration):
+        assert isinstance(json.loads(raw), dict)
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.execute(
+            "INSERT INTO video_appearance_preset VALUES('watch','Valid appearance',?)",
+            (json.dumps({"theme": "dark", "background": "#224466"}),),
+        )
+        db.execute(
+            "INSERT INTO viewer_form_preset VALUES('Valid registration',?)",
+            (json.dumps({"enabled": True, "heading": "Valid export form"}),),
+        )
+        db.execute(
+            "INSERT INTO library_upload_defaults VALUES('operator',?,NULL)",
+            (json.dumps({"visibility": "private", "embed": "disabled", "domains": [], "download": False}),),
+        )
+        db.execute(
+            """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
+               requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (uuid.uuid4().hex, "watch", "Valid workspace watch",
+             json.dumps({"theme": "dark", "background": "#224466",
+                         "password": "workspace-secret-marker",
+                         "details": {"password_hash": "nested-secret-marker"}}),
+             "valid", None, 0, 0.0, 0.0),
+        )
+        db.execute(
+            """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
+               requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (uuid.uuid4().hex, "upload", "Deep parsed export", parsed_deep_upload,
+             "deep-parsed", None, 0, 0.0, 0.0),
+        )
+        db.execute("INSERT OR REPLACE INTO review_defaults VALUES(1,?,NULL)", (parsed_deep_registration,))
+        db.execute("INSERT INTO video_appearance_preset VALUES('watch','Deep parsed appearance',?)", (parsed_deep,))
+        db.execute("INSERT INTO video_appearance_preset VALUES('watch','Unparseable appearance',?)", (unparseable_deep,))
+        db.execute("INSERT INTO viewer_form_preset VALUES('Deep parsed registration',?)", (parsed_deep_registration,))
+        db.execute("INSERT INTO viewer_form_preset VALUES('Unparseable registration',?)", (unparseable_deep,))
+        db.execute("INSERT OR REPLACE INTO library_upload_defaults VALUES('deep-actor',?,NULL)", (parsed_deep_upload,))
+        db.execute("INSERT INTO library_upload_defaults VALUES('unparseable-actor',?,NULL)", (unparseable_deep,))
+
+    target = ws.tmp / "deep-preset-export"
+    export(ws.root, ws.db, target)
+    raw = (target / "rights-and-routes.json").read_text(encoding="utf-8")
+    rights = json.loads(raw)
+    assert "workspace-secret-marker" not in raw and "nested-secret-marker" not in raw
+    assert rights["workspace_preset"][0]["settings"] == {
+        "theme": "dark", "background": "#224466", "details": {},
+    }
+    assert [row["name"] for row in rights["workspace_preset"]] == ["Valid workspace watch"]
+    assert [row["name"] for row in rights["video_appearance_preset"]] == ["Valid appearance"]
+    assert [row["name"] for row in rights["viewer_form_preset"]] == ["Valid registration"]
+    assert rights["review_defaults"] == []
+    assert [row["actor"] for row in rights["library_upload_defaults"]] == ["operator"]
+
+
 def test_unified_presets_registration_image_references_must_be_strings(workspace):
     ws = workspace
     malformed = [
@@ -3437,6 +3746,59 @@ def test_unified_presets_sharing_policy_withdrawal_resets_upload_presets(workspa
     })
     assert uploaded.status_code == 201, uploaded.get_data(as_text=True)
     assert uploaded.get_json()["visibility"] == "private"
+
+
+def test_unified_presets_list_valued_legacy_visibility_survives_sharing_withdrawal(workspace):
+    ws = workspace
+    legacy = json.dumps({
+        "visibility": ["password"], "embed": "anywhere", "domains": [], "download": False,
+        "upload_metadata": {"license": "cc0"},
+    })
+    with closing(sqlite3.connect(ws.db)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("INSERT INTO library_upload_defaults VALUES('operator',?,NULL)", (legacy,))
+        unified_presets.sync_from_legacy(db, "operator")
+        promoted = db.execute(
+            """SELECT id,settings FROM workspace_preset
+               WHERE kind='upload' AND legacy_key='upload:operator'"""
+        ).fetchone()
+        assert promoted is not None
+        assert json.loads(promoted["settings"]) == {
+            "visibility": "private", "embed": "disabled", "domains": [], "download": False,
+            "upload_metadata": {"license": "cc0"},
+        }
+        malformed_id = uuid.uuid4().hex
+        db.execute(
+            """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
+               requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (malformed_id, "upload", "Malformed upload option",
+             json.dumps({"visibility": ["password"], "embed": "disabled", "domains": [], "download": False}),
+             "malformed", None, 0, 0.0, 0.0),
+        )
+        unified_presets.reconcile_withdrawn_upload_modes(db, {"password"})
+        unchanged = db.execute(
+            "SELECT settings FROM workspace_preset WHERE id=?", (malformed_id,)
+        ).fetchone()["settings"]
+        assert json.loads(unchanged)["visibility"] == ["password"]
+
+    policy = ws.client.get("/api/team/sharing-policy", headers=ws.auth)
+    assert policy.status_code == 200, policy.get_data(as_text=True)
+    policy = policy.get_json()
+    rules = policy["rules"]
+    rules["admin"]["modes"] = ["private"]
+    changed = ws.client.put("/api/team/sharing-policy", headers=ws.mut, json={
+        "revision": policy["revision"], "rules": rules,
+    })
+    assert changed.status_code == 200, changed.get_data(as_text=True)
+
+    listed = ws.client.get("/api/presets?kind=upload", headers=ws.auth)
+    assert listed.status_code == 200, listed.get_data(as_text=True)
+    presets = {preset["id"]: preset for preset in listed.get_json()["presets"]}
+    assert presets[promoted["id"]]["settings"]["visibility"] == "private"
+    assert presets[malformed_id]["settings"]["visibility"] == ["password"]
+    defaults = ws.client.get("/api/library/upload-defaults", headers=ws.auth)
+    assert defaults.status_code == 200, defaults.get_data(as_text=True)
+    assert defaults.get_json()["visibility"] == "private"
 
 
 def test_legacy_team_preset_gets_are_read_only_and_writer_tolerant(workspace):

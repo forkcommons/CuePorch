@@ -10,6 +10,7 @@ from flask import abort, request
 
 from library_thumbnail import thumbnail_type
 from library_trash import hidden
+import safe_json
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS video_appearance(
@@ -55,7 +56,10 @@ def read_settings(con, uid, surface):
     row = con.execute(
         "SELECT settings FROM video_appearance WHERE work=? AND surface=?", (uid, surface)
     ).fetchone()
-    return expanded_settings(surface, json.loads(row[0])) if row else None
+    if not row:
+        return None
+    raw = safe_json.loads(row[0])
+    return expanded_settings(surface, raw) if isinstance(raw, dict) else None
 
 
 def imported_settings(work, surface):
@@ -210,8 +214,10 @@ def save_preset(con, surface, name, values, *, replace=True):
     name = name.strip()
     if not replace:
         row = con.execute("SELECT settings FROM video_appearance_preset WHERE surface=? AND name=?", (surface, name)).fetchone()
-        if row and expanded_settings(surface, json.loads(row["settings"])) != values:
-            abort(409, "An appearance preset already uses this name and surface.")
+        if row:
+            raw = safe_json.loads(row["settings"])
+            if not isinstance(raw, dict) or expanded_settings(surface, raw) != values:
+                abort(409, "An appearance preset already uses this name and surface.")
     con.execute("""INSERT INTO video_appearance_preset VALUES(?,?,?) ON CONFLICT(surface,name)
                    DO UPDATE SET settings=excluded.settings""", (surface, name, json.dumps(values)))
 
@@ -266,12 +272,14 @@ def register(app, tx, staff, credential_owner, get_work, read_works, title_for, 
                             previous.pop("custom_font", None)
                             store(con, member, surface, previous | theme)
             current = read_settings(con, uid, surface)
-            presets = {
-                row["name"]: expanded_settings(surface, json.loads(row["settings"])) for row in con.execute(
-                    "SELECT name,settings FROM video_appearance_preset WHERE surface=? ORDER BY name",
-                    (surface,),
-                )
-            }
+            presets = {}
+            for row in con.execute(
+                "SELECT name,settings FROM video_appearance_preset WHERE surface=? ORDER BY name",
+                (surface,),
+            ):
+                raw = safe_json.loads(row["settings"])
+                if isinstance(raw, dict):
+                    presets[row["name"]] = expanded_settings(surface, raw)
             settings = resolve_settings(con, work, surface) or surface_defaults(surface)
             logos = {values["logo"] for values in [settings, *presets.values()] if values["logo"]}
             images = {digest: brand_image(con, digest, root=root, work=work, surface=surface) for digest in logos}

@@ -6,6 +6,7 @@ from flask import abort, request
 
 import library_privacy as sharing
 import library_upload_metadata as upload_metadata
+import safe_json
 from library_trash import hidden
 
 SCHEMA = """
@@ -31,7 +32,9 @@ def closest(con, folder):
 def apply_to_works(con, action, works, rule, enforce_sharing):
     if not rule:
         return 0
-    settings = json.loads(rule["settings"])
+    settings = safe_json.loads(rule["settings"])
+    if not isinstance(settings, dict):
+        return 0
     affected = 0
     for work in works:
         if sharing.editable(work) and not sharing.protected_route(con, work["id"]):
@@ -84,7 +87,8 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
                     upload_metadata.save_folder_defaults(con, folder, body[upload_metadata.FIELD])
                 if enabled:
                     settings, password = sharing.requested_settings(body, direct["password_hash"] if direct else None)
-                    enforce_sharing(con, settings=settings, prior=json.loads(direct["settings"]) if direct else None)
+                    prior = safe_json.loads(direct["settings"]) if direct else None
+                    enforce_sharing(con, settings=settings, prior=prior if isinstance(prior, dict) else None)
                     con.execute(
                         """INSERT INTO library_folder_privacy VALUES(?,?,?) ON CONFLICT(folder) DO UPDATE SET
                            settings=excluded.settings,password_hash=excluded.password_hash""",
@@ -96,13 +100,14 @@ def register(app, tx, staff, action, read_works, sharing_access, enforce_sharing
                 elif enabled is False:
                     con.execute("DELETE FROM library_folder_privacy WHERE folder=?", (folder,))
             effective = closest(con, folder)
+            effective_settings = safe_json.loads(effective["settings"]) if effective else None
             own_metadata, inherited_metadata = upload_metadata.folder_defaults(con, folder)
             appearance_presets = upload_metadata.appearance_presets(con)
             allowed = sharing_access(con)
         return dict(
             enabled=bool(effective and effective["folder"] == folder),
             inherited=bool(effective and effective["folder"] != folder),
-            settings=json.loads(effective["settings"]) if effective else None,
+            settings=effective_settings if isinstance(effective_settings, dict) else None,
             has_password=bool(effective and effective["password_hash"]),
             upload_metadata=own_metadata,
             effective_upload_metadata=inherited_metadata,

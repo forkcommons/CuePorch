@@ -3,7 +3,6 @@
 import base64
 import binascii
 import hashlib
-import json
 import re
 import sqlite3
 
@@ -16,6 +15,7 @@ import library_privacy
 import library_registration
 import library_upload_metadata
 import review_settings
+import safe_json
 from team_brand_kits import FONT_BYTES, validate_font
 
 
@@ -187,7 +187,8 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                 abort(400, "Choose an appearance, registration, review or upload preset.")
             if row is None:
                 abort(404, "Choose a saved preset.")
-            record = dict(row, settings=json.loads(row["settings"]))
+            raw = safe_json.loads(row["settings"])
+            record = dict(row, settings=raw if isinstance(raw, dict) else {})
             if "requires_new_password" in record:
                 record["requires_new_password"] = bool(record["requires_new_password"])
             return private(package_for(con, kind, record))
@@ -204,8 +205,9 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
                               WHERE surface=? AND name=?""", (surface, name)).fetchone()
             if row is None:
                 abort(404, "Choose a saved appearance preset to export.")
+            raw = safe_json.loads(row["settings"])
             return private(package_for(con, APPEARANCE, dict(surface=surface, name=row["name"],
-                                                            settings=json.loads(row["settings"]))))
+                                                            settings=raw if isinstance(raw, dict) else {})))
 
     @app.post("/api/team/presets/appearance")
     def import_appearance_preset():
@@ -213,7 +215,8 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
         request.max_content_length = PRESET_BYTES
         body = json_mutation(secure_site(origin), "X-CuePorch-Team")
         record, replace = body.get("record"), body.get("replace", False)
-        if body.get("kind") != APPEARANCE or not isinstance(record, dict) or type(replace) is not bool:
+        if (body.get("kind") != APPEARANCE or not isinstance(record, dict) or type(replace) is not bool
+                or not safe_json.within_depth(record.get("settings"))):
             abort(400, "Choose a CuePorch appearance preset file.")
         with tx() as con:
             appearance_settings(con, record, replace, package=body)
@@ -235,7 +238,8 @@ def register(app, tx, staff, credential_owner, origin, enforce_sharing):
         kind, record, replace = body.get("kind"), body.get("record"), body.get("replace", False)
         if kind != UPLOAD:
             credential_owner()
-        if not isinstance(record, dict) or not isinstance(record.get("settings"), dict) or type(replace) is not bool:
+        if (not isinstance(record, dict) or not isinstance(record.get("settings"), dict)
+                or type(replace) is not bool or not safe_json.within_depth(record.get("settings"))):
             abort(400, "Choose a portable preset record and whether to replace existing settings.")
         # A portable settings object never supplies a password or password hash.
         settings = {key: value for key, value in record["settings"].items() if key not in ("password", "password_hash")}

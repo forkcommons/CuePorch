@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from flask import (
     Flask,
+    Request,
     Response,
     abort,
     g,
@@ -40,6 +41,7 @@ from flask import (
 from waitress import serve
 
 import network_runtime
+import safe_json
 
 from cueporch import dump, verify
 from catalog import video_version_key
@@ -198,6 +200,21 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+class _JSONRequest(Request):
+    def get_json(self, force=False, silent=False, cache=True):
+        try:
+            value = super().get_json(force=force, silent=silent, cache=cache)
+        except RecursionError as error:
+            if silent:
+                return None
+            return self.on_json_loading_failed(error)
+        if not safe_json.within_depth(value):
+            if silent:
+                return None
+            return self.on_json_loading_failed(ValueError("JSON is nested too deeply."))
+        return value
+
+
 def create_app(root, database, operator, institution, simulation=None, *,
                initial_branding=None, organization_policy=None, server=True):
     if len(operator) < 24:
@@ -323,6 +340,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
         if current_schema < SCHEMA_VERSION:
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     app = Flask(__name__)
+    app.request_class = _JSONRequest
     app.extensions["account_reset_delivery"] = account_recovery.ResetDelivery()
     app.config["MAX_CONTENT_LENGTH"] = 65536
     app.config["WORKSPACE_COOKIE_SCOPE"] = hmac.digest(
@@ -419,6 +437,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
     cloudfront_bandwidth.register(app, tx, staff)
 
     def credential_owner(con=None, *, touch=True):
+        if g.get("event_api_actor"):
+            abort(403, "Only the workspace Owner can manage these credentials.")
         actor = staff(con, touch=touch)
         member = team_member(con, touch=touch)
         if member and member["role"] != "owner":

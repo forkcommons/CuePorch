@@ -7,6 +7,7 @@ from flask import abort
 
 import content_rating
 import subtitles
+import safe_json
 
 
 SCHEMA = """
@@ -98,18 +99,20 @@ def apply_appearance(con, uid, metadata):
     import library_appearance as appearance
 
     embed = preset(con, "embed", metadata.get("embed_preset"))
-    if embed:
-        appearance.store(con, uid, "embed", json.loads(embed["settings"]))
+    embed_settings = safe_json.loads(embed["settings"]) if embed else None
+    if isinstance(embed_settings, dict):
+        appearance.store(con, uid, "embed", embed_settings)
     page = preset(con, "watch", metadata.get("page_preset"))
     theme = theme_preset(con, metadata.get("theme_preset"))
-    if page or theme:
+    page_settings = safe_json.loads(page["settings"]) if page else None
+    theme_settings = safe_json.loads(theme["settings"]) if theme else None
+    if isinstance(page_settings, dict) or isinstance(theme_settings, dict):
         values = appearance.surface_defaults("watch")
-        if page:
-            values.update(json.loads(page["settings"]))
-        if theme:
-            settings = json.loads(theme["settings"])
+        if isinstance(page_settings, dict):
+            values.update(page_settings)
+        if isinstance(theme_settings, dict):
             values.pop("custom_font", None)
-            values.update({key: settings[key] for key in appearance.PAGE_FIELDS | {"custom_font"} if key in settings})
+            values.update({key: theme_settings[key] for key in appearance.PAGE_FIELDS | {"custom_font"} if key in theme_settings})
         appearance.store(con, uid, "watch", values)
 
 
@@ -125,7 +128,9 @@ def folder_defaults(con, folder):
         ORDER BY a.distance DESC""", (folder,))
     own, effective = {}, {}
     for row in rows:
-        choices = json.loads(row["settings"])
+        choices = safe_json.loads(row["settings"])
+        if not isinstance(choices, dict):
+            continue
         effective.update(choices)
         if row["id"] == folder:
             own = choices

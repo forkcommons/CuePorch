@@ -4,6 +4,7 @@ import json
 import math
 import time
 import uuid
+from contextlib import contextmanager
 
 from flask import abort, render_template, request
 from werkzeug.exceptions import HTTPException
@@ -18,6 +19,7 @@ import library_registration
 import library_upload_metadata
 import review_feedback
 import review_settings
+import safe_json
 import workspace_preset_import
 from library_trash import hidden
 
@@ -79,6 +81,8 @@ def _legacy_keys_match(existing_key, legacy_key, existing_name, name):
 
 def _workspace_owner(con, actor):
     if not isinstance(actor, str) or not actor:
+        return False
+    if actor.startswith("event-api:"):
         return False
     if not actor.startswith("team:"):
         return True
@@ -151,23 +155,22 @@ def _encoded(settings):
 
 
 def _decode_legacy_json(raw):
-    try:
-        return json.loads(raw)
-    except (TypeError, ValueError, RecursionError):
-        return None
+    return safe_json.loads(raw)
 
 
 def _settings(row):
-    value = json.loads(row["settings"])
+    value = safe_json.loads(row["settings"], {})
     return value if isinstance(value, dict) else {}
 
 
 def _scrub(value):
-    if isinstance(value, dict):
-        return {key: _scrub(item) for key, item in value.items() if key not in SECRET_KEYS}
-    if isinstance(value, list):
-        return [_scrub(item) for item in value]
-    return value
+    return safe_json.scrub(value, SECRET_KEYS)
+
+
+def _scrub_input(value, message="Choose valid preset settings."):
+    if not safe_json.within_depth(value):
+        abort(400, message)
+    return _scrub(value)
 
 
 def _review_settings(con, settings):
@@ -207,6 +210,65 @@ def _upload_settings(con, settings):
     if has_metadata:
         result[library_upload_metadata.FIELD] = metadata
     return result
+
+
+def _legacy_upload_metadata(metadata):
+    if not isinstance(metadata, dict):
+        return None
+    result = {}
+    for key, value in metadata.items():
+        if key not in library_upload_metadata.FIELDS:
+            continue
+        try:
+            validated = library_upload_metadata.validate({key: value})
+        except (HTTPException, TypeError, ValueError):
+            continue
+        if key in validated:
+            result[key] = validated[key]
+    return result
+
+
+def _legacy_upload_settings(raw):
+    if not isinstance(raw, dict):
+        raw = {}
+    visibility = raw.get("visibility")
+    if not isinstance(visibility, str) or visibility not in library_privacy.MODES:
+        privacy = library_privacy.DEFAULTS.copy()
+    else:
+        embed = raw.get("embed")
+        if embed not in ("disabled", "anywhere", "domains"):
+            embed = "disabled"
+        raw_domains = raw.get("domains")
+        domains = []
+        if embed == "domains" and isinstance(raw_domains, list) and len(raw_domains) <= 50:
+            for entry in raw_domains:
+                if not isinstance(entry, str):
+                    continue
+                try:
+                    domains.append(library_privacy.normalize_domain(entry))
+                except (ValueError, UnicodeError):
+                    continue
+        domains = sorted(set(domains))
+        download = raw.get("download")
+        if type(download) is not bool:
+            download = False
+        if visibility == "embed_only" and embed == "disabled":
+            visibility, embed, domains = "private", "disabled", []
+        elif embed == "domains" and not domains:
+            embed = "disabled"
+            if visibility == "embed_only":
+                visibility = "private"
+        privacy = (
+            library_privacy.DEFAULTS.copy()
+            if visibility == "private"
+            else dict(visibility=visibility, embed=embed, domains=domains, download=download)
+        )
+    settings = dict(privacy)
+    if library_upload_metadata.FIELD in raw:
+        metadata = _legacy_upload_metadata(raw[library_upload_metadata.FIELD])
+        if metadata is not None:
+            settings[library_upload_metadata.FIELD] = metadata
+    return settings
 
 
 def _normalize(con, kind, settings):
@@ -328,12 +390,12 @@ def _remove_preset_row(con, uid):
 
 def _cleanup_stale_shared_legacy(con):
     appearance = {}
-    for row in con.execute("SELECT surface,name FROM video_appearance_preset"):
+    for row in con.execute("SELECT surface,name FROM video_appearance_preset").fetchall():
         if not isinstance(row["name"], str):
             continue
         appearance.setdefault(row["surface"], set()).add(row["name"].strip())
     registrations = {
-        row["name"].strip() for row in con.execute("SELECT name FROM viewer_form_preset")
+        row["name"].strip() for row in con.execute("SELECT name FROM viewer_form_preset").fetchall()
         if isinstance(row["name"], str)
     }
     last_id = ""
@@ -399,9 +461,9 @@ def _sync_registration_legacy_row(con, row):
 def _sync_shared_legacy(con, limit=None):
     if limit is None:
         for row in con.execute(
-                "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name"):
+                "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name").fetchall():
             _sync_appearance_legacy_row(con, row)
-        for row in con.execute("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
+        for row in con.execute("SELECT name,settings FROM viewer_form_preset ORDER BY name").fetchall():
             _sync_registration_legacy_row(con, row)
     else:
         remaining, cursor = limit, None
@@ -478,9 +540,7 @@ def _sync_shared_legacy(con, limit=None):
     ).fetchone()
     if review is not None:
         raw = _decode_legacy_json(review["settings"])
-        if not isinstance(raw, dict):
-            raw = {}
-        settings = {key: raw.get(key, default) for key, default in review_settings.DEFAULTS.items()}
+        settings = review_settings.normalize(raw)
         requires = bool(review["password_hash"])
         default = _default_preset(con, "review")
         linked = con.execute(
@@ -508,15 +568,7 @@ def _sync_upload_legacy(con, actor):
     ).fetchone()
     if upload is not None:
         raw = _decode_legacy_json(upload["settings"])
-        if not isinstance(raw, dict):
-            raw = {}
-        has_metadata = library_upload_metadata.FIELD in raw
-        metadata = raw.get(library_upload_metadata.FIELD, {})
-        settings = library_privacy.DEFAULTS | {
-            key: raw.get(key, default) for key, default in library_privacy.DEFAULTS.items()
-        }
-        if has_metadata and isinstance(metadata, dict):
-            settings[library_upload_metadata.FIELD] = metadata
+        settings = _legacy_upload_settings(raw)
         requires = bool(upload["password_hash"])
         key = f"upload:{actor}"
         linked = con.execute(
@@ -554,7 +606,8 @@ def reconcile_withdrawn_upload_modes(con, removed):
         return
     for row in con.execute("SELECT * FROM workspace_preset WHERE kind='upload'").fetchall():
         raw = _decode_legacy_json(row["settings"])
-        if not isinstance(raw, dict) or raw.get("visibility") not in removed:
+        visibility = raw.get("visibility") if isinstance(raw, dict) else None
+        if not isinstance(visibility, str) or visibility not in removed:
             continue
         settings = dict(raw)
         settings.update(library_privacy.DEFAULTS)
@@ -569,33 +622,51 @@ def reconcile_withdrawn_upload_modes(con, removed):
         )
 
 
+@contextmanager
+def _sync_transaction(con):
+    if con.in_transaction:
+        yield
+        return
+    con.execute("PRAGMA busy_timeout=30000")
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        con.rollback()
+        raise
+    else:
+        con.commit()
+
+
 def sync_from_legacy(con, actor):
     """Make legacy per-feature presets visible in the unified store without losing edits."""
-    if not _workspace_owner(con, actor):
+    if not isinstance(actor, str) or not actor or not _workspace_owner(con, actor):
         return
-    _sync_shared_legacy(con)
-    _sync_upload_legacy(con, actor)
+    with _sync_transaction(con):
+        _sync_shared_legacy(con)
+        _sync_upload_legacy(con, actor)
 
 
 def backfill_legacy(con):
     """Bounded startup promotion of pre-existing legacy presets into the unified store."""
-    _sync_shared_legacy(con, LEGACY_BACKFILL_LIMIT)
-    actors = [
-        row["actor"] for row in con.execute(
-            """SELECT d.actor FROM library_upload_defaults d
-               WHERE (d.actor='operator' OR EXISTS (
-                          SELECT 1 FROM team_member m
-                          WHERE m.removed IS NULL AND m.role='owner'
-                            AND d.actor='team:' || m.id))
-                 AND NOT EXISTS (
-                     SELECT 1 FROM workspace_preset w
-                     WHERE w.kind='upload' AND w.legacy_key='upload:' || d.actor)
-               ORDER BY d.actor LIMIT ?""",
-            (LEGACY_BACKFILL_OWNERS,),
-        )
-    ]
-    for actor in actors:
-        _sync_upload_legacy(con, actor)
+    with _sync_transaction(con):
+        _sync_shared_legacy(con, LEGACY_BACKFILL_LIMIT)
+        actors = [
+            row["actor"] for row in con.execute(
+                """SELECT d.actor FROM library_upload_defaults d
+                   WHERE (d.actor='operator' OR EXISTS (
+                              SELECT 1 FROM team_member m
+                              WHERE m.removed IS NULL AND m.role='owner'
+                                AND d.actor='team:' || m.id))
+                     AND NOT EXISTS (
+                         SELECT 1 FROM workspace_preset w
+                         WHERE w.kind='upload' AND w.legacy_key='upload:' || d.actor)
+                   ORDER BY d.actor LIMIT ?""",
+                (LEGACY_BACKFILL_OWNERS,),
+            )
+        ]
+        for actor in actors:
+            _sync_upload_legacy(con, actor)
 
 
 def _placement_folder(con, uid):
@@ -768,7 +839,8 @@ def theme_settings(con, name):
     row = con.execute(
         "SELECT settings FROM workspace_preset WHERE kind='theme' AND name=?", (name,)
     ).fetchone()
-    return json.loads(row["settings"]) if row is not None else None
+    raw = _decode_legacy_json(row["settings"]) if row is not None else None
+    return raw if isinstance(raw, dict) else None
 
 
 def _default_id(con, kind):
@@ -1184,9 +1256,10 @@ def _apply_upload_folder(con, action, read_works, folder, row, body, enforce_sha
     normalized, password_hash = library_privacy.requested_settings(
         privacy, direct["password_hash"] if direct is not None else None
     )
+    prior = _decode_legacy_json(direct["settings"]) if direct is not None else None
     enforce_sharing(
         con, settings=normalized,
-        prior=json.loads(direct["settings"]) if direct is not None else None,
+        prior=prior if isinstance(prior, dict) else None,
     )
     con.execute(
         """INSERT INTO library_folder_privacy VALUES(?,?,?) ON CONFLICT(folder) DO UPDATE SET
@@ -1285,7 +1358,7 @@ def _create_preset(con, body, actor, enforce_sharing):
     if kind not in KINDS:
         abort(400, "Choose a supported preset kind.")
     name = _check_name(body.get("name"))
-    raw = _scrub(body.get("settings"))
+    raw = _scrub_input(body.get("settings"))
     if not isinstance(raw, dict):
         abort(400, "Choose valid preset settings.")
     settings = _normalize(con, kind, raw)
@@ -1335,7 +1408,7 @@ def _update_preset(con, row, body, actor, enforce_sharing):
     old_name = row["name"]
     name = _check_name(body["name"]) if "name" in body else old_name
     if "settings" in body:
-        raw = _scrub(body["settings"])
+        raw = _scrub_input(body["settings"])
         if not isinstance(raw, dict):
             abort(400, "Choose valid preset settings.")
         settings = _normalize(con, kind, raw)
@@ -1527,7 +1600,7 @@ def _import_preset(con, body, actor, enforce_sharing):
     if type(replace) is not bool:
         abort(400, "Choose whether to replace an existing preset.")
     kind = _import_kind(body, record)
-    raw = _scrub(record["settings"])
+    raw = _scrub_input(record["settings"], "Choose a portable preset record.")
     name = _check_name(record.get("name") or body.get("name"))
     package = body if ("version" in body or "assets" in body) else None
     requires_record = record.get("requires_new_password")

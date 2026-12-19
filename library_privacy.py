@@ -34,6 +34,7 @@ import library_upload_metadata
 import library_registration
 import library_analytics
 import regional_availability
+import safe_json
 import library_salesforce_video_engagement as video_reports
 import library_hubspot_media_events as media_events
 from browser_account_security import json_mutation, private, same_origin, secure_site
@@ -200,7 +201,10 @@ def get_privacy(con, uid):
 
 def current_settings(con, uid):
     row = get_privacy(con, uid)
-    return json.loads(row["settings"]) if row else DEFAULTS
+    if not row:
+        return DEFAULTS
+    settings = safe_json.loads(row["settings"])
+    return settings if isinstance(settings, dict) else DEFAULTS
 
 
 def try_password(con, operator, uid, value, password_hash):
@@ -461,8 +465,15 @@ def actor_upload_defaults(con, actor):
         "SELECT settings,password_hash FROM library_upload_defaults WHERE actor=?", (actor,)
     ).fetchone()
     if row:
-        settings = json.loads(row["settings"])
+        settings = safe_json.loads(row["settings"])
+        if not isinstance(settings, dict):
+            return DEFAULTS.copy(), row["password_hash"], {}
         metadata = settings.pop(library_upload_metadata.FIELD, {})
+        if not isinstance(metadata, dict):
+            metadata = {}
+        visibility = settings.get("visibility")
+        if not isinstance(visibility, str) or visibility not in MODES:
+            return DEFAULTS.copy(), row["password_hash"], metadata
         return settings, row["password_hash"], metadata
     try:
         import unified_presets

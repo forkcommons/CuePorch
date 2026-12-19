@@ -11,6 +11,7 @@ from flask import abort, request
 from werkzeug.security import generate_password_hash
 
 import review_feedback
+import safe_json
 
 LIFETIME = 30 * 86400
 SCHEMA = """
@@ -32,13 +33,29 @@ DEFAULTS = {
 }
 
 
+def normalize(settings):
+    if not isinstance(settings, dict):
+        settings = {}
+    updated = {key: settings.get(key, default) for key, default in DEFAULTS.items()}
+    for key, default in DEFAULTS.items():
+        if type(default) is bool and type(updated[key]) is not bool:
+            updated[key] = default
+    lifetime = updated["lifetime_seconds"]
+    if (type(lifetime) not in (int, float) or not 0 < lifetime < 253402300799 - time.time()
+            or not math.isfinite(lifetime)):
+        updated["lifetime_seconds"] = LIFETIME
+    if updated["logo"] is not None and not isinstance(updated["logo"], str):
+        updated["logo"] = None
+    return updated
+
+
 def read_defaults(con):
     row = con.execute(
         "SELECT settings,password_hash FROM review_defaults WHERE id=1"
     ).fetchone()
-    return DEFAULTS | json.loads(row["settings"]) if row else DEFAULTS.copy(), row[
-        "password_hash"
-    ] if row else None
+    if row:
+        return normalize(safe_json.loads(row["settings"], {})), row["password_hash"]
+    return DEFAULTS.copy(), None
 
 
 def requested_password(body):
@@ -62,7 +79,8 @@ def appearance(con, uid):
     row = con.execute(
         "SELECT settings FROM review_appearance WHERE link=?", (uid,)
     ).fetchone()
-    return APPEARANCE | json.loads(row[0]) if row else APPEARANCE.copy()
+    raw = safe_json.loads(row[0], {}) if row else {}
+    return APPEARANCE | (raw if isinstance(raw, dict) else {})
 
 
 def write_appearance(con, uid, body):

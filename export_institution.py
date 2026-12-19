@@ -14,17 +14,10 @@ from live_slide_recovery import copy_decks, has_table
 from portable_live_bindings import export_bindings
 from subtitle_translation_batches import export_history
 from protected_dash_recovery import FOLDER as PROTECTED_DASH
+import safe_json
 
 
 def export_presets(db, root):
-    def scrub(value):
-        if isinstance(value, dict):
-            return {key: scrub(item) for key, item in value.items()
-                    if key not in ("password", "password_hash")}
-        if isinstance(value, list):
-            return [scrub(item) for item in value]
-        return value
-
     queries = {
         "video_appearance_preset": "SELECT surface,name,settings FROM video_appearance_preset ORDER BY surface,name",
         "viewer_form_preset": "SELECT name,settings FROM viewer_form_preset ORDER BY name",
@@ -40,13 +33,20 @@ def export_presets(db, root):
             continue
         presets[name] = records = []
         for row in db.execute(query):
-            record = dict(row, settings=json.loads(row["settings"]))
+            raw = safe_json.loads(row["settings"])
+            if not isinstance(raw, dict):
+                continue
+            record = dict(
+                row,
+                settings=(
+                    safe_json.scrub(raw, ("password", "password_hash"))
+                    if name == "workspace_preset" else raw
+                ),
+            )
             if "requires_new_password" in record:
                 record["requires_new_password"] = bool(record["requires_new_password"])
             if "requires_password" in record:
                 record["requires_password"] = bool(record["requires_password"])
-            if name == "workspace_preset":
-                record["settings"] = scrub(record["settings"])
             records.append(record)
 
     artwork = {}
@@ -57,6 +57,8 @@ def export_presets(db, root):
         if isinstance(row["settings"].get("appearance"), dict):
             styles.append(row["settings"]["appearance"])
     for style in styles:
+        if not isinstance(style, dict):
+            continue
         for digest in (style.get("logo"), style.get("background_image")):
             if digest is None:
                 continue

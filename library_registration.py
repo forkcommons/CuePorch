@@ -17,6 +17,7 @@ from library_appearance import brand_image
 from library_interactivity import image_id, text_field, web_link
 import registration_csv
 import registration_locale
+import safe_json
 import vimeo_registration_history
 
 
@@ -78,7 +79,7 @@ def read_form(con, kind, subject):
     row = con.execute("SELECT revision,settings FROM viewer_form WHERE kind=? AND subject=?",
                       (kind, subject)).fetchone()
     if row:
-        return row["revision"], configured(json.loads(row["settings"]))
+        return row["revision"], configured(safe_json.loads(row["settings"]))
     if kind == "video":
         try:
             import unified_presets
@@ -458,7 +459,7 @@ def csv_cell(value):
 def save_preset(con, name, settings, *, replace=True):
     if not replace:
         row = con.execute("SELECT settings FROM viewer_form_preset WHERE name=?", (name,)).fetchone()
-        if row and configured(json.loads(row["settings"])) != settings:
+        if row and configured(safe_json.loads(row["settings"])) != settings:
             abort(409, "A registration preset already uses this name.")
     con.execute("""INSERT INTO viewer_form_preset VALUES(?,?) ON CONFLICT(name) DO UPDATE SET
                    settings=excluded.settings""", (name, json.dumps(settings)))
@@ -535,7 +536,7 @@ def vimeo_account_form(con, account):
     ).fetchone()
     if not row:
         return None
-    settings = configured(json.loads(row["settings"]))
+    settings = configured(safe_json.loads(row["settings"]))
     source_enabled = row["source_enabled"]
     return dict(account=row["account"], revision=row["revision"], source=row["source_uri"],
                 settings=settings, source_enabled=None if source_enabled is None else bool(source_enabled),
@@ -604,10 +605,13 @@ def operator_form(con, kind, uid, protected_public=False, *, duration=None, vime
             con.execute("""INSERT INTO viewer_form VALUES(?,?,?,?) ON CONFLICT(kind,subject) DO UPDATE SET
                            revision=excluded.revision,settings=excluded.settings""", (kind, uid, revision, json.dumps(config)))
     watch = showcase_watch_totals(con, uid) if kind == "showcase" else {}
+    presets = {}
+    for row in con.execute("SELECT name,settings FROM viewer_form_preset ORDER BY name"):
+        raw = safe_json.loads(row["settings"])
+        if isinstance(raw, dict):
+            presets[row["name"]] = configured(raw)
     return dict(revision=revision, settings=config, protected_public=protected_public, vimeo_source=vimeo_source,
-                presets={row["name"]: configured(json.loads(row["settings"])) for row in con.execute(
-                    "SELECT name,settings FROM viewer_form_preset ORDER BY name"
-                )},
+                presets=presets,
                 registrants=[dict(email=row["email"], registered=row["registered"], answers=json.loads(row["answers"]),
                                   **({"watch_seconds": watch.get(row["email"])} if kind == "showcase" else {}))
                              for row in registrant_rows(con, kind, uid, limit=100)])
