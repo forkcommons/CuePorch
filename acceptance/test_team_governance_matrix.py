@@ -78,6 +78,9 @@ def _defer_timeline_editor(monkeypatch):
         def start(self):
             pass
 
+        def is_alive(self):
+            return self.thread.is_alive()
+
         def join(self, timeout=None):
             if self.thread.is_alive():
                 self.thread.join(timeout)
@@ -86,11 +89,13 @@ def _defer_timeline_editor(monkeypatch):
             self.thread.start()
 
     def factory(*args, **kwargs):
-        worker = DeferredThread(*args, **kwargs)
-        created.append(worker)
-        return worker
+        if kwargs.get("name") == "CuePorch editor":
+            worker = DeferredThread(*args, **kwargs)
+            created.append(worker)
+            return worker
+        return threading.Thread(*args, **kwargs)
 
-    monkeypatch.setattr("timeline_jobs.Thread", factory)
+    monkeypatch.setattr("local_model.Thread", factory)
     return created
 
 

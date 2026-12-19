@@ -10,6 +10,7 @@ import sqlite3
 from cueporch import checksum
 from live_slide_recovery import has_table
 import library_privacy
+import safe_json
 import team_ai_policy
 import team_group_roles
 import team_sharing_policy
@@ -47,9 +48,12 @@ def _json(text, label):
         raise ValueError(label + " contains an invalid JSON constant.")
 
     try:
-        return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
-    except (TypeError, ValueError) as error:
+        parsed = json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+    except (TypeError, ValueError, RecursionError) as error:
         raise ValueError(label + " contains invalid JSON.") from error
+    if not safe_json.within_depth(parsed):
+        raise ValueError(label + " is nested too deeply.")
+    return parsed
 
 
 def _object(value, label):
@@ -232,9 +236,13 @@ def export_governance(db):
         rows = []
         for row in db.execute("SELECT work,settings,revision" + policy_column +
                               " FROM library_privacy ORDER BY work"):
+            try:
+                settings = _decode_privacy_settings(row["settings"], "Stored privacy settings")
+            except ValueError:
+                continue
             record = dict(
                 work=_text_field(row["work"], "Stored privacy state"),
-                settings=_decode_privacy_settings(row["settings"], "Stored privacy settings"),
+                settings=settings,
                 revision=_text_field(row["revision"], "Stored privacy state"),
             )
             if "policy_role" in columns:

@@ -3492,7 +3492,7 @@ def test_unified_presets_deep_parsed_legacy_reads_and_promotion_stay_available(w
             "INSERT INTO viewer_form VALUES('event',?,'deep-revision',?)", (event_id, deep_form)
         )
         db.execute("INSERT INTO library_folder_upload_metadata VALUES(?,?)", (folder, deep_form))
-        db.execute("INSERT INTO library_folder_privacy VALUES(?,?,NULL)", (folder, deep_watch))
+        db.execute("INSERT INTO library_folder_privacy(folder,settings,password_hash) VALUES(?,?,NULL)", (folder, deep_watch))
         db.execute(
             """INSERT INTO workspace_preset(id,kind,name,settings,revision,legacy_key,
                requires_password,created,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -4045,7 +4045,7 @@ def test_sharing_policy_withdrawal_tolerates_corrupt_legacy_privacy_rows(workspa
             ("valid-policy", valid, "stored-hash", "rev-valid"),
         )
         db.execute(
-            "INSERT INTO library_privacy_change VALUES(?,?,?,?,NULL,?,NULL)",
+            "INSERT INTO library_privacy_change(work,settings,password_hash,revision,share_key,approval,listing) VALUES(?,?,?,?,NULL,?,NULL)",
             ("valid-change", valid, "stored-hash", "rev-valid", "approval-valid"),
         )
         db.execute(
@@ -4053,7 +4053,7 @@ def test_sharing_policy_withdrawal_tolerates_corrupt_legacy_privacy_rows(workspa
             ("valid-upload", valid_upload, "stored-hash"),
         )
         db.execute(
-            "INSERT INTO library_folder_privacy VALUES(?,?,?)",
+            "INSERT INTO library_folder_privacy(folder,settings,password_hash) VALUES(?,?,?)",
             ("valid-folder", valid, "stored-hash"),
         )
         for index, raw in enumerate(corrupt):
@@ -4062,7 +4062,7 @@ def test_sharing_policy_withdrawal_tolerates_corrupt_legacy_privacy_rows(workspa
                 (f"bad-policy-{index}", raw, "stored-hash", "rev-bad"),
             )
             db.execute(
-                "INSERT INTO library_privacy_change VALUES(?,?,?,?,NULL,?,NULL)",
+                "INSERT INTO library_privacy_change(work,settings,password_hash,revision,share_key,approval,listing) VALUES(?,?,?,?,NULL,?,NULL)",
                 (f"bad-change-{index}", raw, "stored-hash", "rev-bad", f"approval-bad-{index}"),
             )
             db.execute(
@@ -4070,7 +4070,7 @@ def test_sharing_policy_withdrawal_tolerates_corrupt_legacy_privacy_rows(workspa
                 (f"bad-upload-{index}", raw, "stored-hash"),
             )
             db.execute(
-                "INSERT INTO library_folder_privacy VALUES(?,?,?)",
+                "INSERT INTO library_folder_privacy(folder,settings,password_hash) VALUES(?,?,?)",
                 (f"bad-folder-{index}", raw, "stored-hash"),
             )
 
