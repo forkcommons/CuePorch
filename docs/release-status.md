@@ -1,6 +1,39 @@
-# CuePorch 0.6.1, 0.6.0, 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
+# CuePorch 0.7.0, 0.6.1, 0.6.0, 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
 
-## CuePorch 0.6.1 (Published December 18, 2026)
+## CuePorch 0.7.0 (Published December 18, 2026)
+
+Public release tag [`v0.7.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.7.0) points to commit `8d61d3099ae72654f76e1e1114bb1fff69858e4b` (tree `1f7da12eae6533aff4b4998a1574586e8aec956b`).
+
+### Source verification
+
+- **Exact-commit Acceptance CI (`50439869669`):** [Acceptance CI `50439869669`](https://github.com/forkcommons/CuePorch/actions/runs/50439869669) passed on `8d61d30`.
+- **Mechanical release gate:** `python packaging/verify_release.py --version 0.7.0 --require-arches amd64,arm64` returned `RESULT: PASS` (exit `0`).
+- **Previous `v0.6.1` baseline:** [Acceptance CI `50371971170`](https://github.com/forkcommons/CuePorch/actions/runs/50371971170) passed on `67b2c92` with `515 passed, 6 skipped, 56 subtests passed` (historical baseline kept below).
+
+### Release assets and container image
+
+| Asset | Bytes | SHA-256 | Signing / Verification |
+| --- | ---: | --- | --- |
+| `CuePorch-0.7.0-Windows-x64-Setup.exe` | 68,899,616 | `d6cdd338d28355299aa591a83305fec7722cb77e47a02c76f9097d1cbd43a8bb` | Azure Authenticode `Valid` (`CN=Scott Converse`, Microsoft timestamped, [Setup run `50440300541`](https://github.com/scottconverse/civiccast/actions/runs/50440300541)) · Hash-bound `signed-windows-acceptance` PASS ([run `50440435205`](https://github.com/forkcommons/CuePorch/actions/runs/50440435205)) |
+| `CuePorch-0.7.0-macOS-arm64.pkg` | 65,208,984 | `0a743dc5a754c3a9b2404bcee04f60f475397a7585959f4a59bd6184244da245` | Developer ID signed, Apple notarized & stapled ([signing run `50439972158`](https://github.com/scottconverse-apps/cueporch-macos-signing/actions/runs/50439972158)). *Note: macOS Cutover CI ([run `50443444592`](https://github.com/forkcommons/CuePorch/actions/runs/50443444592)) ran on the unsigned `8d61d30` dev package (`ab4336fd2b184fdf5d65ae2ebf143efa9505b13601296333c83e3a9e5aa7bb33`), explicitly flagged by `packaging/verify_release.py` (`macos_cutover_unsigned_dev: true`).* |
+| `cueporch_0.7.0_amd64.deb` | 106,079,114 | `54d00c5b994fe6695bf4eb0da2d96a4c378165e24b676640242079412e7057f9` | Hash-bound Hosted Native CI PASS incl. live PeerTube ([run `50439906725`](https://github.com/forkcommons/CuePorch/actions/runs/50439906725)) |
+| `ghcr.io/forkcommons/cueporch:0.7.0` & `:latest` | OCI multi-arch index (`linux/amd64` + `linux/arm64`) | Anonymous pull HTTP `200` | Published on GHCR, native multi-arch manifest verified for `linux/amd64` and `linux/arm64` ([Container CI `50446501869`](https://github.com/forkcommons/CuePorch/actions/runs/50446501869)) |
+
+### What changed and what was verified in 0.7.0
+
+- **Bounded parallel social metrics (PR #356, `47e834d`):** `social_metrics.py` `measure()` provider lookups run in a bounded parallel pool (`MAX_WORKERS=8`) within the existing mockable provider boundary.
+- **Mechanical release gate (PR #357, `f7c8832`):** Added deterministic release-gate CLI `packaging/verify_release.py` with 85 offline tests (`acceptance/test_verify_release.py`), checking release identity, assets and hashes, GHCR manifests and required architectures, signed/hosted receipts, exact-commit Acceptance CI, and leftover tags. `python packaging/verify_release.py --version 0.7.0 --require-arches amd64,arm64` returned `RESULT: PASS` (exit `0`).
+- **Native multi-arch container builds (PR #358, `d9f5d06`):** `.github/workflows/container.yml` builds and smoke-tests native `linux/amd64` and `linux/arm64` images and publishes a multi-arch GHCR index; anonymous pull verification checks both platforms are present ([Container CI `50446501869`](https://github.com/forkcommons/CuePorch/actions/runs/50446501869)).
+- **Installed desktop organization flows and studio draft recovery (PR #359, `3b0744d`):** Added installed desktop checks for organization claim, sign-in, account-link, view-grant and withdrawal flows (`02.07`, `12.01–12.03`) and same-tab Live Studio scene/brand draft recovery (`acceptance/test_live_studio_recovery.py`).
+- **Live caption scheduler shutdown fix (PR #360, `93e8e59`):** Root-cause fix for live caption scheduler shutdown ordering and leaked background worker threads before database teardown.
+- **Email-safe GIF export and atomic bulk actions (PR #361, `8294783`):** Added bounded email-safe GIF / thumbnail-link export (`05.10`) and hardened atomic, deduplicated bulk delete/visibility actions (`03.07`) with role/policy checks and confirmation UX.
+- **Account navigation, player privacy and Web Push hardening (PR #362, `0161450`):** Completed unified account/profile navigation (`02.08`), combined player + privacy matrix hardening (`11.04`), and live Web Push delivery with endpoint validation and SSRF hardening (`06.05`).
+- **Release CI and packaging verification:** Exact-commit Acceptance CI (`50439869669`); Container CI (`50446501869`, multi-arch GHCR `:0.7.0` and `:latest`, anonymous pull HTTP `200`); Azure Authenticode signed Windows Setup (`50440300541`) with hash-bound `signed-windows-acceptance` PASS (`50440435205`); macOS Developer ID signing, Apple notarization and stapling (`50439972158`); hash-bound Hosted Native CI PASS incl. live PeerTube (`50439906725`); mechanical release gate `RESULT: PASS` (exit `0`). macOS Cutover CI (`50443444592`) ran on the unsigned `8d61d30` dev package (`ab4336fd...`), explicitly flagged by `packaging/verify_release.py` (`macos_cutover_unsigned_dev: true`).
+- **Verification boundary:** Validation uses synthetic media and local protocol fixtures plus the loopback PeerTube check and GHCR container `/healthz`/`/ready` smoke tests across both architectures. Live third-party vendor tenants (Vimeo, LinkedIn, CRM), full live station pilot, commercial DRM device certification, and multi-WAN TURN sustained load remain outside automated fixture claims.
+
+---
+
+## CuePorch 0.6.1 (Previous Release — Published December 18, 2026)
 
 Public release tag [`v0.6.1`](https://github.com/forkcommons/CuePorch/releases/tag/v0.6.1) points to commit `67b2c92b6ef6bce99d26ffb9cdfb18bef9c06241` (tree `da0d234b6341d5acae42806d4d5f619310bf113e`).
 
@@ -135,12 +168,12 @@ The final proof run includes test lifecycle/cleanup harness corrections, not pro
 
 ## Carry-forward limits
 
-- Installed desktop organization claim, sign-in, account-link, view-grant and withdrawal flows remain unverified. Organization membership, links and grants are distinct from workspace accounts and roles.
-- Recovery proof covers **saved** slides and saved scene references. Unsaved same-tab Live Studio scenes and brand recovery remain unverified.
+- Installed desktop organization claim, sign-in, account-link, view-grant and withdrawal flows now have installed-harness coverage (`acceptance/installed_organization_flows.py`), but live customer tenants and packaged-release field runs remain unverified. Organization membership, links and grants are distinct from workspace accounts and roles.
+- Recovery proof covers **saved** slides and saved scene references plus same-tab Live Studio scene and brand draft recovery (`acceptance/test_live_studio_recovery.py`); cross-tab, crash and other unsaved states remain unverified.
 - Provider fixtures do not establish live customer accounts, OAuth approval, marketplace availability or interoperability. Manual recording import is not automatic provider archive ingestion.
 - Mail delivery, weekly analytics and AI usage include source-only evidence. Relay acceptance is not mailbox delivery.
 - Sparse variable-frame-rate stepping (presentation times 0.1, 36 and 70 seconds) and prior folder versions have source evidence; exact installed behavior and other engines/providers remain unverified.
-- Review push evidence used controlled HTTPS and simulated push. Live latency and capacity evidence is bounded. Navigation visibility does not prove an access grant.
+- Review push covers live Web Push delivery with endpoint validation and SSRF hardening alongside controlled-HTTPS tests; live latency, capacity and real-device delivery evidence remain bounded. Navigation visibility does not prove an access grant.
 - Retained HTTPS evidence was inherited, not rerun on the frozen product. Isolated guest networks and real TURN do not establish separate-WAN operation.
 - No full Vimeo parity, sustained production scale, enterprise guarantee, commercial DRM certification or standalone mobile/TV/OTT application is claimed.
 - Future or announced-only upstream features are not counted as currently available equivalents.
