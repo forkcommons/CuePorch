@@ -1,7 +1,6 @@
 """Local timed speech for the translated subtitles of one retained video cut."""
 
 import base64
-from functools import lru_cache
 from html import unescape
 import json
 import os
@@ -37,6 +36,8 @@ MAC_STOCK = {
 FLITE_STOCK = {"awb": "en-gb", "kal": "en-us", "kal16": "en-us", "rms": "en-us", "slt": "en-us"}
 SAY_VOICE = re.compile(r"^(.+?)\s+([a-z]{2,3}_[A-Z]{2})\s+#", re.MULTILINE)
 FLITE_VOICE = re.compile(r"^\[Parsed_flite_0 [^\n]+?\] ([a-z0-9]+)\s*$", re.MULTILINE)
+_FLITE_BACKEND_CACHE = {}
+_VOICE_CACHE = {}
 SAPI = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -87,49 +88,66 @@ def configured_engine():
     ) else None
 
 
-@lru_cache(maxsize=1)
-def flite_backend():
+def flite_backend(stopping=None):
+    cached = _FLITE_BACKEND_CACHE.get("value")
+    if cached is not None:
+        return cached
     # A frozen installation places its media binary first; that build may omit Flite.
     paths = (shutil.which("ffmpeg"), shutil.which("ffmpeg", path=os.defpath))
     for path in dict.fromkeys(p for p in paths if p):
+        if stopping is not None and stopping.is_set():
+            raise InterruptedError("The service is closing.")
         command = [path, *LOCAL_FFMPEG[1:]]
         result = run_media([*command, "-hide_banner", "-f", "lavfi", "-i",
-                            "flite=list_voices=1", "-f", "null", "-"], timeout=15)
+                            "flite=list_voices=1", "-f", "null", "-"], timeout=15, stopping=stopping)
         # FFmpeg exits from filter initialization after listing voices.
         names = FLITE_VOICE.findall(result.stderr.decode("utf8", errors="replace"))
         voices = [dict(id="flite:" + name, label="Flite " + name, language=FLITE_STOCK[name])
                   for name in names if name in FLITE_STOCK]
         if voices:
-            return command, voices
+            if stopping is not None and stopping.is_set():
+                raise InterruptedError("The service is closing.")
+            value = (command, voices)
+            _FLITE_BACKEND_CACHE["value"] = value
+            return value
+    if stopping is not None and stopping.is_set():
+        raise InterruptedError("The service is closing.")
     raise ValueError("No installed FFmpeg provides stock Flite voices.")
 
 
-@lru_cache(maxsize=3)
-def installed_voices(engine):
+def installed_voices(engine, stopping=None):
+    if engine in _VOICE_CACHE:
+        return _VOICE_CACHE[engine]
+    found = []
     try:
         if engine == "sapi":
-            return json.loads(sapi())
+            found = json.loads(sapi(stopping=stopping))
         if engine == "flite":
-            return flite_backend()[1]
+            found = flite_backend(stopping)[1]
         if engine == "say":
-            result = run_media([SAY, "-v", "?"], timeout=15)
+            result = run_media([SAY, "-v", "?"], timeout=15, stopping=stopping)
             if not result.returncode:
-                return [dict(id="say:" + name, label=name, language=language)
-                        for name, locale in SAY_VOICE.findall(result.stdout.decode("utf8", errors="replace"))
-                        if (name, language := locale.lower().replace("_", "-")) in MAC_STOCK]
+                found = [dict(id="say:" + name, label=name, language=language)
+                         for name, locale in SAY_VOICE.findall(result.stdout.decode("utf8", errors="replace"))
+                         if (name, language := locale.lower().replace("_", "-")) in MAC_STOCK]
+    except InterruptedError:
+        raise
     except (ValueError, OSError, TimeoutExpired):
         pass
-    return []
+    if stopping is not None and stopping.is_set():
+        raise InterruptedError("The service is closing.")
+    _VOICE_CACHE[engine] = found
+    return found
 
 
-def voices():
+def voices(stopping=None):
     engine = configured_engine()
-    return installed_voices(engine) if engine else []
+    return installed_voices(engine, stopping) if engine else []
 
 
-def matching_voices(language):
+def matching_voices(language, stopping=None):
     # A bare language tag can use any installed locale for that language.
-    return [voice for voice in voices() if language in (voice["language"], voice["language"].split("-")[0])]
+    return [voice for voice in voices(stopping) if language in (voice["language"], voice["language"].split("-")[0])]
 
 
 def existing_revision(work, language):
@@ -241,7 +259,7 @@ def synthesize(engine, voice, texts, scratch, stopping):
             if voice_result.returncode:
                 raise ValueError(f"The macOS voice could not render cue {index + 1}.")
             source = ["-i", "speech.aiff"]
-        command = flite_backend()[0] if engine == "flite" else LOCAL_FFMPEG
+        command = flite_backend(stopping)[0] if engine == "flite" else LOCAL_FFMPEG
         result = run_media([*command, "-v", "error", *source, "-c:a", "pcm_s16le", "-ac", "1",
                             "-ar", str(RATE), f"{index}.wav"], timeout=min(remaining, 30),
                            stopping=stopping, cwd=scratch)
@@ -257,12 +275,12 @@ def render(root, work, job, scratch, stopping):
     if not isinstance(digest, str) or not digest:
         raise ValueError("This cut has no local playback copy.")
     video = root / "objects" / digest
-    duration = video_properties(video).get("duration")
+    duration = video_properties(video, stopping=stopping).get("duration")
     if not duration or duration > 7200:
         raise ValueError("Dubbing needs a retained playback copy of up to two hours.")
     duration_ms = round(duration * 1000)
     cues = speech_cues(root, job, duration_ms)
-    voice = next((item for item in matching_voices(job["source_language"]) if item["id"] == job["prompt"]), None)
+    voice = next((item for item in matching_voices(job["source_language"], stopping) if item["id"] == job["prompt"]), None)
     if voice is None:
         raise ValueError("The selected local voice is no longer available for this subtitle language.")
     engine = configured_engine()

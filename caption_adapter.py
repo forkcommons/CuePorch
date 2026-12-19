@@ -9,7 +9,7 @@ from pathlib import Path
 from time import monotonic
 
 from cueporch import checksum
-from local_model import ModelError, local_model_name, loopback_origin, require_local_model
+from local_model import ModelError, _Cancelled, local_model_name, loopback_origin, require_local_model
 
 
 class CaptionError(ValueError):
@@ -64,7 +64,9 @@ def translate_cues(cues, language, stopping=None):
     args, env = runtime
     origin = loopback_origin(env.get("TEXTFLOWKIT_OLLAMA_HOST", "http://127.0.0.1:11434"))
     try:
-        require_local_model(origin, env["TEXTFLOWKIT_TRANSLATE_MODEL"].strip())
+        require_local_model(origin, env["TEXTFLOWKIT_TRANSLATE_MODEL"].strip(), stopping=stopping)
+    except _Cancelled:
+        raise
     except ModelError as error:
         raise CaptionError(str(error)) from error
     body = json.dumps(dict(texts=[cue["text"] for cue in cues], language=language)).encode("utf-8")

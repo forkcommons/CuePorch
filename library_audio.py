@@ -27,7 +27,7 @@ def get_track(tracks, language, kind):
 
 
 def render_audio(video, alternate, target, decoder, *, stopping=None):
-    duration = video_properties(video).get("duration")
+    duration = video_properties(video, stopping=stopping).get("duration")
     if not duration:
         raise ValueError("Unable to determine the playback duration.")
     audio = f"asetpts=N/SR/TB,apad=whole_dur={duration:.3f},atrim=duration={duration:.3f}"

@@ -75,7 +75,7 @@ def selection(ranges, duration):
 
 
 def generate(root, work, job, cues, transcript, stopping=None):
-    media, info = video_source(root, work)
+    media, info = video_source(root, work, stopping=stopping)
     prompt = (
         "Select up to twelve non-overlapping highlights totaling at most 180 seconds from this timed transcript. "
         "Return only the first and last cue number for each clip in the order for the reel. "
@@ -91,10 +91,15 @@ def generate(root, work, job, cues, transcript, stopping=None):
         indexes = [round(i * (len(cues) - 1) / max(1, count - 1)) for i in range(count)]
         images = []
         for index in indexes:
+            if stopping is not None and stopping.is_set():
+                raise InterruptedError("The highlight frame sampling was interrupted.")
             result = run_media([*LOCAL_FFMPEG, "-v", "error", "-ss", str(cues[index]["start"] / 1000),
                                 "-i", str(media), "-map", "0:V:0", "-frames:v", "1", "-vf",
                                 "scale=384:384:force_original_aspect_ratio=decrease", "-threads", "1",
-                                "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], timeout=15)
+                                "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"], timeout=15,
+                               stopping=stopping)
+            if stopping is not None and stopping.is_set():
+                raise InterruptedError("The highlight frame sampling was interrupted.")
             if result.returncode or not result.stdout or len(result.stdout) > 500000:
                 raise local_model.ModelError("Could not sample a frame at the caption timestamp.")
             images.append(base64.b64encode(result.stdout).decode("ascii"))
@@ -107,7 +112,7 @@ def generate(root, work, job, cues, transcript, stopping=None):
 
 
 def stage(root, work, job, selected, stopping, scratch, title):
-    media, info = video_source(root, work)
+    media, info = video_source(root, work, stopping=stopping)
     ratio = info["width"] / info["height"]
     size = min(SIZES.values(), key=lambda dimensions: abs(ratio - dimensions[0] / dimensions[1]))
     picks = [(clip["start"], clip["end"]) for clip in selected["clips"]]

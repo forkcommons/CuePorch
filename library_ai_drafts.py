@@ -518,11 +518,15 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
             prior_ledger = None
             rendering = False
             with tx() as con:
+                try:
+                    dubbing_ready = bool(library_ai_dubbing.voices(stopping))
+                except InterruptedError:
+                    return
                 job = con.execute("""SELECT j.*,a.status AS gate FROM library_ai_draft j JOIN action a ON a.id=j.id
                     WHERE j.state IN ('queued','running','rendering') AND a.status IN ('eligible','rejected')
                     AND (a.status='rejected' OR j.state='rendering' OR (j.step<>? AND ?) OR (j.step=? AND ?))
                     ORDER BY j.rowid LIMIT 1""", (library_ai_dubbing.STEP, bool(local_model.runtime()),
-                    library_ai_dubbing.STEP, bool(library_ai_dubbing.voices()))).fetchone()
+                    library_ai_dubbing.STEP, dubbing_ready)).fetchone()
                 if not job:
                     return
                 rendering = job["state"] == "rendering"
@@ -711,9 +715,8 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                             ended = time.time()
                             if prior_ledger is not None:
                                 saved_started = prior_ledger["started_at"]
-                                saved_ended = (prior_ledger["ended_at"]
-                                               if prior_ledger["ended_at"] is not None else ended)
-                                saved_duration = prior_duration
+                                saved_ended = ended
+                                saved_duration = prior_duration + max(0.0, ended - started)
                             else:
                                 saved_started = started
                                 saved_ended = ended
@@ -749,9 +752,9 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                                                 work=existing["work_id"] or job["work"],
                                                 event=existing["event_id"], language=existing["language"] or job["source_language"],
                                                 cues=existing["cues"], status="saved",
-                                                started_at=existing["started_at"],
-                                                ended_at=existing["ended_at"] or ended,
-                                                duration_seconds=existing["duration_seconds"],
+                                                started_at=saved_started,
+                                                ended_at=saved_ended,
+                                                duration_seconds=saved_duration,
                                                 audio_seconds=existing["audio_seconds"], tokens=existing["tokens"],
                                                 actor=existing["actor"] or job["requested_by"],
                                                 member_id=existing["member_id"] if existing["member_id"] is not None else job["requested_member"])
@@ -765,7 +768,8 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                                 ai_usage.record(con, job["id"], job["step"], saved_backend,
                                                 backend_kind=saved_kind,
                                                 work=job["work"], language=job["source_language"], status="saved",
-                                                started_at=started, ended_at=ended,
+                                                started_at=saved_started, ended_at=saved_ended,
+                                                duration_seconds=saved_duration,
                                                 actor=job["requested_by"], member_id=job["requested_member"])
                     return
                 result = draft_from_track(root, work, job, stopping)

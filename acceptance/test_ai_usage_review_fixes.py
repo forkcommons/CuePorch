@@ -34,7 +34,9 @@ import library_ai_dubbing
 import library_ai_highlights
 import library_caption_jobs
 import library_registration
+import library_timeline
 import local_model
+import media_tools
 import studio_scripts
 import studio_voice
 import team_ai_policy
@@ -227,7 +229,7 @@ def test_dubbing_discard_preserves_completed_ledger_and_cancels_active_attempt(t
         version = video_version_key(work)
         caption_digest = next(item["sha256"] for item in work["files"] if item["role"] == "caption")
         monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
-        monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [
             dict(id="fixture-voice", label="Fixture Voice", language="en")
         ])
         now = time()
@@ -320,7 +322,7 @@ def test_dubbing_active_cancellation_tracks_real_running_execution(tmp_path, mon
         write_manifest(root, [work])
         version = video_version_key(work)
         monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
-        monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [
             dict(id="fixture-voice", label="Fixture Voice", language="en")
         ])
         client = app.test_client()
@@ -430,7 +432,7 @@ def test_dubbing_graceful_shutdown_excludes_downtime_and_resumes_cleanly(tmp_pat
         write_manifest(root, [work])
         version = video_version_key(work)
         monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
-        monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [
             dict(id="fixture-voice", label="Fixture Voice", language="en")
         ])
         client = app.test_client()
@@ -689,6 +691,14 @@ def test_highlight_lifecycle_supersedes_drafts_tracks_rendering_and_preserves_sa
         assert rendering_ledger["audio_seconds"] == pytest.approx(4.0)
         assert rendering_ledger["tokens"] == 50 and rendering_ledger["cues"] == 2
 
+        clock = [now + 100.0]
+        monkeypatch.setattr(library_ai_drafts, "time", SimpleNamespace(time=lambda: clock[0]))
+
+        def finish_highlight_stage(*args):
+            clock[0] = now + 105.0
+            return "reel-fixture", {"schema": 1}, 2500
+
+        monkeypatch.setattr(library_ai_highlights, "stage", finish_highlight_stage)
         captured["CuePorch video draft worker"](Event())
         with sqlite3.connect(database) as con:
             con.row_factory = sqlite3.Row
@@ -700,11 +710,11 @@ def test_highlight_lifecycle_supersedes_drafts_tracks_rendering_and_preserves_sa
         assert json.loads(saved["result"]) == dict(work="reel-fixture", title="Review fixture · Highlights",
                                                    duration=2500)
         assert saved_ledger["status"] == "saved"
-        assert saved_ledger["duration_seconds"] == pytest.approx(12.5)
         assert saved_ledger["audio_seconds"] == pytest.approx(4.0)
         assert saved_ledger["tokens"] == 50 and saved_ledger["cues"] == 2
         assert saved_ledger["started_at"] == pytest.approx(now - 30)
-        assert saved_ledger["ended_at"] == pytest.approx(now - 20)
+        assert saved_ledger["ended_at"] == pytest.approx(now + 105.0)
+        assert saved_ledger["duration_seconds"] == pytest.approx(17.5)
         assert saved_ledger["backend_provider"] == "Ollama"
         assert saved_ledger["backend_model"] == "fixture-local:latest"
         assert saved_ledger["actor"] == "operator"
@@ -721,7 +731,7 @@ def test_highlight_render_failure_accumulates_duration_and_preserves_backend(
     app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
     clock = [200.0]
     monkeypatch.setattr(library_ai_drafts, "time", SimpleNamespace(time=lambda: clock[0]))
-    monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [])
+    monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [])
     try:
         seed_highlight_rendering(database, root, "highlight-fail")
         monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "ai_highlights")
@@ -764,11 +774,17 @@ def test_highlight_render_failure_accumulates_duration_and_preserves_backend(
 
 def test_highlight_render_preserves_captured_backend_after_cloud_switch(tmp_path, monkeypatch):
     app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
-    monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [])
+    clock = [110.0]
+    monkeypatch.setattr(library_ai_drafts, "time", SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [])
     try:
         work = seed_highlight_rendering(database, root, "highlight-backend")
-        monkeypatch.setattr(library_ai_highlights, "stage",
-                            lambda *args: ("reel-backend", {"schema": 1}, 2500))
+
+        def stage(*args):
+            clock[0] = 120.0
+            return "reel-backend", {"schema": 1}, 2500
+
+        monkeypatch.setattr(library_ai_highlights, "stage", stage)
         monkeypatch.setattr(library_ai_highlights, "save", lambda *args, **kwargs: None)
         monkeypatch.setattr(library_ai_drafts, "timed_attachments", lambda *args, **kwargs: ())
         monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "ai_highlights")
@@ -792,8 +808,8 @@ def test_highlight_render_preserves_captured_backend_after_cloud_switch(tmp_path
         assert json.loads(draft["result"])["work"] == "reel-backend"
         assert usage["status"] == "saved" and usage["error"] is None
         assert usage["started_at"] == pytest.approx(100.0)
-        assert usage["ended_at"] == pytest.approx(105.0)
-        assert usage["duration_seconds"] == pytest.approx(5.0)
+        assert usage["ended_at"] == pytest.approx(120.0)
+        assert usage["duration_seconds"] == pytest.approx(15.0)
         assert usage["audio_seconds"] == pytest.approx(2.0)
         assert usage["tokens"] == 20 and usage["cues"] == 2
         assert usage["backend_kind"] == "local"
@@ -810,7 +826,7 @@ def test_highlight_render_shutdown_and_resume_finalizes_interrupted_windows(tmp_
     app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
     clock = [110.0]
     monkeypatch.setattr(library_ai_drafts, "time", SimpleNamespace(time=lambda: clock[0]))
-    monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [])
+    monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [])
     stopping_first = Event()
     stopping_second = Event()
     stopping_third = Event()
@@ -928,7 +944,7 @@ def test_highlight_render_shutdown_and_resume_finalizes_interrupted_windows(tmp_
         saved = rows[0]
         assert saved["status"] == "saved" and saved["error"] is None
         assert saved["started_at"] == pytest.approx(100.0)
-        assert saved["ended_at"] == pytest.approx(205.0)
+        assert saved["ended_at"] == pytest.approx(500.0)
         assert saved["duration_seconds"] == pytest.approx(12.5)
         assert saved["audio_seconds"] == pytest.approx(2.0)
         assert saved["tokens"] == 20 and saved["cues"] == 2
@@ -2046,7 +2062,7 @@ def test_dubbing_failure_records_configured_backend_and_voice(tmp_path, monkeypa
         caption_digest = next(item["sha256"] for item in work["files"] if item["role"] == "caption")
         now = time()
         monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
-        monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [
             dict(id="fixture-voice", label="Fixture Voice", language="en")
         ])
 
@@ -2594,7 +2610,7 @@ def test_dubbing_cloud_switch_during_render_preserves_local_backend(tmp_path, mo
         write_manifest(root, [work])
         version = video_version_key(work)
         monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
-        monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda *args, **kwargs: [
             dict(id="fixture-voice", label="Fixture Voice", language="en")
         ])
         render_capture = []
@@ -3548,7 +3564,7 @@ def test_video_draft_real_worker_stop_cancels_blocked_ollama_and_requeues(tmp_pa
             if step == library_ai_highlights.STEP:
                 media = root / "objects" / next(
                     item["sha256"] for item in work["files"] if item["role"] == "playback")
-                monkeypatch.setattr(library_ai_highlights, "video_source", lambda root, cut: (
+                monkeypatch.setattr(library_ai_highlights, "video_source", lambda root, cut, stopping=None: (
                     media, {"duration": 2.0, "width": 1280, "height": 720, "audio": True}))
             body = dict(version=version, step=step, source_language="en", apply=False)
             if step == library_ai_highlights.STEP:
@@ -3601,3 +3617,256 @@ def test_video_draft_real_worker_stop_cancels_blocked_ollama_and_requeues(tmp_pa
         finally:
             server.release.set()
             stop_app(app)
+
+
+def test_worker_stop_times_out_for_unresponsive_handler(tmp_path, monkeypatch):
+    label = "CuePorch unresponsive fixture worker"
+    entered = Event()
+    release = Event()
+    errors = []
+
+    class Logger:
+        def error(self, message, *args):
+            errors.append(message % args if args else message)
+
+        def exception(self, message, *args):
+            errors.append(message % args if args else message)
+
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+
+    def unresponsive(stopping):
+        entered.set()
+        release.wait()
+
+    stop = local_model.start_worker(
+        SimpleNamespace(logger=Logger()), tmp_path / "unresponsive.lock", label, unresponsive,
+        ready=lambda: True,
+    )
+    worker = None
+    try:
+        assert entered.wait(5)
+        worker = next(thread for thread in threading.enumerate() if thread.name == label)
+        assert worker.daemon
+        started = monotonic()
+        stop()
+        assert monotonic() - started < 2.0
+        assert worker.is_alive()
+        assert len(errors) == 1
+        assert label in errors[0] and "did not stop" in errors[0]
+        stop()
+        assert len(errors) == 1
+    finally:
+        release.set()
+        if worker is not None:
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+
+
+def test_highlight_frame_sampling_cancels_between_frames(tmp_path, monkeypatch):
+    stopping = Event()
+    seen = []
+
+    def video_source(root, cut, *, stopping=None):
+        seen.append(("source", stopping))
+        return tmp_path / "source.mp4", {"duration": 2.0, "width": 1280, "height": 720, "audio": True}
+
+    def run_media(args, timeout=None, stopping=None):
+        seen.append(("frame", stopping))
+        assert stopping is not None
+        stopping.set()
+        return subprocess.CompletedProcess(args, 0, b"jpeg", b"")
+
+    monkeypatch.setattr(library_ai_highlights, "video_source", video_source)
+    monkeypatch.setattr(library_ai_highlights, "run_media", run_media)
+    monkeypatch.setattr(local_model, "generate",
+                        lambda *args, **kwargs: pytest.fail("Model was called after cancellation."))
+    cues = [{"start": 0, "end": 1800, "text": "First"}, {"start": 2000, "end": 3800, "text": "Second"}]
+    job = {"prompt": "Choose one moment.", "highlight_context": json.dumps({"sample_frames": True})}
+    with pytest.raises(InterruptedError):
+        library_ai_highlights.generate(tmp_path, {"id": "fixture"}, job, cues, "[]", stopping=stopping)
+    assert seen == [("source", stopping), ("frame", stopping)]
+
+
+def test_highlight_frame_sampling_real_worker_stop_cancels_and_requeues(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    try:
+        work = media_work(root, "highlight-frame-shutdown")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        media = root / "objects" / next(
+            item["sha256"] for item in work["files"] if item["role"] == "playback")
+        sampling = Event()
+        frames = []
+
+        def video_source(root_arg, cut, *, stopping=None):
+            assert stopping is not None
+            return media, {"duration": 2.0, "width": 1280, "height": 720, "audio": True}
+
+        def blocking_frame(args, timeout=None, stopping=None):
+            assert stopping is not None
+            frames.append(stopping)
+            sampling.set()
+            if not stopping.wait(10):
+                raise AssertionError("Highlight frame sampling was not cancelled.")
+            raise InterruptedError("The highlight frame sampling was interrupted.")
+
+        monkeypatch.setattr(library_ai_highlights, "video_source", video_source)
+        monkeypatch.setattr(library_ai_highlights, "run_media", blocking_frame)
+        monkeypatch.setattr(local_model, "generate",
+                            lambda *args, **kwargs: pytest.fail("Model was called after interruption."))
+        response = app.test_client().post(
+            f"/api/library/work/{work['id']}/ai-drafts", headers=AUTH,
+            json=dict(version=version, step=library_ai_highlights.STEP, source_language="en",
+                      prompt="Best moment", apply=False, sample_frames=True),
+        )
+        assert response.status_code == 200, response.get_data(as_text=True)
+        job_id = response.json["jobs"][library_ai_highlights.STEP]["id"]
+        assert sampling.wait(10), "Highlight worker never began frame sampling."
+        running = wait_ledger_row(database, job_id, "running")
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch video draft worker"
+                      and thread.ident not in prior_threads)
+        assert worker.is_alive() and len(frames) == 1
+        stop_drafts = stops["CuePorch video draft worker"]
+        stop_started = time()
+        stop_drafts()
+        stop_finished = time()
+        assert stop_finished - stop_started < 2.0
+        assert not worker.is_alive()
+        paused = wait_ledger_row(database, job_id, "queued")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            paused_job = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)
+            ).fetchone())
+            results = con.execute(
+                "SELECT count(*) FROM team_ai_result WHERE id=?", (job_id,)
+            ).fetchone()[0]
+        assert paused_job["state"] == "queued" and paused_job["error"] is None and paused_job["result"] is None
+        assert paused["status"] == "queued" and paused["error"] is None
+        assert paused["started_at"] == pytest.approx(running["started_at"])
+        assert stop_started - 0.05 <= paused["ended_at"] <= stop_finished + 0.05
+        assert paused["duration_seconds"] == pytest.approx(paused["ended_at"] - paused["started_at"], abs=0.05)
+        assert results == 0
+    finally:
+        stop_app(app)
+
+
+def test_video_probe_cancellation_propagates_without_caching(tmp_path, monkeypatch):
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    content = b"fixture video"
+    digest = hashlib.sha256(content).hexdigest()
+    media = root / "objects" / digest
+    media.write_bytes(content)
+    cut = {"files": [{"role": "playback", "format": "mp4", "sha256": digest}]}
+    stopping = Event()
+    calls = []
+
+    def run_media(args, timeout=None, stopping=None):
+        calls.append(stopping)
+        if len(calls) == 1:
+            assert stopping is not None
+            stopping.set()
+            raise InterruptedError("The service is closing.")
+        return subprocess.CompletedProcess(
+            args, 0, b"",
+            b"Duration: 00:00:02.000, start: 0.000000, bitrate: 1 kb/s\n"
+            b"Stream #0:0: Video: h264 (High), yuv420p, 320x180, 30 fps, 30 tbr\n",
+        )
+
+    monkeypatch.setattr(media_tools, "run_media", run_media)
+    with pytest.raises(InterruptedError):
+        library_timeline.video_source(root, cut, stopping=stopping)
+    assert calls[0] is stopping
+    info = media_tools.video_properties(str(media))
+    assert info["duration"] == pytest.approx(2.0)
+    assert info["width"] == 320 and info["height"] == 180
+    assert calls[1] is None
+
+
+def test_dubbing_discovery_propagates_cancellation_without_caching(monkeypatch):
+    stopping = Event()
+    calls = []
+
+    def cancel_media(args, timeout=None, stopping=None):
+        calls.append(stopping)
+        assert stopping is not None
+        raise InterruptedError("The service is closing.")
+
+    monkeypatch.setattr(library_ai_dubbing, "_FLITE_BACKEND_CACHE", {})
+    monkeypatch.setattr(library_ai_dubbing, "_VOICE_CACHE", {})
+    monkeypatch.setattr(library_ai_dubbing.shutil, "which", lambda *args, **kwargs: "ffmpeg")
+    monkeypatch.setattr(library_ai_dubbing, "run_media", cancel_media)
+    with pytest.raises(InterruptedError):
+        library_ai_dubbing.flite_backend(stopping)
+    with pytest.raises(InterruptedError):
+        library_ai_dubbing.installed_voices("flite", stopping)
+    with pytest.raises(InterruptedError):
+        library_ai_dubbing.installed_voices("sapi", stopping)
+    with pytest.raises(InterruptedError):
+        library_ai_dubbing.installed_voices("say", stopping)
+    assert library_ai_dubbing._FLITE_BACKEND_CACHE == {}
+    assert library_ai_dubbing._VOICE_CACHE == {}
+    assert calls == [stopping, stopping, stopping, stopping]
+
+    def success_media(args, timeout=None, stopping=None):
+        calls.append(stopping)
+        return subprocess.CompletedProcess(args, 0, b"Samantha en_US # fixture\n", b"")
+
+    monkeypatch.setattr(library_ai_dubbing, "run_media", success_media)
+    found = library_ai_dubbing.installed_voices("say")
+    assert found == [{"id": "say:Samantha", "label": "Samantha", "language": "en-us"}]
+    assert calls[-1] is None
+    count = len(calls)
+    assert library_ai_dubbing.installed_voices("say") == found
+    assert len(calls) == count
+
+
+def test_dubbing_render_threads_stopping_to_probe_and_discovery(tmp_path, monkeypatch):
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    work = media_work(root, "dubbing-stop-work")
+    caption_digest = next(item["sha256"] for item in work["files"] if item["role"] == "caption")
+    stopping = Event()
+    seen = []
+
+    def properties(path, *, stopping=None):
+        seen.append(("video", stopping))
+        return {"duration": 2.0}
+
+    def matching(language, stopping=None):
+        seen.append(("voices", stopping))
+        raise InterruptedError("Dubbing was interrupted.")
+
+    monkeypatch.setattr(library_ai_dubbing, "video_properties", properties)
+    monkeypatch.setattr(library_ai_dubbing, "matching_voices", matching)
+    job = {"source_language": "en", "prompt": "fixture-voice", "source_digest": caption_digest}
+    with pytest.raises(InterruptedError):
+        library_ai_dubbing.render(root, work, job, tmp_path, stopping)
+    assert seen == [("video", stopping), ("voices", stopping)]
+
+
+def test_caption_translation_preserves_local_model_cancellation(monkeypatch):
+    stopping = Event()
+    observed = []
+
+    def cancel_model(origin, model, *, stopping=None):
+        observed.append((origin, model, stopping))
+        raise local_model._Cancelled("The local model request was interrupted.")
+
+    monkeypatch.setattr(caption_adapter, "translation_runtime", lambda: (
+        ["textflowkit"], {"TEXTFLOWKIT_TRANSLATE_MODEL": "fixture-translate-model",
+                          "TEXTFLOWKIT_OLLAMA_HOST": "http://127.0.0.1:11434"},
+    ))
+    monkeypatch.setattr(caption_adapter, "require_local_model", cancel_model)
+    monkeypatch.setattr(
+        caption_adapter, "wait_for_transcription",
+        lambda *args, **kwargs: pytest.fail("Translation continued after model verification was interrupted."),
+    )
+    with pytest.raises(local_model._Cancelled):
+        caption_adapter.translate_cues([{"text": "Hello"}], "es", stopping)
+    assert observed == [("http://127.0.0.1:11434", "fixture-translate-model", stopping)]

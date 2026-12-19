@@ -7,7 +7,7 @@ import os
 import select
 import socket
 import ssl
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -15,6 +15,7 @@ from filelock import FileLock, Timeout
 
 
 POLL_INTERVAL = 0.1
+WORKER_STOP_TIMEOUT = 5.0
 
 
 class ModelError(ValueError):
@@ -294,6 +295,8 @@ def start_worker(app, lock_path, label, process, *, ready=None):
         while not stopping.wait(1):
             try:
                 with lock:
+                    if stopping.is_set():
+                        return
                     process(stopping)
             except Timeout:
                 pass
@@ -302,9 +305,21 @@ def start_worker(app, lock_path, label, process, *, ready=None):
 
     worker = Thread(target=run, name=label, daemon=True)
     worker.start()
+    stop_lock = Lock()
+    stopping_requested = False
 
     def stop():
+        nonlocal stopping_requested
+        with stop_lock:
+            if stopping_requested:
+                return
+            stopping_requested = True
         stopping.set()
-        worker.join()
+        worker.join(timeout=WORKER_STOP_TIMEOUT)
+        if worker.is_alive():
+            app.logger.error(
+                "%s did not stop within %.1f seconds; abandoning its daemon thread.",
+                label, WORKER_STOP_TIMEOUT,
+            )
 
     return stop
