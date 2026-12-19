@@ -8,8 +8,6 @@ const panel = document.querySelector("#fileLinkPanel");
 const prepare = document.querySelector("#prepareFileLinks");
 const revoke = document.querySelector("#revokeFileLinks");
 const list = document.querySelector("#fileLinkList");
-const audioPanel = document.querySelector("#fileLinkAudio");
-const audioList = document.querySelector("#fileLinkAudioList");
 let latest;
 let timer;
 let working = false;
@@ -20,7 +18,7 @@ async function call(method = "GET", body) {
         body: body ? JSON.stringify(body) : undefined,
     }));
 }
-function showLink(target, label, path) {
+function showLink(label, path) {
     const row = document.createElement("li");
     const link = document.createElement("a");
     const copy = document.createElement("button");
@@ -39,7 +37,7 @@ function showLink(target, label, path) {
         }
     };
     row.append(link, " ", copy);
-    target.append(row);
+    list.append(row);
 }
 async function refresh() {
     latest = await (await call()).json();
@@ -50,24 +48,17 @@ async function refresh() {
     prepare.textContent = latest.state === "failed" ? "Retry file links" : "Prepare file links";
     revoke.hidden = !latest.id;
     list.replaceChildren();
-    audioList.replaceChildren();
     status.textContent = latest.issue || (pending ? "Preparing video renditions…" :
         latest.state === "ready" ? "Video file links ready." : "");
     if (latest.hls)
-        showLink(list, "HLS", latest.hls);
+        showLink("HLS", latest.hls);
     if (latest.dash)
-        showLink(list, "DASH", latest.dash);
+        showLink("DASH", latest.dash);
     for (const file of latest.files || []) {
         const size = `${file.width} × ${file.height}`;
-        showLink(list, `Play MP4 ${size}`, file.play);
+        showLink(`Play MP4 ${size}`, file.play);
         if (file.download)
-            showLink(list, `Download MP4 ${size}`, file.download);
-    }
-    audioPanel.hidden = !(latest.audio || []).length;
-    for (const track of latest.audio || []) {
-        showLink(audioList, `Play ${track.label} MP4`, track.play);
-        if (track.download)
-            showLink(audioList, `Download ${track.label} MP4`, track.download);
+            showLink(`Download MP4 ${size}`, file.download);
     }
     window.clearTimeout(timer);
     if (pending)
