@@ -1420,6 +1420,260 @@ def test_replay_early_block_finalizes_running_window_cumulatively(tmp_path, monk
         stop_app(app)
 
 
+def test_replay_early_block_cloud_switch_preserves_local_backend(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        jobs = event_replay_captions.ReplayCaptionJobs.__new__(event_replay_captions.ReplayCaptionJobs)
+        jobs.app = app
+        jobs.tx = tx
+        jobs.media = None
+        jobs.native_source = None
+        jobs.directory = tmp_path / "replay-captions"
+        jobs.directory.mkdir()
+        jobs.replay_root = tmp_path / "interpreted-replays"
+        jobs.stopping = Event()
+        event = "event-replay-cloud-block"
+        approval = f"replay-captions-{event}-107-r1"
+        with db_tx(database) as con:
+            con.execute("INSERT INTO live_occurrence VALUES(?,?,?,?,?)",
+                        (event, 107, "", "", "replay"))
+            con.execute("INSERT INTO live_replay_captions VALUES(?,?,?,?,?,?,NULL)",
+                        (event, 107, "en", "running", "rev-cloud-block", approval))
+            ai_usage.record(con, approval, "replay_caption", ("TextFlowKit", "fixture-asr"),
+                            status="running", event=event, language="en",
+                            started_at=100.0, ended_at=105.0, duration_seconds=1.0)
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "replay_caption")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+        assert ai_usage.live_backend("replay_caption") == ("Fixture Cloud", "fixture-cloud-model")
+        monkeypatch.setattr(event_replay_captions, "time", SimpleNamespace(time=lambda: 107.0))
+        monkeypatch.setattr(event_captions, "generation_restriction",
+                            lambda *args, **kwargs: "Replay captions are disabled.")
+        jobs.process()
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            row = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='replay_caption'",
+                (approval,),
+            ).fetchone())
+            record = dict(con.execute(
+                "SELECT * FROM live_replay_captions WHERE event=? AND opens=?", (event, 107)
+            ).fetchone())
+            result = con.execute("SELECT * FROM team_ai_result WHERE id=?", (approval,)).fetchone()
+        assert record["state"] == "blocked"
+        assert row["status"] == "blocked" and row["error"] == "Replay captions are disabled."
+        assert row["started_at"] == pytest.approx(100.0)
+        assert row["ended_at"] == pytest.approx(107.0)
+        assert row["duration_seconds"] == pytest.approx(3.0)
+        assert row["backend_kind"] == "local"
+        assert row["backend_provider"] == "TextFlowKit" and row["backend_model"] == "fixture-asr"
+        assert result is None
+    finally:
+        stop_app(app)
+
+
+def test_replay_failure_cloud_switch_preserves_local_backend(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        jobs = event_replay_captions.ReplayCaptionJobs.__new__(event_replay_captions.ReplayCaptionJobs)
+        jobs.app = app
+        jobs.tx = tx
+        jobs.media = None
+        jobs.native_source = lambda con, event_arg, opens_arg, remote: tmp_path / "replay-source.mp4"
+        jobs.directory = tmp_path / "replay-captions"
+        jobs.directory.mkdir()
+        jobs.replay_root = tmp_path / "interpreted-replays"
+        jobs.stopping = Event()
+        event = "event-replay-cloud-fail"
+        approval = f"replay-captions-{event}-200-r1"
+        with db_tx(database) as con:
+            con.execute("INSERT INTO live_occurrence VALUES(?,?,?,?,?)",
+                        (event, 200, "", "", "replay"))
+            con.execute("INSERT INTO live_replay_captions VALUES(?,?,?,?,?,?,NULL)",
+                        (event, 200, "en", "queued", "rev-cloud-fail", approval))
+            ai_usage.record(con, approval, "replay_caption", ("TextFlowKit", "fixture-asr"),
+                            status="queued", event=event, language="en",
+                            started_at=200.0, ended_at=200.0, duration_seconds=0.0)
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "replay_caption")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+        assert ai_usage.live_backend("replay_caption") == ("Fixture Cloud", "fixture-cloud-model")
+        clock = [201.0]
+        monkeypatch.setattr(event_replay_captions, "time", SimpleNamespace(time=lambda: clock[0]))
+
+        def fail_transcribe(source, output, language=None, stopping=None):
+            clock[0] = 202.0
+            raise ValueError("Fixture transcription failed.")
+
+        monkeypatch.setattr(caption_adapter, "transcribe_path", fail_transcribe)
+        jobs.process()
+        rows = ledger_rows(database, feature="replay_caption")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            record = dict(con.execute(
+                "SELECT * FROM live_replay_captions WHERE event=? AND opens=?", (event, 200)
+            ).fetchone())
+            result = con.execute("SELECT * FROM team_ai_result WHERE id=?", (approval,)).fetchone()
+        assert len(rows) == 1
+        failed = rows[0]
+        assert record["state"] == "failed"
+        assert failed["status"] == "failed" and failed["error"] == "Fixture transcription failed."
+        assert failed["started_at"] == pytest.approx(200.0)
+        assert failed["ended_at"] == pytest.approx(202.0)
+        assert failed["duration_seconds"] == pytest.approx(1.0)
+        assert failed["backend_kind"] == "local"
+        assert failed["backend_provider"] == "TextFlowKit" and failed["backend_model"] == "fixture-asr"
+        assert result is None
+    finally:
+        stop_app(app)
+
+
+def test_replay_shutdown_resume_cloud_switch_preserves_local_backend(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    clock = [200.0]
+    monkeypatch.setattr(event_replay_captions, "time", SimpleNamespace(time=lambda: clock[0]))
+    first_started = Event()
+    second_started = Event()
+    second_release = Event()
+    calls = 0
+    workers = []
+    jobs = None
+    try:
+        client = app.test_client()
+        event, opens = create_live_event(client, "replay-cloud-resume")
+        approval = f"replay-captions-{event}-{opens}-revcloud"
+        with db_tx(database) as con:
+            con.execute("INSERT OR REPLACE INTO live_occurrence VALUES(?,?,?,?,?)",
+                        (event, opens, "", "", "replay"))
+            con.execute(
+                "INSERT INTO action VALUES(?,?,?,?,?,?,?)",
+                (approval, "caption",
+                 json.dumps({"event": event, "occurrence": opens, "artifact": "replay captions"},
+                            sort_keys=True),
+                 "eligible", "automatic", None, 199.0),
+            )
+            con.execute("INSERT INTO live_replay_captions VALUES(?,?,?,?,?,?,NULL)",
+                        (event, opens, "en", "queued", "revcloud", approval))
+            ai_usage.record(con, approval, "replay_caption", ("TextFlowKit", "fixture-asr"),
+                            status="queued", event=event, language="en",
+                            started_at=200.0, ended_at=200.0, duration_seconds=0.0)
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "replay_caption")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+        assert ai_usage.live_backend("replay_caption") == ("Fixture Cloud", "fixture-cloud-model")
+        assert ai_usage.caption_backend(TRANSCRIPT, "replay_caption") == (
+            "Fixture Cloud", "fixture-cloud-model"
+        )
+
+        jobs = event_replay_captions.ReplayCaptionJobs.__new__(event_replay_captions.ReplayCaptionJobs)
+        jobs.app = app
+        jobs.tx = tx
+        jobs.media = None
+        jobs.native_source = lambda con, event_arg, opens_arg, remote: tmp_path / "replay-source.mp4"
+        jobs.directory = tmp_path / "replay-captions"
+        jobs.directory.mkdir()
+        jobs.replay_root = tmp_path / "interpreted-replays"
+        jobs.stopping = Event()
+
+        def transcribe(source, output, language=None, stopping=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_started.set()
+                while not stopping.wait(0.005):
+                    pass
+                raise ValueError("The transcription was interrupted.")
+            second_started.set()
+            assert second_release.wait(10)
+            return VTT, TRANSCRIPT
+
+        monkeypatch.setattr(caption_adapter, "transcribe_path", transcribe)
+        first = Thread(target=jobs.process, daemon=True)
+        workers.append(first)
+        first.start()
+        assert first_started.wait(10)
+        deadline = monotonic() + 10
+        rows = []
+        while monotonic() < deadline:
+            rows = ledger_rows(database, feature="replay_caption")
+            if rows and rows[0]["status"] == "running":
+                break
+            sleep(0.01)
+        assert len(rows) == 1 and rows[0]["status"] == "running"
+        assert rows[0]["backend_kind"] == "local"
+        assert rows[0]["backend_provider"] == "TextFlowKit" and rows[0]["backend_model"] == "fixture-asr"
+
+        clock[0] = 200.20
+        jobs.stopping.set()
+        first.join(timeout=10)
+        assert not first.is_alive()
+        rows = ledger_rows(database, feature="replay_caption")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            paused = dict(con.execute(
+                "SELECT * FROM live_replay_captions WHERE event=? AND opens=?", (event, opens)
+            ).fetchone())
+        assert len(rows) == 1
+        interrupted = rows[0]
+        assert paused["state"] == "queued"
+        assert interrupted["status"] == "queued" and interrupted["error"] is None
+        assert interrupted["started_at"] == pytest.approx(200.0)
+        assert interrupted["ended_at"] == pytest.approx(200.20)
+        assert interrupted["duration_seconds"] == pytest.approx(0.20)
+        assert interrupted["backend_kind"] == "local"
+        assert interrupted["backend_provider"] == "TextFlowKit"
+        assert interrupted["backend_model"] == "fixture-asr"
+
+        clock[0] = 202.50
+        jobs.stopping = Event()
+        second = Thread(target=jobs.process, daemon=True)
+        workers.append(second)
+        second.start()
+        assert second_started.wait(10)
+        deadline = monotonic() + 10
+        while monotonic() < deadline:
+            rows = ledger_rows(database, feature="replay_caption")
+            if rows and rows[0]["status"] == "running":
+                break
+            sleep(0.01)
+        resumed = rows[0]
+        assert resumed["status"] == "running"
+        assert resumed["started_at"] == pytest.approx(200.0)
+        assert resumed["ended_at"] == pytest.approx(202.50)
+        assert resumed["duration_seconds"] == pytest.approx(0.20)
+        assert resumed["backend_kind"] == "local"
+        assert resumed["backend_provider"] == "TextFlowKit" and resumed["backend_model"] == "fixture-asr"
+
+        clock[0] = 202.55
+        second_release.set()
+        second.join(timeout=10)
+        assert not second.is_alive()
+        rows = ledger_rows(database, feature="replay_caption")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            record = dict(con.execute(
+                "SELECT * FROM live_replay_captions WHERE event=? AND opens=?", (event, opens)
+            ).fetchone())
+            result = dict(con.execute("SELECT * FROM team_ai_result WHERE id=?", (approval,)).fetchone())
+        assert record["state"] == "ready" and len(json.loads(record["cues"])) == 1
+        assert len(rows) == 1
+        finished = rows[0]
+        assert finished["status"] == "ready" and finished["error"] is None
+        assert finished["started_at"] == pytest.approx(200.0)
+        assert finished["ended_at"] == pytest.approx(202.55)
+        assert finished["duration_seconds"] == pytest.approx(0.25)
+        assert finished["backend_kind"] == "local"
+        assert finished["backend_provider"] == "TextFlowKit" and finished["backend_model"] == "fixture-asr"
+        assert result["backend"] == "TextFlowKit" and result["model"] == "fixture-asr"
+    finally:
+        if jobs is not None:
+            jobs.stopping.set()
+        second_release.set()
+        for worker in workers:
+            worker.join(timeout=10)
+        stop_app(app)
+
+
 def test_live_caption_failures_and_aggregate_success_coexist_and_stopped_flushes(tmp_path, monkeypatch):
     app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
     try:

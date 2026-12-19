@@ -66,6 +66,26 @@ def archive_source(media, origin, remote):
     return f"{directory}/{name}", file["size"]
 
 
+def captured_backend(row):
+    if row is None:
+        return None, None
+    provider = row["backend_provider"] or ""
+    model = row["backend_model"] or ""
+    if not provider and not model:
+        return None, None
+    kind = row["backend_kind"]
+    return (provider, model), (kind if kind in ("local", "cloud") else None)
+
+
+def transcript_engine(transcript):
+    try:
+        metadata = json.loads(transcript) if isinstance(transcript, (bytes, bytearray)) else transcript
+    except (ValueError, TypeError):
+        metadata = None
+    engine = metadata.get("engine") if isinstance(metadata, dict) else None
+    return engine if isinstance(engine, str) else ""
+
+
 class ReplayCaptionJobs:
     def __init__(self, app, tx, media, database, native_source=None):
         self.app = app
@@ -102,42 +122,51 @@ class ReplayCaptionJobs:
             if restriction:
                 checked = time.time()
                 existing = con.execute(
-                    "SELECT status,started_at,ended_at,duration_seconds FROM ai_usage_ledger "
+                    "SELECT status,started_at,ended_at,duration_seconds,"
+                    "backend_provider,backend_model,backend_kind FROM ai_usage_ledger "
                     "WHERE job_id=? AND feature='replay_caption'", (job["approval"],)
                 ).fetchone()
+                captured, captured_kind = captured_backend(existing)
+                backend = captured or ai_usage.live_backend("replay_caption")
                 con.execute("UPDATE live_replay_captions SET state='blocked' WHERE revision=?", (job["revision"],))
                 if existing and existing["status"] in ai_usage.PENDING_STATUSES:
                     started = float(existing["started_at"])
                     ended = max(checked, float(existing["ended_at"] or checked))
                     duration = ai_usage.active_duration(existing, ended)
                     ai_usage.record_failure(con, job["approval"], "replay_caption",
-                                            ai_usage.live_backend("replay_caption"), status="blocked",
-                                            error=restriction, event=job["event"], language=job["language"],
+                                            backend, status="blocked", error=restriction,
+                                            event=job["event"], language=job["language"],
                                             started_at=started, ended_at=ended, duration_seconds=duration,
-                                            metadata=metadata)
+                                            metadata=metadata, backend_kind=captured_kind)
                 else:
                     ai_usage.record_failure(con, job["approval"], "replay_caption",
-                                            ai_usage.live_backend("replay_caption"), status="blocked",
-                                            error=restriction, event=job["event"], language=job["language"],
+                                            backend, status="blocked", error=restriction,
+                                            event=job["event"], language=job["language"],
                                             started_at=checked, ended_at=checked, duration_seconds=0,
-                                            metadata=metadata)
+                                            metadata=metadata, backend_kind=captured_kind)
                 return
             verified_path = (self.native_source(con, job["event"], job["opens"], job["remote"])
                              if not job["origin"] and self.native_source else None)
             existing = con.execute(
-                "SELECT status,duration_seconds FROM ai_usage_ledger "
+                "SELECT status,duration_seconds,backend_provider,backend_model,backend_kind "
+                "FROM ai_usage_ledger "
                 "WHERE job_id=? AND feature='replay_caption'",
                 (job["approval"],),
             ).fetchone()
             started = time.time()
             prior_duration = 0.0
+            captured, captured_kind = captured_backend(existing)
             if existing and existing["status"] in ai_usage.PENDING_STATUSES:
                 prior_duration = max(0.0, float(existing["duration_seconds"] or 0.0))
+            running_backend = captured or ai_usage.live_backend("replay_caption")
+            if captured is None:
+                captured = running_backend
+                captured_kind = ai_usage.backend_kind(*running_backend, feature="replay_caption")
             con.execute("UPDATE live_replay_captions SET state='running' WHERE revision=?", (job["revision"],))
-            ai_usage.record(con, job["approval"], "replay_caption", ai_usage.live_backend("replay_caption"),
+            ai_usage.record(con, job["approval"], "replay_caption", running_backend,
                             status="running", event=job["event"], language=job["language"],
                             started_at=started, ended_at=started, duration_seconds=prior_duration,
-                            metadata=metadata)
+                            metadata=metadata, backend_kind=captured_kind)
         state, cues = "ready", None
         vtt, transcript, error_message = b"", b"", None
         try:
@@ -176,6 +205,7 @@ class ReplayCaptionJobs:
                     ended = time.time()
                     ai_usage.update_ledger(
                         con, job["approval"], "replay_caption", status="queued", error=None,
+                        backend=captured, backend_kind=captured_kind,
                         event=job["event"], language=job["language"], started_at=started, ended_at=ended,
                         duration_seconds=prior_duration + max(0.0, ended - started), metadata=metadata,
                     )
@@ -196,8 +226,15 @@ class ReplayCaptionJobs:
             if changed:
                 ended = time.time()
                 duration = prior_duration + max(0.0, ended - started)
-                backend = (ai_usage.caption_backend(transcript, "replay_caption") if transcript
-                           else ai_usage.live_backend("replay_caption"))
+                if captured is not None:
+                    provider, model = captured
+                    if not model and provider == "TextFlowKit" and captured_kind != "cloud":
+                        model = transcript_engine(transcript) or model
+                    backend, backend_kind = (provider, model), captured_kind
+                else:
+                    backend = (ai_usage.caption_backend(transcript, "replay_caption") if transcript
+                               else ai_usage.live_backend("replay_caption"))
+                    backend_kind = None
                 audio_seconds = ai_usage.cue_seconds(generated_cues) if generated_cues else 0.0
                 tokens = ai_usage.estimate_tokens(vtt, transcript)
                 if state == "ready":
@@ -205,14 +242,15 @@ class ReplayCaptionJobs:
                                     event=job["event"], language=job["language"], cues=len(cues),
                                     status="ready", started_at=started, ended_at=ended,
                                     duration_seconds=duration, audio_seconds=audio_seconds,
-                                    tokens=tokens)
+                                    tokens=tokens, backend_kind=backend_kind)
                 else:
                     ai_usage.record_failure(con, job["approval"], "replay_caption", backend,
                                             status=state, error=error_message or state,
                                             event=job["event"], language=job["language"],
                                             started_at=started, ended_at=ended,
                                             duration_seconds=duration,
-                                            audio_seconds=audio_seconds, tokens=tokens)
+                                            audio_seconds=audio_seconds, tokens=tokens,
+                                            backend_kind=backend_kind)
 
     def download(self, job, destination):
         archive = event_replay_spool.available(self.replay_root, job["event"], job["opens"], job["remote"])
