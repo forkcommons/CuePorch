@@ -1,10 +1,18 @@
 """Synthetic large-library benchmark through the real CuePorch server.
 
-Covers checklist row 15.09. The receipt records p50/p95 timings, configured
-budgets, integrity checks and RSS growth. Override budgets with
-CUEPORCH_SCALE_P95_<OPERATION>_MS or CUEPORCH_SCALE_P95_MS, select the receipt
-path with CUEPORCH_SCALE_RECEIPT, and cap record count with
-CUEPORCH_SCALE_RECORDS (maximum 5,000).
+Provides partial evidence for checklist row 15.09, not full sign-off. It
+covers local 50-5,000-record SQLite/Werkzeug runs for paginated Library reads
+and filters, bulk privacy/delete/move mutations, catalog and watch HTML,
+anonymous watch privacy plus content-addressed media SHA-256/ETag/Range
+serving, direct collection export, manifest integrity and RSS growth. It does
+not cover object storage/CDN bandwidth, retention or team/owner scaling,
+migration time, overflow behavior, or 10k/25k scale.
+
+The receipt records p50/p95/max timings, configured budgets, integrity checks
+and RSS growth. Override a budget with CUEPORCH_SCALE_P95_<OPERATION>_MS or
+CUEPORCH_SCALE_P95_MS, select the receipt path with CUEPORCH_SCALE_RECEIPT,
+and set CUEPORCH_SCALE_RECORDS (50-5,000) or CUEPORCH_SCALE_WORKERS (2-32)
+explicitly. Out-of-range or malformed values fail before the benchmark starts.
 """
 
 import ctypes
@@ -23,8 +31,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 import requests
@@ -41,29 +50,134 @@ DEFAULT_RECORDS = 2_500
 MAX_RECORDS = 5_000
 DEFAULT_WORKERS = 12
 PAGE_SIZE = 100
+EXPORT_SAMPLES = 20
+EXPORT_WORKERS = 3
 
 
 P95_BUDGETS_MS = {
-    "library_page": 4_000,
-    "search_filter": 4_000,
-    "bulk_visibility": 8_000,
-    "bulk_delete": 8_000,
-    "folder_move": 8_000,
-    "catalog_html": 8_000,
-    "watch_html": 5_000,
-    "export": 15_000,
+    "library_page": 2_000,
+    "search_filter": 2_000,
+    "bulk_visibility": 5_000,
+    "bulk_delete": 5_000,
+    "folder_move": 5_000,
+    "catalog_html": 2_000,
+    "watch_html": 500,
+    "export": 3_500,
 }
+
+
+def _env_raw(name):
+    raw = os.environ.get(name)
+    return None if raw is None or not raw.strip() else raw.strip()
+
+
+def _env_int_setting(name, default, *, minimum, maximum):
+    raw = _env_raw(name)
+    if raw is None:
+        value, source = default, "default"
+    else:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise pytest.UsageError(
+                f"{name} must be an integer between {minimum} and {maximum}; got {raw!r}"
+            ) from exc
+        if not minimum <= value <= maximum:
+            raise pytest.UsageError(
+                f"{name} must be between {minimum} and {maximum}; got {value}"
+            )
+        source = "environment"
+    return {"source": source, "requested": value, "effective": value}
+
+
+def _env_float_setting(name, default, *, minimum, maximum=None):
+    raw = _env_raw(name)
+    if raw is None:
+        value, source = float(default), "default"
+    else:
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise pytest.UsageError(f"{name} must be a finite number; got {raw!r}") from exc
+        if not math.isfinite(value):
+            raise pytest.UsageError(f"{name} must be a finite number; got {raw!r}")
+        if value < minimum or (maximum is not None and value > maximum):
+            bounds = f">= {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+            raise pytest.UsageError(f"{name} must be {bounds}; got {value}")
+        source = "environment"
+    return {"source": source, "requested": value, "effective": value}
+
+
+def _budget_configuration():
+    generic_name = "CUEPORCH_SCALE_P95_MS"
+    generic_raw = _env_raw(generic_name)
+    generic_value = None
+    if generic_raw is not None:
+        try:
+            generic_value = float(generic_raw)
+        except ValueError as exc:
+            raise pytest.UsageError(
+                f"{generic_name} must be a positive finite number; got {generic_raw!r}"
+            ) from exc
+        if not math.isfinite(generic_value) or generic_value <= 0:
+            raise pytest.UsageError(
+                f"{generic_name} must be a positive finite number; got {generic_raw!r}"
+            )
+    settings, budgets = {}, {}
+    for operation, default in P95_BUDGETS_MS.items():
+        specific_name = f"CUEPORCH_SCALE_P95_{operation.upper()}_MS"
+        specific_raw = _env_raw(specific_name)
+        specific_value = None
+        if specific_raw is not None:
+            try:
+                specific_value = float(specific_raw)
+            except ValueError as exc:
+                raise pytest.UsageError(
+                    f"{specific_name} must be a positive finite number; got {specific_raw!r}"
+                ) from exc
+            if not math.isfinite(specific_value) or specific_value <= 0:
+                raise pytest.UsageError(
+                    f"{specific_name} must be a positive finite number; got {specific_raw!r}"
+                )
+        if specific_value is not None:
+            value, source, env_name = specific_value, "environment", specific_name
+        elif generic_value is not None:
+            value, source, env_name = generic_value, "environment", generic_name
+        else:
+            value, source, env_name = float(default), "default", None
+        settings[operation] = {
+            "source": source, "env": env_name, "requested": value, "effective": value,
+        }
+        budgets[operation] = value
+    return settings, budgets
+
+
+class _MediaSource(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.source = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "video" and self.source is None:
+            self.source = dict(attrs).get("src") or None
+
+
+def _media_source(html):
+    parser = _MediaSource()
+    parser.feed(html)
+    return parser.source
 
 
 class _LogCollector(logging.Handler):
     def __init__(self):
         super().__init__()
+        self._lock = threading.Lock()
         self.messages = []
-        self.lock = threading.Lock()
 
     def emit(self, record):
-        with self.lock:
-            self.messages.append(record.getMessage())
+        message = self.format(record)
+        with self._lock:
+            self.messages.append(message)
 
 
 class _ProcessMemoryCounters(ctypes.Structure):
@@ -120,13 +234,6 @@ def _percentile(values, fraction):
     ordered = sorted(values)
     index = max(0, math.ceil(fraction * len(ordered)) - 1)
     return ordered[index]
-
-
-def _budget_ms(operation):
-    specific = os.environ.get(f"CUEPORCH_SCALE_P95_{operation.upper()}_MS")
-    generic = os.environ.get("CUEPORCH_SCALE_P95_MS")
-    raw = specific if specific is not None else generic
-    return float(raw) if raw not in (None, "") else float(P95_BUDGETS_MS[operation])
 
 
 def _ffmpeg_executable():
@@ -259,10 +366,19 @@ def _receipt_file(tmp_path):
 
 
 def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
-    raw_count = os.environ.get("CUEPORCH_SCALE_RECORDS", str(DEFAULT_RECORDS))
-    records = max(50, min(MAX_RECORDS, int(raw_count)))
-    workers = max(2, min(32, int(os.environ.get("CUEPORCH_SCALE_WORKERS", str(DEFAULT_WORKERS)))))
-    rss_delta_limit = int(float(os.environ.get("CUEPORCH_SCALE_RSS_DELTA_MB", "256")) * 1024 * 1024)
+    records_setting = _env_int_setting(
+        "CUEPORCH_SCALE_RECORDS", DEFAULT_RECORDS, minimum=50, maximum=MAX_RECORDS
+    )
+    workers_setting = _env_int_setting(
+        "CUEPORCH_SCALE_WORKERS", DEFAULT_WORKERS, minimum=2, maximum=32
+    )
+    rss_setting = _env_float_setting(
+        "CUEPORCH_SCALE_RSS_DELTA_MB", 256.0, minimum=1.0
+    )
+    budget_settings, budgets = _budget_configuration()
+    records = records_setting["effective"]
+    workers = workers_setting["effective"]
+    rss_delta_limit = int(rss_setting["effective"] * 1024 * 1024)
     monkeypatch.setenv("CUEPORCH_PUBLIC_URL", "")
     monkeypatch.setenv("CUEPORCH_PEERTUBE_ORIGIN", "")
     monkeypatch.setattr("institution.library_worker.start", lambda *args, **kwargs: None)
@@ -284,28 +400,23 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
     operator = "scale-benchmark-operator-credential-0123456789"
     folders = (uuid.uuid4().hex, uuid.uuid4().hex, uuid.uuid4().hex)
     alpha, beta, destination = folders
-    moved_indices = [index for index in range(records) if index % 6 == 0][:100]
-    deleted_indices = [index for index in range(records) if index % 6 == 2][:50]
-    visibility_indices = [index for index in range(records) if index % 6 == 3][:100]
+    public_indices = [index for index in range(records) if index % 3 == 0]
+    watch_count = min(20, max(1, len(public_indices) - 5))
+    watch_indices = public_indices[:watch_count]
+    remaining_public = public_indices[watch_count:]
+    deleted_public_indices = remaining_public[:1]
+    mutation_public = remaining_public[1:]
+    moved_indices = mutation_public[0::2][:100]
+    visibility_indices = mutation_public[1::2][:100]
+    private_indices = [index for index in range(records) if index % 3 == 2]
+    private_deleted = private_indices[
+        : max(0, min(50 - len(deleted_public_indices), len(private_indices) - 1))
+    ]
+    deleted_indices = deleted_public_indices + private_deleted
     moved_ids = [works[index]["id"] for index in moved_indices]
     deleted_ids = [works[index]["id"] for index in deleted_indices]
     visibility_ids = [works[index]["id"] for index in visibility_indices]
     moved_set, deleted_set, visibility_set = set(moved_ids), set(deleted_ids), set(visibility_ids)
-    moved_indexes, deleted_indexes, visibility_indexes = (
-        set(moved_indices),
-        set(deleted_indices),
-        set(visibility_indices),
-    )
-    public_watch_indices = [
-        index
-        for index in range(records)
-        if index % 3 == 0
-        and index not in moved_indexes
-        and index not in deleted_indexes
-        and index not in visibility_indexes
-    ]
-    watch_indices = public_watch_indices[:12]
-    budgets = {operation: _budget_ms(operation) for operation in P95_BUDGETS_MS}
     receipt_path = _receipt_file(tmp_path)
     started = time.perf_counter()
     receipt = {
@@ -313,13 +424,22 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
         "started_at": datetime.now(timezone.utc).isoformat(),
         "records": records,
         "workers": workers,
+        "inputs": {
+            "records": records_setting,
+            "workers": workers_setting,
+            "export_workers": EXPORT_WORKERS,
+            "rss_delta_mb": rss_setting | {"effective_bytes": rss_delta_limit},
+            "budgets_ms": budget_settings,
+        },
         "fixture": {"sha256": digest, "bytes": object_size, "objects_expected": 1},
         "operations": {},
         "budgets_ms": budgets,
         "budget_basis": (
-            "Local baseline on this Windows worktree: concurrent reads and bulk mutations p95 <= 1.0 s "
-            "and full export ~0.3 s at 2,500 records; budgets 4-15 s allow CI headroom and can be "
-            "overridden with CUEPORCH_SCALE_P95_<OPERATION>_MS or CUEPORCH_SCALE_P95_MS."
+            "Local baseline on this Windows worktree at 2,500 records across two phased runs: "
+            "library/search p95 0.63-0.68 s, catalog p95 0.11-0.66 s, watch p95 0.06-0.09 s, bulk "
+            "mutations p95 0.15-1.63 s (SQLite write-lock waits) and 20 exports on 3 workers p95 "
+            "0.96-1.00 s. The 0.5-5.0 s budgets leave roughly 3-6x headroom for slower CI and can "
+            "be overridden with CUEPORCH_SCALE_P95_<OPERATION>_MS or CUEPORCH_SCALE_P95_MS."
         ),
         "rss": {"delta_limit_bytes": rss_delta_limit},
         "checks": {},
@@ -333,7 +453,10 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
     lock_errors = []
     http_500s = []
     http_errors = []
-    export_result = {"count": None, "target": str(tmp_path / "scale-export")}
+    export_targets = [
+        tmp_path / f"scale-export-{index:02d}" for index in range(EXPORT_SAMPLES)
+    ]
+    export_counts = [None] * EXPORT_SAMPLES
     collector = _LogCollector()
 
     def record_failure(message):
@@ -387,14 +510,14 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
                 http_errors.append(f"{label}: {method} {path}: {error!r}")
             return None
 
-    def export_task(base, target):
-        del base
+    def export_task(target, index):
         started_export = time.perf_counter()
         try:
             count = export_collection(root, db, target)
-            export_result["count"] = count
+            with task_lock:
+                export_counts[index] = count
         except Exception:
-            record_failure("export: " + traceback.format_exc())
+            record_failure(f"export[{index}]: " + traceback.format_exc())
             count = None
         add_timing("export", time.perf_counter() - started_export)
         return count
@@ -402,11 +525,15 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
     def build_tasks(base):
         tasks = []
         root_pages = max(1, (sum(1 for index in range(records) if index % 3 == 2) + PAGE_SIZE - 1) // PAGE_SIZE)
-        folder_pages = max(1, (sum(1 for index in range(records) if index % 3 == 0) + PAGE_SIZE - 1) // PAGE_SIZE)
+        alpha_pages = max(1, (sum(1 for index in range(records) if index % 3 == 0) + PAGE_SIZE - 1) // PAGE_SIZE)
+        beta_pages = max(1, (sum(1 for index in range(records) if index % 3 == 1) + PAGE_SIZE - 1) // PAGE_SIZE)
         for page in range(1, root_pages + 1):
             tasks.append(("library_page", "GET", f"/api/library/page?page={page}", None, (200,)))
-        for page in range(1, folder_pages + 1):
+        for page in range(1, alpha_pages + 1):
             query = urlencode({"folder": alpha, "page": page, "sort": "title-desc"})
+            tasks.append(("library_page", "GET", f"/api/library/page?{query}", None, (200,)))
+        for page in range(1, beta_pages + 1):
+            query = urlencode({"folder": beta, "page": page, "sort": "title-desc"})
             tasks.append(("library_page", "GET", f"/api/library/page?{query}", None, (200,)))
         for page in range(1, max(2, (records // 2 + PAGE_SIZE - 1) // PAGE_SIZE) + 1):
             query = urlencode({"scope": "workspace", "q": "archive", "page": page})
@@ -418,11 +545,13 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
             {"scope": "workspace", "q": "archive", "sort": "long", "facets": "1"},
             {"folder": beta, "privacy": "unlisted", "page": 2},
             {"folder": alpha, "creator": "Creator 07", "page": 1},
+            {"scope": "workspace", "q": "field", "sort": "short", "facets": "1"},
         ]:
             query_string = urlencode(query)
             tasks.append(("search_filter", "GET", f"/api/library/page?{query_string}", None, (200,)))
-        for start in range(0, len(visibility_ids), 50):
-            chunk = visibility_ids[start : start + 50]
+        visibility_chunk = max(1, len(visibility_ids) // 20)
+        for start in range(0, len(visibility_ids), visibility_chunk):
+            chunk = visibility_ids[start : start + visibility_chunk]
             tasks.append((
                 "bulk_visibility",
                 "PUT",
@@ -430,21 +559,24 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
                 {"works": chunk, "visibility": "unlisted", "embed": "disabled", "domains": [], "download": False},
                 (200,),
             ))
-        for start in range(0, len(deleted_ids), 25):
-            chunk = deleted_ids[start : start + 25]
+        delete_chunk = max(1, len(deleted_ids) // 20)
+        for start in range(0, len(deleted_ids), delete_chunk):
+            chunk = deleted_ids[start : start + delete_chunk]
             tasks.append(("bulk_delete", "POST", "/api/library/recently-deleted", {"kind": "work", "items": chunk}, (202,)))
-        for start in range(0, len(moved_ids), 20):
-            chunk = moved_ids[start : start + 20]
+        move_chunk = max(1, len(moved_ids) // 20)
+        for start in range(0, len(moved_ids), move_chunk):
+            chunk = moved_ids[start : start + move_chunk]
             tasks.append(("folder_move", "PUT", "/api/library/placement", {"works": chunk, "folder": destination}, (204,)))
-        for query in (
-            {"q": "archive"},
-            {"q": "field"},
-            {"q": "scale"},
-            {"q": "archive", "page": 2},
-            {},
-        ):
-            path = "/watch" + ("?" + urlencode(query) if query else "")
-            tasks.append(("catalog_html", "GET", path, None, (200,)))
+        for _ in range(4):
+            for query in (
+                {"q": "archive"},
+                {"q": "field"},
+                {"q": "scale"},
+                {"q": "archive", "page": 2},
+                {},
+            ):
+                path = "/watch" + ("?" + urlencode(query) if query else "")
+                tasks.append(("catalog_html", "GET", path, None, (200,)))
         for index in watch_indices:
             uid = works[index]["id"]
             tasks.append(("watch_html", "GET", f"/watch/work/{uid}", None, (200,)))
@@ -478,10 +610,16 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
             tasks = build_tasks(base)
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = []
-                for label, method, path, payload, expected in tasks:
-                    futures.append(executor.submit(http_call, base, label, method, path, payload, expected))
-                futures.insert(min(15, len(futures)), executor.submit(export_task, base, Path(export_result["target"])))
+                for task in tasks:
+                    futures.append(executor.submit(http_call, base, *task))
                 for future in as_completed(futures):
+                    future.result()
+            with ThreadPoolExecutor(max_workers=EXPORT_WORKERS) as export_executor:
+                export_futures = [
+                    export_executor.submit(export_task, target, index)
+                    for index, target in enumerate(export_targets)
+                ]
+                for future in as_completed(export_futures):
                     future.result()
         except Exception:
             record_failure("load: " + traceback.format_exc())
@@ -534,6 +672,14 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
                 1 for index in range(records)
                 if index % 2 == 0 and index % 25 == 3 and works[index]["id"] not in deleted_set
             )
+            private_probe = next(
+                works[index] for index in range(records)
+                if index % 3 == 2 and works[index]["id"] not in deleted_set
+            )
+            public_probe = works[watch_indices[0]]
+            deleted_public_probe = works[
+                deleted_public_indices[0] if deleted_public_indices else deleted_indices[0]
+            ]
             with requests.Session() as session:
                 headers = {"Authorization": "Bearer " + operator}
                 page_one = session.get(base + "/api/library/page?page=1", headers=headers, timeout=30)
@@ -560,6 +706,69 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
                 visibility_probe = session.get(
                     base + f"/api/library/page?{urlencode({'work': visibility_ids[0]})}", headers=headers, timeout=30
                 )
+            with requests.Session() as anonymous:
+                catalog = anonymous.get(base + "/watch", timeout=30)
+                private_catalog = anonymous.get(
+                    base + "/watch?" + urlencode({"q": private_probe["title"]}), timeout=30
+                )
+                deleted_catalog = anonymous.get(
+                    base + "/watch?" + urlencode({"q": deleted_public_probe["title"]}), timeout=30
+                )
+                private_watch = anonymous.get(base + f"/watch/work/{private_probe['id']}", timeout=30)
+                deleted_watch = anonymous.get(base + f"/watch/work/{deleted_public_probe['id']}", timeout=30)
+                public_watch = anonymous.get(base + f"/watch/work/{public_probe['id']}", timeout=30)
+                media_source = _media_source(public_watch.text) if public_watch.status_code == 200 else None
+                media_path = urlsplit(media_source).path if media_source else None
+                media_response = anonymous.get(base + media_path, timeout=60) if media_path else None
+                range_length = min(64, object_size)
+                range_response = anonymous.get(
+                    base + media_path,
+                    headers={"Range": f"bytes=0-{range_length - 1}"},
+                    timeout=60,
+                ) if media_path else None
+            private_title_markup = f"<strong>{private_probe['title']}</strong>"
+            deleted_title_markup = f"<strong>{deleted_public_probe['title']}</strong>"
+            catalog_private_excluded = (
+                catalog.status_code == 200
+                and private_probe["id"] not in catalog.text
+                and private_title_markup not in catalog.text
+                and private_catalog.status_code == 200
+                and private_probe["id"] not in private_catalog.text
+                and private_title_markup not in private_catalog.text
+            )
+            catalog_deleted_excluded = (
+                catalog.status_code == 200
+                and deleted_public_probe["id"] not in catalog.text
+                and deleted_title_markup not in catalog.text
+                and deleted_catalog.status_code == 200
+                and deleted_public_probe["id"] not in deleted_catalog.text
+                and deleted_title_markup not in deleted_catalog.text
+            )
+            public_watch_exposes = (
+                public_watch.status_code == 200
+                and public_probe["title"] in public_watch.text
+                and bool(media_path and media_path.startswith("/shared-video/"))
+            )
+            media_sha256 = (
+                media_response is not None
+                and media_response.status_code == 200
+                and len(media_response.content) == object_size
+                and hashlib.sha256(media_response.content).hexdigest() == digest
+                and media_response.headers.get("Accept-Ranges") == "bytes"
+                and bool(media_response.headers.get("ETag"))
+                and media_response.headers.get("Content-Length") == str(object_size)
+            )
+            media_range = (
+                media_response is not None
+                and range_response is not None
+                and range_response.status_code == 206
+                and range_response.headers.get("Content-Range")
+                == f"bytes 0-{range_length - 1}/{object_size}"
+                and range_response.headers.get("Content-Length") == str(range_length)
+                and range_response.headers.get("Accept-Ranges") == "bytes"
+                and range_response.headers.get("ETag") == media_response.headers.get("ETag")
+                and range_response.content == media_response.content[:range_length]
+            )
             receipt["checks"].update(
                 {
                     "root_total": root_page.status_code == 200 and root_page.json()["total"] == expected_root,
@@ -596,9 +805,19 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
                     "manifest_unchanged": hashlib.sha256(manifest_path.read_bytes()).hexdigest() == manifest_digest,
                     "single_object": len(list((root / "objects").iterdir())) == 1
                     and (root / "objects" / digest).is_file(),
-                    "export_count": export_result["count"] == records,
-                    "export_target": Path(export_result["target"]).is_dir()
-                    and (Path(export_result["target"]) / "SHA256.json").is_file(),
+                    "catalog_private_excluded": catalog_private_excluded,
+                    "catalog_deleted_excluded": catalog_deleted_excluded,
+                    "private_watch_404": private_watch.status_code == 404,
+                    "deleted_watch_404": deleted_watch.status_code == 404,
+                    "public_watch_exposes_object": public_watch_exposes,
+                    "public_media_sha256": media_sha256,
+                    "public_media_range": media_range,
+                    "export_count": len(export_counts) == EXPORT_SAMPLES
+                    and all(count == records for count in export_counts),
+                    "export_targets": all(
+                        target.is_dir() and (target / "SHA256.json").is_file()
+                        for target in export_targets
+                    ),
                     "http_500_free": not http_500s,
                     "http_errors_free": not http_errors,
                     "sqlite_lock_free": not lock_errors,
@@ -611,6 +830,31 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
                 "root": expected_root,
                 "alpha": expected_alpha,
                 "destination": expected_destination,
+            }
+            receipt["serving"] = {
+                "public_work": public_probe["id"],
+                "media_path": media_path,
+                "sha256": digest,
+                "bytes": object_size,
+                "full_status": media_response.status_code if media_response is not None else None,
+                "range_status": range_response.status_code if range_response is not None else None,
+                "etag": media_response.headers.get("ETag") if media_response is not None else None,
+                "range_bytes": range_length,
+            }
+            receipt["watch_privacy"] = {
+                "private_work": private_probe["id"],
+                "deleted_work": deleted_public_probe["id"],
+                "catalog_status": catalog.status_code,
+                "private_catalog_status": private_catalog.status_code,
+                "deleted_catalog_status": deleted_catalog.status_code,
+                "private_watch_status": private_watch.status_code,
+                "deleted_watch_status": deleted_watch.status_code,
+                "public_watch_status": public_watch.status_code,
+            }
+            receipt["export"] = {
+                "samples": EXPORT_SAMPLES,
+                "counts": list(export_counts),
+                "targets": [str(target) for target in export_targets],
             }
         except Exception:
             receipt["checks"]["integrity_completed"] = False
@@ -636,22 +880,43 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
     operation_summary = {}
     for operation, values in timings.items():
         milliseconds = [value * 1000.0 for value in values]
+        budget = budgets[operation]
+        if not values:
+            operation_summary[operation] = {
+                "count": 0,
+                "min_ms": None,
+                "p50_ms": None,
+                "p95_ms": None,
+                "max_ms": None,
+                "statistic": "none",
+                "aggregate_ms": None,
+                "budget_ms": budget,
+                "within_budget": False,
+            }
+            record_failure(f"operation produced no timing samples: {operation}")
+            continue
         p50 = _percentile(milliseconds, 0.50)
         p95 = _percentile(milliseconds, 0.95)
-        budget = budgets[operation]
+        maximum = max(milliseconds)
+        use_p95 = len(values) >= 20
+        statistic = "p95" if use_p95 else "max"
+        aggregate = p95 if use_p95 else maximum
         operation_summary[operation] = {
             "count": len(values),
-            "min_ms": round(min(milliseconds), 3) if milliseconds else None,
-            "p50_ms": round(p50, 3) if p50 is not None else None,
-            "p95_ms": round(p95, 3) if p95 is not None else None,
-            "max_ms": round(max(milliseconds), 3) if milliseconds else None,
+            "min_ms": round(min(milliseconds), 3),
+            "p50_ms": round(p50, 3),
+            "p95_ms": round(p95, 3) if use_p95 else None,
+            "max_ms": round(maximum, 3),
+            "statistic": statistic,
+            "aggregate_ms": round(aggregate, 3),
             "budget_ms": budget,
-            "within_budget": p95 is not None and p95 <= budget,
+            "within_budget": aggregate <= budget,
         }
-        if p95 is None:
-            record_failure(f"operation produced no timing samples: {operation}")
-        elif p95 > budget:
-            record_failure(f"p95 budget exceeded for {operation}: {p95:.1f}ms > {budget:.1f}ms")
+        if aggregate > budget:
+            record_failure(
+                f"{statistic} budget exceeded for {operation}: "
+                f"{aggregate:.1f}ms > {budget:.1f}ms"
+            )
     receipt["operations"] = operation_summary
     receipt["lock_error_samples"] = lock_errors[:5]
     receipt["http_500_samples"] = http_500s[:5]
@@ -660,3 +925,51 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True), encoding="utf-8")
     assert not failures, "\n".join(failures)
     assert receipt["pass"] is True
+
+
+def test_scale_environment_validation_records_requested_values(monkeypatch):
+    monkeypatch.delenv("CUEPORCH_SCALE_P95_MS", raising=False)
+    for operation in P95_BUDGETS_MS:
+        monkeypatch.delenv(f"CUEPORCH_SCALE_P95_{operation.upper()}_MS", raising=False)
+    monkeypatch.setenv("CUEPORCH_SCALE_RECORDS", "200")
+    setting = _env_int_setting(
+        "CUEPORCH_SCALE_RECORDS", DEFAULT_RECORDS, minimum=50, maximum=MAX_RECORDS
+    )
+    assert setting == {"source": "environment", "requested": 200, "effective": 200}
+    monkeypatch.setenv("CUEPORCH_SCALE_RECORDS", "10000")
+    with pytest.raises(pytest.UsageError, match="CUEPORCH_SCALE_RECORDS"):
+        _env_int_setting(
+            "CUEPORCH_SCALE_RECORDS", DEFAULT_RECORDS, minimum=50, maximum=MAX_RECORDS
+        )
+    monkeypatch.setenv("CUEPORCH_SCALE_RECORDS", "not-a-number")
+    with pytest.raises(pytest.UsageError, match="CUEPORCH_SCALE_RECORDS"):
+        _env_int_setting(
+            "CUEPORCH_SCALE_RECORDS", DEFAULT_RECORDS, minimum=50, maximum=MAX_RECORDS
+        )
+    monkeypatch.setenv("CUEPORCH_SCALE_P95_MS", "-1")
+    with pytest.raises(pytest.UsageError, match="CUEPORCH_SCALE_P95_MS"):
+        _budget_configuration()
+
+
+def test_scale_log_collector_captures_exception_tracebacks():
+    collector = _LogCollector()
+    logger = logging.getLogger("cueporch.acceptance.scale-collector-test")
+    previous_handlers = list(logger.handlers)
+    previous_level = logger.level
+    previous_propagate = logger.propagate
+    logger.handlers = [collector]
+    logger.setLevel(logging.ERROR)
+    logger.propagate = False
+    try:
+        try:
+            raise RuntimeError("database is locked")
+        except RuntimeError:
+            logger.exception("background scale worker failed")
+    finally:
+        logger.handlers = previous_handlers
+        logger.setLevel(previous_level)
+        logger.propagate = previous_propagate
+    captured = "\n".join(collector.messages)
+    assert "background scale worker failed" in captured
+    assert "Traceback (most recent call last)" in captured
+    assert "RuntimeError: database is locked" in captured

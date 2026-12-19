@@ -1,4 +1,16 @@
-"""Stress concurrent live captions, 120 registrants and a seven-guest studio room."""
+"""Stress concurrent live captions, 120 registrants and a seven-guest studio room.
+
+Provides partial evidence for checklist rows 15.04, 15.05 and 15.08, not full
+sign-off. Covered here: short local FFmpeg HLS fixtures, two caption feeds,
+120 API registrations with join/share/playback/attendance/Q&A, protected HLS
+gateway delivery, a seven-guest studio room with admission/signaling/stage
+state, scene revision conflict handling, cross-event isolation and teardown
+leaks. Not covered here: two-hour soak or encoder-license workflows, external
+ingest, browser decode or real WebRTC media, simulcast/health/DVR/simulive,
+cards/CTA/lead capture/marketing handoffs, scoped or revoked service
+credentials, advanced latency modes, recovery/replay, RTMP/SRT backup, or
+large-network evidence.
+"""
 
 import csv
 import ctypes
@@ -17,7 +29,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +40,7 @@ import pytest
 import requests
 from werkzeug.serving import make_server
 
+import event_analytics
 import event_captions
 import event_peer
 import event_replay_captions
@@ -39,8 +52,7 @@ from test_drive_import import QuietHandler, service_worker
 
 FIXTURE_ORIGIN_AUTH = "Bearer fixture-origin-credential"
 DEFAULT_WORKERS = 24
-DEFAULT_THREAD_TOLERANCE = 4
-DEFAULT_RSS_DELTA_MB = 256
+DEFAULT_RSS_DELTA_MB = 256.0
 CAPTION_BATCHES = 40
 CAPTION_CUES_PER_BATCH = 3
 REGISTRANT_COUNT = 120
@@ -75,6 +87,8 @@ P95_BUDGETS_MS = {
     "scene_get": 5_000,
     "scene_save": 5_000,
     "studio_page": 5_000,
+    "isolation_get": 5_000,
+    "isolation_probe": 5_000,
 }
 
 
@@ -101,7 +115,7 @@ class _LogCollector(logging.Handler):
 
     def emit(self, record):
         with self._lock:
-            self.messages.append(record.getMessage())
+            self.messages.append(self.format(record))
 
     def lock_errors(self):
         with self._lock:
@@ -275,6 +289,13 @@ def _rss_bytes():
         return None, "unavailable"
 
 
+def _rss_monitor(stop, samples, interval=0.05):
+    while not stop.wait(interval):
+        current, _ = _rss_bytes()
+        if current is not None:
+            samples.append(current)
+
+
 def _percentile(values, fraction):
     if not values:
         return None
@@ -283,11 +304,106 @@ def _percentile(values, fraction):
     return ordered[index]
 
 
-def _budget_ms(operation):
-    specific = os.environ.get(f"CUEPORCH_LIVE_P95_{operation.upper()}_MS")
-    generic = os.environ.get("CUEPORCH_LIVE_P95_MS")
-    raw = specific if specific is not None else generic
-    return float(raw) if raw not in (None, "") else float(P95_BUDGETS_MS[operation])
+def _env_raw(name):
+    raw = os.environ.get(name)
+    return None if raw is None or not raw.strip() else raw.strip()
+
+
+def _env_int_setting(name, default, *, minimum, maximum):
+    raw = _env_raw(name)
+    if raw is None:
+        value, source = default, "default"
+    else:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise pytest.UsageError(
+                f"{name} must be an integer between {minimum} and {maximum}; got {raw!r}"
+            ) from exc
+        if not minimum <= value <= maximum:
+            raise pytest.UsageError(
+                f"{name} must be between {minimum} and {maximum}; got {value}"
+            )
+        source = "environment"
+    return {"source": source, "requested": value, "effective": value}
+
+
+def _env_float_setting(name, default, *, minimum, maximum=None):
+    raw = _env_raw(name)
+    if raw is None:
+        value, source = float(default), "default"
+    else:
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise pytest.UsageError(f"{name} must be a finite number; got {raw!r}") from exc
+        if not math.isfinite(value):
+            raise pytest.UsageError(f"{name} must be a finite number; got {raw!r}")
+        if value < minimum or (maximum is not None and value > maximum):
+            bounds = f">= {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+            raise pytest.UsageError(f"{name} must be {bounds}; got {value}")
+        source = "environment"
+    return {"source": source, "requested": value, "effective": value}
+
+
+def _budget_configuration():
+    generic_name = "CUEPORCH_LIVE_P95_MS"
+    generic_raw = _env_raw(generic_name)
+    generic_value = None
+    if generic_raw is not None:
+        try:
+            generic_value = float(generic_raw)
+        except ValueError as exc:
+            raise pytest.UsageError(
+                f"{generic_name} must be a positive finite number; got {generic_raw!r}"
+            ) from exc
+        if not math.isfinite(generic_value) or generic_value <= 0:
+            raise pytest.UsageError(
+                f"{generic_name} must be a positive finite number; got {generic_raw!r}"
+            )
+    settings, budgets = {}, {}
+    for operation, default in P95_BUDGETS_MS.items():
+        specific_name = f"CUEPORCH_LIVE_P95_{operation.upper()}_MS"
+        specific_raw = _env_raw(specific_name)
+        specific_value = None
+        if specific_raw is not None:
+            try:
+                specific_value = float(specific_raw)
+            except ValueError as exc:
+                raise pytest.UsageError(
+                    f"{specific_name} must be a positive finite number; got {specific_raw!r}"
+                ) from exc
+            if not math.isfinite(specific_value) or specific_value <= 0:
+                raise pytest.UsageError(
+                    f"{specific_name} must be a positive finite number; got {specific_raw!r}"
+                )
+        if specific_value is not None:
+            value, source, env_name = specific_value, "environment", specific_name
+        elif generic_value is not None:
+            value, source, env_name = generic_value, "environment", generic_name
+        else:
+            value, source, env_name = float(default), "default", None
+        settings[operation] = {
+            "source": source, "env": env_name, "requested": value, "effective": value,
+        }
+        budgets[operation] = value
+    return settings, budgets
+
+
+@contextmanager
+def _frozen_event_analytics_clock(frozen):
+    original = event_analytics.time
+
+    class _FrozenClock:
+        @staticmethod
+        def time():
+            return frozen
+
+    event_analytics.time = _FrozenClock
+    try:
+        yield
+    finally:
+        event_analytics.time = original
 
 
 def _ffmpeg_executable():
@@ -523,12 +639,6 @@ def _attendee_workflow(entry, base, slug, opens, metrics):
         address = _absolute(base, shared_attrs.get("eventPlayer", {}).get("data-address", ""))
         if not new_grant or new_grant == grant or not analytics_token or not address.endswith("0.m3u8"):
             raise AssertionError(f"Sharing did not issue a playback token for {entry['email']}")
-        _timed_call(
-            metrics, "playback_post", "POST", base + "/api/event-playback", expected=204,
-            client=session, headers={"X-CuePorch-Playback": analytics_token},
-            json={"sequence": 1, "watched": 1000, "played": True, "playing": True, "completed": False},
-            timeout=30,
-        )
         engagement_url = f"{base}/events/{slug}/{opens}/engagement"
         state_response = _timed_call(
             metrics, "qa_session", "GET", engagement_url, expected=200, client=session,
@@ -567,6 +677,7 @@ def _attendee_workflow(entry, base, slug, opens, metrics):
             "id": entry["id"],
             "email": entry["email"],
             "first_name": entry["first_name"],
+            "playback_token": analytics_token,
             "hls_playlist": playlist.status_code,
             "hls_segment": payload.status_code,
         }
@@ -624,58 +735,79 @@ def _scene(identifier, layout, title):
     }
 
 
-def _timing_summary(metrics):
+def _timing_summary(metrics, budgets):
     timings, statuses = metrics.snapshot()
     summary = {}
     failures = []
-    for operation, budget_default in P95_BUDGETS_MS.items():
+    for operation in P95_BUDGETS_MS:
         values = timings.get(operation, [])
-        budget = _budget_ms(operation)
+        budget = budgets[operation]
         if not values:
             summary[operation] = {
-                "count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None,
+                "count": 0, "statistic": "none", "p50_ms": None, "p95_ms": None,
+                "max_ms": None, "aggregate_ms": None,
                 "budget_ms": budget, "pass": False,
             }
             failures.append(f"{operation} produced no timing samples")
             continue
         p50 = round(_percentile(values, 0.5), 2)
-        p95 = round(_percentile(values, 0.95), 2)
         maximum = round(max(values), 2)
-        passed = p95 <= budget
+        if len(values) >= 20:
+            statistic = "p95"
+            aggregate = round(_percentile(values, 0.95), 2)
+        else:
+            statistic = "max"
+            aggregate = maximum
+        passed = aggregate <= budget
         summary[operation] = {
-            "count": len(values), "p50_ms": p50, "p95_ms": p95, "max_ms": maximum,
+            "count": len(values), "statistic": statistic, "p50_ms": p50,
+            "p95_ms": aggregate if statistic == "p95" else None,
+            "max_ms": maximum, "aggregate_ms": aggregate,
             "budget_ms": budget, "pass": passed,
         }
         if not passed:
-            failures.append(f"{operation} p95 {p95:.2f} ms exceeded budget {budget:.2f} ms")
+            failures.append(
+                f"{operation} {statistic} {aggregate:.2f} ms exceeded budget {budget:.2f} ms"
+            )
     return summary, statuses, failures
 
 
 def test_live_event_stress_suite(tmp_path, monkeypatch):
     started = perf_counter()
     receipt_path = _receipt_path(tmp_path)
-    workers = max(2, min(48, int(os.environ.get("CUEPORCH_LIVE_WORKERS", str(DEFAULT_WORKERS)))))
-    thread_tolerance = max(0, int(os.environ.get(
-        "CUEPORCH_LIVE_THREAD_TOLERANCE", str(DEFAULT_THREAD_TOLERANCE)
-    )))
-    rss_limit_mb = float(os.environ.get("CUEPORCH_LIVE_RSS_DELTA_MB", str(DEFAULT_RSS_DELTA_MB)))
+    workers_setting = _env_int_setting(
+        "CUEPORCH_LIVE_WORKERS", DEFAULT_WORKERS, minimum=2, maximum=48
+    )
+    rss_setting = _env_float_setting(
+        "CUEPORCH_LIVE_RSS_DELTA_MB", DEFAULT_RSS_DELTA_MB, minimum=1.0
+    )
+    budget_settings, budgets = _budget_configuration()
+    workers = workers_setting["effective"]
+    rss_limit_mb = rss_setting["effective"]
     rss_limit = int(rss_limit_mb * 1024 * 1024)
     budget_basis = (
         "Local baseline on this Windows worktree with real Werkzeug, SQLite, local FFmpeg HLS and 24 "
         "concurrent drivers: attendee-write p95 up to ~4.6 s and protected HLS p95 ~1.6 s, reads under "
         "0.6 s; budgets allow CI headroom (5-15 s) and can be overridden with "
-        "CUEPORCH_LIVE_P95_<OPERATION>_MS or CUEPORCH_LIVE_P95_MS."
+        "CUEPORCH_LIVE_P95_<OPERATION>_MS or CUEPORCH_LIVE_P95_MS. Operations with fewer than 20 "
+        "samples are evaluated and reported by max instead of p95."
     )
     receipt = {
         "schema": "cueporch.live-event-stress-suite.v1",
-        "rows": ["15.04", "15.05", "15.08"],
+        "partial_checklist_evidence": ["15.04", "15.05", "15.08"],
+        "full_checklist_signoff": False,
         "counts": {"streams": 3, "registration": REGISTRANT_COUNT, "guest_speakers": GUEST_COUNT},
         "budget_basis": budget_basis,
+        "inputs": {
+            "workers": workers_setting,
+            "rss_delta_mb": rss_setting,
+            "p95_ms": budget_settings,
+            "budget_env": "CUEPORCH_LIVE_P95_<OPERATION>_MS or CUEPORCH_LIVE_P95_MS",
+        },
         "thresholds": {
-            "p95_ms": {operation: _budget_ms(operation) for operation in P95_BUDGETS_MS},
-            "p95_env": "CUEPORCH_LIVE_P95_<OPERATION>_MS or CUEPORCH_LIVE_P95_MS",
-            "thread_tolerance": thread_tolerance,
+            "p95_ms": budgets,
             "rss_delta_mb": rss_limit_mb,
+            "rss_limit_bytes": rss_limit,
             "workers": workers,
         },
     }
@@ -683,7 +815,14 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
     log_collector = _LogCollector()
     baseline_threads = set(threading.enumerate())
     baseline_rss, rss_source = _rss_bytes()
-    peak_rss = baseline_rss
+    rss_samples = [baseline_rss] if baseline_rss is not None else []
+    rss_stop = threading.Event()
+    rss_thread = None
+    if baseline_rss is not None:
+        rss_thread = threading.Thread(
+            target=_rss_monitor, args=(rss_stop, rss_samples), name="live-stress-rss", daemon=True
+        )
+        rss_thread.start()
     hls_stop = threading.Event()
     stream_root = tmp_path / "streams"
     background_threads = []
@@ -869,7 +1008,6 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
             ))
         if len(attendee_results) != REGISTRANT_COUNT:
             raise AssertionError(f"Only {len(attendee_results)} attendees completed the workflow")
-        peak_rss = max(peak_rss or 0, _rss_bytes()[0] or 0) if baseline_rss is not None else None
 
         for thread in feeder_threads:
             thread.join(timeout=30)
@@ -957,20 +1095,6 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
         )):
             raise AssertionError(f"Registrant CSV integrity failed: {csv_checks}")
 
-        empty_csv = _timed_call(
-            metrics, "event_setup", "GET",
-            f"{base}/api/live-events/{stream_a['id']}/{stream_a['opens']}/registration/export",
-            expected=200, headers=operator, timeout=30,
-        )
-        empty_rows = list(csv.DictReader(io.StringIO(empty_csv.text)))
-        empty_roster = _timed_call(
-            metrics, "event_setup", "GET",
-            f"{base}/api/live-events/{stream_a['id']}/{stream_a['opens']}/registrants?offset=0",
-            expected=200, headers=operator, timeout=30,
-        ).json()
-        if empty_rows or empty_roster.get("total") != 0:
-            raise AssertionError("Registrations leaked into another event")
-
         roster_rows = []
         page_sizes = []
         totals = []
@@ -1014,6 +1138,50 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
         )):
             raise AssertionError(f"Registrant roster integrity failed: {roster_checks}")
 
+        playback_tokens = [row["playback_token"] for row in attendee_results]
+        if len(playback_tokens) != REGISTRANT_COUNT or any(not token for token in playback_tokens):
+            raise AssertionError("Attendee workflows did not all return a playback token")
+        playback_now = time.time()
+        with _frozen_event_analytics_clock(playback_now):
+            playback_barrier = threading.Barrier(workers)
+            playback_batches = [playback_tokens[index::workers] for index in range(workers)]
+
+            def post_playback(batch):
+                playback_barrier.wait(timeout=30)
+                posted = 0
+                for token in batch:
+                    _timed_call(
+                        metrics, "playback_post", "POST", base + "/api/event-playback",
+                        expected=204, headers={"X-CuePorch-Playback": token},
+                        json={
+                            "sequence": 1, "watched": 1000, "played": True,
+                            "playing": True, "completed": False,
+                        },
+                        timeout=30,
+                    )
+                    posted += 1
+                return posted
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                playback_samples = sum(pool.map(post_playback, playback_batches))
+            if playback_samples != REGISTRANT_COUNT:
+                raise AssertionError(f"Only {playback_samples} playback samples were posted")
+            analytics_response = _timed_call(
+                metrics, "analytics_get", "GET",
+                f"{base}/api/live-events/{registration['id']}/{registration['opens']}/analytics",
+                expected=200, headers=operator, timeout=30,
+            ).json()
+            live_metrics = analytics_response["live"]
+            if not (
+                live_metrics["loads"] == REGISTRANT_COUNT
+                and live_metrics["plays"] == REGISTRANT_COUNT
+                and live_metrics["watched_seconds"] == REGISTRANT_COUNT
+                and live_metrics["peak"] == REGISTRANT_COUNT
+                and live_metrics["current"] == REGISTRANT_COUNT
+                and live_metrics["average_seconds_per_load"] == 1.0
+            ):
+                raise AssertionError(f"Analytics integrity failed: {live_metrics}")
+
         attendance_response = _timed_call(
             metrics, "attendance_get", "GET",
             f"{base}/api/live-events/{registration['id']}/{registration['opens']}/attendance",
@@ -1030,22 +1198,6 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
         ):
             raise AssertionError(f"Attendance integrity failed: {attendance}")
 
-        analytics_response = _timed_call(
-            metrics, "analytics_get", "GET",
-            f"{base}/api/live-events/{registration['id']}/{registration['opens']}/analytics",
-            expected=200, headers=operator, timeout=30,
-        ).json()
-        live_metrics = analytics_response["live"]
-        if not (
-            live_metrics["loads"] == REGISTRANT_COUNT
-            and live_metrics["plays"] == REGISTRANT_COUNT
-            and live_metrics["watched_seconds"] == REGISTRANT_COUNT
-            and live_metrics["peak"] == REGISTRANT_COUNT
-            and live_metrics["current"] == REGISTRANT_COUNT
-            and live_metrics["average_seconds_per_load"] == 1.0
-        ):
-            raise AssertionError(f"Analytics integrity failed: {live_metrics}")
-
         qa_overview = _timed_call(
             metrics, "qa_overview", "GET",
             f"{base}/api/live-events/{registration['id']}/{registration['opens']}/engagement",
@@ -1055,6 +1207,78 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
                 or len(qa_overview["questions"]) != REGISTRANT_COUNT
                 or any(question["state"] != "published" for question in qa_overview["questions"])):
             raise AssertionError(f"Q&A integrity failed: {qa_overview['policy']}")
+
+        isolation_receipt = {}
+        for label, other in (("stream_a", stream_a), ("studio", studio)):
+            other_base = f"{base}/api/live-events/{other['id']}/{other['opens']}"
+            other_csv = _timed_call(
+                metrics, "isolation_get", "GET", other_base + "/registration/export",
+                expected=200, headers=operator, timeout=30,
+            )
+            other_rows = list(csv.DictReader(io.StringIO(other_csv.text)))
+            other_roster = _timed_call(
+                metrics, "isolation_get", "GET", other_base + "/registrants?offset=0",
+                expected=200, headers=operator, timeout=30,
+            ).json()
+            other_attendance = _timed_call(
+                metrics, "isolation_get", "GET", other_base + "/attendance",
+                expected=200, headers=operator, timeout=30,
+            ).json()["attendance"]
+            other_analytics = _timed_call(
+                metrics, "isolation_get", "GET", other_base + "/analytics",
+                expected=200, headers=operator, timeout=30,
+            ).json()
+            other_qa = _timed_call(
+                metrics, "isolation_get", "GET", other_base + "/engagement",
+                expected=200, headers=operator, timeout=30,
+            ).json()["qa"]
+            roster_attendance = other_roster.get("attendance") or {}
+            phase_metrics = {
+                phase: other_analytics.get(phase) or {} for phase in ("live", "replay")
+            }
+            checks = {
+                "csv_rows": len(other_rows),
+                "roster_total": other_roster.get("total"),
+                "roster_attendees": len(other_roster.get("attendees", [])),
+                "roster_attendance": roster_attendance,
+                "attendance": other_attendance,
+                "analytics": phase_metrics,
+                "qa_questions": len(other_qa.get("questions", [])),
+            }
+            isolation_receipt[label] = checks
+            zero_attendance = all(
+                other_attendance.get(key) == 0
+                for key in ("registered", "measured_live", "confirmed_live", "unmeasured_live")
+            ) and all(
+                roster_attendance.get(key) == 0
+                for key in ("registered", "measured_live", "confirmed_live")
+            )
+            zero_analytics = all(
+                phase_metrics[phase].get(key) == 0
+                for phase in ("live", "replay")
+                for key in ("loads", "plays", "peak", "current")
+            )
+            if not (
+                checks["csv_rows"] == 0
+                and checks["roster_total"] == 0
+                and checks["roster_attendees"] == 0
+                and zero_attendance
+                and zero_analytics
+                and checks["qa_questions"] == 0
+            ):
+                raise AssertionError(f"Cross-event isolation failed for {label}: {checks}")
+
+        wrong_opens = registration["opens"] + 3600
+        wrong_open_statuses = {}
+        for suffix in (
+            "registrants?offset=0", "registration/export", "attendance", "analytics", "engagement",
+        ):
+            probe = _timed_call(
+                metrics, "isolation_probe", "GET",
+                f"{base}/api/live-events/{registration['id']}/{wrong_opens}/{suffix}",
+                expected=404, headers=operator, timeout=30,
+            )
+            wrong_open_statuses[suffix] = probe.status_code
 
         with closing(sqlite3.connect(db, timeout=30)) as con:
             con.execute("PRAGMA busy_timeout=30000")
@@ -1096,7 +1320,7 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
             "registered": len(registered),
             "joined": len(attendee_results),
             "watch_sessions": len(attendee_results),
-            "playback_samples": len(attendee_results),
+            "playback_samples": playback_samples,
             "hls_playlists": sum(row["hls_playlist"] == 200 for row in attendee_results),
             "hls_segments": sum(row["hls_segment"] == 200 for row in attendee_results),
             "qa_questions": len(qa_overview["questions"]),
@@ -1105,8 +1329,8 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
             "attendance": attendance,
             "analytics_live": live_metrics,
             "database": db_counts,
-            "other_event_csv_rows": len(empty_rows),
-            "other_event_roster_total": empty_roster.get("total"),
+            "other_event_isolation": isolation_receipt,
+            "wrong_opens": {"occurrence": wrong_opens, "statuses": wrong_open_statuses},
         }
 
         speakers_url = f"{base}/api/live-events/{studio['id']}/{studio['opens']}/speakers"
@@ -1263,7 +1487,6 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
             "template_count": len(initial_scenes.get("templates", [])),
             "studio_page_status": 200,
         }
-        peak_rss = max(peak_rss or 0, _rss_bytes()[0] or 0) if baseline_rss is not None else None
     except BaseException as exc:
         error = exc
         receipt["error"] = f"{type(exc).__name__}: {exc}"
@@ -1296,23 +1519,27 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
                 shutil.rmtree(stream_root)
             except Exception as exc:
                 cleanup_errors.append(f"remove streams: {type(exc).__name__}: {exc}")
+        if rss_thread is not None:
+            rss_stop.set()
+            rss_thread.join(timeout=5)
+        peak_rss = max(rss_samples) if rss_samples else None
         deadline = time.monotonic() + 5
-        extra_threads = []
-        while time.monotonic() < deadline:
+        while True:
+            after_threads = list(threading.enumerate())
             extra_threads = [
-                thread for thread in threading.enumerate()
+                thread for thread in after_threads
                 if thread not in baseline_threads and thread.is_alive()
             ]
-            if not extra_threads:
+            if not extra_threads or time.monotonic() >= deadline:
                 break
             time.sleep(0.05)
-        after_threads = list(threading.enumerate())
         after_count = len(after_threads)
         after_rss, _ = _rss_bytes()
         rss_delta = after_rss - baseline_rss if baseline_rss is not None and after_rss is not None else None
         rss_peak_delta = peak_rss - baseline_rss if baseline_rss is not None and peak_rss is not None else None
         background_joined = all(not thread.is_alive() for thread in background_threads)
         origin_stopped = origin_server is None or (origin_thread is not None and not origin_thread.is_alive())
+        rss_sampler_stopped = rss_thread is None or not rss_thread.is_alive()
         stream_removed = not stream_root.exists()
         cueporch_threads = [thread.name for thread in extra_threads if thread.name.startswith("CuePorch")]
         if origin_server is not None:
@@ -1323,11 +1550,13 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
             "baseline_thread_count": len(baseline_threads),
             "after_thread_count": after_count,
             "thread_count_delta": after_count - len(baseline_threads),
-            "thread_tolerance": thread_tolerance,
             "extra_threads": [thread.name for thread in extra_threads],
             "cueporch_threads": cueporch_threads,
             "background_threads_joined": background_joined,
             "origin_stopped": origin_stopped,
+            "rss_sampler_stopped": rss_sampler_stopped,
+            "rss_samples": len(rss_samples),
+            "rss_sampler": "50ms background monitor" if rss_thread is not None else "baseline-only",
             "stream_dirs_removed": stream_removed,
             "rss_source": rss_source,
             "rss_baseline_bytes": baseline_rss,
@@ -1342,7 +1571,7 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
         if "streams" in receipt:
             receipt["streams"]["origin_requests"] = origin_counts
             receipt["streams"]["origin_auth_failures"] = origin_auth_failures
-        timings, statuses, failures = _timing_summary(metrics)
+        timings, statuses, failures = _timing_summary(metrics, budgets)
         failures = list(failures) + list(cleanup_errors)
         http_500 = sum(count for code, count in statuses.items() if code >= 500)
         if http_500:
@@ -1354,19 +1583,19 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
             failures.append("background worker threads were still alive after cleanup")
         if not origin_stopped:
             failures.append("local FFmpeg origin server thread did not stop")
+        if not rss_sampler_stopped:
+            failures.append("RSS monitor thread did not stop")
         if not stream_removed:
             failures.append(f"stream temp directory was not removed: {stream_root}")
         if origin_auth_failures:
             failures.append(f"local origin rejected {origin_auth_failures} authorization headers")
         if origin_counts.get("metadata", 0) < 3 or origin_counts.get("playlist", 0) < 3 or origin_counts.get("segment", 0) < 3:
             failures.append(f"local FFmpeg origin was not exercised for all streams: {origin_counts}")
-        if after_count - len(baseline_threads) > thread_tolerance:
+        if extra_threads:
             failures.append(
-                f"thread count grew by {after_count - len(baseline_threads)} "
-                f"(tolerance {thread_tolerance})"
+                "threads leaked after teardown: "
+                + ", ".join(sorted(thread.name for thread in extra_threads))
             )
-        if cueporch_threads:
-            failures.append(f"CuePorch worker threads survived teardown: {cueporch_threads}")
         if rss_delta is not None and rss_delta > rss_limit:
             failures.append(f"RSS grew by {rss_delta} bytes (limit {rss_limit})")
         if rss_peak_delta is not None and rss_peak_delta > rss_limit:
@@ -1382,3 +1611,80 @@ def test_live_event_stress_suite(tmp_path, monkeypatch):
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
         receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     assert receipt["pass"], f"Live-event stress suite failed: {receipt.get('failures')}"
+
+
+def test_live_environment_validation_records_requested_values(monkeypatch):
+    monkeypatch.delenv("CUEPORCH_LIVE_P95_MS", raising=False)
+    for operation in P95_BUDGETS_MS:
+        monkeypatch.delenv(f"CUEPORCH_LIVE_P95_{operation.upper()}_MS", raising=False)
+    monkeypatch.setenv("CUEPORCH_LIVE_WORKERS", "12")
+    assert _env_int_setting(
+        "CUEPORCH_LIVE_WORKERS", DEFAULT_WORKERS, minimum=2, maximum=48
+    ) == {"source": "environment", "requested": 12, "effective": 12}
+    monkeypatch.setenv("CUEPORCH_LIVE_WORKERS", "100")
+    with pytest.raises(pytest.UsageError, match="CUEPORCH_LIVE_WORKERS"):
+        _env_int_setting("CUEPORCH_LIVE_WORKERS", DEFAULT_WORKERS, minimum=2, maximum=48)
+    monkeypatch.setenv("CUEPORCH_LIVE_RSS_DELTA_MB", "0")
+    with pytest.raises(pytest.UsageError, match="CUEPORCH_LIVE_RSS_DELTA_MB"):
+        _env_float_setting("CUEPORCH_LIVE_RSS_DELTA_MB", DEFAULT_RSS_DELTA_MB, minimum=1.0)
+    monkeypatch.setenv("CUEPORCH_LIVE_RSS_DELTA_MB", "128.5")
+    assert _env_float_setting(
+        "CUEPORCH_LIVE_RSS_DELTA_MB", DEFAULT_RSS_DELTA_MB, minimum=1.0
+    ) == {"source": "environment", "requested": 128.5, "effective": 128.5}
+    monkeypatch.setenv("CUEPORCH_LIVE_P95_MS", "not-a-number")
+    with pytest.raises(pytest.UsageError, match="CUEPORCH_LIVE_P95_MS"):
+        _budget_configuration()
+    monkeypatch.setenv("CUEPORCH_LIVE_P95_MS", "1000")
+    settings, budgets = _budget_configuration()
+    assert set(budgets) == set(P95_BUDGETS_MS)
+    assert all(value == 1000 for value in budgets.values())
+    assert all(entry["requested"] == 1000 and entry["effective"] == 1000
+               for entry in settings.values())
+
+
+def test_live_log_collector_captures_exception_tracebacks():
+    collector = _LogCollector()
+    logger = logging.getLogger("cueporch.acceptance.live-collector-test")
+    previous_handlers = list(logger.handlers)
+    previous_level = logger.level
+    previous_propagate = logger.propagate
+    logger.handlers = [collector]
+    logger.setLevel(logging.ERROR)
+    logger.propagate = False
+    try:
+        try:
+            raise RuntimeError("database is locked")
+        except RuntimeError:
+            logger.exception("background live worker failed")
+    finally:
+        logger.handlers = previous_handlers
+        logger.setLevel(previous_level)
+        logger.propagate = previous_propagate
+    captured = "\n".join(collector.messages)
+    assert "background live worker failed" in captured
+    assert "Traceback (most recent call last)" in captured
+    assert "RuntimeError: database is locked" in captured
+    assert collector.lock_errors()
+
+
+def test_live_frozen_event_analytics_clock_prevents_window_drop():
+    frozen = time.time() - event_analytics.WINDOW - 60
+    with closing(sqlite3.connect(":memory:")) as con:
+        con.row_factory = sqlite3.Row
+        con.executescript(event_analytics.SCHEMA)
+        con.execute(
+            "CREATE TABLE video_analytics_viewer(session TEXT PRIMARY KEY, viewer TEXT NOT NULL)"
+        )
+        with _frozen_event_analytics_clock(frozen):
+            for index in range(2):
+                assert event_analytics.record(
+                    con, "event", 1000, "live", f"session-{index}",
+                    {"sequence": 1, "watched": 1000, "played": True, "playing": True, "completed": False},
+                )
+            assert event_analytics.time.time() == frozen
+            inside = event_analytics.summarize(con, "event", 1000, "live")["live"]
+        assert event_analytics.time is time
+        after = event_analytics.summarize(con, "event", 1000, "live")["live"]
+    assert (inside["loads"], inside["plays"], inside["peak"], inside["current"]) == (2, 2, 2, 2)
+    assert after["loads"] == 2 and after["plays"] == 2 and after["peak"] == 2
+    assert after["current"] == 0
