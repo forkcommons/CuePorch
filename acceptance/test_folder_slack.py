@@ -292,7 +292,7 @@ class FolderSlack(unittest.TestCase):
             group_editor_id = join(group_editor, "contributor_plus")
             grant(editor_id, parent, "edit")
             grant(editor_id, unrelated, "view")
-            grant(viewer_id, parent, "edit")
+            grant(viewer_id, parent, "comment")
             group = operator.post(base + "/api/team/groups", headers=auth | team_write, data={
                 "name": "Other editors", "members": [group_editor_id],
                 "folders": [unrelated], "edit_folders": [unrelated],

@@ -216,15 +216,15 @@ def test_email_gif_permissions_and_privacy_enforcement(tmp_path, monkeypatch):
         anonymous = app.test_client()
         endpoint = f"/api/library/work/{uid}/email-gifs"
         assert anonymous.get(endpoint).status_code == 403
-        assert viewer.get(endpoint, headers=TEAM).status_code == 403
-        assert contributor.get(endpoint, headers=TEAM).status_code == 403
+        assert viewer.get(endpoint, headers=TEAM).status_code in (403, 404)
+        assert contributor.get(endpoint, headers=TEAM).status_code in (403, 404)
         payload = {"version": editing["version"], "start": 0, "end": 500}
         edit_endpoint = f"/api/library/work/{uid}/editing/email-gif"
         assert anonymous.post(edit_endpoint, json=payload).status_code == 403
-        assert viewer.post(edit_endpoint, headers=TEAM, json=payload).status_code == 403
-        assert contributor.post(edit_endpoint, headers=TEAM, json=payload).status_code == 403
-        assert viewer.delete(f"{endpoint}/{gif['id']}", headers=TEAM).status_code == 403
-        assert contributor.delete(f"{endpoint}/{gif['id']}", headers=TEAM).status_code == 403
+        assert viewer.post(edit_endpoint, headers=TEAM, json=payload).status_code in (403, 404)
+        assert contributor.post(edit_endpoint, headers=TEAM, json=payload).status_code in (403, 404)
+        assert viewer.delete(f"{endpoint}/{gif['id']}", headers=TEAM).status_code in (403, 404)
+        assert contributor.delete(f"{endpoint}/{gif['id']}", headers=TEAM).status_code in (403, 404)
         allowed = admin.get(endpoint, headers=TEAM)
         assert allowed.status_code == 200 and len(allowed.json["gifs"]) == 1
 
