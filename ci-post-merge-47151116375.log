@@ -1,0 +1,667 @@
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push less than a minute ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  * Install system dependencies
+  * Set up Python 3.13
+  * Set up Node 22
+  * Check release identity
+  * Install Python dependencies
+  * Install Playwright Chromium
+  * Install UI dependencies
+  * Build UI
+  * Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 1 minute ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  * Install system dependencies
+  * Set up Python 3.13
+  * Set up Node 22
+  * Check release identity
+  * Install Python dependencies
+  * Install Playwright Chromium
+  * Install UI dependencies
+  * Build UI
+  * Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 2 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  * Install UI dependencies
+  * Build UI
+  * Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 3 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 4 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 5 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 6 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 7 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 8 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 9 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 10 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 11 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 12 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 13 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 14 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 15 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 16 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 17 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 18 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 19 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 20 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 21 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 23 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 24 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 25 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 26 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 27 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Refreshing run status every 60 seconds. Press Ctrl+C to quit.
+
+* main Acceptance CI ┬╖ 47151116375
+Triggered via push about 28 minutes ago
+
+JOBS
+* Acceptance tests (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  * Run acceptance tests
+  * Upload acceptance results
+  * Post Set up Node 22
+  * Post Set up Python 3.13
+  * Post Checkout
+Γ£ô main Acceptance CI ┬╖ 47151116375
+Triggered via push about 29 minutes ago
+
+JOBS
+Γ£ô Acceptance tests in 28m43s (ID 144412537997)
+  Γ£ô Set up job
+  Γ£ô Checkout
+  Γ£ô Install system dependencies
+  Γ£ô Set up Python 3.13
+  Γ£ô Set up Node 22
+  Γ£ô Check release identity
+  Γ£ô Install Python dependencies
+  Γ£ô Install Playwright Chromium
+  Γ£ô Install UI dependencies
+  Γ£ô Build UI
+  Γ£ô Download MediaMTX test fixture
+  Γ£ô Run acceptance tests
+  Γ£ô Upload acceptance results
+  Γ£ô Post Set up Node 22
+  Γ£ô Post Set up Python 3.13
+  Γ£ô Post Checkout
+  Γ£ô Complete job
+
+ANNOTATIONS
+! Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4, actions/setup-python@v5, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+Acceptance tests: .github#2
+
