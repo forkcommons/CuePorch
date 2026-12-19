@@ -20,6 +20,7 @@ from flask import Flask, abort, jsonify, render_template, request
 from waitress import create_server, wasyncore
 
 import desktop_workspaces
+import local_model
 import network_runtime
 import organization
 import dash_transmitter
@@ -228,6 +229,17 @@ def main():
 
     @shell.get("/ready")
     def desktop_ready():
+        unhealthy = local_model.unhealthy_workers()
+        if unhealthy:
+            return (
+                jsonify(
+                    ok=False, ready=False, configured=institution is not None,
+                    version=network_runtime.app_version(),
+                    unhealthy_workers=[item.as_dict() for item in unhealthy],
+                ),
+                503,
+                {"Cache-Control": "no-store"},
+            )
         return (
             jsonify(ok=True, ready=True, configured=institution is not None, version=network_runtime.app_version()),
             200,
@@ -415,7 +427,18 @@ def main():
                 old = institution
                 institution = None
                 _stop_app(old)
-            institution = activate()
+            remaining = local_model.active_workers()
+            if remaining:
+                labels = ", ".join(item.label for item in remaining)
+                abort(
+                    503,
+                    f"CuePorch could not switch workspaces because {labels} did not stop. "
+                    "Restart CuePorch and try again.",
+                )
+            try:
+                institution = activate()
+            except local_model.WorkerUnavailable as error:
+                abort(503, str(error))
             if desktop_workspaces.workspace_identity(home, save, create=True) is None:
                 abort(503, "Could not save this workspace's identity. Try again.")
             return jsonify(ok=True)

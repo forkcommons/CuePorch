@@ -16,7 +16,7 @@ def variants(source, destination, stopping):
     if inventory.is_file():
         return json.loads(inventory.read_text(encoding="utf8"))
 
-    info = video_properties(source)
+    info = video_properties(source, stopping=stopping)
     if not info.get("height") or not info.get("width"):
         raise ValueError("CuePorch could not determine the stored video's resolution.")
     levels = [(height, rate) for height, rate in LEVELS if height <= info["height"]]
@@ -43,14 +43,15 @@ def variants(source, destination, stopping):
             ], timeout=14400, stopping=stopping)
             if result.returncode:
                 raise ValueError("Unable to encode a progressive video rendition.")
-            result_info = video_properties(target)
+            result_info = video_properties(target, stopping=stopping)
             if not result_info.get("width") or not result_info.get("height"):
                 raise ValueError("Unable to read an encoded video rendition.")
             rendered.append(dict(name=name, width=result_info["width"], height=result_info["height"],
                                  bytes=target.stat().st_size))
             inputs.extend(["-i", str(target)])
             maps.extend(["-map", f"{index}:v:0"])
-        audio = ["-map", "0:a:0"] if video_properties(stage / rendered[0]["name"]).get("audio") else []
+        audio = (["-map", "0:a:0"]
+                 if video_properties(stage / rendered[0]["name"], stopping=stopping).get("audio") else [])
         sets = "id=0,streams=v id=1,streams=a" if audio else "id=0,streams=v"
         result = run_media([
             *LOCAL_FFMPEG, "-v", "error", *inputs, *maps, *audio, "-c", "copy",

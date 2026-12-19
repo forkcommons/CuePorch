@@ -198,15 +198,16 @@ def register(app, tx, database, action, actor, occurrence_access):
                          started=started, ended=started, duration_seconds=prior_duration)
 
         def requeue():
-            with tx() as con:
-                changed = con.execute(
-                    "UPDATE studio_script_job SET state='queued',error=NULL "
-                    "WHERE id=? AND state='running'", (job["id"],)).rowcount
-                if changed:
-                    ended = time.time()
-                    ledger_entry(con, job, "queued", error=None, backend=backend,
-                                 backend_kind=backend_kind, started=started, ended=ended,
-                                 prior_duration=prior_duration)
+            with local_model.worker_finalize():
+                with tx() as con:
+                    changed = con.execute(
+                        "UPDATE studio_script_job SET state='queued',error=NULL "
+                        "WHERE id=? AND state='running'", (job["id"],)).rowcount
+                    if changed:
+                        ended = time.time()
+                        ledger_entry(con, job, "queued", error=None, backend=backend,
+                                     backend_kind=backend_kind, started=started, ended=ended,
+                                     prior_duration=prior_duration)
 
         if stopping.is_set():
             requeue()
@@ -240,15 +241,18 @@ def register(app, tx, database, action, actor, occurrence_access):
         if stopping.is_set():
             requeue()
             return
-        with tx() as con:
-            tokens = ai_usage.estimate_tokens(job["options"], script)
-            if permitted(con, job, backend=backend, backend_kind=backend_kind,
-                         prior_duration=prior_duration, tokens=tokens, started=started):
-                update(con, job, "ready", script=script)
-                ended = time.time()
-                ledger_entry(con, job, "ready", backend=backend,
-                             backend_kind=backend_kind, tokens=tokens,
-                             started=started, prior_duration=prior_duration, ended=ended)
+        try:
+            with tx() as con:
+                tokens = ai_usage.estimate_tokens(job["options"], script)
+                if permitted(con, job, backend=backend, backend_kind=backend_kind,
+                             prior_duration=prior_duration, tokens=tokens, started=started):
+                    update(con, job, "ready", script=script)
+                    ended = time.time()
+                    ledger_entry(con, job, "ready", backend=backend,
+                                 backend_kind=backend_kind, tokens=tokens,
+                                 started=started, prior_duration=prior_duration, ended=ended)
+        except local_model.WorkerInactive:
+            requeue()
 
     return local_model.start_worker(app, database.parent / f".{database.name}-studio-script.lock",
                                     "CuePorch studio script worker", process)

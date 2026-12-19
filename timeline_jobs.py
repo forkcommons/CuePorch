@@ -195,7 +195,7 @@ def register(app, tx, staff, get_work, root, remember_work):
                                       graphic=str(graphic_path) if graphic_path else None,
                                       sticker=sticker, text=text_path))
                 else:
-                    file, info = video_source(root, cut)
+                    file, info = video_source(root, cut, stopping=stopping)
                     clips.append(Clip(file, item["start"], item["end"], bool(info["audio"]),
                                       graphic=str(graphic_path) if graphic_path else None,
                                       sticker=sticker, text=text_path))

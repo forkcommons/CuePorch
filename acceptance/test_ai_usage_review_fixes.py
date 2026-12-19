@@ -1,6 +1,6 @@
 """Focused regressions for the M2c AI usage review findings."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import csv
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -20,14 +20,18 @@ from time import monotonic, sleep, time
 from types import SimpleNamespace
 
 import pytest
+from filelock import FileLock, Timeout as LockTimeout
+from flask import Flask
 
 import ai_usage
 import caption_adapter
 import event_captions
 import event_landing_translation
+import event_program
 import event_replay_captions
 import event_series_pages
 import event_series_translation
+import file_link_media
 import institution
 import library_ai_drafts
 import library_ai_dubbing
@@ -40,6 +44,7 @@ import media_tools
 import studio_scripts
 import studio_voice
 import team_ai_policy
+import timeline_jobs
 from catalog import video_version_key
 from demo_source import build_server
 from institution import create_app
@@ -3621,8 +3626,13 @@ def test_video_draft_real_worker_stop_cancels_blocked_ollama_and_requeues(tmp_pa
 
 def test_worker_stop_times_out_for_unresponsive_handler(tmp_path, monkeypatch):
     label = "CuePorch unresponsive fixture worker"
+    replacement_label = "CuePorch replacement fixture worker"
+    lock_path = tmp_path / "unresponsive.lock"
     entered = Event()
     release = Event()
+    exited = Event()
+    blocked_write = Event()
+    replacement_entered = Event()
     errors = []
 
     class Logger:
@@ -3637,9 +3647,15 @@ def test_worker_stop_times_out_for_unresponsive_handler(tmp_path, monkeypatch):
     def unresponsive(stopping):
         entered.set()
         release.wait()
+        try:
+            local_model.check_worker_write()
+        except local_model.WorkerInactive:
+            blocked_write.set()
+        finally:
+            exited.set()
 
     stop = local_model.start_worker(
-        SimpleNamespace(logger=Logger()), tmp_path / "unresponsive.lock", label, unresponsive,
+        SimpleNamespace(logger=Logger()), lock_path, label, unresponsive,
         ready=lambda: True,
     )
     worker = None
@@ -3648,13 +3664,40 @@ def test_worker_stop_times_out_for_unresponsive_handler(tmp_path, monkeypatch):
         worker = next(thread for thread in threading.enumerate() if thread.name == label)
         assert worker.daemon
         started = monotonic()
-        stop()
+        status = stop()
         assert monotonic() - started < 2.0
-        assert worker.is_alive()
+        assert worker.is_alive() and not status.stopped
+        assert status.state == "abandoned" and status.lock_held
         assert len(errors) == 1
         assert label in errors[0] and "did not stop" in errors[0]
-        stop()
+        assert [item.label for item in local_model.unhealthy_workers()] == [label]
+        with pytest.raises(LockTimeout):
+            with FileLock(lock_path, timeout=0):
+                pass
+        with pytest.raises(local_model.WorkerUnavailable, match=label):
+            local_model.start_worker(
+                SimpleNamespace(logger=Logger()), lock_path, replacement_label,
+                lambda stopping: replacement_entered.set(), ready=lambda: True,
+            )
+        assert not any(thread.name == replacement_label for thread in threading.enumerate())
+        again = stop()
+        assert not again.stopped and again.state == "abandoned"
         assert len(errors) == 1
+        release.set()
+        assert exited.wait(5)
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert blocked_write.is_set()
+        stopped = stop()
+        assert stopped.stopped and stopped.state == "stopped" and not stopped.lock_held
+        assert local_model.unhealthy_workers() == []
+        replacement_stop = local_model.start_worker(
+            SimpleNamespace(logger=Logger()), lock_path, replacement_label,
+            lambda stopping: replacement_entered.set(), ready=lambda: True,
+        )
+        assert replacement_entered.wait(5)
+        final = replacement_stop()
+        assert final.stopped and final.state == "stopped"
     finally:
         release.set()
         if worker is not None:
@@ -3870,3 +3913,339 @@ def test_caption_translation_preserves_local_model_cancellation(monkeypatch):
     with pytest.raises(local_model._Cancelled):
         caption_adapter.translate_cues([{"text": "Hello"}], "es", stopping)
     assert observed == [("http://127.0.0.1:11434", "fixture-translate-model", stopping)]
+
+
+def test_abandoned_worker_cannot_write_after_stop_returns(tmp_path, monkeypatch):
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    monkeypatch.setenv("CUEPORCH_LOCAL_DUBBING", "")
+    monkeypatch.setattr(local_model, "WORKER_STOP_TIMEOUT", 0.2)
+    app, root, database, stops = workspace_with_real_model_workers(
+        tmp_path, monkeypatch, "http://127.0.0.1:11434")
+    release = Event()
+    try:
+        work = media_work(root, "abandoned-draft-write")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        entered = Event()
+
+        def stalled_draft(root_arg, work_arg, job, stopping=None):
+            entered.set()
+            release.wait(10)
+            return {"title": "Stale title", "description": "Stale description", "tags": []}
+
+        monkeypatch.setattr(library_ai_drafts, "draft_from_track", stalled_draft)
+        response = app.test_client().post(
+            f"/api/library/work/{work['id']}/ai-drafts", headers=AUTH,
+            json=dict(version=version, step="ai_details", source_language="en", apply=False),
+        )
+        assert response.status_code == 200, response.get_data(as_text=True)
+        job_id = response.json["jobs"]["ai_details"]["id"]
+        assert entered.wait(10), "Draft worker never reached the stalled handler."
+        wait_ledger_row(database, job_id, "running")
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch video draft worker"
+                      and thread.ident not in prior_threads)
+        stop_drafts = stops["CuePorch video draft worker"]
+        status = stop_drafts()
+        assert not status.stopped and status.state == "abandoned" and status.lock_held
+        ready = app.test_client().get("/ready")
+        assert ready.status_code == 503
+        assert [item["label"] for item in ready.json["unhealthy_workers"]] == [
+            "CuePorch video draft worker"
+        ]
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_before = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_before = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_details'",
+                (job_id,)).fetchone())
+            results_before = con.execute(
+                "SELECT count(*) FROM team_ai_result WHERE id=?", (job_id,)).fetchone()[0]
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft_after = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)).fetchone())
+            ledger_after = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='ai_details'",
+                (job_id,)).fetchone())
+            results_after = con.execute(
+                "SELECT count(*) FROM team_ai_result WHERE id=?", (job_id,)).fetchone()[0]
+        assert draft_after == draft_before
+        assert ledger_after == ledger_before
+        assert draft_after["state"] == "running" and draft_after["result"] is None
+        assert ledger_after["status"] == "running"
+        assert results_before == results_after == 0
+        final = stop_drafts()
+        assert final.stopped and final.state == "stopped" and not final.lock_held
+        assert app.test_client().get("/ready").status_code == 200
+    finally:
+        release.set()
+        stop_app(app)
+
+
+def test_ai_draft_chapter_probe_passes_stopping_without_caching(tmp_path, monkeypatch):
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    work = media_work(root, "chapter-probe-stop")
+    caption = next(item["sha256"] for item in work["files"] if item["role"] == "caption")
+    media = next(item["sha256"] for item in work["files"] if item["role"] == "playback")
+    stopping = Event()
+    calls = []
+    media_tools._video_properties.cache_clear()
+
+    def run_media(args, timeout=None, stopping=None):
+        calls.append(stopping)
+        if len(calls) == 1:
+            assert stopping is not None
+            stopping.set()
+            raise InterruptedError("The service is closing.")
+        return subprocess.CompletedProcess(
+            args, 0, b"",
+            b"Duration: 00:00:02.000, start: 0.000000, bitrate: 1 kb/s\n"
+            b"Stream #0:0: Video: h264 (High), yuv420p, 320x180, 30 fps, 30 tbr\n",
+        )
+
+    monkeypatch.setattr(media_tools, "run_media", run_media)
+    monkeypatch.setattr(local_model, "generate",
+                        lambda *args, **kwargs: {"chapters": [{"title": "Opening", "cue": 1}]})
+    job = {"step": "ai_chapters", "source_digest": caption}
+    with pytest.raises(InterruptedError):
+        library_ai_drafts.draft_from_track(root, work, job, stopping)
+    assert calls == [stopping]
+    info = media_tools.video_properties(str(root / "objects" / media))
+    assert calls[1] is None
+    assert info["width"] == 320 and info["height"] == 180
+    media_tools._video_properties.cache_clear()
+
+
+def test_ai_draft_backend_discovery_passes_stopping_without_caching(monkeypatch):
+    stopping = Event()
+    calls = []
+
+    def cancel_media(args, timeout=None, stopping=None):
+        calls.append(stopping)
+        assert stopping is not None
+        raise InterruptedError("The service is closing.")
+
+    monkeypatch.setattr(library_ai_dubbing, "_FLITE_BACKEND_CACHE", {})
+    monkeypatch.setattr(library_ai_dubbing, "_VOICE_CACHE", {})
+    monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "flite")
+    monkeypatch.setattr(library_ai_dubbing.shutil, "which", lambda *args, **kwargs: "ffmpeg")
+    monkeypatch.setattr(library_ai_dubbing, "run_media", cancel_media)
+    job = {"step": library_ai_dubbing.STEP, "source_language": "en", "prompt": "flite:kal"}
+    with pytest.raises(InterruptedError):
+        library_ai_drafts._backend_for_job(job, stopping)
+    assert calls == [stopping]
+    assert library_ai_dubbing._FLITE_BACKEND_CACHE == {}
+    assert library_ai_dubbing._VOICE_CACHE == {}
+
+
+def test_file_link_media_passes_stopping_to_every_probe(tmp_path, monkeypatch):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"source")
+    destination = tmp_path / "renditions" / "h264-aac-1-source"
+    stopping = Event()
+    calls = []
+    probe_output = (
+        b"Duration: 00:00:02.000, start: 0.000000, bitrate: 1 kb/s\n"
+        b"Stream #0:0: Video: h264 (High), yuv420p, 1280x720, 30 fps, 30 tbr\n"
+        b"Stream #0:1: Audio: aac, 48000 Hz, stereo, fltp\n"
+    )
+
+    def run_media(args, timeout=None, stopping=None):
+        calls.append((list(args), stopping))
+        if "-hide_banner" in args:
+            return subprocess.CompletedProcess(args, 0, b"", probe_output)
+        if "-c:v" in args:
+            Path(args[-1]).write_bytes(b"rendition")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        output = Path(args[-1])
+        output.parent.joinpath("dash.mpd").write_bytes(b"dash")
+        output.parent.joinpath("hls.m3u8").write_bytes(b"hls")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    monkeypatch.setattr(media_tools, "run_media", run_media)
+    monkeypatch.setattr(file_link_media, "run_media", run_media)
+    rendered = file_link_media.variants(source, destination, stopping)
+    assert [item["name"] for item in rendered] == ["720p.mp4", "540p.mp4", "360p.mp4", "240p.mp4"]
+    assert (destination / "renditions.json").is_file()
+    probes = [entry for entry in calls if "-hide_banner" in entry[0]]
+    assert len(probes) == 6
+    assert all(seen is stopping for _, seen in probes)
+    assert all(seen is stopping for _, seen in calls)
+
+
+def test_file_link_media_cancelled_probe_is_not_cached(tmp_path, monkeypatch):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"source")
+    stopping = Event()
+    calls = []
+
+    def run_media(args, timeout=None, stopping=None):
+        calls.append(stopping)
+        if len(calls) == 1:
+            assert stopping is not None
+            stopping.set()
+            raise InterruptedError("The service is closing.")
+        return subprocess.CompletedProcess(
+            args, 0, b"",
+            b"Duration: 00:00:02.000, start: 0.000000, bitrate: 1 kb/s\n"
+            b"Stream #0:0: Video: h264 (High), yuv420p, 320x180, 30 fps, 30 tbr\n",
+        )
+
+    monkeypatch.setattr(media_tools, "run_media", run_media)
+    destination = tmp_path / "renditions" / "cancelled"
+    with pytest.raises(InterruptedError):
+        file_link_media.variants(source, destination, stopping)
+    assert not destination.exists()
+    info = media_tools.video_properties(str(source))
+    assert calls == [stopping, None]
+    assert info["width"] == 320 and info["height"] == 180
+    media_tools._video_properties.cache_clear()
+
+
+def test_timeline_worker_passes_stopping_to_source_probe(tmp_path, monkeypatch):
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    work = media_work(root, "timeline-cancel-source")
+    write_manifest(root, [work])
+    version = video_version_key(work)
+    database = tmp_path / "timeline.sqlite"
+    with sqlite3.connect(database) as con:
+        con.executescript(
+            timeline_jobs.SCHEMA
+            + "CREATE TABLE timeline_project(id TEXT PRIMARY KEY, actor TEXT, title TEXT,"
+              " added TEXT, published INTEGER);"
+        )
+
+    @contextmanager
+    def tx(*, write=True):
+        con = sqlite3.connect(database, timeout=30)
+        con.row_factory = sqlite3.Row
+        try:
+            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield con
+            con.commit()
+        except BaseException:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    contents = json.dumps({
+        "ratio": "16:9", "color": "182629", "music": None, "brand": None,
+        "clips": [{"work": work["id"], "cut": version, "start": 0, "end": 1000}],
+    })
+    with tx() as con:
+        con.execute(
+            "INSERT INTO video_editor_job VALUES(?,?,?,?,?,?,'queued',NULL,NULL)",
+            ("job-1", work["id"], "operator", "revision-1", version, contents),
+        )
+    entered = Event()
+    seen = []
+
+    def video_source(root_arg, cut, *, stopping=None):
+        seen.append(stopping)
+        assert stopping is not None
+        entered.set()
+        if not stopping.wait(10):
+            raise AssertionError("Timeline source probe was not cancelled.")
+        raise InterruptedError("The timeline render was interrupted.")
+
+    monkeypatch.setattr(timeline_jobs, "video_source", video_source)
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    start = timeline_jobs.register(
+        Flask("timeline-cancel"), tx, lambda: "operator", lambda con, uid: work,
+        root, lambda updated: None,
+    )
+    stop = start()
+    try:
+        assert entered.wait(5)
+        worker = next(thread for thread in threading.enumerate()
+                      if thread.name == "CuePorch editor" and thread.ident not in prior_threads)
+        started = monotonic()
+        stop()
+        assert monotonic() - started < 2.0
+        assert not worker.is_alive()
+        assert len(seen) == 1 and seen[0].is_set()
+        with tx(write=False) as con:
+            row = con.execute(
+                "SELECT state,result,error FROM video_editor_job WHERE id='job-1'").fetchone()
+        assert dict(row) == {"state": "rendering", "result": None, "error": None}
+    finally:
+        stop()
+
+
+def test_event_program_worker_passes_stopping_to_source_probe(tmp_path, monkeypatch):
+    root = tmp_path / "collection"
+    (root / "objects").mkdir(parents=True)
+    work = media_work(root, "program-cancel-source")
+    write_manifest(root, [work])
+    version = video_version_key(work)
+    database = tmp_path / "program.sqlite"
+    with sqlite3.connect(database) as con:
+        con.executescript(
+            event_program.SCHEMA
+            + "CREATE TABLE live_event(id TEXT PRIMARY KEY, settings TEXT);"
+        )
+
+    @contextmanager
+    def tx(*, write=True):
+        con = sqlite3.connect(database, timeout=30)
+        con.row_factory = sqlite3.Row
+        try:
+            con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield con
+            con.commit()
+        except BaseException:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    revision = secrets.token_hex(16)
+    opens = int(time()) + 3600
+    with tx() as con:
+        con.execute("INSERT INTO live_event VALUES('event-1',?)", (json.dumps({"visibility": "private"}),))
+        con.execute(
+            "INSERT INTO live_program VALUES('event-1',?,?,?, 'queued',NULL)",
+            (opens, revision, json.dumps([{"work": work["id"], "cut": version}])),
+        )
+    programs = event_program.Programs(
+        Flask("program-cancel"), tx, root, database, lambda: [work], SimpleNamespace())
+    monkeypatch.setattr(programs, "load", lambda con, sources, visibility: [work])
+    entered = Event()
+    seen = []
+
+    def video_source(root_arg, cut, *, stopping=None):
+        seen.append(stopping)
+        assert stopping is programs.stopping
+        entered.set()
+        if not stopping.wait(10):
+            raise AssertionError("Event program source probe was not cancelled.")
+        raise InterruptedError("Event program preparation was interrupted.")
+
+    monkeypatch.setattr(event_program, "video_source", video_source)
+    prior_threads = {thread.ident for thread in threading.enumerate()}
+    programs.start(lambda uid: nullcontext(), lambda *args: False, lambda *args, **kwargs: None)
+    try:
+        assert entered.wait(5)
+        workers = [thread for thread in threading.enumerate()
+                   if thread.name.startswith("CuePorch program ")
+                   and thread.ident not in prior_threads]
+        assert workers
+        started = monotonic()
+        programs.close()
+        assert monotonic() - started < 2.0
+        assert all(not thread.is_alive() for thread in workers)
+        assert len(seen) == 1 and seen[0] is programs.stopping
+        with tx(write=False) as con:
+            row = con.execute(
+                "SELECT state,error FROM live_program WHERE revision=?", (revision,)).fetchone()
+        assert dict(row) == {"state": "preparing", "error": None}
+    finally:
+        programs.close()

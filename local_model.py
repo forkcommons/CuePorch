@@ -7,7 +7,9 @@ import os
 import select
 import socket
 import ssl
-from threading import Event, Lock, Thread
+from contextlib import contextmanager
+from dataclasses import dataclass
+from threading import Event, Lock, RLock, Thread, local
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -24,6 +26,120 @@ class ModelError(ValueError):
 
 class _Cancelled(ModelError):
     pass
+
+
+class WorkerUnavailable(RuntimeError):
+    pass
+
+
+class WorkerInactive(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class WorkerStatus:
+    label: str
+    lock_path: str
+    state: str
+    stopped: bool
+    lock_held: bool
+    detail: str | None = None
+
+    def __bool__(self):
+        return self.stopped
+
+    def as_dict(self):
+        return dict(
+            label=self.label,
+            lock_path=self.lock_path,
+            state=self.state,
+            stopped=self.stopped,
+            lock_held=self.lock_held,
+            detail=self.detail,
+        )
+
+
+_WORKER_LOCK = RLock()
+_WORKER_REGISTRY = {}
+_WORKER_CONTEXT = local()
+
+
+class _Worker:
+    def __init__(self, lock_path, label, stopping):
+        self.lock_path = str(lock_path)
+        self.lock_key = os.path.normcase(os.path.abspath(self.lock_path))
+        self.label = label
+        self.stopping = stopping
+        self.thread = None
+        self.state = "starting"
+        self.sealed = False
+        self.superseded = False
+        self.detail = None
+
+
+def _lock_is_held(lock_path):
+    probe = FileLock(lock_path, timeout=0)
+    try:
+        probe.acquire()
+    except (Timeout, OSError):
+        return True
+    try:
+        probe.release()
+    except OSError:
+        pass
+    return False
+
+
+def _worker_status(handle):
+    with _WORKER_LOCK:
+        alive = handle.thread is not None and handle.thread.is_alive()
+        state = "stopped" if handle.thread is not None and not alive else handle.state
+        label, lock_path, detail = handle.label, handle.lock_path, handle.detail
+    held = _lock_is_held(lock_path) if alive else False
+    return WorkerStatus(label, lock_path, state, not alive, held, detail)
+
+
+def _active_handles():
+    with _WORKER_LOCK:
+        handles = list(_WORKER_REGISTRY.values())
+    return [
+        handle for handle in handles
+        if handle.thread is not None and handle.thread.is_alive()
+    ]
+
+
+def active_workers():
+    return [_worker_status(handle) for handle in _active_handles()]
+
+
+def unhealthy_workers():
+    handles = _active_handles()
+    with _WORKER_LOCK:
+        unhealthy = [handle for handle in handles if handle.sealed]
+    return [_worker_status(handle) for handle in unhealthy]
+
+
+def check_worker_write():
+    handle = getattr(_WORKER_CONTEXT, "handle", None)
+    if handle is None:
+        return
+    finalizing = bool(getattr(_WORKER_CONTEXT, "finalizing", False))
+    with _WORKER_LOCK:
+        inactive = handle.sealed or handle.superseded or (
+            handle.stopping.is_set() and not finalizing
+        )
+    if inactive:
+        raise WorkerInactive(f"{handle.label} is no longer active for this workspace.")
+
+
+@contextmanager
+def worker_finalize():
+    previous = bool(getattr(_WORKER_CONTEXT, "finalizing", False))
+    _WORKER_CONTEXT.finalizing = True
+    try:
+        yield
+    finally:
+        _WORKER_CONTEXT.finalizing = previous
 
 
 def _cancelled(stopping):
@@ -287,39 +403,110 @@ def generate(prompt, schema, *, images=None, stopping=None):
 
 def start_worker(app, lock_path, label, process, *, ready=None):
     if not (ready or runtime)():
-        return lambda: None
+        return lambda: WorkerStatus(label, str(lock_path), "stopped", True, False)
     stopping = Event()
+    handle = _Worker(lock_path, label, stopping)
+    with _WORKER_LOCK:
+        existing = _WORKER_REGISTRY.get(handle.lock_key)
+        if existing is not None:
+            if existing.thread is not None and existing.thread.is_alive():
+                raise WorkerUnavailable(
+                    f"{label} cannot start because {existing.label} is still {existing.state} "
+                    "for this workspace. Wait for it to stop or restart CuePorch."
+                )
+            del _WORKER_REGISTRY[handle.lock_key]
+        if _lock_is_held(handle.lock_path):
+            raise WorkerUnavailable(
+                f"{label} cannot start because another worker holds this workspace's lock."
+            )
 
     def run():
-        lock = FileLock(str(lock_path), timeout=0)
-        while not stopping.wait(1):
-            try:
-                with lock:
+        _WORKER_CONTEXT.handle = handle
+        _WORKER_CONTEXT.finalizing = False
+        lock = FileLock(handle.lock_path, timeout=0)
+        try:
+            while not stopping.wait(1):
+                try:
+                    with lock:
+                        if stopping.is_set():
+                            return
+                        with _WORKER_LOCK:
+                            if handle.sealed:
+                                return
+                            if handle.state == "starting":
+                                handle.state = "running"
+                        process(stopping)
+                except Timeout:
                     if stopping.is_set():
                         return
-                    process(stopping)
-            except Timeout:
-                pass
-            except Exception:
-                app.logger.exception("%s could not process its queue", label)
+                    with _WORKER_LOCK:
+                        handle.state = "blocked"
+                        handle.detail = f"{label} could not acquire {handle.lock_path}."
+                    app.logger.error(
+                        "%s could not acquire %s; another worker holds this workspace.",
+                        label, handle.lock_path,
+                    )
+                    return
+                except (WorkerInactive, InterruptedError):
+                    if stopping.is_set():
+                        return
+                    app.logger.exception("%s could not process its queue", label)
+                except Exception:
+                    with _WORKER_LOCK:
+                        sealed = handle.sealed
+                    if sealed:
+                        return
+                    app.logger.exception("%s could not process its queue", label)
+        finally:
+            _WORKER_CONTEXT.handle = None
+            _WORKER_CONTEXT.finalizing = False
+            with _WORKER_LOCK:
+                handle.state = "stopped"
+                handle.detail = None
+                if _WORKER_REGISTRY.get(handle.lock_key) is handle:
+                    del _WORKER_REGISTRY[handle.lock_key]
 
     worker = Thread(target=run, name=label, daemon=True)
-    worker.start()
+    with _WORKER_LOCK:
+        handle.thread = worker
+        handle.state = "running"
+        _WORKER_REGISTRY[handle.lock_key] = handle
+    try:
+        worker.start()
+    except BaseException:
+        with _WORKER_LOCK:
+            if _WORKER_REGISTRY.get(handle.lock_key) is handle:
+                del _WORKER_REGISTRY[handle.lock_key]
+        raise
     stop_lock = Lock()
-    stopping_requested = False
 
     def stop():
-        nonlocal stopping_requested
-        with stop_lock:
-            if stopping_requested:
-                return
-            stopping_requested = True
         stopping.set()
-        worker.join(timeout=WORKER_STOP_TIMEOUT)
-        if worker.is_alive():
-            app.logger.error(
-                "%s did not stop within %.1f seconds; abandoning its daemon thread.",
-                label, WORKER_STOP_TIMEOUT,
-            )
+        with stop_lock:
+            with _WORKER_LOCK:
+                if worker.is_alive() and not handle.sealed:
+                    handle.state = "stopping"
+            worker.join(timeout=WORKER_STOP_TIMEOUT)
+            if worker.is_alive():
+                with _WORKER_LOCK:
+                    first_timeout = not handle.sealed
+                    handle.sealed = True
+                    handle.state = "abandoned"
+                    handle.detail = (
+                        f"{label} did not stop within {WORKER_STOP_TIMEOUT:.1f} seconds; "
+                        "its daemon thread may still hold the workspace lock."
+                    )
+                if first_timeout:
+                    app.logger.error(
+                        "%s did not stop within %.1f seconds; abandoning its daemon thread "
+                        "and blocking workspace restart until it exits.",
+                        label, WORKER_STOP_TIMEOUT,
+                    )
+            else:
+                with _WORKER_LOCK:
+                    handle.state = "stopped"
+                    if _WORKER_REGISTRY.get(handle.lock_key) is handle:
+                        del _WORKER_REGISTRY[handle.lock_key]
+        return _worker_status(handle)
 
     return stop

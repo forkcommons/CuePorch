@@ -90,7 +90,7 @@ def baseline(con, work, step, title_for):
     return hashlib.sha256(json.dumps(details_snapshot(con, work, title_for), sort_keys=True).encode()).hexdigest()
 
 
-def normalize(root, work, step, candidate):
+def normalize(root, work, step, candidate, stopping=None):
     if not isinstance(candidate, dict):
         abort(422, "The generated draft is incomplete.")
     if step == "ai_chapters":
@@ -98,7 +98,7 @@ def normalize(root, work, step, candidate):
             abort(422, "The draft needs at least one chapter.")
         media = playback(work)
         digest = media.get("sha256") if media else None
-        measured = video_properties(root / "objects" / digest).get("duration") if digest else None
+        measured = video_properties(root / "objects" / digest, stopping=stopping).get("duration") if digest else None
         duration = measured or work.get("duration_seconds")
         return dict(chapters=library_interactivity.validate_chapters(candidate["chapters"], duration))
     title, description = candidate.get("title"), candidate.get("description")
@@ -136,7 +136,7 @@ def draft_from_track(root, work, job, stopping=None):
             raise local_model.ModelError("The local model returned chapters without valid source cues.")
         response = dict(chapters=[dict(title=entry.get("title"), timecode=cues[entry["cue"] - 1]["start"] // 1000)
                                   for entry in entries])
-    return normalize(root, work, step, response)
+    return normalize(root, work, step, response, stopping=stopping)
 
 
 def source_matches(work, job):
@@ -208,12 +208,12 @@ def _set_ledger_state(con, job, state, error=None):
                     member_id=job["requested_member"], metadata={"queued_at": job["created"]})
 
 
-def _backend_for_job(job):
+def _backend_for_job(job, stopping=None):
     if job["step"] == library_ai_dubbing.STEP:
         engine = library_ai_dubbing.configured_engine()
         provider = library_ai_dubbing.BACKENDS.get(engine, "Local speech")
         voice = next((item["label"] for item in
-                      library_ai_dubbing.matching_voices(job["source_language"])
+                      library_ai_dubbing.matching_voices(job["source_language"], stopping)
                       if item["id"] == job["prompt"]), "")
         return ai_usage.resolve_backend(job["step"], provider, voice)
     return ai_usage.generation_backend(job["step"])
@@ -423,12 +423,12 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
             con.execute("UPDATE library_ai_draft SET state=?,error=?,result=? WHERE id=?",
                         (state, error, json.dumps(result) if result else None, job["id"]))
 
-        def job_backend(job):
-            return _backend_for_job(job)
+        def job_backend(job, stopping=None):
+            return _backend_for_job(job, stopping)
 
         def ledger(con, job, state, error=None, *, backend=None, backend_kind=None, started=None,
                    ended=None, duration_seconds=None, audio_seconds=0.0, tokens=0, cues=None,
-                   metadata=None):
+                   metadata=None, stopping=None):
             existing = con.execute(
                 "SELECT backend_provider,backend_model,backend_kind,metadata FROM ai_usage_ledger "
                 "WHERE job_id=? AND feature=?",
@@ -437,7 +437,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 if existing and (existing["backend_provider"] or existing["backend_model"]):
                     backend = (existing["backend_provider"], existing["backend_model"])
                 else:
-                    backend = job_backend(job)
+                    backend = job_backend(job, stopping)
             provider, model = ai_usage.normalize_backend(backend)
             if backend_kind is None:
                 if (existing and existing["backend_kind"] in ("local", "cloud")
@@ -483,7 +483,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
             return ai_usage.cue_seconds(source_cues), " ".join(cue["text"] for cue in source_cues)
 
         def available(con, job, *, tokens=0, audio_seconds=0.0, started=None, ended=None,
-                      duration_seconds=None, backend=None, backend_kind=None):
+                      duration_seconds=None, backend=None, backend_kind=None, stopping=None):
             if job["step"] == library_ai_dubbing.STEP:
                 state = con.execute("SELECT state FROM library_ai_draft WHERE id=?", (job["id"],)).fetchone()
                 if state["state"] == "cancelled":
@@ -494,7 +494,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 ledger(con, job, "blocked", denied, backend=backend, backend_kind=backend_kind,
                        tokens=tokens,
                        audio_seconds=audio_seconds, started=started, ended=ended,
-                       duration_seconds=duration_seconds)
+                       duration_seconds=duration_seconds, stopping=stopping)
                 return None
             work = found(con, job)
             if not work or not source_matches(work, job):
@@ -503,7 +503,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 ledger(con, job, "superseded", message, backend=backend,
                        backend_kind=backend_kind, tokens=tokens,
                        audio_seconds=audio_seconds, started=started, ended=ended,
-                       duration_seconds=duration_seconds)
+                       duration_seconds=duration_seconds, stopping=stopping)
                 return None
             return work
 
@@ -549,23 +549,25 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                                backend=backend, backend_kind=backend_kind,
                                started=prior_ledger["started_at"],
                                ended=prior_ledger["ended_at"], duration_seconds=prior_duration,
-                               audio_seconds=audio_seconds, tokens=tokens, cues=prior_ledger["cues"])
+                               audio_seconds=audio_seconds, tokens=tokens, cues=prior_ledger["cues"],
+                               stopping=stopping)
                     else:
-                        ledger(con, job, "rejected", "The request was rejected before generation.")
+                        ledger(con, job, "rejected", "The request was rejected before generation.",
+                               stopping=stopping)
                     return
                 if prior_ledger is not None:
                     work = available(con, job, backend=backend, backend_kind=backend_kind,
                                      started=prior_ledger["started_at"],
                                      ended=prior_ledger["ended_at"], duration_seconds=prior_duration,
-                                     audio_seconds=audio_seconds, tokens=tokens)
+                                     audio_seconds=audio_seconds, tokens=tokens, stopping=stopping)
                 else:
-                    work = available(con, job)
+                    work = available(con, job, stopping=stopping)
                 if not work:
                     return
                 reel_title = title_for(con, work)[:114] + " · Highlights" if rendering else None
                 if not rendering:
                     started = time.time()
-                    backend = (job_backend(job) if job["step"] == library_ai_dubbing.STEP
+                    backend = (job_backend(job, stopping) if job["step"] == library_ai_dubbing.STEP
                                else ai_usage.generation_backend(job["step"]))
                     backend_kind = ai_usage.backend_kind(
                         *ai_usage.normalize_backend(backend), feature=job["step"])
@@ -584,21 +586,22 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                     status(con, job, "running")
                     ledger(con, job, "running", backend=backend, backend_kind=backend_kind,
                            started=started, ended=started,
-                           duration_seconds=prior_duration, audio_seconds=audio_seconds, tokens=tokens)
+                           duration_seconds=prior_duration, audio_seconds=audio_seconds, tokens=tokens,
+                           stopping=stopping)
                 else:
                     started = time.time()
                     if prior_ledger is not None:
                         if not any(backend):
-                            backend = job_backend(job)
+                            backend = job_backend(job, stopping)
                         if backend_kind is None:
                             backend_kind = ai_usage.backend_kind(
                                 *ai_usage.normalize_backend(backend), feature=job["step"])
                         ledger(con, job, "rendering", backend=backend, backend_kind=backend_kind,
                                started=prior_ledger["started_at"], ended=prior_ledger["ended_at"],
                                duration_seconds=prior_duration, audio_seconds=audio_seconds,
-                               tokens=tokens, cues=prior_ledger["cues"])
+                               tokens=tokens, cues=prior_ledger["cues"], stopping=stopping)
                     else:
-                        backend = job_backend(job)
+                        backend = job_backend(job, stopping)
                         backend_kind = ai_usage.backend_kind(
                             *ai_usage.normalize_backend(backend), feature=job["step"])
 
@@ -610,10 +613,11 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                     return ledger(con, job, state, error, backend=backend, backend_kind=backend_kind,
                                   started=prior_ledger["started_at"], ended=now,
                                   duration_seconds=duration, audio_seconds=audio_seconds,
-                                  tokens=tokens, cues=prior_ledger["cues"])
+                                  tokens=tokens, cues=prior_ledger["cues"], stopping=stopping)
                 return ledger(con, job, state, error, backend=backend, backend_kind=backend_kind,
                               started=started, ended=now,
-                              duration_seconds=duration, audio_seconds=audio_seconds, tokens=tokens)
+                              duration_seconds=duration, audio_seconds=audio_seconds, tokens=tokens,
+                              stopping=stopping)
 
             def interrupted(*, current_backend=None, current_backend_kind=None, audio=None,
                             token_count=None, cues=None, metadata=None):
@@ -622,7 +626,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                 selected_backend = current_backend or backend
                 selected_kind = (current_backend_kind if current_backend_kind is not None
                                  else backend_kind)
-                with tx() as con:
+                with local_model.worker_finalize(), tx() as con:
                     state = con.execute("SELECT state FROM library_ai_draft WHERE id=?", (job["id"],)).fetchone()
                     if not state:
                         return
@@ -643,13 +647,13 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                                    duration_seconds=duration, audio_seconds=audio,
                                    tokens=token_count,
                                    cues=prior_ledger["cues"] if cues is None else cues,
-                                   metadata=metadata)
+                                   metadata=metadata, stopping=stopping)
                         else:
                             ledger(con, job, "queued", backend=selected_backend,
                                    backend_kind=selected_kind,
                                    started=started, ended=ended, duration_seconds=duration,
                                    audio_seconds=audio, tokens=token_count, cues=cues,
-                                   metadata=metadata)
+                                   metadata=metadata, stopping=stopping)
                         return
                     if state["state"] != "running":
                         return
@@ -661,7 +665,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                     ledger(con, job, "queued", backend=selected_backend,
                            backend_kind=selected_kind, started=started,
                            ended=ended, duration_seconds=duration, audio_seconds=audio,
-                           tokens=token_count, cues=cues, metadata=metadata)
+                           tokens=token_count, cues=cues, metadata=metadata, stopping=stopping)
 
             try:
                 if job["step"] == library_ai_dubbing.STEP:
@@ -685,7 +689,8 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                             duration = prior_duration + max(0.0, ended - started)
                             current = available(con, job, tokens=tokens, audio_seconds=audio_seconds,
                                                 started=started, ended=ended, duration_seconds=duration,
-                                                backend=backend, backend_kind=backend_kind)
+                                                backend=backend, backend_kind=backend_kind,
+                                                stopping=stopping)
                             if not current:
                                 return
                             existing = library_audio.get_track(library_audio.tracks_for(current), job["source_language"], "dubbed")
@@ -701,7 +706,8 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                                    started=started, ended=ended,
                                    duration_seconds=duration, audio_seconds=audio_seconds,
                                    tokens=tokens, cues=result["cues"],
-                                   metadata={"voice": result["voice"], "backend": result["backend"]})
+                                   metadata={"voice": result["voice"], "backend": result["backend"]},
+                                   stopping=stopping)
                     return
                 if rendering:
                     result = json.loads(job["result"])
@@ -724,7 +730,8 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                             current = available(con, job, backend=backend, backend_kind=backend_kind,
                                                 started=saved_started, ended=saved_ended,
                                                 duration_seconds=saved_duration,
-                                                audio_seconds=audio_seconds, tokens=tokens)
+                                                audio_seconds=audio_seconds, tokens=tokens,
+                                                stopping=stopping)
                             if not current:
                                 return
                             if timed_attachments(work) != timed_attachments(current):
@@ -782,7 +789,7 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                     duration = prior_duration + max(0.0, ended - started)
                     work = available(con, job, tokens=tokens, audio_seconds=audio_seconds,
                                      started=started, ended=ended, duration_seconds=duration,
-                                     backend=backend, backend_kind=backend_kind)
+                                     backend=backend, backend_kind=backend_kind, stopping=stopping)
                     if not work:
                         return
                     if job["apply_now"] and job["step"] == library_ai_highlights.STEP:
@@ -795,7 +802,8 @@ def register(app, tx, root, get_work, title_for, save_title, remember_work, acti
                         status(con, job, record_state, result=result)
                     ledger(con, job, record_state, backend=backend, backend_kind=backend_kind,
                            started=started, ended=ended,
-                           duration_seconds=duration, audio_seconds=audio_seconds, tokens=tokens)
+                           duration_seconds=duration, audio_seconds=audio_seconds, tokens=tokens,
+                           stopping=stopping)
             except InterruptedError:
                 if stopping.is_set():
                     interrupted()

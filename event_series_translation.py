@@ -299,17 +299,18 @@ def process(tx, save_translation, stopping):
     tokens = 0
 
     def requeue():
-        with tx() as con:
-            changed = con.execute(
-                "UPDATE live_series_translation SET state='queued',error=NULL "
-                "WHERE id=? AND state='running'",
-                (job["id"],),
-            ).rowcount
-            if changed:
-                ended = time.time()
-                ledger(con, job, 'queued', error=None, backend=backend,
-                       backend_kind=backend_kind, started=started, ended=ended,
-                       prior_duration=prior_duration, tokens=tokens)
+        with local_model.worker_finalize():
+            with tx() as con:
+                changed = con.execute(
+                    "UPDATE live_series_translation SET state='queued',error=NULL "
+                    "WHERE id=? AND state='running'",
+                    (job["id"],),
+                ).rowcount
+                if changed:
+                    ended = time.time()
+                    ledger(con, job, 'queued', error=None, backend=backend,
+                           backend_kind=backend_kind, started=started, ended=ended,
+                           prior_duration=prior_duration, tokens=tokens)
 
     if stopping.is_set():
         requeue()
@@ -377,6 +378,9 @@ def process(tx, save_translation, stopping):
             ended = time.time()
             ledger(con, job, record_state, backend=backend, backend_kind=backend_kind,
                    started=started, prior_duration=prior_duration, tokens=tokens, ended=ended)
+    except local_model.WorkerInactive:
+        requeue()
+        return
     except Exception:
         logging.getLogger(__name__).exception("Translation job %s could not finish", job["id"])
         if stopping.is_set():

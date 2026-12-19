@@ -79,6 +79,7 @@ import library_appearance
 import library_caption_jobs
 import library_ai_drafts
 import library_video_questions
+import local_model
 import studio_scripts
 import ai_usage
 import team_ai_policy
@@ -451,6 +452,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @contextmanager
     def tx(*, write=True):
+        if write:
+            local_model.check_worker_write()
         con = sqlite3.connect(database, timeout=30)
         con.row_factory = sqlite3.Row
         try:
@@ -458,6 +461,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
             con.execute("PRAGMA foreign_keys=ON")
             con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield con
+            if write:
+                local_model.check_worker_write()
             con.commit()
         except BaseException:
             con.rollback()
@@ -622,6 +627,16 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @app.get("/ready")
     def ready():
+        unhealthy = local_model.unhealthy_workers()
+        if unhealthy:
+            return (
+                jsonify(
+                    ok=False, ready=False,
+                    unhealthy_workers=[item.as_dict() for item in unhealthy],
+                ),
+                503,
+                {"Cache-Control": "no-store"},
+            )
         try:
             with tx(write=False) as con:
                 con.execute("SELECT 1").fetchone()

@@ -123,7 +123,7 @@ class Programs:
                 cuts = self.load(con, json.loads(row["sources"]), json.loads(row["settings"])["visibility"])
             clips = []
             for cut in cuts:
-                source, info = video_source(self.root, cut)
+                source, info = video_source(self.root, cut, stopping=self.stopping)
                 clips.append(Clip(source, 0, round(info["duration"] * 1000), bool(info["audio"])))
             with TemporaryDirectory(dir=self.directory, prefix="prepare-") as name:
                 output = Path(name) / "program.mp4"
@@ -232,4 +232,4 @@ class Programs:
     def close(self):
         self.stopping.set()
         for thread in self.threads:
-            thread.join(timeout=2)
+            thread.join(timeout=6)
