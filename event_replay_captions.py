@@ -109,7 +109,7 @@ class ReplayCaptionJobs:
                 if existing and existing["status"] in ai_usage.PENDING_STATUSES:
                     started = float(existing["started_at"])
                     ended = max(checked, float(existing["ended_at"] or checked))
-                    duration = max(0.0, float(existing["duration_seconds"] or 0.0))
+                    duration = ai_usage.active_duration(existing, ended)
                     ai_usage.record_failure(con, job["approval"], "replay_caption",
                                             ai_usage.live_backend("replay_caption"), status="blocked",
                                             error=restriction, event=job["event"], language=job["language"],

@@ -123,6 +123,29 @@ def insert_action(con, uid, step, payload=None, *, status="eligible", decision="
     )
 
 
+def seed_highlight_rendering(database, root, uid):
+    work = media_work(root, uid + "-work")
+    write_manifest(root, [work])
+    caption_digest = next(item["sha256"] for item in work["files"] if item["role"] == "caption")
+    with db_tx(database) as con:
+        insert_action(con, uid, "ai_highlights", {"work": work["id"]})
+        con.execute(
+            """INSERT INTO library_ai_draft(id,work,version,step,source_language,source_digest,
+                baseline,apply_now,requested_by,requested_member,created,state,result,error,prompt,
+                highlight_context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (uid, work["id"], video_version_key(work), "ai_highlights", "en", caption_digest, "", 1,
+             "operator", None, 100.0, "rendering",
+             json.dumps({"clips": [{"start": 0, "end": 2000}], "duration": 2000}),
+             None, "Best moment", json.dumps({"sample_frames": False})),
+        )
+        ai_usage.record(con, uid, "ai_highlights", ("Ollama", "fixture-local:latest"),
+                        status="rendering", work=work["id"], language="en", cues=2,
+                        started_at=100.0, ended_at=105.0, duration_seconds=5.0,
+                        audio_seconds=2.0, tokens=20, actor="operator",
+                        metadata={"queued_at": 100.0, "captured": "generation"})
+    return work
+
+
 def ledger_rows(database, *, feature=None, work=None):
     query = "SELECT * FROM ai_usage_ledger"
     clauses, params = [], []
@@ -671,6 +694,241 @@ def test_highlight_lifecycle_supersedes_drafts_tracks_rendering_and_preserves_sa
         stop_app(app)
 
 
+@pytest.mark.parametrize("error_type, expected_error", [
+    (ValueError, "Fixture highlight render failed."),
+    (RuntimeError, "The AI draft could not be completed."),
+])
+def test_highlight_render_failure_accumulates_duration_and_preserves_backend(
+        tmp_path, monkeypatch, error_type, expected_error):
+    app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
+    clock = [200.0]
+    monkeypatch.setattr(library_ai_drafts, "time", SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [])
+    try:
+        seed_highlight_rendering(database, root, "highlight-fail")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "ai_highlights")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+        assert ai_usage.generation_backend("ai_highlights") == ("Fixture Cloud", "fixture-cloud-model")
+
+        def fail_stage(*args):
+            clock[0] = 210.0
+            raise error_type("Fixture highlight render failed.")
+
+        monkeypatch.setattr(library_ai_highlights, "stage", fail_stage)
+        captured["CuePorch video draft worker"](Event())
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id='highlight-fail'"
+            ).fetchone())
+            usage = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id='highlight-fail'"
+            ).fetchone())
+            results = con.execute(
+                "SELECT count(*) FROM team_ai_result WHERE id='highlight-fail'"
+            ).fetchone()[0]
+        assert draft["state"] == "failed" and draft["error"] == expected_error
+        assert usage["status"] == "failed" and usage["error"] == expected_error
+        assert usage["started_at"] == pytest.approx(100.0)
+        assert usage["ended_at"] == pytest.approx(210.0)
+        assert usage["duration_seconds"] == pytest.approx(15.0)
+        assert usage["audio_seconds"] == pytest.approx(2.0)
+        assert usage["tokens"] == 20 and usage["cues"] == 2
+        assert usage["backend_kind"] == "local"
+        assert usage["backend_provider"] == "Ollama"
+        assert usage["backend_model"] == "fixture-local:latest"
+        assert json.loads(usage["metadata"]) == {"queued_at": 100.0, "captured": "generation"}
+        assert results == 0
+    finally:
+        stop_app(app)
+
+
+def test_highlight_render_preserves_captured_backend_after_cloud_switch(tmp_path, monkeypatch):
+    app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
+    monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [])
+    try:
+        work = seed_highlight_rendering(database, root, "highlight-backend")
+        monkeypatch.setattr(library_ai_highlights, "stage",
+                            lambda *args: ("reel-backend", {"schema": 1}, 2500))
+        monkeypatch.setattr(library_ai_highlights, "save", lambda *args, **kwargs: None)
+        monkeypatch.setattr(library_ai_drafts, "timed_attachments", lambda *args, **kwargs: ())
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "ai_highlights")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+        assert ai_usage.generation_backend("ai_highlights") == ("Fixture Cloud", "fixture-cloud-model")
+
+        captured["CuePorch video draft worker"](Event())
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id='highlight-backend'"
+            ).fetchone())
+            usage = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id='highlight-backend'"
+            ).fetchone())
+            result = dict(con.execute(
+                "SELECT * FROM team_ai_result WHERE id='highlight-backend'"
+            ).fetchone())
+        assert draft["state"] == "saved"
+        assert json.loads(draft["result"])["work"] == "reel-backend"
+        assert usage["status"] == "saved" and usage["error"] is None
+        assert usage["started_at"] == pytest.approx(100.0)
+        assert usage["ended_at"] == pytest.approx(105.0)
+        assert usage["duration_seconds"] == pytest.approx(5.0)
+        assert usage["audio_seconds"] == pytest.approx(2.0)
+        assert usage["tokens"] == 20 and usage["cues"] == 2
+        assert usage["backend_kind"] == "local"
+        assert usage["backend_provider"] == "Ollama"
+        assert usage["backend_model"] == "fixture-local:latest"
+        assert usage["work_id"] == work["id"] and usage["actor"] == "operator"
+        assert json.loads(usage["metadata"]) == {"queued_at": 100.0, "captured": "generation"}
+        assert result["backend"] == "Ollama" and result["model"] == "fixture-local:latest"
+    finally:
+        stop_app(app)
+
+
+def test_highlight_render_shutdown_and_resume_finalizes_interrupted_windows(tmp_path, monkeypatch):
+    app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
+    clock = [110.0]
+    monkeypatch.setattr(library_ai_drafts, "time", SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [])
+    stopping_first = Event()
+    stopping_second = Event()
+    stopping_third = Event()
+    first_started = Event()
+    second_started = Event()
+    third_started = Event()
+    save_calls = []
+    workers = []
+    calls = 0
+    try:
+        seed_highlight_rendering(database, root, "highlight-shutdown")
+        monkeypatch.setattr(library_ai_highlights, "save",
+                            lambda *args, **kwargs: save_calls.append(args))
+        monkeypatch.setattr(library_ai_drafts, "timed_attachments", lambda *args, **kwargs: ())
+
+        def stage(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_started.set()
+                while not stopping_first.wait(0.005):
+                    pass
+                raise InterruptedError("Fixture highlight render interrupted.")
+            if calls == 2:
+                second_started.set()
+                assert stopping_second.wait(10)
+                return "reel-late", {"schema": 1}, 2000
+            third_started.set()
+            return "reel-resumed", {"schema": 1}, 2000
+
+        monkeypatch.setattr(library_ai_highlights, "stage", stage)
+        worker_process = captured["CuePorch video draft worker"]
+
+        first = Thread(target=worker_process, args=(stopping_first,), daemon=True)
+        workers.append(first)
+        first.start()
+        assert first_started.wait(10)
+        clock[0] = 112.5
+        stopping_first.set()
+        first.join(timeout=10)
+        assert not first.is_alive()
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id='highlight-shutdown'"
+            ).fetchone())
+        rows = ledger_rows(database, feature="ai_highlights")
+        assert len(rows) == 1
+        paused = rows[0]
+        assert draft["state"] == "rendering"
+        assert json.loads(draft["result"])["clips"] == [{"start": 0, "end": 2000}]
+        assert paused["status"] == "queued" and paused["error"] is None
+        assert paused["started_at"] == pytest.approx(100.0)
+        assert paused["ended_at"] == pytest.approx(112.5)
+        assert paused["duration_seconds"] == pytest.approx(7.5)
+        assert paused["audio_seconds"] == pytest.approx(2.0)
+        assert paused["tokens"] == 20 and paused["cues"] == 2
+        assert paused["backend_kind"] == "local"
+        assert paused["backend_provider"] == "Ollama"
+        assert paused["backend_model"] == "fixture-local:latest"
+        assert save_calls == []
+
+        clock[0] = 200.0
+        second = Thread(target=worker_process, args=(stopping_second,), daemon=True)
+        workers.append(second)
+        second.start()
+        assert second_started.wait(10)
+        resumed = ledger_rows(database, feature="ai_highlights")[0]
+        assert resumed["status"] == "rendering"
+        assert resumed["duration_seconds"] == pytest.approx(7.5)
+        assert resumed["backend_kind"] == "local"
+        assert resumed["backend_provider"] == "Ollama"
+        assert resumed["backend_model"] == "fixture-local:latest"
+        clock[0] = 205.0
+        stopping_second.set()
+        second.join(timeout=10)
+        assert not second.is_alive()
+        stopped = ledger_rows(database, feature="ai_highlights")[0]
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id='highlight-shutdown'"
+            ).fetchone())
+        assert draft["state"] == "rendering"
+        assert stopped["status"] == "queued"
+        assert stopped["ended_at"] == pytest.approx(205.0)
+        assert stopped["duration_seconds"] == pytest.approx(12.5)
+        assert stopped["backend_kind"] == "local"
+        assert save_calls == []
+
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_FEATURES", "ai_highlights")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_PROVIDER", "Fixture Cloud")
+        monkeypatch.setenv("CUEPORCH_AI_CLOUD_MODEL", "fixture-cloud-model")
+        clock[0] = 500.0
+        third = Thread(target=worker_process, args=(stopping_third,), daemon=True)
+        workers.append(third)
+        third.start()
+        assert third_started.wait(10)
+        third.join(timeout=10)
+        assert not third.is_alive()
+        rows = ledger_rows(database, feature="ai_highlights")
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            draft = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id='highlight-shutdown'"
+            ).fetchone())
+            result = dict(con.execute(
+                "SELECT * FROM team_ai_result WHERE id='highlight-shutdown'"
+            ).fetchone())
+        assert draft["state"] == "saved"
+        assert json.loads(draft["result"]) == dict(
+            work="reel-resumed", title="Review fixture · Highlights", duration=2000
+        )
+        assert len(rows) == 1
+        saved = rows[0]
+        assert saved["status"] == "saved" and saved["error"] is None
+        assert saved["started_at"] == pytest.approx(100.0)
+        assert saved["ended_at"] == pytest.approx(205.0)
+        assert saved["duration_seconds"] == pytest.approx(12.5)
+        assert saved["audio_seconds"] == pytest.approx(2.0)
+        assert saved["tokens"] == 20 and saved["cues"] == 2
+        assert saved["backend_kind"] == "local"
+        assert saved["backend_provider"] == "Ollama"
+        assert saved["backend_model"] == "fixture-local:latest"
+        assert json.loads(saved["metadata"]) == {"queued_at": 100.0, "captured": "generation"}
+        assert result["backend"] == "Ollama" and result["model"] == "fixture-local:latest"
+        assert calls == 3 and len(save_calls) == 1
+    finally:
+        stopping_first.set()
+        stopping_second.set()
+        stopping_third.set()
+        for worker in workers:
+            worker.join(timeout=10)
+        stop_app(app)
+
+
 def test_replay_replacement_terminalizes_old_attempt(tmp_path, monkeypatch):
     app, root, database, _, _ = workspace_without_workers(tmp_path, monkeypatch)
     try:
@@ -1112,6 +1370,52 @@ def test_replay_post_generation_block_preserves_audio_and_early_block_is_zero(tm
         assert early["status"] == "blocked" and early["error"] == "Replay captions are disabled."
         assert early["audio_seconds"] == 0 and early["tokens"] == 0
         assert early["duration_seconds"] == 0
+    finally:
+        stop_app(app)
+
+
+def test_replay_early_block_finalizes_running_window_cumulatively(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        jobs = event_replay_captions.ReplayCaptionJobs.__new__(event_replay_captions.ReplayCaptionJobs)
+        jobs.app = app
+        jobs.tx = tx
+        jobs.media = None
+        jobs.native_source = None
+        jobs.directory = tmp_path / "replay-captions"
+        jobs.directory.mkdir()
+        jobs.replay_root = tmp_path / "interpreted-replays"
+        jobs.stopping = Event()
+        event = "event-replay-window"
+        approval = f"replay-captions-{event}-107-r1"
+        with db_tx(database) as con:
+            con.execute("INSERT INTO live_occurrence VALUES(?,?,?,?,?)",
+                        (event, 107, "", "", "replay"))
+            con.execute("INSERT INTO live_replay_captions VALUES(?,?,?,?,?,?,NULL)",
+                        (event, 107, "en", "running", "rev-window", approval))
+            ai_usage.record(con, approval, "replay_caption", ("TextFlowKit", "fixture-asr"),
+                            status="running", event=event, language="en",
+                            started_at=100.0, ended_at=105.0, duration_seconds=1.0)
+        monkeypatch.setattr(event_replay_captions, "time", SimpleNamespace(time=lambda: 107.0))
+        monkeypatch.setattr(event_captions, "generation_restriction",
+                            lambda *args, **kwargs: "Replay captions are disabled.")
+        jobs.process()
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            row = dict(con.execute(
+                "SELECT * FROM ai_usage_ledger WHERE job_id=? AND feature='replay_caption'",
+                (approval,),
+            ).fetchone())
+            record = dict(con.execute(
+                "SELECT * FROM live_replay_captions WHERE event=? AND opens=?", (event, 107)
+            ).fetchone())
+        assert record["state"] == "blocked"
+        assert row["status"] == "blocked" and row["error"] == "Replay captions are disabled."
+        assert row["started_at"] == pytest.approx(100.0)
+        assert row["ended_at"] == pytest.approx(107.0)
+        assert row["duration_seconds"] == pytest.approx(3.0)
+        assert row["backend_kind"] == "local" and row["backend_provider"] == "TextFlowKit"
+        assert row["backend_model"] == "fixture-asr"
     finally:
         stop_app(app)
 
