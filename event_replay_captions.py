@@ -96,18 +96,45 @@ class ReplayCaptionJobs:
                 WHERE j.state IN ('queued','running') AND o.delivery IN ('ready','replay') ORDER BY j.opens LIMIT 1""").fetchone()
             if not job:
                 return
-            started = time.time()
+            action_row = con.execute("SELECT created FROM action WHERE id=?", (job["approval"],)).fetchone()
+            metadata = {"queued_at": action_row["created"]} if action_row and action_row["created"] is not None else None
             restriction = event_captions.generation_restriction(con, job["event"], job["opens"])
             if restriction:
+                checked = time.time()
+                existing = con.execute(
+                    "SELECT status,started_at,ended_at,duration_seconds FROM ai_usage_ledger "
+                    "WHERE job_id=? AND feature='replay_caption'", (job["approval"],)
+                ).fetchone()
                 con.execute("UPDATE live_replay_captions SET state='blocked' WHERE revision=?", (job["revision"],))
-                ai_usage.record_failure(con, job["approval"], "replay_caption",
-                                        ai_usage.live_backend("replay_caption"), status="blocked",
-                                        error=restriction, event=job["event"], language=job["language"],
-                                        started_at=started, ended_at=started, duration_seconds=0)
+                if existing and existing["status"] in ai_usage.PENDING_STATUSES:
+                    started = float(existing["started_at"])
+                    ended = max(checked, float(existing["ended_at"] or checked))
+                    duration = max(float(existing["duration_seconds"] or 0.0), max(0.0, ended - started))
+                    ai_usage.record_failure(con, job["approval"], "replay_caption",
+                                            ai_usage.live_backend("replay_caption"), status="blocked",
+                                            error=restriction, event=job["event"], language=job["language"],
+                                            started_at=started, ended_at=ended, duration_seconds=duration,
+                                            metadata=metadata)
+                else:
+                    ai_usage.record_failure(con, job["approval"], "replay_caption",
+                                            ai_usage.live_backend("replay_caption"), status="blocked",
+                                            error=restriction, event=job["event"], language=job["language"],
+                                            started_at=checked, ended_at=checked, duration_seconds=0,
+                                            metadata=metadata)
                 return
             verified_path = (self.native_source(con, job["event"], job["opens"], job["remote"])
                              if not job["origin"] and self.native_source else None)
+            existing = con.execute(
+                "SELECT status,started_at FROM ai_usage_ledger WHERE job_id=? AND feature='replay_caption'",
+                (job["approval"],),
+            ).fetchone()
+            started = time.time()
+            if existing and existing["status"] in ai_usage.PENDING_STATUSES and existing["started_at"] is not None:
+                started = min(started, float(existing["started_at"]))
             con.execute("UPDATE live_replay_captions SET state='running' WHERE revision=?", (job["revision"],))
+            ai_usage.record(con, job["approval"], "replay_caption", ai_usage.live_backend("replay_caption"),
+                            status="running", event=job["event"], language=job["language"],
+                            started_at=started, ended_at=started, duration_seconds=0, metadata=metadata)
         state, cues = "ready", None
         vtt, transcript, error_message = b"", b"", None
         try:
@@ -221,18 +248,29 @@ def supersede_attempt(con, record):
         (approval,),
     )
     existing = con.execute(
-        "SELECT 1 FROM ai_usage_ledger WHERE job_id=? AND feature='replay_caption'", (approval,)
+        "SELECT status,started_at,ended_at,duration_seconds FROM ai_usage_ledger "
+        "WHERE job_id=? AND feature='replay_caption'", (approval,)
     ).fetchone()
     error = "Replaced by new replay captions."
     if existing:
-        con.execute("""UPDATE ai_usage_ledger SET status='superseded',error=?
-            WHERE job_id=? AND feature='replay_caption'""", (error, approval))
-    else:
+        if existing["status"] in ai_usage.PENDING_STATUSES:
+            now = time.time()
+            ended = max(now, float(existing["ended_at"] or now))
+            elapsed = max(0.0, ended - float(existing["started_at"]))
+            con.execute("""UPDATE ai_usage_ledger SET status='superseded',error=?,ended_at=?,duration_seconds=?
+                WHERE job_id=? AND feature='replay_caption'""",
+                        (error, ended, max(float(existing["duration_seconds"] or 0.0), elapsed), approval))
+        else:
+            con.execute("""UPDATE ai_usage_ledger SET status='superseded',error=?
+                WHERE job_id=? AND feature='replay_caption'""", (error, approval))
+    elif record["state"] in ("queued", "running"):
         now = time.time()
+        action_row = con.execute("SELECT created FROM action WHERE id=?", (approval,)).fetchone()
+        metadata = {"queued_at": action_row["created"]} if action_row and action_row["created"] is not None else None
         ai_usage.record_failure(con, approval, "replay_caption", ai_usage.live_backend("replay_caption"),
                                 status="superseded", error=error, event=record["event"],
                                 language=record["language"], started_at=now, ended_at=now,
-                                duration_seconds=0)
+                                duration_seconds=0, metadata=metadata)
 
 
 def register(app, tx, staff, action, operator_access, audience_access):

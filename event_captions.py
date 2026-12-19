@@ -336,9 +336,11 @@ class LiveCaptionJobs:
         stats = {"audio_seconds": 0.0, "cues": 0, "tokens": 0}
         stats_lock = Lock()
         stopped = False
+        failed = False
         try:
             runtime = live_runtime(language)
             if not runtime:
+                failed = True
                 self.update(scope, language, "engine_unavailable")
                 self.ledger_failure(scope, language, "The local live caption runtime is unavailable.",
                                     attempt=attempt, started_at=started, ended_at=time())
@@ -366,6 +368,7 @@ class LiveCaptionJobs:
                 stopped = True
         except (StopIteration, OSError, ValueError, KeyError, subprocess.TimeoutExpired, requests.RequestException):
             if not self.stopping.is_set():
+                failed = True
                 self.update(scope, language, "media_or_engine_unavailable")
                 with stats_lock:
                     audio = stats["audio_seconds"]
@@ -373,6 +376,7 @@ class LiveCaptionJobs:
                                     attempt=attempt, started_at=started, ended_at=time(), audio_seconds=audio)
         except Exception:
             if not self.stopping.is_set():
+                failed = True
                 logging.getLogger(__name__).exception("Live caption generation failed for %s", scope[0])
                 self.update(scope, language, "media_or_engine_unavailable")
                 with stats_lock:
@@ -384,7 +388,7 @@ class LiveCaptionJobs:
                 with stats_lock:
                     audio = stats["audio_seconds"]
                     cues = stats["cues"]
-                if cues > 0 or stopped:
+                if not failed and (cues > 0 or stopped):
                     ended = time()
                     self.ledger_success(scope, language, started_at=started, ended_at=ended,
                                         duration_seconds=max(0.0, ended - started),

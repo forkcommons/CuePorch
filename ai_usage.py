@@ -482,7 +482,7 @@ def _ledger_filter(*, since=None, until=None, feature=None, backend=None, worksp
     if backend:
         needle = str(backend).strip().casefold()
         if needle in ("local", "cloud"):
-            clauses.append("lower(backend_kind)=?")
+            clauses.append("backend_kind=?")
             params.append(needle)
         else:
             clauses.append("(instr(lower(backend_provider),?)>0 OR instr(lower(backend_model),?)>0)")

@@ -248,18 +248,126 @@ def test_dubbing_discard_preserves_completed_ledger_and_cancels_active_attempt(t
         assert result is not None
         assert running["status"] == "cancelled" and running["error"] == "Cancelled by the workspace."
         assert running["backend_provider"] == "Windows Speech" and running["backend_model"] == "Fixture Voice"
-        assert running["started_at"] == pytest.approx(now - 20)
-        assert running["duration_seconds"] == pytest.approx(7.5)
+        assert running["started_at"] == pytest.approx(now - 20, abs=1e-6)
+        assert running["ended_at"] >= now
+        assert running["duration_seconds"] == pytest.approx(
+            running["ended_at"] - running["started_at"], abs=1e-6
+        )
+        assert running["duration_seconds"] >= 19.9
         assert running["audio_seconds"] == pytest.approx(3.25) and running["tokens"] == 9
         assert queued["status"] == "cancelled" and queued["duration_seconds"] == 0
         assert queued["started_at"] > now - 60
-        assert json.loads(queued["metadata"])["queued_at"] == pytest.approx(now - 60)
+        assert json.loads(queued["metadata"])["queued_at"] == pytest.approx(now - 60, abs=1e-6)
 
         source = Path(__file__).resolve().parents[1]
         for relative in ("ui/video_languages.ts", "static/ui/video_languages.js"):
             text = (source / relative).read_text(encoding="utf8")
             assert "Discard dub" in text and "Dubbed audio discarded." in text
     finally:
+        stop_app(app)
+
+
+def test_dubbing_active_cancellation_tracks_real_running_execution(tmp_path, monkeypatch):
+    app, root, database, captured, _ = workspace_without_workers(tmp_path, monkeypatch)
+    render_started = Event()
+    stopping = Event()
+    worker = None
+    try:
+        work = media_work(root, "dub-live-cancel")
+        write_manifest(root, [work])
+        version = video_version_key(work)
+        monkeypatch.setattr(library_ai_dubbing, "configured_engine", lambda: "sapi")
+        monkeypatch.setattr(library_ai_dubbing, "voices", lambda: [
+            dict(id="fixture-voice", label="Fixture Voice", language="en")
+        ])
+        client = app.test_client()
+        queued = client.post(
+            f"/api/library/work/{work['id']}/ai-drafts",
+            headers=AUTH,
+            json=dict(version=version, step="ai_dubbing", source_language="en",
+                      voice="fixture-voice", revision="", apply=False),
+        )
+        assert queued.status_code == 200, queued.get_data(as_text=True)
+        job_id = queued.json["jobs"]["ai_dubbing"]["id"]
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            queued_draft = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)
+            ).fetchone())
+        assert queued_draft["state"] == "queued"
+        assert ledger_rows(database, feature="ai_dubbing") == []
+
+        observed = {}
+
+        def blocking_render(root_arg, work_arg, job_arg, scratch, cancellation):
+            observed["started"] = time()
+            render_started.set()
+            while not cancellation.is_set():
+                sleep(0.01)
+            raise InterruptedError("Dubbing was interrupted.")
+
+        monkeypatch.setattr(library_ai_dubbing, "render", blocking_render)
+        worker = Thread(target=captured["CuePorch video draft worker"], args=(stopping,), daemon=True)
+        worker.start()
+        deadline = monotonic() + 10
+        rows = []
+        while monotonic() < deadline:
+            rows = ledger_rows(database, feature="ai_dubbing")
+            if rows and rows[0]["status"] == "running" and render_started.is_set():
+                break
+            sleep(0.01)
+        assert worker.is_alive()
+        assert render_started.is_set()
+        assert len(rows) == 1
+        running = rows[0]
+        assert running["job_id"] == job_id and running["status"] == "running"
+        assert running["started_at"] <= observed["started"] + 0.01
+        assert observed["started"] - running["started_at"] < 5.0
+        assert running["backend_provider"] == "Windows Speech"
+        assert running["backend_model"] == "Fixture Voice"
+        assert running["audio_seconds"] == pytest.approx(2.0)
+        assert running["tokens"] > 0
+        assert json.loads(running["metadata"])["queued_at"] == pytest.approx(queued_draft["created"], abs=1e-6)
+
+        sleep(0.05)
+        cancel_requested = time()
+        response = client.delete(
+            f"/api/library/work/{work['id']}/ai-drafts",
+            headers=AUTH,
+            json=dict(step="ai_dubbing", id=job_id, version=version),
+        )
+        assert response.status_code == 200, response.get_data(as_text=True)
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+
+        rows = ledger_rows(database, feature="ai_dubbing")
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["job_id"] == job_id and row["status"] == "cancelled"
+        assert row["error"] == "Cancelled by the workspace."
+        assert row["started_at"] == pytest.approx(running["started_at"], abs=1e-9)
+        assert row["ended_at"] >= cancel_requested
+        assert row["duration_seconds"] == pytest.approx(row["ended_at"] - row["started_at"], abs=1e-6)
+        assert row["duration_seconds"] >= 0.04
+        assert row["backend_provider"] == "Windows Speech" and row["backend_model"] == "Fixture Voice"
+        assert row["audio_seconds"] == pytest.approx(2.0)
+        assert row["tokens"] == running["tokens"] and row["tokens"] > 0
+        assert json.loads(row["metadata"])["queued_at"] == pytest.approx(queued_draft["created"], abs=1e-6)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            final_draft = dict(con.execute(
+                "SELECT * FROM library_ai_draft WHERE id=?", (job_id,)
+            ).fetchone())
+            gate = dict(con.execute("SELECT * FROM action WHERE id=?", (job_id,)).fetchone())
+            result = con.execute("SELECT * FROM team_ai_result WHERE id=?", (job_id,)).fetchone()
+        assert final_draft["state"] == "cancelled" and final_draft["result"] is None
+        assert gate["status"] == "rejected" and gate["decision"] == "reject"
+        assert result is None
+    finally:
+        stopping.set()
+        if worker is not None:
+            worker.join(timeout=10)
+        render_started.clear()
         stop_app(app)
 
 
@@ -465,10 +573,179 @@ def test_replay_replacement_terminalizes_old_attempt(tmp_path, monkeypatch):
         assert old_action["status"] == "rejected" and old_action["decision"] == "superseded"
         assert old_ledger["status"] == "superseded"
         assert old_ledger["error"] == "Replaced by new replay captions."
-        assert old_ledger["duration_seconds"] == pytest.approx(4.0)
+        assert old_ledger["started_at"] == pytest.approx(now - 5, abs=1e-6)
+        assert old_ledger["ended_at"] >= now
+        assert old_ledger["duration_seconds"] == pytest.approx(
+            old_ledger["ended_at"] - old_ledger["started_at"], abs=1e-6
+        )
+        assert old_ledger["duration_seconds"] >= 4.9
+        assert old_ledger["tokens"] == 10
+        assert old_ledger["backend_provider"] == "TextFlowKit" and old_ledger["backend_model"] == "fixture-asr"
         assert record["state"] == "ready" and record["approval"] != old_approval
         assert len(json.loads(record["cues"])) == 1
         assert new_gate is not None and new_gate["status"] == "eligible"
+    finally:
+        stop_app(app)
+
+
+def test_replay_running_ai_replacement_closes_real_execution_without_duplicate_rows(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    transcribe_started = Event()
+    release = Event()
+    worker = None
+    try:
+        client = app.test_client()
+        event, opens = create_live_event(client, "replay-ai-replace")
+        approval = f"replay-captions-{event}-{opens}-revai"
+        queued_at = time() - 1.0
+        with db_tx(database) as con:
+            con.execute("INSERT OR REPLACE INTO live_occurrence VALUES(?,?,?,?,?)",
+                        (event, opens, "", "", "replay"))
+            insert_action(con, f"live-replay-{event}-{opens}", "replay",
+                          {"event": event, "occurrence": opens})
+            con.execute(
+                "INSERT INTO action VALUES(?,?,?,?,?,?,?)",
+                (approval, "caption",
+                 json.dumps({"event": event, "occurrence": opens, "artifact": "replay captions"},
+                            sort_keys=True),
+                 "eligible", "automatic", None, queued_at),
+            )
+            con.execute("INSERT INTO live_replay_captions VALUES(?,?,?,?,?,?,NULL)",
+                        (event, opens, "en", "queued", "revai", approval))
+        assert ledger_rows(database, feature="replay_caption") == []
+
+        jobs = event_replay_captions.ReplayCaptionJobs.__new__(event_replay_captions.ReplayCaptionJobs)
+        jobs.app = app
+        jobs.tx = tx
+        jobs.media = None
+        jobs.native_source = lambda con, event_arg, opens_arg, remote: tmp_path / "replay-source.mp4"
+        jobs.directory = tmp_path / "replay-captions"
+        jobs.directory.mkdir()
+        jobs.replay_root = tmp_path / "interpreted-replays"
+        jobs.stopping = Event()
+
+        def blocking_transcribe(source, output, language=None, stopping=None):
+            transcribe_started.set()
+            release.wait(timeout=10)
+            return VTT, TRANSCRIPT
+
+        monkeypatch.setattr(caption_adapter, "transcribe_path", blocking_transcribe)
+        worker = Thread(target=jobs.process, daemon=True)
+        worker.start()
+        deadline = monotonic() + 10
+        rows = []
+        while monotonic() < deadline:
+            rows = ledger_rows(database, feature="replay_caption")
+            if rows and rows[0]["status"] == "running" and transcribe_started.is_set():
+                break
+            sleep(0.01)
+        assert worker.is_alive()
+        assert transcribe_started.is_set()
+        assert len(rows) == 1
+        running = rows[0]
+        assert running["job_id"] == approval and running["status"] == "running"
+        assert running["backend_provider"] == "TextFlowKit" and running["backend_kind"] == "local"
+        assert running["event_id"] == event and running["language"] == "en"
+        assert running["audio_seconds"] == 0 and running["tokens"] == 0
+        assert running["duration_seconds"] == 0
+        assert running["started_at"] == pytest.approx(running["ended_at"], abs=1e-9)
+        assert running["started_at"] > queued_at
+        assert json.loads(running["metadata"])["queued_at"] == pytest.approx(queued_at, abs=1e-6)
+
+        sleep(0.05)
+        replace_requested = time()
+        response = client.post(
+            f"/api/live-events/{event}/{opens}/replay-captions",
+            headers=AUTH,
+            data={"revision": "revai", "language": "en",
+                  "track": (io.BytesIO(VTT), "captions.vtt")},
+            content_type="multipart/form-data",
+        )
+        assert response.status_code == 200, response.get_data(as_text=True)
+        assert response.json["state"] == "ready" and response.json["revision"] != "revai"
+        release.set()
+        worker.join(timeout=10)
+        assert not worker.is_alive()
+
+        rows = ledger_rows(database, feature="replay_caption")
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["job_id"] == approval and row["status"] == "superseded"
+        assert row["error"] == "Replaced by new replay captions."
+        assert row["started_at"] == pytest.approx(running["started_at"], abs=1e-9)
+        assert row["ended_at"] >= replace_requested
+        assert row["duration_seconds"] == pytest.approx(row["ended_at"] - row["started_at"], abs=1e-6)
+        assert row["duration_seconds"] >= 0.04
+        assert row["backend_provider"] == "TextFlowKit"
+        assert row["audio_seconds"] == 0 and row["tokens"] == 0
+        assert json.loads(row["metadata"])["queued_at"] == pytest.approx(queued_at, abs=1e-6)
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            old_action = dict(con.execute("SELECT * FROM action WHERE id=?", (approval,)).fetchone())
+            record = dict(con.execute("SELECT * FROM live_replay_captions WHERE event=? AND opens=?",
+                                      (event, opens)).fetchone())
+            new_gate = dict(con.execute("SELECT * FROM action WHERE id=?", (record["approval"],)).fetchone())
+            new_ledger = con.execute("SELECT 1 FROM ai_usage_ledger WHERE job_id=?",
+                                     (record["approval"],)).fetchone()
+        assert old_action["status"] == "rejected" and old_action["decision"] == "superseded"
+        assert record["state"] == "ready" and record["revision"] != "revai"
+        assert record["approval"] != approval and len(json.loads(record["cues"])) == 1
+        assert new_gate["status"] == "eligible"
+        assert new_ledger is None
+    finally:
+        release.set()
+        if worker is not None:
+            worker.join(timeout=10)
+        stop_app(app)
+
+
+def test_manual_replay_replacement_rejects_old_action_without_ai_usage_row(tmp_path, monkeypatch):
+    app, root, database, _, _ = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        client = app.test_client()
+        event, opens = create_live_event(client, "replay-manual-replace")
+        with db_tx(database) as con:
+            con.execute("INSERT OR REPLACE INTO live_occurrence VALUES(?,?,?,?,?)",
+                        (event, opens, "", "", "replay"))
+            insert_action(con, f"live-replay-{event}-{opens}", "replay",
+                          {"event": event, "occurrence": opens})
+        first = client.post(
+            f"/api/live-events/{event}/{opens}/replay-captions",
+            headers=AUTH,
+            data={"revision": "", "language": "en", "track": (io.BytesIO(VTT), "captions.vtt")},
+            content_type="multipart/form-data",
+        )
+        assert first.status_code == 200, first.get_data(as_text=True)
+        assert first.json["state"] == "ready" and first.json["has_track"] is True
+        assert ledger_rows(database, feature="replay_caption") == []
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            first_record = dict(con.execute(
+                "SELECT * FROM live_replay_captions WHERE event=? AND opens=?", (event, opens)
+            ).fetchone())
+        second = client.post(
+            f"/api/live-events/{event}/{opens}/replay-captions",
+            headers=AUTH,
+            data={"revision": first_record["revision"], "language": "en",
+                  "track": (io.BytesIO(VTT), "captions.vtt")},
+            content_type="multipart/form-data",
+        )
+        assert second.status_code == 200, second.get_data(as_text=True)
+        assert second.json["state"] == "ready" and second.json["revision"] != first_record["revision"]
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            old_action = dict(con.execute("SELECT * FROM action WHERE id=?",
+                                          (first_record["approval"],)).fetchone())
+            record = dict(con.execute(
+                "SELECT * FROM live_replay_captions WHERE event=? AND opens=?", (event, opens)
+            ).fetchone())
+            new_action = dict(con.execute("SELECT * FROM action WHERE id=?",
+                                          (record["approval"],)).fetchone())
+        assert old_action["status"] == "rejected" and old_action["decision"] == "superseded"
+        assert record["state"] == "ready" and record["approval"] != first_record["approval"]
+        assert len(json.loads(record["cues"])) == 1
+        assert new_action["status"] == "eligible"
+        assert ledger_rows(database, feature="replay_caption") == []
     finally:
         stop_app(app)
 
@@ -648,6 +925,106 @@ def test_live_caption_failures_and_aggregate_success_coexist_and_stopped_flushes
         assert stopped_job["state"] == "stopped"
         assert stopped_ledger["status"] == "completed" and stopped_ledger["cues"] == 0
         assert stopped_ledger["audio_seconds"] == 0 and stopped_ledger["tokens"] == 0
+    finally:
+        stop_app(app)
+
+
+def test_live_caption_cue_then_failure_owns_audio_and_duration_once(tmp_path, monkeypatch):
+    app, root, database, _, tx = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        event = "event-live-mixed"
+        scope = (event, 57)
+        base = time()
+        started_at, cue_time, failed_at = base - 0.25, base - 0.15, base
+        clock = iter([started_at, cue_time, failed_at])
+        monkeypatch.setattr(event_captions, "time", lambda: next(clock, failed_at))
+        monkeypatch.setattr(event_captions, "live_runtime", lambda language: ("fixture-runtime", {}))
+        with db_tx(database) as con:
+            con.execute("INSERT INTO team_member VALUES(?,?,?,?,?,?,NULL)",
+                        ("member-mixed", "mixed@example.com", "Mixed Requester", "owner", "fixture-hash", base))
+            con.execute("INSERT INTO live_event VALUES(?,?,?,?,?,?)",
+                        (event, "live-caption-mixed", "rev", json.dumps({
+                            "setup": {"captions": {"enabled": True, "language": "en"}}
+                        }), None, "2026-01-01T00:00:00+00:00"))
+            con.execute("INSERT INTO live_caption_setting VALUES(?,?,?,?)", (event, 57, 1, "en"))
+            con.execute("INSERT INTO live_caption_requester VALUES(?,?,?)", (event, "57", "member-mixed"))
+
+        def record_action(con, uid, step, payload):
+            row = con.execute("SELECT status FROM action WHERE id=?", (uid,)).fetchone()
+            if row:
+                return row["status"]
+            con.execute("INSERT INTO action VALUES(?,?,?,?,?,?,?)",
+                        (uid, step, json.dumps(payload, sort_keys=True), "eligible", "automatic", None, time()))
+            return "eligible"
+
+        class FixtureProgram:
+            identity = "fixture-clock-57"
+            path = tmp_path
+
+            def live(self):
+                return True
+
+        program = FixtureProgram()
+        jobs = event_captions.LiveCaptionJobs.__new__(event_captions.LiveCaptionJobs)
+        jobs.tx = tx
+        jobs.action = record_action
+        jobs.access = lambda con, event, opens: True
+        jobs.stopping = Event()
+        jobs.station_program = lambda *args: program
+
+        def read_program(scope_arg, audio, runtime, watermark, language, program=None, stats=None, stats_lock=None):
+            line = json.dumps({"type": "cue", "event": {
+                "committed_delta": "Mixed live caption",
+                "words": [{"start": 0.0, "end": 1.0}],
+            }}).encode("utf8") + b"\n"
+            jobs.ingest(io.BytesIO(line), scope_arg, 0.0, language, stats=stats, stats_lock=stats_lock)
+            with stats_lock:
+                stats["audio_seconds"] += 0.5
+            raise ValueError("Fixture live engine failed.")
+
+        jobs.read_program = read_program
+        jobs.run({"language": "en"}, scope)
+
+        key = event_captions.approval_key(*scope)
+        expected_tokens = ai_usage.estimate_tokens("Mixed live caption")
+        rows = ledger_rows(database, feature="live_caption")
+        assert len(rows) == 2
+        aggregate = next(row for row in rows if row["job_id"] == key)
+        failed = next(row for row in rows if row["job_id"] != key)
+        assert aggregate["status"] == "completed" and aggregate["error"] is None
+        assert aggregate["cues"] == 1 and aggregate["tokens"] == expected_tokens
+        assert aggregate["audio_seconds"] == 0 and aggregate["duration_seconds"] == 0
+        assert aggregate["actor"] == "team:member-mixed" and aggregate["member_id"] == "member-mixed"
+        assert failed["job_id"].startswith(key + "-attempt-")
+        assert failed["status"] == "failed"
+        assert failed["error"] == "The live caption media or local engine was unavailable."
+        assert failed["started_at"] == pytest.approx(started_at, abs=1e-6)
+        assert failed["ended_at"] == pytest.approx(failed_at, abs=1e-6)
+        assert failed["duration_seconds"] == pytest.approx(0.25, abs=1e-6)
+        assert failed["audio_seconds"] == pytest.approx(0.5)
+        assert failed["tokens"] == 0 and failed["cues"] is None
+        assert failed["actor"] == "team:member-mixed" and failed["member_id"] == "member-mixed"
+
+        assert sum(row["audio_seconds"] for row in rows) == pytest.approx(0.5)
+        assert sum(row["duration_seconds"] for row in rows) == pytest.approx(0.25, abs=1e-6)
+        assert sum(row["tokens"] for row in rows) == expected_tokens
+
+        client = app.test_client()
+        report = client.get("/api/ai/usage?range=all", headers=AUTH).json
+        assert report["totals"]["jobs"] == 2
+        assert report["totals"]["succeeded"] == 1 and report["totals"]["failed"] == 1
+        assert report["totals"]["audio_seconds"] == pytest.approx(0.5)
+        assert report["totals"]["duration_seconds"] == pytest.approx(0.25)
+        assert report["totals"]["tokens"] == expected_tokens
+        limits = report["soft_limits"]
+        assert limits["used"]["jobs"] == 2
+        assert limits["used"]["audio_seconds"] == pytest.approx(0.5)
+        assert limits["used"]["tokens"] == expected_tokens
+        with sqlite3.connect(database) as con:
+            con.row_factory = sqlite3.Row
+            state = con.execute("SELECT state FROM live_caption_job WHERE event=? AND opens=?",
+                                scope).fetchone()["state"]
+        assert state == "media_or_engine_unavailable"
     finally:
         stop_app(app)
 
@@ -989,6 +1366,30 @@ def test_csv_control_guard_metadata_indexes_and_export_cap(tmp_path, monkeypatch
         assert capped.status_code == 200
         assert capped.headers["X-CuePorch-Usage-Truncated"] == "1"
         assert len(list(csv.DictReader(io.StringIO(capped.get_data(as_text=True))))) == 2
+    finally:
+        stop_app(app)
+
+
+def test_usage_backend_filter_uses_composite_index_and_canonicalizes_input(tmp_path, monkeypatch):
+    app, root, database, _, _ = workspace_without_workers(tmp_path, monkeypatch)
+    try:
+        with db_tx(database) as con:
+            ai_usage.record(con, "local-row", "ai_script", ("Ollama", "fixture"),
+                            status="ready", started_at=10.0, ended_at=11.0, duration_seconds=1.0)
+            ai_usage.record(con, "cloud-row", "ai_script", ("Fixture Cloud", "fixture-cloud-model"),
+                            status="ready", started_at=12.0, ended_at=13.0, duration_seconds=1.0)
+            where, params = ai_usage._ledger_filter(backend=" LOCAL ")
+            assert where == " WHERE backend_kind=?" and params == ["local"]
+            plan = [row[3] for row in con.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM ai_usage_ledger" + where +
+                " ORDER BY started_at DESC,id DESC", params
+            )]
+            assert plan == ["SEARCH ai_usage_ledger USING INDEX ai_usage_ledger_backend_started (backend_kind=?)"]
+            assert {row["job_id"] for row in ai_usage.ledger_rows(con, backend="Local")} == {"local-row"}
+            assert {row["job_id"] for row in ai_usage.ledger_rows(con, backend=" Cloud ")} == {"cloud-row"}
+        report = app.test_client().get("/api/ai/usage?range=all&backend=LOCAL", headers=AUTH).json
+        assert report["totals"]["jobs"] == 1 and report["totals"]["succeeded"] == 1
+        assert {item["backend_kind"] for item in report["breakdown"]} == {"local"}
     finally:
         stop_app(app)
 
