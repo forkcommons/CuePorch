@@ -49,6 +49,7 @@ import media_bandwidth
 import public_search_metadata
 from catalog import HDR_PREPARATION_FAILED, video_version_key
 from library_thumbnail import selected_thumbnail, thumbnail_type
+from media_tools import format_duration
 from library_trash import hidden
 from team_audit import note
 
@@ -1268,8 +1269,9 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                     eligible_candidate=recommendation_candidate,
                 ), embed=embed
             ) if can_watch and engagement else None
+            poster_digest = selected_thumbnail(con, work) if can_watch else None
             poster = bool(presentation and presentation["ending"]["mode"] == "thumbnail"
-                          and selected_thumbnail(con, work))
+                          and poster_digest)
             if presentation and presentation["ending"]["mode"] == "loop":
                 options["loop"] = True
             if presentation and presentation["ending"]["mode"] == "share" and (
@@ -1358,6 +1360,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                             projection_notice=projection_notice,
                             options=options, appearance=appearance, logo=logo, title_font=title_font, chapters=chapters,
                             presentation=presentation, poster=poster, rating=rating, analytics=analytics, hubspot_origin=hubspot_origin, questions=questions,
+                            poster_url=url_for("media_poster", uid=uid) if poster_digest else None,
+                            duration_seconds=duration if can_watch else None,
+                            duration_label=format_duration(duration) if can_watch else None,
+                            transcode_status=work.get("transcode_status") if can_watch else None,
                             share=share_paths(uid, row, private_mode)["watch"], registration=registration_view,
                             salesforce_report=bool(salesforce_report),
                             timed_registration=timing if prompt and timing != "before" else None,

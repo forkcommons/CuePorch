@@ -3,23 +3,29 @@
 import errno
 import hashlib
 import json
+import logging
 import os
+import queue
 import re
 import subprocess
 import tempfile
+import threading
+import time
 import uuid
 from threading import Lock
 from pathlib import Path, PureWindowsPath
 
+from filelock import FileLock
 from flask import abort, request
 from werkzeug.exceptions import HTTPException
 
-from catalog import build_intake, merge_collection
-from cueporch import checksum, work_id
+from catalog import build_intake, merge_collection, store_rendition
+from cueporch import checksum, dump, work_id
 import folder_slack_queue
 import library_caption_jobs
 import library_details
 import library_share
+import library_thumbnail
 import library_upload_metadata
 import projected_media
 from dolby_viewing import prepare_dolby_viewing
@@ -29,7 +35,9 @@ from library_privacy import (
     requested_settings,
 )
 from library_trash import hidden
-from media_tools import prepare_hdr_playback, prepare_screening
+from media_tools import (
+    extract_poster, format_duration, prepare_hdr_playback, prepare_screening, probe_media,
+)
 from review_settings import new_upload
 import account_notices
 from stock_assets import normalize_upload
@@ -45,7 +53,67 @@ DOCUMENTS = {"pdf", "docx", "txt"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS library_upload_prepared(
  work TEXT PRIMARY KEY, actor TEXT NOT NULL, folder TEXT, expiry_days INTEGER NOT NULL, released INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS library_upload_transcode(
+ work TEXT PRIMARY KEY,
+ source_sha256 TEXT NOT NULL,
+ decoder TEXT NOT NULL,
+ keep_source INTEGER NOT NULL DEFAULT 1,
+ status TEXT NOT NULL,
+ error TEXT,
+ created_at REAL NOT NULL,
+ updated_at REAL NOT NULL
+);
 """
+LOG = logging.getLogger(__name__)
+
+
+def async_transcode_enabled():
+    value = os.environ.get("CUEPORCH_ASYNC_UPLOAD_TRANSCODE", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def async_transcode_min_seconds():
+    try:
+        return max(0.0, float(os.environ.get("CUEPORCH_ASYNC_TRANSCODE_MIN_SECONDS", "15")))
+    except ValueError:
+        return 15.0
+
+
+def async_transcode_min_bytes():
+    try:
+        return max(0, int(os.environ.get("CUEPORCH_ASYNC_TRANSCODE_MIN_BYTES", str(15 * 1024 * 1024))))
+    except ValueError:
+        return 15 * 1024 * 1024
+
+
+def async_transcode_workers():
+    try:
+        raw = int(os.environ.get("CUEPORCH_UPLOAD_TRANSCODE_WORKERS", "2"))
+    except ValueError:
+        raw = 2
+    return max(1, min(4, raw))
+
+
+def should_transcode_async(kind, source_size, duration, preparation):
+    if kind != "video" or preparation is not None or not async_transcode_enabled():
+        return False
+    if source_size > async_transcode_min_bytes():
+        return True
+    if duration is not None and duration > async_transcode_min_seconds():
+        return True
+    return False
+
+
+def _sha256_referenced(manifest, digest):
+    for work in manifest.get("works") or []:
+        for entry in work.get("files") or []:
+            if entry.get("sha256") == digest:
+                return True
+        for version in work.get("versions_history") or []:
+            for entry in version.get("files") or []:
+                if entry.get("sha256") == digest:
+                    return True
+    return False
 
 
 class UploadStorageFull(HTTPException):
@@ -84,6 +152,226 @@ def prepare_asset(source, scratch, kind, decoder, progress=None):
 def register(app, tx, staff, team_contributor, action, root, database, institution, remember_work, enforce_sharing, *, signing_key):
     preparations = {}
     preparation_lock = Lock()
+    transcode_queue = queue.Queue()
+    transcode_stop = threading.Event()
+    transcode_lock = Lock()
+    transcode_active = set()
+    transcode_workers = []
+
+    def manifest_work(uid):
+        manifest_path = root / "manifest.json"
+        if not manifest_path.is_file():
+            return None
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            return None
+        return next((item for item in manifest.get("works") or [] if item["id"] == uid), None)
+
+    def transcode_state(con, uid, work=None):
+        row = con.execute(
+            "SELECT status, error FROM library_upload_transcode WHERE work=?", (uid,)
+        ).fetchone()
+        if row:
+            return row["status"], row["error"]
+        status = work.get("transcode_status") if work else None
+        return status, None
+
+    def set_manifest_transcode_status(uid, source_sha256, status):
+        manifest_path = root / "manifest.json"
+        if not manifest_path.is_file():
+            return None
+        updated = None
+        with FileLock(str(root / ".catalog.lock"), timeout=30):
+            manifest = json.loads(manifest_path.read_text(encoding="utf8"))
+            work = next((item for item in manifest.get("works") or [] if item["id"] == uid), None)
+            if work is None:
+                return None
+            if not any(
+                f.get("role") == "original" and f.get("sha256") == source_sha256
+                for f in work.get("files") or []
+            ):
+                return None
+            work["transcode_status"] = status
+            dump(manifest_path, manifest)
+            updated = work
+        if updated is not None:
+            remember_work(updated)
+        return updated
+
+    def enqueue_transcode(uid, source_sha256, decoder, keep_source):
+        if transcode_stop.is_set():
+            return
+        key = (uid, source_sha256)
+        with transcode_lock:
+            if key in transcode_active:
+                return
+            transcode_active.add(key)
+        transcode_queue.put((uid, source_sha256, decoder, bool(keep_source)))
+
+    def process_transcode(uid, source_sha256, decoder, keep_source):
+        with tx() as con:
+            if hidden(con, "work", uid):
+                con.execute(
+                    "UPDATE library_upload_transcode SET status='failed', error=?, updated_at=? "
+                    "WHERE work=? AND source_sha256=?",
+                    ("Work deleted before transcoding finished.", time.time(), uid, source_sha256),
+                )
+                return
+            current = manifest_work(uid)
+            if current is None:
+                return
+            if not any(
+                f.get("role") == "original" and f.get("sha256") == source_sha256
+                for f in current.get("files") or []
+            ):
+                has_playback = any(f.get("role") == "playback" for f in current.get("files") or [])
+                con.execute(
+                    "UPDATE library_upload_transcode SET status=?, error=NULL, updated_at=? "
+                    "WHERE work=? AND source_sha256=?",
+                    ("ready" if has_playback else "failed", time.time(), uid, source_sha256),
+                )
+                return
+        source_path = root / "objects" / source_sha256
+        if not source_path.is_file():
+            with tx() as con:
+                con.execute(
+                    "UPDATE library_upload_transcode SET status='failed', error=?, updated_at=? "
+                    "WHERE work=? AND source_sha256=?",
+                    ("Original media object is missing.", time.time(), uid, source_sha256),
+                )
+            set_manifest_transcode_status(uid, source_sha256, "failed")
+            return
+        try:
+            with tempfile.TemporaryDirectory(dir=root / "objects") as tmp:
+                scratch = Path(tmp)
+                target = scratch / "screening.mp4"
+                encoded_duration = prepare_screening(source_path, target, decoder, stopping=transcode_stop)
+                extra_renditions = []
+                if hdr := prepare_hdr_playback(source_path, scratch / "hdr.webm", decoder):
+                    extra_renditions.append(("hdr_playback", hdr))
+                    if dolby := prepare_dolby_viewing(source_path, scratch / "dolby.mp4", decoder):
+                        extra_renditions.append(("dolby_vision_playback", dolby))
+                if transcode_stop.is_set():
+                    raise InterruptedError("The service is closing.")
+                with tx(write=False) as con:
+                    if hidden(con, "work", uid):
+                        return
+                manifest_path = root / "manifest.json"
+                updated = None
+                unlink_source = False
+                with FileLock(str(root / ".catalog.lock"), timeout=30):
+                    manifest = json.loads(manifest_path.read_text(encoding="utf8"))
+                    work = next((item for item in manifest.get("works") or [] if item["id"] == uid), None)
+                    if work is None or not any(
+                        f.get("role") == "original" and f.get("sha256") == source_sha256
+                        for f in work.get("files") or []
+                    ):
+                        return
+                    playback_entry = store_rendition(root, "playback", target)
+                    stored_extra = [store_rendition(root, role, path) for role, path in extra_renditions]
+                    replaced_roles = {"playback", "hdr_playback", "dolby_vision_playback"}
+                    files = [entry for entry in work.get("files") or [] if entry.get("role") not in replaced_roles]
+                    if not keep_source:
+                        files = [
+                            entry for entry in files
+                            if not (entry.get("role") == "original" and entry.get("sha256") == source_sha256)
+                        ]
+                    files.append(playback_entry)
+                    files.extend(stored_extra)
+                    work["files"] = files
+                    if encoded_duration is not None:
+                        work["duration_seconds"] = encoded_duration
+                    work["transcode_status"] = "ready"
+                    if not keep_source and not _sha256_referenced(manifest, source_sha256):
+                        unlink_source = True
+                    dump(manifest_path, manifest)
+                    updated = work
+                if unlink_source:
+                    try:
+                        source_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                with tx() as con:
+                    con.execute(
+                        "UPDATE library_upload_transcode SET status='ready', error=NULL, updated_at=? "
+                        "WHERE work=? AND source_sha256=?",
+                        (time.time(), uid, source_sha256),
+                    )
+                if updated is not None:
+                    remember_work(updated)
+        except InterruptedError:
+            return
+        except Exception as exc:
+            message = str(exc).strip()[:240] or type(exc).__name__
+            LOG.warning("Background upload transcode failed for %s: %s", uid, message)
+            try:
+                with tx() as con:
+                    con.execute(
+                        "UPDATE library_upload_transcode SET status='failed', error=?, updated_at=? "
+                        "WHERE work=? AND source_sha256=?",
+                        (message, time.time(), uid, source_sha256),
+                    )
+            except Exception:
+                pass
+            try:
+                set_manifest_transcode_status(uid, source_sha256, "failed")
+            except Exception:
+                pass
+
+    def worker_loop():
+        while not transcode_stop.is_set():
+            item = transcode_queue.get()
+            try:
+                if item is None:
+                    return
+                uid, source_sha256, decoder, keep_source = item
+                try:
+                    process_transcode(uid, source_sha256, decoder, keep_source)
+                finally:
+                    with transcode_lock:
+                        transcode_active.discard((uid, source_sha256))
+            finally:
+                transcode_queue.task_done()
+
+    def recover_pending_transcodes():
+        try:
+            with tx(write=False) as con:
+                pending = con.execute(
+                    "SELECT work, source_sha256, decoder, keep_source FROM library_upload_transcode "
+                    "WHERE status IN ('queued', 'processing') ORDER BY created_at"
+                ).fetchall()
+        except Exception:
+            return
+        for row in pending:
+            if transcode_stop.is_set():
+                return
+            enqueue_transcode(row["work"], row["source_sha256"], row["decoder"], bool(row["keep_source"]))
+
+    worker_count = async_transcode_workers()
+    for index in range(worker_count):
+        thread = threading.Thread(
+            target=worker_loop, name=f"cueporch-upload-transcode-{index + 1}", daemon=True
+        )
+        thread.start()
+        transcode_workers.append(thread)
+
+    recovery_thread = threading.Thread(
+        target=recover_pending_transcodes, name="cueporch-upload-transcode-recovery", daemon=True
+    )
+    recovery_thread.start()
+
+    def stop_transcode():
+        if transcode_stop.is_set():
+            return
+        transcode_stop.set()
+        for _ in transcode_workers:
+            transcode_queue.put(None)
+        recovery_thread.join(timeout=2)
+        for thread in transcode_workers:
+            thread.join(timeout=5)
+
+    app.extensions["stop_upload_transcode"] = stop_transcode
 
     def check_folder(con, folder):
         if folder and (
@@ -92,15 +380,50 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         ):
             abort(404, "The selected folder no longer exists.")
 
-    def upload_receipt(con, uid, kind):
+    def upload_receipt(con, uid, kind, work=None):
         policy = get_privacy(con, uid) if kind == "video" else None
         settings = decode_settings(policy["settings"]) if policy else None
         pending = kind == "video" and con.execute(
             "SELECT 1 FROM library_privacy_change WHERE work=?", (uid,)
         ).fetchone() is not None
         held = con.execute("SELECT 1 FROM library_upload_prepared WHERE work=? AND released=0", (uid,)).fetchone()
-        return dict(id=uid, asset_type=kind, pending=pending, **({"prepared": True} if held else {}),
-                    visibility=settings["visibility"] if settings else "private")
+        receipt = dict(
+            id=uid, asset_type=kind, pending=pending, **({"prepared": True} if held else {}),
+            visibility=settings["visibility"] if settings else "private",
+        )
+        if kind == "video":
+            target = work if work is not None else manifest_work(uid)
+            duration = target.get("duration_seconds") if target else None
+            status, _ = transcode_state(con, uid, target)
+            poster = library_thumbnail.selected_thumbnail(con, target) if target else None
+            receipt.update(
+                duration_seconds=duration,
+                duration_label=format_duration(duration),
+                transcode_status=status,
+                poster_url=f"/media/poster/{uid}" if poster else None,
+            )
+        return receipt
+
+    @app.get("/api/library/work/<uid>/transcode")
+    def work_transcode_status(uid):
+        staff()
+        with tx(write=False) as con:
+            if hidden(con, "work", uid):
+                abort(404)
+            target = manifest_work(uid)
+            if target is None:
+                abort(404)
+            status, error = transcode_state(con, uid, target)
+            duration = target.get("duration_seconds")
+            poster = library_thumbnail.selected_thumbnail(con, target)
+        return {
+            "id": uid,
+            "transcode_status": status or "ready",
+            "error": error,
+            "duration_seconds": duration,
+            "duration_label": format_duration(duration),
+            "poster_url": f"/media/poster/{uid}" if poster else None,
+        }
 
     @app.get("/api/library/uploads/<uuid:upload>/preparation")
     def upload_preparation(upload):
@@ -290,33 +613,59 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             files = [dict(role="original", path=source.name, format=fmt, name=name[:255])]
             apmp = projected_media.inspect(source) if kind == "video" and decoder == "mov" else None
             duration = None
+            transcode_status = None
+            poster_path = scratch / "poster.jpg"
+            poster_digest = None
+            poster_ok = False
+            use_async = False
             if decoder:
-                progress = None
-                if preparation is not None:
-                    with preparation_lock:
-                        preparation.update(phase="optimizing", path=scratch / "optimization.log")
+                source_size = source.stat().st_size
+                if kind == "video":
+                    probed = probe_media(source, decoder=("-f", decoder))
+                    duration = probed.get("duration")
+                    use_async = should_transcode_async(kind, source_size, duration, preparation)
+                    poster_ok = extract_poster(source, poster_path, input_format=decoder, duration=duration)
+                    if use_async:
+                        if not probed.get("width"):
+                            abort(422, "CuePorch could not decode the media. Check the file or export another copy.")
+                        transcode_status = "processing"
+                        poster_digest = checksum(poster_path) if poster_ok else None
+                if not use_async:
+                    progress = None
+                    if preparation is not None:
+                        with preparation_lock:
+                            preparation.update(phase="optimizing", path=scratch / "optimization.log")
+                        if kind == "video":
+                            progress = preparation
+                    try:
+                        rendition, encoded_duration = prepare_asset(source, scratch, kind, decoder, progress)
+                    except ValueError:
+                        abort(422, "CuePorch could not decode the media. Check the file or export another copy.")
+                    if encoded_duration is not None:
+                        duration = encoded_duration
+                    files.append(dict(role="playback", path=rendition, format=Path(rendition).suffix[1:]))
+                    if kind == "video" and preparation is not None:
+                        preparation["phase"] = "finishing"
                     if kind == "video":
-                        progress = preparation
-                try:
-                    rendition, duration = prepare_asset(source, scratch, kind, decoder, progress)
-                except ValueError:
-                    abort(422, "CuePorch could not decode the media. Check the file or export another copy.")
-                files.append(dict(role="playback", path=rendition, format=Path(rendition).suffix[1:]))
-                if kind == "video" and preparation is not None:
-                    preparation["phase"] = "finishing"
-                if kind == "video" and (hdr := prepare_hdr_playback(source, scratch / "hdr.webm", decoder)):
-                    files.append(dict(role="hdr_playback", path=hdr.name, format="webm"))
-                    if dolby := prepare_dolby_viewing(source, scratch / "dolby.mp4", decoder):
-                        files.append(dict(role="dolby_vision_playback", path=dolby.name, format="mp4"))
-            if not keep_source:
+                        transcode_status = "ready"
+                        if poster_ok:
+                            poster_digest = checksum(poster_path)
+                        if hdr := prepare_hdr_playback(source, scratch / "hdr.webm", decoder):
+                            files.append(dict(role="hdr_playback", path=hdr.name, format="webm"))
+                            if dolby := prepare_dolby_viewing(source, scratch / "dolby.mp4", decoder):
+                                files.append(dict(role="dolby_vision_playback", path=dolby.name, format="mp4"))
+            if not keep_source and not use_async:
                 # Only new direct video uploads reach this branch. Keep the input
                 # digest for idempotency and retain every prepared viewing rendition.
+                # For async transcodes the original is retained until screening.mp4 finishes.
                 files = [entry for entry in files if entry["role"] != "original"]
             staged = build_intake(
                 scratch, institution, identity, title, files,
                 dict(asset_type=kind, source_creator=actor, source_privacy="private",
                      source_embed_policy="private", duration_seconds=duration,
                      source_upload_sha256=digest,
+                     **({"transcode_status": transcode_status} if transcode_status else {}),
+                     **({"poster": poster_digest} if poster_digest else {}),
                      **({"source_apmp": apmp} if apmp else {}),
                      **({"stock_asset": stock_asset,
                          "source_upload_stock": stock_digest} if stock_asset else {})),
@@ -332,7 +681,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     if member and not con.execute("SELECT 1 FROM team_owned_work WHERE work=? AND member=?",
                                                   (uid, member)).fetchone():
                         abort(409, "The upload identifier is already in use.")
-                    return upload_receipt(con, uid, prior["asset_type"]), 200
+                    return upload_receipt(con, uid, prior["asset_type"], prior), 200
                 check_folder(con, folder)
                 if kind == "video":
                     if (authorize_import and not import_settings) or stock_asset:
@@ -354,6 +703,16 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     con.execute("INSERT INTO team_owned_work VALUES(?,?)", (uid, member))
                     account_notices.enqueue(con, "uploads", uid, uid, member=member)
                 if kind == "video":
+                    if poster_ok and poster_path.is_file():
+                        library_thumbnail.store_auto_poster(con, root, uid, poster_path)
+                    if use_async:
+                        now = time.time()
+                        con.execute(
+                            """INSERT OR REPLACE INTO library_upload_transcode
+                               (work, source_sha256, decoder, keep_source, status, error, created_at, updated_at)
+                               VALUES(?,?,?,?,?,?,?,?)""",
+                            (uid, digest, decoder, 1 if keep_source else 0, "processing", None, now, now),
+                        )
                     details = {key: value for key, value in metadata.items() if key in library_upload_metadata.DETAIL_FIELDS}
                     if details:
                         library_details.save_details(con, uid, library_details.details_for(con, work) | details)
@@ -375,8 +734,10 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                         folder_slack_queue.enqueue(con, uid, "upload")
                 if kind == "video":
                     note(con, actor, "video_uploaded", uid)
-                receipt = upload_receipt(con, uid, kind)
+                receipt = upload_receipt(con, uid, kind, work)
             remember_work(work)
+            if use_async:
+                enqueue_transcode(uid, digest, decoder, keep_source)
         return receipt, 201
 
     def ensure_member(con, uid):

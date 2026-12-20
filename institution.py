@@ -35,11 +35,13 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
     stream_with_context,
     url_for,
 )
 from waitress import serve
 
+from media_tools import format_duration
 import network_runtime
 import safe_json
 
@@ -2935,6 +2937,44 @@ def create_app(root, database, operator, institution, simulation=None, *,
         read_library_works, action,
     )
 
+    @app.get("/media/poster/<uid>", endpoint="media_poster")
+    def media_poster(uid):
+        with tx(write=False) as con:
+            manifest_works = {item["id"]: item for item in read_library_works()}
+            work = manifest_works.get(uid)
+            if work is None:
+                abort(404)
+            deleted = con.execute(
+                "SELECT 1 FROM library_deleted_item WHERE kind='work' AND item=?", (uid,)
+            ).fetchone()
+            held = con.execute(
+                "SELECT 1 FROM case_hold WHERE work=? AND active=1", (uid,)
+            ).fetchone()
+            if deleted or held:
+                abort(404)
+            is_public = ("work", uid) in public_listing(con, ("work", uid))
+            if not is_public:
+                authorized = bool(operator_name(con, touch=False))
+                if not authorized:
+                    secure = secure_site(team_origin, required=False)
+                    if secure is not None:
+                        member = team_accounts.current(con, secure, touch=False)
+                        authorized = bool(member and can_edit(con, member, uid))
+                if not authorized:
+                    abort(404)
+            digest = library_thumbnail.selected_thumbnail(con, work)
+        if not digest:
+            abort(404)
+        path = root / "objects" / digest
+        if not path.is_file() or not (media_type := library_thumbnail.thumbnail_type(path)):
+            abort(404)
+        response = send_file(path, mimetype=media_type, conditional=False)
+        response.cache_control.no_store = True
+        if not is_public:
+            response.cache_control.private = True
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     @app.get("/api/library/header")
     def library_header():
         staff()
@@ -2996,6 +3036,14 @@ def create_app(root, database, operator, institution, simulation=None, *,
                     "SELECT work FROM library_watch_later WHERE actor=?", (actor,)
                 )
             }
+            thumbnails = {
+                row[0]: row[1]
+                for row in con.execute("SELECT work, object FROM library_thumbnail")
+            }
+            transcodes = {
+                row[0]: row[1]
+                for row in con.execute("SELECT work, status FROM library_upload_transcode")
+            }
         latest = {r["work"]: dict(r) for r in jobs}
 
         def title(w):
@@ -3030,6 +3078,17 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 editable_privacy=w["id"] not in protected and library_privacy.editable(w),
                 visibility=work_visibility(w),
                 duration_seconds=w.get("duration_seconds"),
+                duration_label=format_duration(w.get("duration_seconds")),
+                transcode_status=transcodes.get(w["id"]) or w.get("transcode_status"),
+                poster_url=(
+                    url_for("media_poster", uid=w["id"])
+                    if (
+                        w["id"] in thumbnails
+                        or any(f.get("role") == "poster" for f in w.get("files") or [])
+                        or isinstance(w.get("poster"), str) and w.get("poster")
+                    )
+                    else None
+                ),
                 creator=w.get("source_creator"),
                 source_cut=video_version_key(w) if w.get("asset_type") == "image" else None,
                 stock_asset=(
@@ -3278,6 +3337,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     app.extensions["stop_ai_drafts"] = start_ai_drafts()
     app.extensions["stop_editor"] = start_editor()
     app.extensions["stop_file_links"] = start_file_links()
+    app.extensions["stop_poster_backfill"] = library_thumbnail.start_poster_backfill(app, root, tx, remember_work)
     review_push.start(app, tx, database)
     return app
 
