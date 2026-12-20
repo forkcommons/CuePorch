@@ -141,11 +141,10 @@ export function showTeamNavigation(member?: Member, operator = false, identity =
 }
 
 export async function refreshTeamNavigation(force = false) {
-  const nav = navigation?.querySelector<HTMLElement>("[data-team-navigation]");
-  if (force || nav?.dataset.signedIn !== "false") {
+  if (force || navigation?.dataset.signedIn !== "false") {
     const result = await teamRequest("account");
     if (result.ok) {
-      if (nav) nav.dataset.signedIn = "true";
+      if (navigation) navigation.dataset.signedIn = "true";
       showTeamNavigation(await result.json() as Member);
       return;
     }

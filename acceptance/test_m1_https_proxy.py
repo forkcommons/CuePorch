@@ -298,7 +298,8 @@ def test_public_pages_skip_unauthenticated_probes_without_changing_api_401(tmp_p
         assert 'id="viewerAccount"' in account_html and 'data-signed-in="false"' in account_html
 
         members_html = anon.get("/team/members", base_url=origin).get_data(as_text=True)
-        assert 'data-team-navigation data-signed-in="false"' in members_html
+        assert 'class="operator-navigation" open data-signed-in="false"' in members_html
+        assert '<nav aria-label="Team workspace navigation" data-team-navigation>' in members_html
 
         team_html = anon.get("/team", base_url=origin).get_data(as_text=True)
         assert 'id="teamWorkspace" data-signed-in="false"' in team_html
@@ -311,7 +312,7 @@ def test_public_pages_skip_unauthenticated_probes_without_changing_api_401(tmp_p
         stale_client.set_cookie(f"{account_cookie('team', True)}-{scope}", stale, domain="station.example.test", secure=True)
         assert 'data-signed-in="false"' in stale_client.get("/account", base_url=origin).get_data(as_text=True)
         assert 'data-signed-in="false"' in stale_client.get(f"/watch/work/{uid}", base_url=origin).get_data(as_text=True)
-        assert 'data-team-navigation data-signed-in="false"' in stale_client.get("/team/members", base_url=origin).get_data(as_text=True)
+        assert 'class="operator-navigation" open data-signed-in="false"' in stale_client.get("/team/members", base_url=origin).get_data(as_text=True)
         assert 'id="teamWorkspace" data-signed-in="false"' in stale_client.get("/team", base_url=origin).get_data(as_text=True)
 
         # Signed-in viewer session renders data-signed-in="true" and API returns 200.
@@ -340,6 +341,6 @@ def test_public_pages_skip_unauthenticated_probes_without_changing_api_401(tmp_p
             base_url=origin,
         )
         assert login.status_code == 200, login.get_data(as_text=True)
-        assert 'data-team-navigation data-signed-in="true"' in team.get("/team/members", base_url=origin).get_data(as_text=True)
+        assert 'class="operator-navigation" open data-signed-in="true"' in team.get("/team/members", base_url=origin).get_data(as_text=True)
         assert 'id="teamWorkspace" data-signed-in="true"' in team.get("/team", base_url=origin).get_data(as_text=True)
         assert team.get("/api/team/account", base_url=origin).status_code == 200
