@@ -34,31 +34,91 @@
   ('Manage workspace links', '/team/workspaces', active == '/team/workspaces', 'manager'),
   ('Brand kits', url_for('brand_kits_page', team=1), active == '/operator/brand-kits', 'manager')
 ] %}
+{% set available = {
+  'Organization identity': organization_identity_available|default(false),
+  'Organization account link': organization_account_link_available|default(false),
+  'Organization members': organization_members_available|default(false)
+} %}
+{% set by_title = {} %}
+{% for title, address, selected, access in destinations %}
+  {% set _ = by_title.update({title: (address, selected, access)}) %}
+{% endfor %}
+{% set content_titles = ('Team workspace', 'Operator console', 'Manage Library', 'Showcases', 'Channel curation') %}
+{% set insight_titles = ('Team analytics',) %}
+{% set workspace_titles = ('Manage team members', 'Team settings', 'Organization identity', 'Organization account link', 'Organization members', 'Edit creator profile', 'Presets', 'Preset transfer', 'Brand kits', 'My connected apps', 'Session controls', 'Sharing restrictions', 'AI settings', 'Single sign-on', 'Account security', 'Manage workspace links') %}
+{% set watch_primary_titles = ('All videos', 'Staff Picks', 'Categories', 'Channels') %}
+{% set watch_more_titles = ('Watch Later', 'Liked videos', 'Collections', 'Groups', 'Viewer account') %}
+{% set utility_titles = ('Help center', "What's New") %}
 <details class="operator-navigation" open{% if team_signed_in is defined %} data-signed-in="{{ 'true' if team_signed_in else 'false' }}"{% endif %} data-team-authenticated="{{ 'true' if team_nav_authenticated else 'false' }}"{% if not team_nav_authenticated %} hidden{% endif %}>
   <summary>Workspace navigation</summary>
+  <div class="studio-sidebar-brand" aria-hidden="true">
+    <span class="studio-brand-mark"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M5.2 3.2L12.4 8l-7.2 4.8V3.2z" fill="currentColor"/></svg></span>
+    <span class="studio-brand-copy"><strong>CuePorch</strong><small>Workspace</small></span>
+  </div>
   <nav aria-label="Team workspace navigation" data-team-navigation>
-    {% set available = {
-      'Organization identity': organization_identity_available|default(false),
-      'Organization account link': organization_account_link_available|default(false),
-      'Organization members': organization_members_available|default(false)
-    } %}
-    {% for title, address, selected, access in destinations %}
-      {% if available.get(title, true) %}
-      <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Content</p>
+      {% for title in content_titles %}
+        {% set address, selected, access = by_title[title] %}
+        {% if available.get(title, true) %}
+        <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
+        {% endif %}
+      {% endfor %}
+    </div>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Insights</p>
+      {% for title in insight_titles %}
+        {% set address, selected, access = by_title[title] %}
+        {% if available.get(title, true) %}
+        <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+        {% endif %}
+      {% endfor %}
+    </div>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Workspace</p>
+      {% for title in workspace_titles %}
+        {% set address, selected, access = by_title[title] %}
+        {% if available.get(title, true) %}
+        <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+        {% endif %}
+      {% endfor %}
+    </div>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Public Watch</p>
+      {% for title in watch_primary_titles %}
+        {% set address, selected, access = by_title[title] %}
+        <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+      {% endfor %}
+      <div class="studio-nav-watch-group">
+        <button type="button" class="studio-nav-watch-toggle" data-studio-nav-more-toggle aria-expanded="false" aria-controls="teamWatchMore">Public Watch &amp; Viewer</button>
+        <div class="studio-nav-group-links" id="teamWatchMore" hidden>
+          {% for title in watch_more_titles %}
+            {% set address, selected, access = by_title[title] %}
+            <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    <div class="studio-nav-group studio-nav-links-utility">
+      {% for title in utility_titles %}
+        {% set address, selected, access = by_title[title] %}
+        <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+      {% endfor %}
+      {% if brand is defined and brand.policy_links is defined %}
+        {% set policies = brand.policy_links %}
+      {% elif workspace_policy_links is defined %}
+        {% set policies = workspace_policy_links() %}
+      {% else %}
+        {% set policies = {} %}
       {% endif %}
-    {% endfor %}
-    {% if brand is defined and brand.policy_links is defined %}
-      {% set policies = brand.policy_links %}
-    {% elif workspace_policy_links is defined %}
-      {% set policies = workspace_policy_links() %}
-    {% else %}
-      {% set policies = {} %}
-    {% endif %}
-    {% include "workspace_policy_links.html" %}
+      {% include "workspace_policy_links.html" %}
+    </div>
   </nav>
   <nav id="linkedWorkspaces" aria-label="Switch workspace" hidden>
     <ul></ul>
   </nav>
-  {% if not theme_control_shown %}{% include "interface_theme.html" %}{% endif %}
+  <div class="studio-nav-footer">
+    {% if not theme_control_shown %}{% include "interface_theme.html" %}{% endif %}
+  </div>
 </details>
 <script type="module" src="{{ url_for('static', filename='ui/operator_navigation.js') }}"></script>

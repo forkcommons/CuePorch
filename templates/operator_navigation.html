@@ -27,44 +27,100 @@
   ("What's New", '/whats-new', active.startswith('/whats-new')),
   ('Help', '/help', active.startswith('/help'))
 ] %}
+{% set by_title = {} %}
+{% for title, address, selected in destinations %}
+  {% set _ = by_title.update({title: (address, selected)}) %}
+{% endfor %}
+{% set content_titles = ('Home', 'Library', 'Showcases', 'Live events', 'Event Series', 'Exhibitions', 'Staff Picks', 'Record Studio', 'Move from Vimeo', 'Recently deleted') %}
+{% set insight_titles = ('Analytics',) %}
+{% set workspace_titles = ('Presets', 'Preset transfer', 'Brand kits', 'Integrations') %}
+{% set watch_primary_titles = ('Watch',) %}
+{% set watch_more_titles = ('Watch Later', 'Liked videos', 'Collections', 'Categories', 'Channels', 'Groups', 'Viewer account') %}
+{% set utility_titles = ('Help', "What's New") %}
 <details class="operator-navigation" open{% if operator_nav_hidden %} hidden{% endif %}>
   <summary>Workspace navigation</summary>
+  <div class="studio-sidebar-brand" aria-hidden="true">
+    <span class="studio-brand-mark"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M5.2 3.2L12.4 8l-7.2 4.8V3.2z" fill="currentColor"/></svg></span>
+    <span class="studio-brand-copy"><strong>CuePorch</strong><small>Studio</small></span>
+  </div>
   <nav aria-label="Operator workspace">
-    {% for title, address, selected in destinations %}
-      <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
-    {% endfor %}
-    {% if brand is defined and brand.policy_links is defined %}
-      {% set policies = brand.policy_links %}
-    {% elif workspace_policy_links is defined %}
-      {% set policies = workspace_policy_links() %}
-    {% else %}
-      {% set policies = {} %}
-    {% endif %}
-    {% include "workspace_policy_links.html" %}
-  </nav>
-  {% include "interface_theme.html" %}
-  {% with activity_team=false %}{% include "workspace_activity.html" %}{% endwith %}
-  <details class="ai-usage-card" id="operatorAiUsage" hidden>
-    <summary>AI Usage</summary>
-    <section aria-label="AI usage summary">
-      <div class="ai-usage-controls">
-        <label for="operatorAiUsageRange">Usage range</label>
-        <select id="operatorAiUsageRange">
-          <option value="7d">Last 7 days</option>
-          <option value="30d" selected>Last 30 days</option>
-          <option value="90d">Last 90 days</option>
-          <option value="all">All time</option>
-        </select>
-        <button type="button" id="operatorAiUsageRefresh">Refresh AI usage</button>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Content</p>
+      {% for title in content_titles %}
+        {% set address, selected = by_title[title] %}
+        <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+      {% endfor %}
+    </div>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Insights</p>
+      {% for title in insight_titles %}
+        {% set address, selected = by_title[title] %}
+        <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+      {% endfor %}
+    </div>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Workspace</p>
+      {% for title in workspace_titles %}
+        {% set address, selected = by_title[title] %}
+        <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+      {% endfor %}
+    </div>
+    <div class="studio-nav-group">
+      <p class="studio-nav-heading">Public Watch</p>
+      {% for title in watch_primary_titles %}
+        {% set address, selected = by_title[title] %}
+        <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+      {% endfor %}
+      <div class="studio-nav-watch-group">
+        <button type="button" class="studio-nav-watch-toggle" data-studio-nav-more-toggle aria-expanded="false" aria-controls="operatorWatchMore">Public Watch &amp; Viewer</button>
+        <div class="studio-nav-group-links" id="operatorWatchMore" hidden>
+          {% for title in watch_more_titles %}
+            {% set address, selected = by_title[title] %}
+            <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+          {% endfor %}
+        </div>
       </div>
-      <p class="ai-usage-warnings" id="operatorAiUsageWarnings" role="alert" hidden></p>
-      <p id="operatorAiUsageTotal"></p>
-      <p id="operatorAiUsageLimits" hidden></p>
-      <ul id="operatorAiUsageFeatures" aria-label="AI usage by feature" hidden></ul>
-      <ul id="operatorAiUsageBackends" aria-label="AI usage by backend" hidden></ul>
-      <a id="operatorAiUsageCsv" href="/api/ai/usage.csv?range=30d" download>Download AI usage CSV</a>
-      <p class="ai-usage-status" id="operatorAiUsageStatus" aria-live="polite"></p>
-    </section>
-  </details>
+    </div>
+    <div class="studio-nav-group studio-nav-links-utility">
+      {% for title in utility_titles %}
+        {% set address, selected = by_title[title] %}
+        <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
+      {% endfor %}
+      {% if brand is defined and brand.policy_links is defined %}
+        {% set policies = brand.policy_links %}
+      {% elif workspace_policy_links is defined %}
+        {% set policies = workspace_policy_links() %}
+      {% else %}
+        {% set policies = {} %}
+      {% endif %}
+      {% include "workspace_policy_links.html" %}
+    </div>
+  </nav>
+  <div class="studio-nav-footer">
+    {% include "interface_theme.html" %}
+    {% with activity_team=false %}{% include "workspace_activity.html" %}{% endwith %}
+    <details class="ai-usage-card" id="operatorAiUsage" hidden>
+      <summary>AI Usage</summary>
+      <section aria-label="AI usage summary">
+        <div class="ai-usage-controls">
+          <label for="operatorAiUsageRange">Usage range</label>
+          <select id="operatorAiUsageRange">
+            <option value="7d">Last 7 days</option>
+            <option value="30d" selected>Last 30 days</option>
+            <option value="90d">Last 90 days</option>
+            <option value="all">All time</option>
+          </select>
+          <button type="button" id="operatorAiUsageRefresh">Refresh AI usage</button>
+        </div>
+        <p class="ai-usage-warnings" id="operatorAiUsageWarnings" role="alert" hidden></p>
+        <p id="operatorAiUsageTotal"></p>
+        <p id="operatorAiUsageLimits" hidden></p>
+        <ul id="operatorAiUsageFeatures" aria-label="AI usage by feature" hidden></ul>
+        <ul id="operatorAiUsageBackends" aria-label="AI usage by backend" hidden></ul>
+        <a id="operatorAiUsageCsv" href="/api/ai/usage.csv?range=30d" download>Download AI usage CSV</a>
+        <p class="ai-usage-status" id="operatorAiUsageStatus" aria-live="polite"></p>
+      </section>
+    </details>
+  </div>
 </details>
 <script type="module" src="{{ url_for('static', filename='ui/operator_navigation.js') }}"></script>
