@@ -11,16 +11,44 @@
   <title>{{ title }} · CuePorch</title>
   {% include "public_search_metadata.html" %}
 </head>
-<body{% if appearance or embed %} data-surface="{{ 'embed' if embed else 'watch' }}"{% endif %}{% if appearance %}
-      class="themed-video-page"
+<body{% if appearance or embed %} data-surface="{{ 'embed' if embed else 'watch' }}"{% endif %}
+      class="{% if appearance %}themed-video-page {% endif %}{% if embed %}embed-page{% else %}watch-page{% endif %}"{% if appearance %}
       data-theme="{{ appearance.theme }}" data-font="{{ appearance.font }}"
       style="--viewer-background:{{ appearance.background }};--viewer-text:{{ appearance.text }};--viewer-primary:{{ appearance.primary }};--viewer-accent:{{ appearance.accent }};--viewer-icon:{{ appearance.icon }}{% if title_font %};--viewer-title-font:CuePorchTitle{% endif %}"
       {% endif %}>
   {% if not embed %}
-    {% if appearance and appearance.show_chrome %}<nav aria-label="{{ watch_player.catalog }}"><a href="{{ url_for('catalog') }}">{{ watch_player.catalog }}</a></nav>{% endif %}
-    <h1{% if appearance and not appearance.show_title %} class="visually-hidden"{% endif %}>{{ title }}</h1>
+    {% include "skip_link.html" %}
+    {% if appearance %}
+      {% if appearance.show_chrome %}
+      <header class="watch-topbar watch-topbar-minimal">
+        <div class="watch-topbar-inner">
+          <nav aria-label="{{ watch_player.catalog }}"><a class="watch-back-link" href="{{ url_for('catalog') }}">← {{ watch_player.catalog }}</a></nav>
+        </div>
+      </header>
+      {% endif %}
+    {% else %}
+      {% set current_brand = brand if brand is defined else workspace_brand_info() %}
+      <header class="watch-topbar watch-topbar-full">
+        <div class="watch-topbar-inner">
+          <div class="watch-topbar-brand-group">
+            <a class="watch-brand-link" href="{{ url_for('catalog') }}">
+              {% with brand=current_brand %}{% include "workspace_mark.html" %}{% endwith %}
+            </a>
+            <a class="watch-back-link" href="{{ url_for('catalog') }}">← {{ viewer_labels.back_to_watch if viewer_labels is defined else 'Back to Watch' }}</a>
+          </div>
+          <form class="watch-search watch-topbar-search" method="get" action="{{ url_for('catalog') }}">
+            <label class="visually-hidden" for="watchTopSearch">{{ viewer_labels.search_public if viewer_labels is defined else 'Search public videos' }}</label>
+            <input id="watchTopSearch" type="search" name="q" maxlength="120" placeholder="{{ viewer_labels.search_public if viewer_labels is defined else 'Search public videos' }}">
+            <button type="submit">{{ viewer_labels.search if viewer_labels is defined else 'Search' }}</button>
+          </form>
+          {% include "viewer_watch_nav.html" %}
+        </div>
+      </header>
+    {% endif %}
+    <main id="main-content" class="watch-theater" tabindex="-1">
   {% endif %}
   {% if token %}
+    {% if not embed %}<div class="watch-stage">{% endif %}
     {% if embed %}{% include 'content_warnings.html' %}{% endif %}
     {% if appearance %}
       <div class="archive-player" data-play-position="{{ appearance.play_position }}"
@@ -127,22 +155,52 @@
       </div>
       <script type="module" src="/static/ui/archive_playback.js"></script>
     {% endif %}
-    {% if tracks and engagement and (not appearance or appearance.transcript) %}
-      {% include "archive_transcript.html" %}
+    {% if not embed %}</div>{% endif %}
+
+    {% if not embed %}
+      <div class="watch-meta-header">
+        <div class="watch-title-block">
+          <h1{% if appearance and not appearance.show_title %} class="visually-hidden"{% endif %}>{{ title }}</h1>
+          {% if (views is not none) or (details and creator and appearance and appearance.date_added and creator.show_upload_dates and upload_date) or duration_label %}
+          <p class="watch-meta-stats">
+            {% if views is not none %}<span>{{ views }} {{ 'view' if views == 1 else 'views' }}</span>{% endif %}
+            {% if duration_label %}<span>{{ duration_label }}</span>{% endif %}
+            {% if creator and appearance and appearance.date_added and creator.show_upload_dates and upload_date %}<span>Uploaded <time datetime="{{ upload_date }}">{{ upload_date }}</time></span>{% endif %}
+          </p>
+          {% endif %}
+        </div>
+        <div class="watch-actions-bar">
+          {% if viewer_share and engagement and (not appearance or appearance.share) %}
+            <button type="button" class="watch-btn watch-btn-primary" data-share-open="shareDialog">{{ watch_player.share_video }}</button>
+          {% endif %}
+          {% if download %}<a class="watch-btn watch-btn-secondary" data-audio-download href="{{ url_for('shared_video', token=token, download=1) }}">Download video</a>{% endif %}
+          {% if viewer_share and engagement and viewer_embed and (not appearance or appearance.embed_code) %}
+            <details class="watch-disclosure" data-archive-copy><summary>{{ 'Embed video' }}</summary>
+              <div class="watch-disclosure-panel">
+                <label>{{ watch_player.embed_code }} <textarea readonly rows="2"><iframe title="{{ title | e | forceescape }}" src="{{ public_origin or request.host_url.rstrip('/') }}/embed/work/{{ work }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></textarea></label>
+                <button type="button" class="watch-btn watch-btn-secondary">{{ watch_player.copy_embed }}</button>
+                <span role="status"></span>
+              </div>
+            </details>
+          {% endif %}
+          {% if report_work %}{% include "watch_report.html" %}{% endif %}
+        </div>
+      </div>
     {% endif %}
+
     {% if viewer_share and engagement %}
       {% set share_url = (public_origin or request.host_url.rstrip('/')) ~ '/watch/work/' ~ work %}
       {% set share_text = title ~ ' ' ~ share_url %}
       {% if not appearance or appearance.share %}
-        <button type="button" data-share-open="shareDialog">{{ watch_player.share_video }}</button>
-        <dialog id="shareDialog" data-share-dialog aria-labelledby="shareDialogTitle">
+        {% if embed %}<button type="button" data-share-open="shareDialog">{{ watch_player.share_video }}</button>{% endif %}
+        <dialog id="shareDialog" class="watch-share-dialog" data-share-dialog aria-labelledby="shareDialogTitle">
           <h2 id="shareDialogTitle">{{ watch_player.share_video }}</h2>
-          <div data-archive-copy>
+          <div class="watch-share-copy" data-archive-copy>
             <label>{{ watch_player.video_link }} <input type="url" readonly value="{{ share_url }}"></label>
-            <button type="button">{{ watch_player.copy_link }}</button>
+            <button type="button" class="watch-btn watch-btn-primary">{{ watch_player.copy_link }}</button>
             <span role="status"></span>
           </div>
-          <nav aria-label="{{ watch_player.share_video }}">
+          <nav class="watch-share-destinations" aria-label="{{ watch_player.share_video }}">
             <a href="mailto:?subject={{ title|urlencode }}&amp;body={{ share_text|urlencode }}" data-share-destination="email">{{ watch_player.share_email }}</a>
             <a href="https://bsky.app/intent/compose?text={{ share_text|urlencode }}" data-share-destination="bluesky" target="_blank" rel="noopener noreferrer">{{ watch_player.share_bluesky }}</a>
             <a href="https://www.threads.net/intent/post?text={{ share_text|urlencode }}" data-share-destination="threads" target="_blank" rel="noopener noreferrer">{{ watch_player.share_threads }}</a>
@@ -151,10 +209,10 @@
             <a href="https://wa.me/?text={{ share_text|urlencode }}" data-share-destination="whatsapp" target="_blank" rel="noopener noreferrer">{{ watch_player.share_whatsapp }}</a>
             <a href="sms:?body={{ share_text|urlencode }}" data-share-destination="sms">{{ watch_player.share_sms }}</a>
           </nav>
-          <button type="button" data-share-close>{{ watch_player.close }}</button>
+          <button type="button" class="watch-btn watch-btn-secondary" data-share-close>{{ watch_player.close }}</button>
         </dialog>
       {% endif %}
-      {% if viewer_embed and (not appearance or appearance.embed_code) %}
+      {% if embed and viewer_embed and (not appearance or appearance.embed_code) %}
         <details data-archive-copy><summary>Embed video</summary>
           <label>{{ watch_player.embed_code }} <textarea readonly rows="2"><iframe title="{{ title | e | forceescape }}" src="{{ public_origin or request.host_url.rstrip('/') }}/embed/work/{{ work }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></textarea></label>
           <button type="button">{{ watch_player.copy_embed }}</button>
@@ -165,7 +223,7 @@
         <script type="module" src="/static/ui/archive_sharing.js"></script>
       {% endif %}
     {% endif %}
-    {% if report_work %}{% include "watch_report.html" %}{% endif %}
+    {% if embed and report_work %}{% include "watch_report.html" %}{% endif %}
     {% if timed_registration %}
       <div data-timed-registration="{{ timed_registration }}" data-registration-time="{{ registration_time }}"
            {% if not show_timed_registration %}hidden{% endif %}>
@@ -177,30 +235,51 @@
     {% if options.api %}<script type="module" src="/static/ui/embedded_video.js"></script>{% endif %}
     {% if remote_playback %}<script type="module" src="/static/ui/archive_remote_playback.js"></script>{% endif %}
     {% if audio_tracks and (not appearance or appearance.audio_tracks) %}<script type="module" src="/static/ui/archive_audio.js"></script>{% endif %}
-    {% if download %}<p><a data-audio-download href="{{ url_for('shared_video', token=token, download=1) }}">Download video</a></p>{% endif %}
-    {% if stock_credits %}<details><summary>Media credits</summary><ul>
+    {% if embed and download %}<p><a data-audio-download href="{{ url_for('shared_video', token=token, download=1) }}">Download video</a></p>{% endif %}
+
+    {% if save_kind and not embed %}
+      {% with save_later=engagement and (not appearance or appearance.watch_later),
+               save_like=engagement and (not appearance or appearance.like),
+               save_collection=engagement and allow_viewer_collections and (not appearance or appearance.collections),
+               show_byline=not appearance or appearance.byline,
+               show_avatar=appearance and appearance.profile_picture,
+               allow_public_comments=allow_public_comments and engagement and (not appearance or appearance.comments) %}
+        {% include "save_video.html" %}
+      {% endwith %}
+    {% endif %}
+
+    {% if details %}
+      <section class="watch-details-card">
+        {% if details.description and (not appearance or appearance.description) %}<p class="watch-description">{{ details.description }}</p>{% endif %}
+        {% if details.rating == 'mature' %}
+          <p class="watch-notice">Mature audiences{% for descriptor in details.content %} · {{ descriptor_labels[descriptor] }}{% endfor %}</p>
+        {% endif %}
+        {% if details.advertisement %}<p class="watch-notice">Contains advertisement</p>{% endif %}
+        {% if details.realistic_ai %}<p class="watch-notice">Includes realistic AI-generated content</p>{% endif %}
+        {% if details.credits and (not appearance or appearance.credits) %}<dl class="watch-credits">{% for credit in details.credits %}
+          <dt>{{ credit.name }}</dt>{% if credit.role %}<dd>{{ credit.role }}</dd>{% endif %}
+        {% endfor %}</dl>{% endif %}
+        {% if details.categories and (not appearance or appearance.categories) %}
+          <div class="watch-chip-row">
+            {% for cat in details.categories %}<a class="watch-chip" href="{{ url_for('catalog', section='categories', category=cat) }}">{{ cat }}</a>{% endfor %}
+          </div>
+        {% endif %}
+        {% if details.tags and (not appearance or appearance.tags) %}
+          <div class="watch-chip-row">
+            {% for t in details.tags %}<a class="watch-chip watch-chip-tag" href="{{ url_for('catalog', section='categories', tag=t) }}">#{{ t }}</a>{% endfor %}
+          </div>
+        {% endif %}
+        {% if details.license and (not appearance or appearance.license) %}<p class="watch-license">{{ 'CC0 Public Domain Dedication' if details.license == 'cc0' else 'Creative Commons ' ~ details.license | upper }}</p>{% endif %}
+        {% if creator and appearance and appearance.uploaded_by %}<p>Uploaded by <a href="{{ url_for('creator_page', handle=creator.handle) }}">{{ creator.name }}</a></p>{% endif %}
+      </section>
+    {% endif %}
+    {% if tracks and engagement and (not appearance or appearance.transcript) %}
+      <section class="watch-transcript-section">{% include "archive_transcript.html" %}</section>
+    {% endif %}
+    {% if stock_credits %}<details class="watch-disclosure watch-credits-disclosure"><summary>Media credits</summary><ul>
       {% for asset in stock_credits %}<li>{{ asset.title }}{% if asset.credit %} — {{ asset.credit }}{% endif %}{% if asset.source_url %} <a href="{{ asset.source_url }}">Source</a>{% endif %}{% if asset.license_url %} <a href="{{ asset.license_url }}">License</a>{% elif asset.license %} {{ asset.license }}{% endif %}{% if asset.modified %} Adapted in this video{% endif %}</li>
       {% endfor %}
     </ul></details>{% endif %}
-    {% if details %}
-      {% if details.description and (not appearance or appearance.description) %}<p>{{ details.description }}</p>{% endif %}
-      {% if details.rating == 'mature' %}
-        <p>Mature audiences{% for descriptor in details.content %} · {{ descriptor_labels[descriptor] }}{% endfor %}</p>
-      {% endif %}
-      {% if details.advertisement %}<p>Contains advertisement</p>{% endif %}
-      {% if details.realistic_ai %}<p>Includes realistic AI-generated content</p>{% endif %}
-      {% if details.credits and (not appearance or appearance.credits) %}<dl>{% for credit in details.credits %}
-        <dt>{{ credit.name }}</dt>{% if credit.role %}<dd>{{ credit.role }}</dd>{% endif %}
-      {% endfor %}</dl>{% endif %}
-      {% if details.tags and (not appearance or appearance.tags) %}<p>{{ details.tags | join(' · ') }}</p>{% endif %}
-      {% if details.categories and (not appearance or appearance.categories) %}<p>{{ details.categories | join(' · ') }}</p>{% endif %}
-      {% if details.license and (not appearance or appearance.license) %}<p>{{ 'CC0 Public Domain Dedication' if details.license == 'cc0' else 'Creative Commons ' ~ details.license | upper }}</p>{% endif %}
-      {% if views is not none %}<p>{{ views }} {{ 'view' if views == 1 else 'views' }}</p>{% endif %}
-      {% if creator and appearance %}
-        {% if appearance.uploaded_by %}<p>Uploaded by <a href="{{ url_for('creator_page', handle=creator.handle) }}">{{ creator.name }}</a></p>{% endif %}
-        {% if appearance.date_added and creator.show_upload_dates and upload_date %}<p>Uploaded <time datetime="{{ upload_date }}">{{ upload_date }}</time></p>{% endif %}
-      {% endif %}
-    {% endif %}
     {% if questions %}
       {% with question_id="videoQuestions", question_path=url_for("viewer_video_questions"), question_label="Ask about this video" %}
         {% include "video_questions.html" %}
@@ -208,16 +287,18 @@
       <script type="module" src="/static/ui/video_questions.js"></script>
     {% endif %}
   {% elif registration %}
+    {% if not embed %}<h1>{{ title }}</h1>{% endif %}
     {% include "viewer_registration.html" %}
   {% else %}
-    <form method="post">
+    {% if not embed %}<h1{% if appearance and not appearance.show_title %} class="visually-hidden"{% endif %}>{{ title }}</h1>{% endif %}
+    <form class="watch-password-form" method="post">
       {% if wrong_password %}<p role="alert">The password did not match.</p>{% endif %}
       {% if unlock_token %}<input type="hidden" name="frame" value="{{ unlock_token }}">{% endif %}
       <label>{{ watch_player.video_password }} <input type="password" name="password" maxlength="256" required></label>
       <button type="submit">{{ watch_player.watch_video }}</button>
     </form>
   {% endif %}
-  {% if save_kind %}
+  {% if save_kind and embed %}
     {% with save_later=engagement and (not appearance or appearance.watch_later),
              save_like=engagement and (not appearance or appearance.like),
              save_collection=engagement and allow_viewer_collections and (not appearance or appearance.collections),
@@ -227,6 +308,9 @@
       {% include "save_video.html" %}
     {% endwith %}
   {% endif %}
-  {% if not embed %}<p><a href="{{ url_for('support', work=work) }}">{{ watch_player.support }}</a></p>{% endif %}
+  {% if not embed %}
+    </main>
+    {% include "site_footer.html" %}
+  {% endif %}
 </body>
 </html>

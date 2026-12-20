@@ -10,33 +10,82 @@
 <body class="watch-catalog">
   {% include "skip_link.html" %}
   {% set watch_nav_section = section %}
-  <header class="watch-banner">
-    {% include "workspace_mark.html" %}
-    <h1>{{ viewer_labels.watch }}</h1>
-    {% include "viewer_watch_nav.html" %}
-  </header>
-  <main id="main-content" tabindex="-1">
-    {% include "watch_featured.html" %}
-    <section class="watch-results" aria-labelledby="resultsHeading">
-      <h2 id="resultsHeading">{% if section == 'picks' %}{{ viewer_labels.staff_picks }}{% elif section == 'channels' %}{{ viewer_labels.channels }}{% elif category %}{{ category }}{% elif section == 'categories' %}{{ viewer_labels.categories }}{% else %}{{ viewer_labels.public_videos }}{% endif %}</h2>
+  <header class="watch-banner watch-topbar watch-topbar-full">
+    <div class="watch-topbar-inner">
+      <a class="watch-brand-link" href="{{ url_for('catalog') }}">
+        {% include "workspace_mark.html" %}
+      </a>
       {% if public_search %}
-      <form class="watch-search" method="get" action="{{ url_for('catalog', section=section if section != 'explore' else none) }}">
-        <label for="watchSearch">{{ viewer_labels.search_channels if section == 'channels' else viewer_labels.search_public }}</label>
-        <input id="watchSearch" type="search" name="q" maxlength="120" value="{{ q }}">
+      <form class="watch-search watch-topbar-search" method="get" action="{{ url_for('catalog', section=section if section != 'explore' else none) }}">
+        <label class="visually-hidden" for="watchSearch">{{ viewer_labels.search_channels if section == 'channels' else viewer_labels.search_public }}</label>
+        <input id="watchSearch" type="search" name="q" maxlength="120" value="{{ q }}" placeholder="{{ viewer_labels.search_channels if section == 'channels' else viewer_labels.search_public }}">
         {% if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
+        {% if tag %}<input type="hidden" name="tag" value="{{ tag }}">{% endif %}
         <button type="submit">{{ viewer_labels.search }}</button>
       </form>
       {% endif %}
+      {% include "viewer_watch_nav.html" %}
+    </div>
+  </header>
+  <main id="main-content" tabindex="-1">
+    <div class="watch-page-heading">
+      <h1>{{ viewer_labels.watch }}</h1>
+    </div>
+    {% include "watch_featured.html" %}
+    {% if showcases and section in ('explore', 'showcases') %}
+    <section class="watch-showcases" aria-labelledby="showcasesHeading">
+      <div class="watch-section-header">
+        <h2 id="showcasesHeading">{{ viewer_labels.showcases }}</h2>
+        {% if section == 'explore' %}
+          <a class="watch-section-more" href="{{ url_for('catalog', section='showcases') }}">{{ viewer_labels.showcases }} →</a>
+        {% endif %}
+      </div>
+      <ul class="watch-grid watch-showcase-grid">
+        {% for sc in showcases %}
+          <li class="watch-showcase-item">
+            <a class="watch-card" href="{{ sc.url }}">
+              <span class="watch-card-media">
+                {% if sc.cover %}
+                  <img src="{{ sc.cover }}" alt="" loading="lazy">
+                {% else %}
+                  <span class="watch-card-cover watch-card-cover-showcase" aria-hidden="true">▤</span>
+                {% endif %}
+                <span class="watch-showcase-badge">{{ sc.video_count }} {{ 'video' if sc.video_count == 1 else 'videos' }}</span>
+              </span>
+              <strong>{{ sc.title }}</strong>
+            </a>
+            {% if sc.description %}<p class="watch-card-desc">{{ sc.description }}</p>{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% elif section == 'showcases' %}
+    <section class="watch-results" aria-labelledby="showcasesHeading">
+      <h2 id="showcasesHeading">{{ viewer_labels.showcases }}</h2>
+      <p class="watch-empty-state">{{ viewer_labels.no_results if q else viewer_labels.no_public_showcases }}</p>
+    </section>
+    {% endif %}
+    {% if section != 'showcases' %}
+    <section class="watch-results" aria-labelledby="resultsHeading">
+      <h2 id="resultsHeading">{% if section == 'picks' %}{{ viewer_labels.staff_picks }}{% elif section == 'channels' %}{{ viewer_labels.channels }}{% elif category %}{{ category }}{% elif tag %}#{{ tag }}{% elif section == 'categories' %}{{ viewer_labels.categories }}{% else %}{{ viewer_labels.public_videos }}{% endif %}</h2>
       {% if section in ('categories', 'channels') and categories %}
         <nav class="watch-categories" aria-label="{{ viewer_labels.video_categories if section == 'categories' else viewer_labels.channel_categories }}">
-          <a href="{{ url_for('catalog', section=section, q=q or none) }}"{% if not category %} aria-current="page"{% endif %}>{{ viewer_labels.all_categories }}</a>
+          <a href="{{ url_for('catalog', section=section, q=q or none) }}"{% if not category and not tag %} aria-current="page"{% endif %}>{{ viewer_labels.all_categories }}</a>
           {% for name in categories %}
             <a href="{{ url_for('catalog', section=section, category=name, q=q or none) }}"{% if category.lower() == name.lower() %} aria-current="page"{% endif %}>{{ name }}</a>
           {% endfor %}
         </nav>
       {% endif %}
+      {% if section == 'categories' and tags %}
+        <nav class="watch-categories watch-tags" aria-label="{{ viewer_labels.tags }}">
+          <span class="watch-tags-label">{{ viewer_labels.tags }}:</span>
+          {% for name in tags %}
+            <a href="{{ url_for('catalog', section='categories', tag=name, q=q or none) }}"{% if tag.lower() == name.lower() %} aria-current="page"{% endif %}>#{{ name }}</a>
+          {% endfor %}
+        </nav>
+      {% endif %}
       {% if section == 'categories' and category %}
-        <div class="follow-category" data-follow-category="{{ category }}" data-follow-label="{{ viewer_labels.follow_category }}"
+        <div class="follow-category" data-follow-category="{{ category }}"{% if viewer_signed_in is defined %} data-signed-in="{{ 'true' if viewer_signed_in else 'false' }}"{% endif %} data-follow-label="{{ viewer_labels.follow_category }}"
              data-unfollow-label="{{ viewer_labels.unfollow_category }}" data-update-error="{{ feed_feedback[0] }}"
              data-load-error="{{ feed_feedback[1] }}">
           <button type="button" hidden aria-pressed="false">{{ viewer_labels.follow_this_category }}</button>
@@ -48,20 +97,29 @@
       {% if rows %}
         <ul class="watch-grid">
           {% for item in rows %}
-            <li>
+            <li class="watch-grid-item">
               <a class="watch-card" href="{{ item.watch }}">
-                {% if item.cover %}<img src="{{ item.cover }}" alt="" loading="lazy">{% else %}<span class="watch-card-cover" aria-hidden="true">▶</span>{% endif %}
-                {% if item.duration_label %}<span class="watch-duration">{{ item.duration_label }}</span>{% endif %}
+                <span class="watch-card-media">
+                  {% set thumb = item.cover or item.poster_url %}
+                  {% if thumb %}<img src="{{ thumb }}" alt="" loading="lazy">{% else %}<span class="watch-card-cover" aria-hidden="true">▶</span>{% endif %}
+                  {% if item.duration_label %}<span class="watch-duration">{{ item.duration_label }}</span>{% endif %}
+                </span>
                 <strong>{{ item.title }}</strong>
               </a>
-              {% if item.categories %}<p>{{ item.categories | join(' · ') }}</p>{% endif %}
+              {% if item.categories or item.added_date or item.transcode_status == 'processing' %}
+              <p class="watch-card-meta">
+                {% if item.categories %}<span>{{ item.categories | join(' · ') }}</span>{% endif %}
+                {% if item.added_date %}<time datetime="{{ item.added_date }}">{{ item.added_date }}</time>{% endif %}
+                {% if item.transcode_status == 'processing' %}<span class="watch-processing-badge">Processing</span>{% endif %}
+              </p>
+              {% endif %}
             </li>
           {% endfor %}
         </ul>
-      {% elif q or category %}<p>{{ viewer_labels.no_results }}</p>
-      {% elif section == 'picks' %}<p>{{ viewer_labels.no_staff_picks }}</p>
-      {% elif section == 'channels' %}<p>{{ viewer_labels.no_public_channels }}</p>
-      {% else %}<p>{{ viewer_labels.no_public_videos }}</p>{% endif %}
+      {% elif q or category or tag %}<p class="watch-empty-state">{{ viewer_labels.no_results }}</p>
+      {% elif section == 'picks' %}<p class="watch-empty-state">{{ viewer_labels.no_staff_picks }}</p>
+      {% elif section == 'channels' %}<p class="watch-empty-state">{{ viewer_labels.no_public_channels }}</p>
+      {% else %}<p class="watch-empty-state">{{ viewer_labels.no_public_videos }}</p>{% endif %}
       {% if previous or next_page %}
         <nav class="watch-pages" aria-label="{{ viewer_labels.results_pages }}">
           {% if previous %}<a href="{{ previous }}">{{ viewer_labels.previous_page }}</a>{% endif %}
@@ -69,6 +127,8 @@
         </nav>
       {% endif %}
     </section>
+    {% endif %}
   </main>
+  {% include "site_footer.html" %}
 </body>
 </html>

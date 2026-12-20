@@ -1,0 +1,12 @@
+{% set footer_brand = brand if brand is defined else workspace_brand_info() %}
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <p class="site-footer-brand">{{ footer_brand.label }} · CuePorch</p>
+    <nav class="site-footer-links" aria-label="Site information">
+      <a href="{{ url_for('catalog') }}">{{ viewer_labels.explore if viewer_labels is defined else 'Explore' }}</a>
+      <a href="{{ url_for('help_center') }}">{{ viewer_labels.help if viewer_labels is defined else 'Help' }}</a>
+      <a href="{{ url_for('support', work=work) if work is defined else url_for('support') }}">{{ watch_player.support if watch_player is defined else 'Report an issue or appeal' }}</a>
+      <a href="{{ url_for('help_center') }}#accessibility">{{ viewer_labels.accessibility if viewer_labels is defined else 'Accessibility' }}</a>
+    </nav>
+  </div>
+</footer>

@@ -6,8 +6,12 @@ function applyTheme(dark) {
         root.dataset.interfaceTheme = "dark";
     else
         delete root.dataset.interfaceTheme;
-    for (const control of controls)
+    for (const control of controls) {
         control.setAttribute("aria-pressed", String(dark));
+        const darkLabel = control.dataset.labelDark || "Dark mode";
+        const lightLabel = control.dataset.labelLight || "Light mode";
+        control.textContent = dark ? lightLabel : darkLabel;
+    }
 }
 try {
     applyTheme(localStorage.getItem(preferenceKey) === "dark");
