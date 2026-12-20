@@ -424,6 +424,7 @@ class InvitationDelivery(unittest.TestCase):
             with sync_playwright() as browser_tool, chromium(browser_tool) as browser:
                 page = browser.new_page()
                 page.goto(f"http://127.0.0.1:{service.server_port}/team/members")
+                page.get_by_text("Emergency operator recovery key").click()
                 page.get_by_label("Operator credential").fill(operator)
                 page.get_by_role("button", name="Open team members").click()
                 expect(page.get_by_label("Email the invitation")).to_be_checked()

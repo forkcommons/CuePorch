@@ -72,7 +72,7 @@ import facebook_live
 import linkedin_live
 import youtube_live
 import event_webhooks
-from browser_account_security import has_session_cookie, private, same_origin, secure_site
+from browser_account_security import has_session_cookie, is_loopback, private, same_origin, secure_site, workspace_session
 import community_analytics
 import creator_profiles
 import creator_private_mode
@@ -530,16 +530,50 @@ def create_app(root, database, operator, institution, simulation=None, *,
     )
 
     def team_member(con=None, *, touch=True):
-        if not has_request_context() or request.headers.get("Authorization") != "Bearer " + team_accounts.SESSION_MARKER:
+        if not has_request_context():
             return None
-        secure = secure_site(team_origin)
+        auth_header = request.headers.get("Authorization")
+        has_marker = auth_header == "Bearer " + team_accounts.SESSION_MARKER
+        owner_read_cookie = auth_header is None and request.method in ("GET", "HEAD")
+        if not has_marker and not owner_read_cookie:
+            return None
+        secure = secure_site(team_origin, required=has_marker)
+        if secure is None:
+            return None
+        if owner_read_cookie and not workspace_session("team", secure):
+            return None
         same_origin(secure)
         if con is not None:
-            return team_accounts.current(con, secure, touch=touch)
-        with closing(sqlite3.connect(database, timeout=30)) as lookup:
-            lookup.row_factory = sqlite3.Row
-            with lookup:
-                return team_accounts.current(lookup, secure, touch=touch)
+            row = team_accounts.current(con, secure, touch=touch)
+        else:
+            with closing(sqlite3.connect(database, timeout=30)) as lookup:
+                lookup.row_factory = sqlite3.Row
+                with lookup:
+                    row = team_accounts.current(lookup, secure, touch=touch)
+        if owner_read_cookie and (not row or row["role"] != "owner"):
+            return None
+        return row
+
+    @app.context_processor
+    def workspace_nav_auth_context():
+        if not has_request_context():
+            return {}
+        secure = secure_site(team_origin, required=False)
+        authenticated = False
+        if secure is not None and workspace_session("team", secure):
+            try:
+                with tx(write=False) as con:
+                    authenticated = team_accounts.current(con, secure, touch=False) is not None
+            except sqlite3.Error:
+                authenticated = False
+        public_deployment = bool(
+            team_origin.startswith("https://")
+            or not is_loopback(urlsplit(request.host_url).hostname)
+        )
+        return {
+            "team_nav_authenticated": authenticated,
+            "operator_nav_hidden": public_deployment and not authenticated,
+        }
 
     def team_contributor(con=None, *, touch=True):
         member = team_member(con, touch=touch)

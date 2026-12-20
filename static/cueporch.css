@@ -34,7 +34,14 @@ main { max-width: 65rem; }
 }
 .operator-navigation summary { cursor: pointer; font-weight: 650; }
 .operator-navigation nav { display: flex; flex-wrap: wrap; gap: .25rem .9rem; padding-block-start: .55rem; }
-.operator-navigation #linkedWorkspaces[hidden] { display: none; }
+.operator-navigation #linkedWorkspaces[hidden], .operator-navigation[hidden], #teamMembersSignInGate[hidden] { display: none; }
+#teamMembersSignInGate { display: grid; gap: 1rem; max-width: 30rem; margin-block: 1rem 1.5rem; }
+#teamOwnerSignIn { display: grid; gap: .65rem; }
+#teamOwnerSignIn h2 { margin: 0; font-size: 1.25rem; }
+#teamOwnerSignIn label { display: grid; gap: .25rem; }
+#teamOperatorRecoveryDisclosure { padding: .6rem .8rem; border: 1px solid var(--interface-line, #a9bfba); border-radius: .35rem; }
+#teamOperatorRecoveryDisclosure summary { cursor: pointer; font-weight: 600; }
+#teamOperatorRecoveryDisclosure form { display: grid; gap: .5rem; margin-block-start: .6rem; }
 .operator-navigation a { color: var(--interface-link, #184943); padding: .2rem .35rem; text-underline-offset: .22em; }
 .operator-navigation a[aria-current] { font-weight: 700; background: var(--interface-selected, #cde2d6); border-radius: .25rem; }
 .interface-theme-toggle { margin-block: .5rem; }
@@ -114,8 +121,8 @@ main { max-width: 65rem; }
 [data-update-votes] button[aria-pressed="true"] { outline: 2px solid #176b69; outline-offset: 1px; }
 .watch-featured { --watch-ink: #162e33; }
 @media (min-width: 66rem) {
-  body:has(> .operator-navigation[open]) { padding-inline-start: 14.8rem; }
-  body > .operator-navigation[open] {
+  body:has(> .operator-navigation[open]:not([hidden])) { padding-inline-start: 14.8rem; }
+  body > .operator-navigation[open]:not([hidden]) {
     position: fixed;
     inset-block-start: 2.6rem;
     inset-inline-start: max(1.1rem, calc((100% - 76rem) / 2 + 1.1rem));

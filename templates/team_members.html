@@ -6,10 +6,25 @@
 <main>
   {% include "team_navigation.html" %}
   {% set workspace_heading = brand.label ~ ' team members' %}{% include "workspace_mark.html" %}
-  <form id="teamManagementAccess"{% if manager_session %} data-manager-session{% endif %}>
-    <label>Operator credential <input id="teamManagementKey" type="password" required autocomplete="current-password"></label>
-    <button>Open team members</button>
-  </form>
+  <section id="teamMembersSignInGate"{% if manager_session %} hidden{% endif %}>
+    <form id="teamOwnerSignIn">
+      <h2>Sign in as Workspace Owner / Team Member</h2>
+      <label>Email <input id="teamOwnerEmail" name="email" type="email" required maxlength="254" autocomplete="username"></label>
+      <label>Password <input id="teamOwnerPassword" name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
+      {% include "sign_in_factor.html" %}
+      <button type="submit">Sign in</button>
+      <button type="submit" formnovalidate hidden data-send-email-factor>Send another code</button>
+      {% if can_recover %}<a href="{{ url_for('team_password_reset') }}">Forgot your password?</a>{% endif %}
+      {% if saml_available %}<a href="{{ url_for('start_team_saml') }}">Sign in with your organization</a>{% endif %}
+    </form>
+    <details id="teamOperatorRecoveryDisclosure">
+      <summary>Emergency operator recovery key</summary>
+      <form id="teamManagementAccess"{% if manager_session %} data-manager-session{% endif %}>
+        <label>Operator credential <input id="teamManagementKey" type="password" required autocomplete="current-password"></label>
+        <button>Open team members</button>
+      </form>
+    </details>
+  </section>
   <p id="teamMembersStatus" role="status" aria-live="polite"></p>
   <section id="teamManagement" hidden>
     {% include "team_roster_migration.html" %}

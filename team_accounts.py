@@ -949,6 +949,8 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
         return private(render_template("team_members.html", brand=workspace_brand(),
                                        manager_session=manager_session, team_signed_in=team_signed_in,
                                        invitation_mail=bool(invitation_mail),
+                                       can_recover=bool(email_security.config),
+                                       saml_available=saml_available(),
                                        capability_labels=CAPABILITY_LABELS))
 
     @app.get("/api/team/account")

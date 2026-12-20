@@ -115,6 +115,7 @@ def test_roster_browser(tmp_path, monkeypatch):
             page = browser.new_page()
 
             page.goto(base_url + "/team/members")
+            page.locator("#teamOperatorRecoveryDisclosure summary").click()
             page.fill("#teamManagementKey", operator)
             page.click("#teamManagementAccess button")
 

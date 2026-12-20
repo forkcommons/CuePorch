@@ -119,6 +119,7 @@ class InvitationReminders(unittest.TestCase):
             with sync_playwright() as playwright, chromium(playwright) as browser:
                 page = browser.new_page()
                 page.goto(f"http://127.0.0.1:{service.server_port}/team/members")
+                page.get_by_text("Emergency operator recovery key").click()
                 page.get_by_label("Operator credential").fill(credential)
                 page.get_by_role("button", name="Open team members").click()
                 page.get_by_role("button", name="Send reminder to due@example.test").click()

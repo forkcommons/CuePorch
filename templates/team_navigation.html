@@ -34,7 +34,7 @@
   ('Manage workspace links', '/team/workspaces', active == '/team/workspaces', 'manager'),
   ('Brand kits', url_for('brand_kits_page', team=1), active == '/operator/brand-kits', 'manager')
 ] %}
-<details class="operator-navigation" open{% if team_signed_in is defined %} data-signed-in="{{ 'true' if team_signed_in else 'false' }}"{% endif %}>
+<details class="operator-navigation" open{% if team_signed_in is defined %} data-signed-in="{{ 'true' if team_signed_in else 'false' }}"{% endif %} data-team-authenticated="{{ 'true' if team_nav_authenticated else 'false' }}"{% if not team_nav_authenticated %} hidden{% endif %}>
   <summary>Workspace navigation</summary>
   <nav aria-label="Team workspace navigation" data-team-navigation>
     {% set available = {
