@@ -27,7 +27,7 @@
   ("What's New", '/whats-new', active.startswith('/whats-new')),
   ('Help', '/help', active.startswith('/help'))
 ] %}
-<details class="operator-navigation" open>
+<details class="operator-navigation" open{% if operator_nav_hidden %} hidden{% endif %}>
   <summary>Workspace navigation</summary>
   <nav aria-label="Operator workspace">
     {% for title, address, selected in destinations %}

@@ -79,6 +79,7 @@ export function showWorkspaceSwitcher(workspaces) {
 }
 export function showTeamNavigation(member, operator = false, identity = false) {
     const owner = member?.role === "owner";
+    const authenticated = Boolean(member || operator || identity);
     const access = {
         manager: operator || owner || member?.role === "admin",
         creator: Boolean(member && member.role !== "viewer"),
@@ -88,14 +89,20 @@ export function showTeamNavigation(member, operator = false, identity = false) {
     for (const link of document.querySelectorAll("[data-team-navigation] a[data-access]")) {
         link.hidden = !access[link.dataset.access];
     }
+    if (navigation?.querySelector("[data-team-navigation]")) {
+        navigation.hidden = !authenticated;
+        navigation.dataset.teamAuthenticated = authenticated ? "true" : "false";
+    }
     if (member?.workspaces || !member)
         showWorkspaceSwitcher(member?.workspaces ?? []);
 }
-export async function refreshTeamNavigation() {
-    const result = await teamRequest("account");
-    if (result.ok) {
-        showTeamNavigation(await result.json());
-        return;
+export async function refreshTeamNavigation(force = false) {
+    if (force || navigation?.dataset.teamAuthenticated !== "false") {
+        const result = await teamRequest("account");
+        if (result.ok) {
+            showTeamNavigation(await result.json());
+            return;
+        }
     }
     const credential = sessionStorage.getItem("cueporchOperator");
     if (credential && credential !== sessionMarker && (await teamRequest("settings", "GET", {}, credential)).ok) {
@@ -105,7 +112,9 @@ export async function refreshTeamNavigation() {
         });
         if (response.ok)
             showTeamNavigation(undefined, true, true);
+        return;
     }
+    showTeamNavigation();
 }
 const team = navigation?.querySelector("[data-team-navigation]");
 if (team && !team.closest("#teamLibrary"))
@@ -154,6 +163,8 @@ if (aiUsageCard) {
                 return;
             }
             csv.href = `/api/ai/usage.csv?${query}`;
+            if (navigation)
+                navigation.hidden = false;
             showReport(await response.json());
         }
         catch {

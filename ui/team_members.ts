@@ -1,5 +1,6 @@
 import {setupVimeoRoster} from "./team_roster_migration.js";
 import {refreshTeamNavigation} from "./operator_navigation.js";
+import {requestSignInCode, resetSignInCode, signInValues} from "./sign_in_factor.js";
 import {checked, type Member, type Role, roleLabels, sessionMarker, teamRequest} from "./team_api.js";
 
 interface Invitation {id: string; email: string; role: Role; expires: number}
@@ -39,9 +40,11 @@ interface GroupOptions {
   folders: GroupFolder[];
 }
 
+const signInGate = document.querySelector<HTMLElement>("#teamMembersSignInGate")!;
+const ownerSignIn = document.querySelector<HTMLFormElement>("#teamOwnerSignIn")!;
 const access = document.querySelector<HTMLFormElement>("#teamManagementAccess")!;
 const credential = access.querySelector<HTMLInputElement>("input")!;
-const managerSession = access.hasAttribute("data-manager-session");
+let managerSession = access.hasAttribute("data-manager-session");
 const authorization = () => credential.value || (managerSession ? sessionMarker : "");
 const management = document.querySelector<HTMLElement>("#teamManagement")!;
 const status = document.querySelector<HTMLElement>("#teamMembersStatus")!;
@@ -472,6 +475,7 @@ async function loadMembers() {
   if (activity.open) await loadActivity();
   management.hidden = false;
   access.hidden = true;
+  signInGate.hidden = true;
 }
 
 if (reminderPolicy && automaticReminders) reminderPolicy.onsubmit = event => {
@@ -586,15 +590,44 @@ invitationBox.querySelector("button")!.onclick = () => void task(async () => {
 
 activity.ontoggle = () => { if (activity.open) void task(loadActivity); };
 
+ownerSignIn.querySelector<HTMLInputElement>("input[type=email]")!.oninput = () => resetSignInCode(ownerSignIn);
+ownerSignIn.onsubmit = event => {
+  event.preventDefault();
+  void task(async () => {
+    const response = await teamRequest("session", "POST", signInValues(ownerSignIn, event.submitter));
+    if (response.status === 428) return requestSignInCode(ownerSignIn, status, await response.json());
+    await checked(response);
+    const member = await response.json() as Member;
+    ownerSignIn.reset();
+    resetSignInCode(ownerSignIn);
+    await refreshTeamNavigation(true);
+    if (member.role === "owner" || member.role === "admin") {
+      managerSession = true;
+      await loadMembers();
+      return;
+    }
+    return `Signed in as ${member.name} (${roleLabels[member.role]}). Team member management requires Owner or Administrator access.`;
+  });
+};
+
 access.onsubmit = event => {
   event.preventDefault();
   void task(async () => {
     await loadMembers();
     sessionStorage.setItem("cueporchOperator", credential.value);
-    void refreshTeamNavigation().catch(() => {});
+    void refreshTeamNavigation(true).catch(() => {});
   });
 };
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
-if (authorization()) void task(loadMembers);
+if (authorization()) {
+  void task(async () => {
+    try {
+      await loadMembers();
+    } catch (error) {
+      signInGate.hidden = false;
+      throw error;
+    }
+  });
+}
 
 setupVimeoRoster(call, authorization, loadMembers);
