@@ -915,16 +915,21 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
 
     @app.get("/team")
     def team_sign_in_page():
-        secure_site(origin)
+        secure = secure_site(origin)
         from team_sharing_policy import search_prohibited
+        team_signed_in = False
+        digest = workspace_session("team", secure)
         with tx() as con:
             public_search = not search_prohibited(con)
+            if digest:
+                team_signed_in = bool(current_digest(con, digest))
         series_continue = event_series_team_access.continuation()
         return private(
             render_template(
                 "team_sign_in.html",
                 brand=workspace_brand(),
                 joining=False, public_search=public_search,
+                team_signed_in=team_signed_in,
                 can_recover=bool(email_security.config),
                 saml_available=saml_available(),
                 series_continue=series_continue,
@@ -935,12 +940,15 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
     def team_members_page():
         secure = secure_site(origin)
         manager_session = False
+        team_signed_in = False
         if digest := workspace_session("team", secure):
             with tx() as con:
                 member = current_digest(con, digest)
+                team_signed_in = bool(member)
                 manager_session = bool(member and member["role"] in MANAGERS)
         return private(render_template("team_members.html", brand=workspace_brand(),
-                                       manager_session=manager_session, invitation_mail=bool(invitation_mail),
+                                       manager_session=manager_session, team_signed_in=team_signed_in,
+                                       invitation_mail=bool(invitation_mail),
                                        capability_labels=CAPABILITY_LABELS))
 
     @app.get("/api/team/account")

@@ -140,11 +140,14 @@ export function showTeamNavigation(member?: Member, operator = false, identity =
   if (member?.workspaces || !member) showWorkspaceSwitcher(member?.workspaces ?? []);
 }
 
-export async function refreshTeamNavigation() {
-  const result = await teamRequest("account");
-  if (result.ok) {
-    showTeamNavigation(await result.json() as Member);
-    return;
+export async function refreshTeamNavigation(force = false) {
+  if (force || navigation?.dataset.signedIn !== "false") {
+    const result = await teamRequest("account");
+    if (result.ok) {
+      if (navigation) navigation.dataset.signedIn = "true";
+      showTeamNavigation(await result.json() as Member);
+      return;
+    }
   }
   const credential = sessionStorage.getItem("cueporchOperator");
   if (credential && credential !== sessionMarker && (await teamRequest("settings", "GET", {}, credential)).ok) {

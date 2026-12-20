@@ -39,6 +39,12 @@ for (const widget of document.querySelectorAll("[data-follow-creator]")) {
         }
     }
     button.onclick = () => void update(button.getAttribute("aria-pressed") === "true" ? "DELETE" : "PUT");
-    void update("GET");
+    if (widget.dataset.signedIn === "false") {
+        button.hidden = true;
+        signIn.hidden = false;
+    }
+    else {
+        void update("GET");
+    }
 }
 export {};

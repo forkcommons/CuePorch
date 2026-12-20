@@ -8,7 +8,7 @@
 </head>
 <body>
   {% include "viewer_watch_nav.html" %}
-  <main id="viewerAccount" class="viewer-account" data-destination="{{ destination }}" data-language="{{ viewer_language }}" data-browser-language="{{ browser_language }}">
+  <main id="viewerAccount" class="viewer-account" data-destination="{{ destination }}" data-language="{{ viewer_language }}" data-browser-language="{{ browser_language }}"{% if viewer_signed_in is defined %} data-signed-in="{{ 'true' if viewer_signed_in else 'false' }}"{% endif %}>
     <h1>Viewer account</h1>
     {% if policy_links %}<nav aria-label="Workspace policies">
       {% set policies = policy_links %}{% include "workspace_policy_links.html" %}

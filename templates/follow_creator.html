@@ -1,4 +1,4 @@
-<span data-follow-creator="{{ follow_handle }}">
+<span data-follow-creator="{{ follow_handle }}"{% if viewer_signed_in is defined %} data-signed-in="{{ 'true' if viewer_signed_in else 'false' }}"{% endif %}>
   <button type="button" aria-pressed="false" hidden>Follow creator</button>
   <a href="{{ url_for('viewer_account_page', next=follow_return | default(url_for('creator_page', handle=follow_handle))) }}" hidden>Sign in to follow</a>
   <span role="status"></span>
