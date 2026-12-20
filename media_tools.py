@@ -1,5 +1,7 @@
 """Prepare the browser-compatible copy retained for exact-cut screenings."""
 
+import json
+import math
 import re
 import os
 import subprocess
@@ -47,6 +49,150 @@ def run_media(args, timeout=None, stopping=None, *, cwd=None, input_bytes=None):
             if process.poll() is None:
                 process.kill()
                 process.communicate()
+
+
+def format_duration(seconds):
+    """Format a duration in seconds as M:SS or H:MM:SS for display."""
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, (int, float))
+        or not math.isfinite(seconds)
+        or seconds < 0
+    ):
+        return None
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def _ffprobe_metadata(path, *, decoder=(), stopping=None):
+    """Read video stream dimensions and duration via ffprobe when available."""
+    args = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        *decoder,
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,color_space,color_primaries,color_transfer:format=duration",
+        "-of",
+        "json",
+        str(path),
+    ]
+    try:
+        result = run_media(args, timeout=15, stopping=stopping)
+    except InterruptedError:
+        raise
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if result.returncode:
+        return {}
+    try:
+        payload = json.loads(result.stdout.decode("utf-8", errors="replace"))
+    except ValueError:
+        return {}
+    stream = (payload.get("streams") or [{}])[0] if isinstance(payload, dict) else {}
+    fmt = payload.get("format") or {} if isinstance(payload, dict) else {}
+    raw_duration = fmt.get("duration")
+    duration = None
+    if raw_duration is not None:
+        try:
+            parsed = float(raw_duration)
+            if math.isfinite(parsed) and parsed >= 0:
+                duration = parsed
+        except (TypeError, ValueError):
+            duration = None
+    width = stream.get("width") if isinstance(stream, dict) else None
+    height = stream.get("height") if isinstance(stream, dict) else None
+    return {
+        "width": int(width) if isinstance(width, int) and width > 0 else None,
+        "height": int(height) if isinstance(height, int) and height > 0 else None,
+        "color_space": stream.get("color_space") if isinstance(stream, dict) else None,
+        "color_primaries": stream.get("color_primaries") if isinstance(stream, dict) else None,
+        "color_transfer": stream.get("color_transfer") if isinstance(stream, dict) else None,
+        "duration": duration,
+    }
+
+
+def probe_media(path, *, decoder=(), stopping=None):
+    """Fast probe combining ffprobe (for accurate container duration) and ffmpeg probe."""
+    info = _ffprobe_metadata(path, decoder=decoder, stopping=stopping)
+    if info.get("width") and info.get("duration") is not None:
+        return info
+    fallback = probe_video(path, decoder=decoder, stopping=stopping)
+    merged = dict(fallback)
+    for key in ("width", "height", "duration", "color_space", "color_primaries", "color_transfer"):
+        if merged.get(key) is None and info.get(key) is not None:
+            merged[key] = info[key]
+    return merged
+
+
+def poster_seek_seconds(duration):
+    """Choose a fast representative keyframe timestamp for a poster frame."""
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration):
+        return 0.0
+    if duration >= 10.0:
+        return min(max(1.0, duration * 0.1), 10.0)
+    if duration >= 2.0:
+        return min(1.0, duration / 2.0)
+    return 0.0
+
+
+def extract_poster(source, target, *, input_format=None, duration=None, width=640, stopping=None):
+    """Extract a crisp poster JPEG via fast input keyframe seek."""
+    seek = poster_seek_seconds(duration)
+    format_args = ["-f", input_format] if input_format else []
+    max_width = max(160, min(1920, int(width)))
+    candidates = [seek, 0.0] if seek > 0 else [0.0]
+    for position in candidates:
+        seek_args = ["-ss", f"{position:.3f}"] if position > 0 else []
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            result = run_media(
+                [
+                    *LOCAL_FFMPEG,
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    *seek_args,
+                    *format_args,
+                    "-i",
+                    str(source),
+                    "-map",
+                    "0:V:0",
+                    "-frames:v",
+                    "1",
+                    "-map_metadata",
+                    "-1",
+                    "-vf",
+                    f"scale=w='min({max_width},iw)':h=-2",
+                    "-q:v",
+                    "3",
+                    "-threads",
+                    "2",
+                    "-update",
+                    "1",
+                    str(target),
+                ],
+                timeout=15,
+                stopping=stopping,
+            )
+        except InterruptedError:
+            raise
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0 and target.is_file() and target.stat().st_size > 0:
+            return True
+    return False
 
 
 def prepare_screening(source, target, input_format=None, *, interval=None, full_resolution=False, stopping=None,

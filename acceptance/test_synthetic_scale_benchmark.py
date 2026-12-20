@@ -385,6 +385,7 @@ def test_synthetic_scale_benchmark(tmp_path, monkeypatch):
     monkeypatch.setattr("institution.library_caption_jobs.start", lambda *args, **kwargs: (lambda: None))
     monkeypatch.setattr("institution.account_notices.start", lambda *args, **kwargs: (lambda: None))
     monkeypatch.setattr("institution.event_series_translation.start", lambda *args, **kwargs: (lambda: None))
+    monkeypatch.setattr("institution.library_thumbnail.start_poster_backfill", lambda *args, **kwargs: (lambda: None))
     monkeypatch.setattr("institution.review_push.start", lambda *args, **kwargs: None)
 
     root = tmp_path / "scale-collection"

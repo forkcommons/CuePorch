@@ -51,6 +51,7 @@
             <li>
               <a class="watch-card" href="{{ item.watch }}">
                 {% if item.cover %}<img src="{{ item.cover }}" alt="" loading="lazy">{% else %}<span class="watch-card-cover" aria-hidden="true">▶</span>{% endif %}
+                {% if item.duration_label %}<span class="watch-duration">{{ item.duration_label }}</span>{% endif %}
                 <strong>{{ item.title }}</strong>
               </a>
               {% if item.categories %}<p>{{ item.categories | join(' · ') }}</p>{% endif %}
