@@ -40,12 +40,12 @@ def selected_thumbnail(con, work):
     return fallback if isinstance(fallback, str) and fallback else None
 
 
-def store_auto_poster(con, root, uid, source_jpeg):
-    """Store an auto-extracted poster JPEG without overwriting an operator choice."""
+def store_poster_object(root, source_jpeg):
+    """Atomically store a poster JPEG in collection/objects and return its SHA-256 digest."""
     digest = checksum(source_jpeg)
-    target = root / "objects" / digest
+    objects = Path(root) / "objects"
+    target = objects / digest
     if not target.exists():
-        objects = root / "objects"
         objects.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=objects, prefix=".poster-", delete=False) as staged:
             staged_path = Path(staged.name)
@@ -58,12 +58,13 @@ def store_auto_poster(con, root, uid, source_jpeg):
         except BaseException:
             staged_path.unlink(missing_ok=True)
             raise
-    con.execute(
-        """INSERT OR IGNORE INTO library_thumbnail(work,object,changed,synced)
-           VALUES(?,?,?,0)""",
-        (uid, digest, time.time()),
-    )
     return digest
+
+
+def store_auto_poster(con, root, uid, source_jpeg):
+    """Store an auto-extracted poster JPEG object without altering operator thumbnail rows."""
+    del con, uid
+    return store_poster_object(root, source_jpeg)
 
 
 def _playable_source(root, work):
@@ -154,7 +155,7 @@ def backfill_posters_and_durations(root, tx, remember_work=None, *, stop_event=N
                     probed_duration = props["duration"]
                     duration = probed_duration
             poster_digest = None
-            with tempfile.TemporaryDirectory(dir=objects_dir) as tmp:
+            with tempfile.TemporaryDirectory(prefix="cueporch-poster-") as tmp:
                 poster_file = Path(tmp) / "poster.jpg"
                 extracted = False
                 if need_poster:
@@ -162,8 +163,7 @@ def backfill_posters_and_durations(root, tx, remember_work=None, *, stop_event=N
                         source, poster_file, input_format=decoder, duration=duration, stopping=stop_event
                     )
                 if extracted:
-                    with tx() as con:
-                        poster_digest = store_auto_poster(con, root, uid, poster_file)
+                    poster_digest = store_poster_object(root, poster_file)
             if (need_duration and probed_duration is not None) or (need_poster and poster_digest is not None):
                 updated_work = None
                 with FileLock(str(root / ".catalog.lock"), timeout=30):

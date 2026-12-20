@@ -49,13 +49,14 @@ def test_format_duration_and_async_threshold(monkeypatch):
     assert format_duration(3725) == "1:02:05"
 
     monkeypatch.setenv("CUEPORCH_ASYNC_UPLOAD_TRANSCODE", "1")
-    monkeypatch.setenv("CUEPORCH_ASYNC_TRANSCODE_MIN_SECONDS", "15")
+    monkeypatch.setenv("CUEPORCH_ASYNC_TRANSCODE_MIN_SECONDS", "120")
     monkeypatch.setenv("CUEPORCH_ASYNC_TRANSCODE_MIN_BYTES", str(15 * 1024 * 1024))
     assert not library_upload.should_transcode_async("video", 1024, 2.0, None)
-    assert library_upload.should_transcode_async("video", 1024, 20.0, None)
+    assert not library_upload.should_transcode_async("video", 1024, 71.0, None)
+    assert library_upload.should_transcode_async("video", 1024, 150.0, None)
     assert library_upload.should_transcode_async("video", 16 * 1024 * 1024, 2.0, None)
-    assert not library_upload.should_transcode_async("video", 16 * 1024 * 1024, 20.0, {"phase": "optimizing"})
-    assert not library_upload.should_transcode_async("audio", 16 * 1024 * 1024, 20.0, None)
+    assert not library_upload.should_transcode_async("video", 16 * 1024 * 1024, 150.0, {"phase": "optimizing"})
+    assert not library_upload.should_transcode_async("audio", 16 * 1024 * 1024, 150.0, None)
 
     monkeypatch.setenv("CUEPORCH_ASYNC_UPLOAD_TRANSCODE", "0")
     assert not library_upload.should_transcode_async("video", 100 * 1024 * 1024, 3600.0, None)
@@ -82,10 +83,12 @@ def test_sync_upload_poster_duration_and_privacy(tmp_path, monkeypatch):
         assert receipt["duration_label"] == format_duration(receipt["duration_seconds"])
         assert receipt["poster_url"] == f"/media/poster/{uid}"
 
-        # Poster must not pollute work["files"] role lists.
+        # Poster must not pollute work["files"] role lists or library_thumbnail operator-choice rows.
         stored = next(w for w in json.loads(manifest.read_text(encoding="utf8"))["works"] if w["id"] == uid)
         assert sorted(f["role"] for f in stored["files"]) == ["original", "playback"]
         assert stored.get("poster")
+        with closing(sqlite3.connect(database)) as con:
+            assert con.execute("SELECT object FROM library_thumbnail WHERE work=?", (uid,)).fetchone() is None
 
         # Private video poster must NEVER leak to anonymous callers.
         assert client.get(f"/media/poster/{uid}").status_code == 404

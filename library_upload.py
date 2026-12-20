@@ -74,9 +74,9 @@ def async_transcode_enabled():
 
 def async_transcode_min_seconds():
     try:
-        return max(0.0, float(os.environ.get("CUEPORCH_ASYNC_TRANSCODE_MIN_SECONDS", "15")))
+        return max(0.0, float(os.environ.get("CUEPORCH_ASYNC_TRANSCODE_MIN_SECONDS", "120")))
     except ValueError:
-        return 15.0
+        return 120.0
 
 
 def async_transcode_min_bytes():
@@ -704,7 +704,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                     account_notices.enqueue(con, "uploads", uid, uid, member=member)
                 if kind == "video":
                     if poster_ok and poster_path.is_file():
-                        library_thumbnail.store_auto_poster(con, root, uid, poster_path)
+                        library_thumbnail.store_poster_object(root, poster_path)
                     if use_async:
                         now = time.time()
                         con.execute(
