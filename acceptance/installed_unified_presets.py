@@ -226,7 +226,7 @@ def check_unified_presets(browser, base, auth):
             imported_package["record"]["name"] = imported_name
             imported_extra = {"replace": False}
             if protected:
-                missing = import_preset(imported_package, replace=False)
+                missing = import_preset(imported_package, replace=False, default=True)
                 assert missing.status_code == 400, missing.text
                 assert "password" in missing.text.lower()
                 imported_extra["password"] = password
