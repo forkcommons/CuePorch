@@ -34,7 +34,7 @@ main { max-width: 65rem; }
 }
 .operator-navigation summary { cursor: pointer; font-weight: 650; }
 .operator-navigation nav { display: flex; flex-wrap: wrap; gap: .25rem .9rem; padding-block-start: .55rem; }
-.operator-navigation[hidden], #teamMembersSignInGate[hidden] { display: none; }
+.operator-navigation #linkedWorkspaces[hidden], .operator-navigation[hidden], #teamMembersSignInGate[hidden] { display: none; }
 #teamMembersSignInGate { display: grid; gap: 1rem; max-width: 30rem; margin-block: 1rem 1.5rem; }
 #teamOwnerSignIn { display: grid; gap: .65rem; }
 #teamOwnerSignIn h2 { margin: 0; font-size: 1.25rem; }
