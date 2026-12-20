@@ -50,11 +50,29 @@ export function refreshOperatorAiUsage() {
 }
 const navigation = document.querySelector(".operator-navigation");
 if (navigation) {
+    for (const toggle of navigation.querySelectorAll("[data-studio-nav-more-toggle]")) {
+        const panelId = toggle.getAttribute("aria-controls");
+        const panel = panelId ? document.getElementById(panelId) : null;
+        if (!panel)
+            continue;
+        const setExpanded = (expanded) => {
+            toggle.setAttribute("aria-expanded", String(expanded));
+            panel.hidden = !expanded;
+        };
+        if (panel.querySelector("a[aria-current]"))
+            setExpanded(true);
+        toggle.addEventListener("click", () => {
+            setExpanded(toggle.getAttribute("aria-expanded") !== "true");
+        });
+    }
     try {
         const preference = "cueporchWorkspaceNavigation";
         navigation.open = localStorage.getItem(preference) !== "collapsed";
         const savePreference = () => localStorage.setItem(preference, navigation.open ? "expanded" : "collapsed");
-        navigation.addEventListener("toggle", savePreference);
+        navigation.addEventListener("toggle", (event) => {
+            if (event.target === navigation)
+                savePreference();
+        });
         // A navigation can unload the document before the queued toggle event fires.
         window.addEventListener("pagehide", savePreference);
     }
