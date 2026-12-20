@@ -1,6 +1,35 @@
-# CuePorch 0.7.0, 0.6.1, 0.6.0, 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
+# CuePorch 0.8.0, 0.7.0, 0.6.1, 0.6.0, 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
 
-## CuePorch 0.7.0 (Published December 18, 2026)
+## CuePorch 0.8.0 (Published December 20, 2026)
+
+Public release tag [`v0.8.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.8.0) points to commit `8e0f6ce627a65cb2fc48826ba4d53e9232b2b8cd` (tree `99cc25e60db4645664d88ef1dba8aca8c073c840`).
+
+### Source verification
+
+- **Exact-commit Acceptance CI (`50556088824`):** [Acceptance CI `50556088824`](https://github.com/forkcommons/CuePorch/actions/runs/50556088824) passed on `8e0f6ce`.
+- **Mechanical release gate:** `python packaging/verify_release.py --version 0.8.0 --require-arches amd64,arm64` returned `RESULT: PASS` (exit `0`).
+
+### Release assets and container image
+
+| Asset | Bytes | SHA-256 | Signing / Verification |
+| --- | ---: | --- | --- |
+| `CuePorch-0.8.0-Windows-x64-Setup.exe` | 69,119,280 | `67dbef13d390d8d44c8858d0f408f7f4b3739e1c4da37f3d2b785e6af91f5837` | Azure Authenticode `Valid` (`CN=Scott Converse`, Microsoft timestamped, all 4 executables signed, [Setup run `50561507207`](https://github.com/scottconverse/civiccast/actions/runs/50561507207)) · Hash-bound `signed-windows-acceptance` PASS ([run `50561699539`](https://github.com/forkcommons/CuePorch/actions/runs/50561699539)) |
+| `CuePorch-0.8.0-macOS-arm64.pkg` | 65,426,948 | `ca40e59773a68fcd50f3a806b678ffb602c936fc081d17b78efd93811a13fb03` | Developer ID signed, Apple notarized (`Accepted`), stapled & `spctl` verified (`100/100` Mach-O, [signing run `50556143078`](https://github.com/scottconverse-apps/cueporch-macos-signing/actions/runs/50556143078)). *Note: macOS Cutover receipt (`fecf1aba66cb2f699c10ba81eaf3a927a97da0b7188e2e34a06ef5b831cbb0db`, run `50556131816`) ran on the unsigned `8e0f6ce` dev package, explicitly flagged by `packaging/verify_release.py` (`macos_cutover_unsigned_dev: true`).* |
+| `cueporch_0.8.0_amd64.deb` | 106,297,914 | `ac92629ddd4ceec1d538a26abed99da88b481524f67cc830752f26636e615b8b` | Hash-bound Hosted Native CI PASS incl. live PeerTube ([run `50556134673`](https://github.com/forkcommons/CuePorch/actions/runs/50556134673)) |
+| `ghcr.io/forkcommons/cueporch:0.8.0` & `:latest` | OCI multi-arch index (`linux/amd64` + `linux/arm64`) | Anonymous pull HTTP `200` | Published on GHCR, native multi-arch manifest verified for `linux/amd64` and `linux/arm64` ([Container CI `50559642932`](https://github.com/forkcommons/CuePorch/actions/runs/50559642932)) |
+
+### What changed and what was verified in 0.8.0
+
+- **Installed `suite=full` hardening (PR #367, `eca00a1`; PR #376, `8e0f6ce`):** Hardened installed desktop navigation timing (`check_section2_navigation_activity`) and governance fixture privacy isolation.
+- **Synthetic scale & live-event stress suite (PR #368, `0c25f83`):** Added 2,000+ record synthetic library scale benchmarks (`15.09`), concurrent FFmpeg live streams + live captions (`15.04`), 120 concurrent synthetic registrants (`15.05`), and 1 host + 7 guest speaker Live Studio signaling stress tests (`15.08`).
+- **AI usage & capacity reporting (PR #369, `ce5ee3b`):** Added `ai_usage_ledger` SQLite tracking, `/api/ai/usage` JSON + CSV export, operator/admin AI Usage summaries with non-silent soft-cap warnings (`16.01`), and worker lifecycle hardening.
+- **Unified 6-kind workspace presets (PR #370, `6a80c3e`; PR #375, `60ce996`):** Added `/api/presets` and workspace Presets UI covering `embed`, `watch`, `theme`, `registration`, `review`, and `upload` with full lifecycle (create/edit/duplicate/default/apply/export/import/delete), safe legacy JSON decoding (`16.02`), and per-actor legacy upload-default isolation.
+- **Deeper team & organization governance (PR #371, `01948e4`; PR #373, `8f05898`; PR #374, `16d69a6`):** Expanded 5-role governance matrix (`owner`, `admin`, `contributor_plus`, `contributor`, `viewer`), folder-scoped sharing rules, policy integrity, and portable governance export/import (`12.03`, `15.07`).
+- **Verification boundary:** Validation uses synthetic media, local protocol fixtures, loopback PeerTube, and GHCR container `/healthz`/`/ready` smoke tests across both architectures. Live third-party vendor tenants, full live station pilot, commercial DRM device certification, and multi-WAN production load remain outside automated fixture claims.
+
+---
+
+## CuePorch 0.7.0 (Previous Release — Published December 18, 2026)
 
 Public release tag [`v0.7.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.7.0) points to commit `8d61d3099ae72654f76e1e1114bb1fff69858e4b` (tree `1f7da12eae6533aff4b4998a1574586e8aec956b`).
 
