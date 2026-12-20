@@ -1,26 +1,26 @@
 # CuePorch by ForkCommons
 
-**0.7.0 · December 18, 2026 · Windows x64, macOS Apple Silicon, Linux amd64, GHCR multi-arch container image, and systemd/Compose server**
+**0.8.0 · December 20, 2026 · Windows x64, macOS Apple Silicon, Linux amd64, GHCR multi-arch container image, and systemd/Compose server**
 
 CuePorch helps organizations and independent creators preserve, publish and control access to video. Keep a private library, move accessible work from Vimeo, review cuts, record and edit in the browser, run live events, and grant a venue a timed screening. Publish eligible viewing copies through a PeerTube host you control.
 
-[Download 0.7.0](https://github.com/forkcommons/CuePorch/releases/tag/v0.7.0) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
+[Download 0.8.0](https://github.com/forkcommons/CuePorch/releases/tag/v0.8.0) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
 
 ## Install and get your first video playing
 
-Download the package for your platform from the [0.7.0 release](https://github.com/forkcommons/CuePorch/releases/tag/v0.7.0) and verify it against the release `SHA256SUMS.txt`, or pull the published server container image.
+Download the package for your platform from the [0.8.0 release](https://github.com/forkcommons/CuePorch/releases/tag/v0.8.0) and verify it against the release `SHA256SUMS.txt`, or pull the published server container image.
 
 | Platform | Package or image | Release verification |
 | --- | --- | --- |
-| Windows x64 | `CuePorch-0.7.0-Windows-x64-Setup.exe` | Authenticode signed by Scott Converse and timestamped |
-| macOS arm64 | `CuePorch-0.7.0-macOS-arm64.pkg` | Signed, notarized and stapled |
-| Linux amd64 | `cueporch_0.7.0_amd64.deb` | SHA-256 verified; Ubuntu installation evidence |
-| Server container | `ghcr.io/forkcommons/cueporch:0.7.0` | Published to GHCR (native multi-arch `linux/amd64` + `linux/arm64`) by `.github/workflows/container.yml`; tags `0.7.0`, `0.7`, `sha-<short>` and `latest`; `/healthz` and `/ready` smoke-tested |
+| Windows x64 | `CuePorch-0.8.0-Windows-x64-Setup.exe` | Authenticode signed by Scott Converse and timestamped (all 4 executables) |
+| macOS arm64 | `CuePorch-0.8.0-macOS-arm64.pkg` | Signed, notarized and stapled (`100/100` Mach-O) |
+| Linux amd64 | `cueporch_0.8.0_amd64.deb` | SHA-256 verified; Ubuntu hosted installation + live PeerTube evidence |
+| Server container | `ghcr.io/forkcommons/cueporch:0.8.0` | Published to GHCR (native multi-arch `linux/amd64` + `linux/arm64`) by `.github/workflows/container.yml`; tags `0.8.0`, `0.8`, `sha-<short>` and `latest`; `/healthz` and `/ready` smoke-tested |
 | Server stack (source) | `deploy/compose.server.yml` / `deploy/cueporch.service` | Docker Compose (pulls the GHCR image by default or builds locally) + Caddy + PeerTube, or systemd (`--host`, `/healthz`, `/ready`) |
 
-On Windows, check the downloaded hash with `Get-FileHash .\CuePorch-0.7.0-Windows-x64-Setup.exe -Algorithm SHA256` and the publisher with `Get-AuthenticodeSignature .\CuePorch-0.7.0-Windows-x64-Setup.exe`. Require `Valid` and Scott Converse. On macOS use `shasum -a 256` and `pkgutil --check-signature`; on Linux use `sha256sum`. Compare the entire digest with the release checksum file before installing. Do not bypass an unexpected signature or hash failure.
+On Windows, check the downloaded hash with `Get-FileHash .\CuePorch-0.8.0-Windows-x64-Setup.exe -Algorithm SHA256` and the publisher with `Get-AuthenticodeSignature .\CuePorch-0.8.0-Windows-x64-Setup.exe`. Require `Valid` and Scott Converse. On macOS use `shasum -a 256` and `pkgutil --check-signature`; on Linux use `sha256sum`. Compare the entire digest with the release checksum file before installing. Do not bypass an unexpected signature or hash failure.
 
-1. Run Windows Setup, install the macOS package, or install the Debian package with `sudo apt install ./cueporch_0.7.0_amd64.deb`.
+1. Run Windows Setup, install the macOS package, or install the Debian package with `sudo apt install ./cueporch_0.8.0_amd64.deb`.
 2. Open CuePorch from the Start menu, Applications or your Linux applications menu. The native launcher starts a local service and opens your **system browser**.
 3. Enter your institution name, choose **Save setup**, then **Open operator console**.
 4. Start with a short private upload. Check the viewing copy and captions in the Library before sharing or publishing. Check the original-file retention setting first: direct uploads can opt out of retaining the original.
@@ -35,7 +35,7 @@ docker compose -f deploy/compose.server.yml pull cueporch
 docker compose -f deploy/compose.server.yml up -d
 ```
 
-The image is built from `deploy/Dockerfile` (Node 22 UI build stage, Python 3.13 runtime with FFmpeg, non-root `cueporch` user, `/data` volume, `/healthz` healthcheck) and started by `deploy/docker-entrypoint.sh`. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.7.0}`; use `up -d --build` to build from the local checkout instead. Take the first Owner with `init_owner.py` as shown in the [Server quickstart](docs/quickstart-server.md).
+The image is built from `deploy/Dockerfile` (Node 22 UI build stage, Python 3.13 runtime with FFmpeg, non-root `cueporch` user, `/data` volume, `/healthz` healthcheck) and started by `deploy/docker-entrypoint.sh`. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.8.0}`; use `up -d --build` to build from the local checkout instead. Take the first Owner with `init_owner.py` as shown in the [Server quickstart](docs/quickstart-server.md).
 
 ## Choose your workflow
 
@@ -50,12 +50,14 @@ Organization enrollment and account linking grant nothing by themselves. A separ
 
 ## What this release establishes
 
-CuePorch 0.7.0 is a feature and reliability release on the 0.7 line, keeping the 0.6.0 social publishing/reporting depth, automatic Vimeo Event Series discovery, and published server container image alongside 0.5.0 and 0.4.0 capabilities:
+CuePorch 0.8.0 builds on the 0.7.0 baseline with deeper governance, unified presets, AI usage reporting, and synthetic scale & live-event stress verification:
 
-- **Mechanical release gate.** `packaging/verify_release.py` checks release identity, assets and hashes, GHCR manifests and required architectures, signed/hosted receipts, exact-commit Acceptance CI, and leftover tags in one deterministic CLI, covered by 85 offline tests. `python packaging/verify_release.py --version 0.7.0 --require-arches amd64,arm64` returned `RESULT: PASS` (exit `0`). It flags the macOS Cutover CI unsigned-dev receipt difference (`macos_cutover_unsigned_dev: true`) instead of silently treating it as a signed-bytes run.
-- **Native multi-arch GHCR server container.** `ghcr.io/forkcommons/cueporch:0.7.0` (and `:latest`) is a multi-stage build (`deploy/Dockerfile`) with a Node 22 UI build stage, a Python 3.13 runtime with FFmpeg, a non-root `cueporch` user, `/data` volume, `/healthz` container healthcheck and `deploy/docker-entrypoint.sh`, published as a native `linux/amd64` + `linux/arm64` multi-arch index. `.github/workflows/container.yml` builds and smoke-tests both architectures, verifies the published manifest contains both platforms, pushes semver/`sha`/`latest` tags with provenance and SBOM, and smokes `/healthz` and `/ready` against a mounted volume. `deploy/compose.server.yml` pulls the image by default and retains a local `build` option.
-- **Installed desktop organization flows and studio draft recovery.** Installed desktop checks cover organization claim, sign-in, account-link, view-grant and withdrawal flows (`02.07`, `12.01–12.03`), and same-tab Live Studio scenes and brand drafts recover after reload.
-- **Live reliability, library actions and delivery hardening.** The live caption scheduler stops before database teardown without leaking background worker threads; email-safe GIF / thumbnail-link export (`05.10`) and atomic, deduplicated bulk delete/visibility actions (`03.07`) ship; unified account/profile navigation (`02.08`), combined player + privacy matrix hardening (`11.04`), and live Web Push delivery with endpoint validation and SSRF hardening (`06.05`) land; social metrics provider lookups run in a bounded parallel pool (`MAX_WORKERS=8`).
+- **Deeper team & organization governance (`12.03`, `15.07`):** Expanded 5-role governance matrix (`owner`, `admin`, `contributor_plus`, `contributor`, `viewer`), folder-scoped sharing rules, policy integrity, and portable governance export/import.
+- **Unified 6-kind workspace presets (`16.02`):** One `/api/presets` store and UI covering `embed`, `watch`, `theme`, `registration`, `review`, and `upload` with full lifecycle (create/edit/duplicate/default/apply/export/import/delete), safe legacy JSON decoding, and per-actor legacy upload-default isolation.
+- **AI usage & capacity reporting (`16.01`):** `ai_usage_ledger` SQLite tracking, `/api/ai/usage` JSON + CSV exports, operator/admin AI Usage summaries with non-silent soft-cap warnings, and worker lifecycle hardening.
+- **Synthetic scale & live-event stress suite (`15.04`, `15.05`, `15.08`, `15.09`):** 2,000+ video library scale benchmark, concurrent FFmpeg live streams + live captions, 120 concurrent synthetic registrants, and 1 host + 7 guest speaker Live Studio signaling tests.
+- **Mechanical release gate & multi-arch GHCR container:** `python packaging/verify_release.py --version 0.8.0 --require-arches amd64,arm64` returned `RESULT: PASS` (exit `0`) across published signed installers, native `linux/amd64` + `linux/arm64` GHCR images (`ghcr.io/forkcommons/cueporch:0.8.0` and `:latest`), hash-bound receipts, exact-commit Acceptance CI (`50556088824`), and zero leftover drafts/tags.
+- **Current from 0.7.0:** Mechanical release gate (`packaging/verify_release.py`), native multi-arch GHCR container builds, installed desktop organization flows, same-tab Live Studio draft recovery, email-safe GIF export, atomic bulk actions, unified account navigation, combined player/privacy matrix, live Web Push hardening, and bounded parallel social metrics.
 - **Current from 0.6.0:** LinkedIn Live archive publishing and consolidated social reporting across nine destinations, automatic Vimeo Event Series reconstruction with JSON inventory fallback, and the published GHCR server container image.
 - **Current from 0.5.0 and 0.4.0:** player Share dialog with click-to-share intents, PeerTube alternate-audio warning and optional auxiliary-video publishing (with a narrow live check against pinned PeerTube v8.3.2), public SEO metadata and Watch navigation completion, per-resource Vimeo migration dispositions, lead-capture form definitions, operator-inventory Event Series hardening, a WCAG 2.2 AA `@axe-core/playwright` accessibility pass, server hardening (trusted `X-Forwarded-For` rate limits without global `ProxyFix`, SQLite WAL + `foreign_keys=ON`, configurable `CUEPORCH_HTTP_THREADS`, SMTP `STARTTLS`/`SMTPS`, `/healthz` and `/ready`, `init_owner.py`, opt-in `CUEPORCH_MEDIA_KEY`), desktop diagnostics, and Docker/systemd packaging.
 

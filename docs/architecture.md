@@ -1,6 +1,6 @@
 # CuePorch architecture
 
-CuePorch 0.7.0 (tag `v0.7.0`, commit `8d61d30`, published December 18, 2026) has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. The institutional service can run from source or from the published native multi-arch GHCR container image `ghcr.io/forkcommons/cueporch:0.7.0` (`linux/amd64` and `linux/arm64`) built by `deploy/Dockerfile`. They share product code, but not the same exposure or bootstrap path. `institution.sqlite` runs with SQLite `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, `PRAGMA user_version` (`SCHEMA_VERSION`), and mtime/size-guarded `manifest.json` caching.
+CuePorch 0.8.0 (tag `v0.8.0`, commit `8e0f6ce`, published December 20, 2026) has two deployment surfaces: a loopback desktop service opened in the system browser, and an operator-managed HTTPS institutional service. The institutional service can run from source or from the published native multi-arch GHCR container image `ghcr.io/forkcommons/cueporch:0.8.0` (`linux/amd64` and `linux/arm64`) built by `deploy/Dockerfile`. They share product code, but not the same exposure or bootstrap path. `institution.sqlite` runs with SQLite `WAL` mode, `PRAGMA foreign_keys=ON`, `busy_timeout=30000`, `PRAGMA user_version` (`SCHEMA_VERSION`), and mtime/size-guarded `manifest.json` caching.
 
 [Manual](../USER-MANUAL.md#architecture) · [Operations](../OPERATIONS.md) · [Release evidence and limits](release-status.md)
 
@@ -14,7 +14,7 @@ flowchart LR
         DS --> A["Python service: Flask and Waitress (institution.py)"]
     end
     subgraph Server["Institutional HTTPS surface"]
-        C["Caddy reverse proxy (deploy/Caddyfile.example)"] --> GHCR["GHCR multi-arch image ghcr.io/forkcommons/cueporch:0.7.0 (deploy/Dockerfile)"]
+        C["Caddy reverse proxy (deploy/Caddyfile.example)"] --> GHCR["GHCR multi-arch image ghcr.io/forkcommons/cueporch:0.8.0 (deploy/Dockerfile)"]
         GHCR --> A
         COMPOSE["deploy/compose.server.yml: PostgreSQL, Redis, PeerTube, optional coturn"] --> P["PeerTube video host"]
     end
