@@ -1,4 +1,5 @@
 import { privateSettings, sharingFields, type Sharing } from "./library_privacy.js";
+import { operatorAuthHeaders } from "./team_api.js";
 
 interface UploadContext {
   available(): boolean;
@@ -191,7 +192,9 @@ export function uploadLibraryFile(
     };
     request.onerror = () => reject(new Error("Connection lost. Retry this file."));
     request.open("POST", endpoint);
-    request.setRequestHeader("Authorization", "Bearer " + credential);
+    for (const [name, value] of Object.entries(operatorAuthHeaders(credential, {}, "POST"))) {
+      request.setRequestHeader(name, value);
+    }
     request.send(data);
   });
 }
@@ -288,12 +291,12 @@ export function libraryUploader(context: UploadContext) {
     entry.status.textContent = "Uploading...";
     entry.progress.value = 0;
     const path = "/api/library/uploads/" + entry.id;
-    const authorization = {Authorization: "Bearer " + context.credential()};
+    const authorization = operatorAuthHeaders(context.credential());
     let poll: number | undefined;
     let active = true;
     async function preparing() {
       try {
-        const response = await fetch(path + "/preparation", {headers: authorization});
+        const response = await fetch(path + "/preparation", {credentials: "same-origin", headers: authorization});
         if (!active || !response.ok) return;
         const stage = await response.json();
         if (!active) return;

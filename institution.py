@@ -522,7 +522,6 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.context_processor
     def account_session_navigation():
         return {
-            "team_signed_in": has_session_cookie("team", team_origin),
             "viewer_signed_in": has_session_cookie("viewer", team_origin),
         }
     app.extensions["registration_sign_on"] = registration_return.SignOn(
@@ -560,17 +559,23 @@ def create_app(root, database, operator, institution, simulation=None, *,
             return {}
         secure = secure_site(team_origin, required=False)
         authenticated = False
+        is_manager = False
         if secure is not None and workspace_session("team", secure):
             try:
                 with tx(write=False) as con:
-                    authenticated = team_accounts.current(con, secure, touch=False) is not None
+                    row = team_accounts.current(con, secure, touch=False)
+                    authenticated = row is not None
+                    is_manager = bool(row and row["role"] in team_accounts.MANAGERS)
             except sqlite3.Error:
                 authenticated = False
+                is_manager = False
         public_deployment = bool(
             team_origin.startswith("https://")
             or not is_loopback(urlsplit(request.host_url).hostname)
         )
         return {
+            "team_signed_in": authenticated,
+            "team_manager_signed_in": is_manager,
             "team_nav_authenticated": authenticated,
             "operator_nav_hidden": public_deployment and not authenticated,
         }

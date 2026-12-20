@@ -1,4 +1,4 @@
-import {sessionMarker} from "./team_api.js";
+import {activeOperatorCredential, hasManagerSession, operatorAuthHeaders, persistOperatorCredential, sessionMarker} from "./team_api.js";
 
 type Palette = "primary" | "accent" | "icon" | "text" | "background";
 export interface BrandClip {work: string; cut: string; start: number; end: number}
@@ -41,12 +41,15 @@ let localLogo: string | null = null;
 let customFont: string | null = null;
 let busy = false;
 const signedInTeam = document.body.dataset.brandKitTeam === "yes";
+const managerSession = hasManagerSession();
 key.value = signedInTeam ? sessionMarker : sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(key);
 
 async function call<T>(url: string, method = "GET", data?: object | FormData): Promise<T> {
-  const headers: Record<string, string> = {Authorization: "Bearer " + key.value};
-  if (data && !(data instanceof FormData)) headers["Content-Type"] = "application/json";
-  const response = await fetch(url, {method, headers, body: data instanceof FormData ? data : data ? JSON.stringify(data) : undefined});
+  const extra: Record<string, string> = {};
+  if (data && !(data instanceof FormData)) extra["Content-Type"] = "application/json";
+  const headers = operatorAuthHeaders(activeCredential(), extra, method);
+  const response = await fetch(url, {method, headers, credentials: "same-origin", body: data instanceof FormData ? data : data ? JSON.stringify(data) : undefined});
   if (!response.ok) {
     const error = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
     throw new Error(error?.textContent || `Request failed (${response.status}).`);
@@ -126,9 +129,9 @@ async function openEditor() {
   const items = await call<LibraryItem[]>("/api/library");
   library = items.filter(item => !item.asset_type || item.asset_type === "video");
   await refresh();
-  if (!signedInTeam) sessionStorage.setItem("cueporchOperator", key.value);
+  if (!signedInTeam) persistOperatorCredential(key.value);
   editor.hidden = false;
-  access.hidden = true;
+  if (!managerSession || key.value) access.hidden = true;
 }
 
 access.onsubmit = event => { event.preventDefault(); void perform(openEditor); };
@@ -191,4 +194,4 @@ remove.onclick = () => {
     status.textContent = "Brand kit removed.";
   });
 };
-if (key.value) void perform(openEditor);
+if (activeCredential()) void perform(openEditor);

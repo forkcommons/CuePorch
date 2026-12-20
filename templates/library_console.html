@@ -6,14 +6,16 @@
   <title>Library · CuePorch</title>
   <link rel="stylesheet" href="/static/cueporch.css">
 </head>
-<body data-public-url="{{ public_url }}">
+<body data-public-url="{{ public_url }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% include "operator_navigation.html" %}
   <nav aria-label="Operator">
     <a href="/operator/migration">Move from Vimeo</a> · <a href="/operator/record">Record Studio</a>
   </nav>
   <h1>Library</h1>
+  {% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <label>Operator credential <input type="password" id="key"></label>
   <button id="load" type="button">Load library</button>
+  {% if team_manager_signed_in %}</details>{% endif %}
   <button id="exportMap" type="button">Download embed map</button>
   <button id="publishImports" type="button">Publish eligible Vimeo imports</button>
   <p id="result" role="status"></p>

@@ -6,7 +6,7 @@
   <link rel="stylesheet" href="/static/cueporch.css">
   <title>Analytics · CuePorch</title>
 </head>
-<body>
+<body data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% if team_folder %}
   <nav aria-label="Team Library"><a href="/team">Team Library</a></nav>
   {% else %}
@@ -14,10 +14,12 @@
   {% endif %}
   <h1>{{ team_folder ~ " analytics" if team_folder else "Analytics" }}</h1>
   {% if not team_folder %}<p><a href="/operator/analytics/social">Social analytics</a></p>{% endif %}
+  {% if not team_folder and team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <form id="reportIdentity"{% if team_folder %} hidden{% endif %}>
     <label>Operator credential <input id="reportKey" type="password" autocomplete="current-password" required></label>
     <button>Open analytics</button>
   </form>
+  {% if not team_folder and team_manager_signed_in %}</details>{% endif %}
   <p id="reportStatus" role="status"></p>
   <main id="analyticsDashboard" data-report-base="{{ report_base or '' }}" hidden>
     <form id="reportControls">

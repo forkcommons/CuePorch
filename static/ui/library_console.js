@@ -4,6 +4,7 @@ import { renderCommentText } from "./review_comment_text.js";
 import { folderChoices, libraryUploader, readUploadPrivacy, uploadMetadataFields } from "./library_upload.js";
 import { saveEmbedMap } from "./embed_map.js";
 import { openPrivacy, privateSettings, sharingFields } from "./library_privacy.js";
+import { activeOperatorCredential, hasManagerSession, operatorAuthHeaders, persistOperatorCredential } from "./team_api.js";
 const key = document.querySelector("#key");
 const deleteFolder = document.querySelector("#deleteFolder");
 const deleteWorks = document.querySelector("#deleteWorks");
@@ -65,6 +66,7 @@ const folderParent = document.querySelector("#folderParent");
 const folderError = document.querySelector("#folderError");
 const saveFolder = document.querySelector("#saveFolder");
 key.value = sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(key);
 let works = [];
 let folders = [];
 let current = null;
@@ -78,11 +80,8 @@ let closeCardPreview;
 function request(path, method = "GET", body, headers = {}) {
     return fetch(path, {
         method,
-        headers: {
-            Authorization: "Bearer " + key.value,
-            "Content-Type": "application/json",
-            ...headers,
-        },
+        credentials: "same-origin",
+        headers: operatorAuthHeaders(activeCredential(), { "Content-Type": "application/json", ...headers }, method),
         body: body ? JSON.stringify(body) : undefined,
     });
 }
@@ -1231,7 +1230,8 @@ async function reviewLinksDialog(work) {
             form.append("logo", newLogo);
             const response = await completed(await fetch("/api/review-logos", {
                 method: "POST",
-                headers: { Authorization: "Bearer " + key.value },
+                credentials: "same-origin",
+                headers: operatorAuthHeaders(activeCredential(), {}, "POST"),
                 body: form,
             }));
             reviewLogo = (await response.json()).logo;
@@ -1570,7 +1570,8 @@ async function manageReviewFeedback(work, link, back) {
                 formData.append('source_cut', cut);
             const response = await fetch(target + '/vimeo-comments.csv', {
                 method: 'POST',
-                headers: { Authorization: 'Bearer ' + key.value },
+                credentials: 'same-origin',
+                headers: operatorAuthHeaders(activeCredential(), {}, 'POST'),
                 body: formData,
             });
             if (response.status === 409 &&
@@ -1649,7 +1650,8 @@ async function thumbnailDialog(work) {
         data.append("image", image);
         await save(await fetch(endpoint, {
             method: "POST",
-            headers: { Authorization: "Bearer " + key.value },
+            credentials: "same-origin",
+            headers: operatorAuthHeaders(activeCredential(), {}, "POST"),
             body: data,
         }));
     });
@@ -1731,7 +1733,8 @@ async function versionsDialog(work) {
         inputs.append("current", current);
         await save(fetch(endpoint, {
             method: "POST",
-            headers: { Authorization: "Bearer " + key.value },
+            credentials: "same-origin",
+            headers: operatorAuthHeaders(activeCredential(), {}, "POST"),
             body: inputs,
         }), "New version saved.");
     });
@@ -2066,7 +2069,7 @@ function renderLibraryHeader(data) {
     el.replaceChildren(...nodes);
 }
 async function loadLibraryHeader() {
-    const currentKey = key.value;
+    const currentKey = activeCredential();
     if (loadedHeaderKey === currentKey)
         return;
     const epoch = ++headerEpoch;
@@ -2276,7 +2279,7 @@ let slackResult = linked.get("slack");
 let linkedFolder = slackResult ? null : linked.get("folder");
 action(loadButton, async () => {
     await load();
-    sessionStorage.setItem("cueporchOperator", key.value);
+    persistOperatorCredential(key.value);
     result.textContent = "Library loaded.";
     if (linkedFolder) {
         const destination = folders.find(item => item.id === linkedFolder);
@@ -2304,7 +2307,7 @@ action(loadButton, async () => {
         await fromWorkspace(work, next);
     }
 });
-if (key.value && (focusNewProject || workspaceSearch || section === "Recently deleted" || linkedFolder || slackResult || linked.has("work") && workspaceAction)) {
+if (hasManagerSession() || (key.value && (focusNewProject || workspaceSearch || section === "Recently deleted" || linkedFolder || slackResult || linked.has("work") && workspaceAction))) {
     loadButton.click();
 }
 async function fromWorkspace(work, next) {

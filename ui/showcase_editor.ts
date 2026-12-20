@@ -1,5 +1,5 @@
 import { setupRegistration } from "./video_registration.js";
-import { checked, teamRequest } from "./team_api.js";
+import { activeOperatorCredential, checked, hasManagerSession, operatorAuthHeaders, persistOperatorCredential, teamRequest } from "./team_api.js";
 
 type Value = string | boolean | null | string[];
 type Settings = Record<string, Value> & {
@@ -77,12 +77,14 @@ let selected: string[] = [];
 let busy = false;
 let viewers: Viewers | undefined;
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(credential);
 
 async function fetchResult(path: string, method = "GET", body?: object | FormData) {
-  const headers: Record<string, string> = {Authorization: "Bearer " + credential.value};
+  const extra: Record<string, string> = {};
   const payload = body instanceof FormData ? body : body ? JSON.stringify(body) : undefined;
-  if (body && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
-  const response = await fetch(path, {method, headers, body: payload});
+  if (body && !(body instanceof FormData)) extra["Content-Type"] = "application/json";
+  const headers = operatorAuthHeaders(activeCredential(), extra, method);
+  const response = await fetch(path, {method, headers, credentials: "same-origin", body: payload});
   if (!response.ok) {
     const explanation = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
     throw new Error(explanation?.textContent || `Request failed (${response.status})`);
@@ -99,7 +101,7 @@ function endpoint() { return "/api/showcases/" + encodeURIComponent(current.id);
 
 async function invitedViewers(method = "GET", values = {}) {
   const path = "channels/" + encodeURIComponent(current.id) + "/viewers";
-  const response = await checked(await teamRequest(path, method, values, credential.value));
+  const response = await checked(await teamRequest(path, method, values, activeCredential()));
   return await response.json() as Viewers;
 }
 
@@ -327,14 +329,14 @@ async function action(work: () => Promise<void>, success = "") {
 async function signIn() {
   showcases = await request<Showcase[]>("/api/showcases");
   library = (await request<Work[]>("/api/library")).filter((work) => work.asset_type === "video");
-  sessionStorage.setItem("cueporchOperator", credential.value);
+  persistOperatorCredential(credential.value);
   updateList(new URLSearchParams(location.search).get("select") || undefined);
   workspace.hidden = false;
-  identify.hidden = true;
+  if (!hasManagerSession() || credential.value) identify.hidden = true;
 }
 
 identify.onsubmit = (event) => { event.preventDefault(); void action(signIn); };
-if (credential.value) void action(signIn);
+if (activeCredential()) void action(signIn);
 picker.onchange = () => updateList(picker.value);
 field("visibility").onchange = visibility;
 form.addEventListener("input", renderSearchPreview);

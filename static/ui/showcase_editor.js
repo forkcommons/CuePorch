@@ -1,5 +1,5 @@
 import { setupRegistration } from "./video_registration.js";
-import { checked, teamRequest } from "./team_api.js";
+import { activeOperatorCredential, checked, hasManagerSession, operatorAuthHeaders, persistOperatorCredential, teamRequest } from "./team_api.js";
 const identify = document.querySelector("#showcaseIdentify");
 const credential = identify.elements.namedItem("credential");
 const workspace = document.querySelector("#showcaseWorkspace");
@@ -47,12 +47,14 @@ let selected = [];
 let busy = false;
 let viewers;
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(credential);
 async function fetchResult(path, method = "GET", body) {
-    const headers = { Authorization: "Bearer " + credential.value };
+    const extra = {};
     const payload = body instanceof FormData ? body : body ? JSON.stringify(body) : undefined;
     if (body && !(body instanceof FormData))
-        headers["Content-Type"] = "application/json";
-    const response = await fetch(path, { method, headers, body: payload });
+        extra["Content-Type"] = "application/json";
+    const headers = operatorAuthHeaders(activeCredential(), extra, method);
+    const response = await fetch(path, { method, headers, credentials: "same-origin", body: payload });
     if (!response.ok) {
         const explanation = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
         throw new Error(explanation?.textContent || `Request failed (${response.status})`);
@@ -66,7 +68,7 @@ async function request(path, method = "GET", body) {
 function endpoint() { return "/api/showcases/" + encodeURIComponent(current.id); }
 async function invitedViewers(method = "GET", values = {}) {
     const path = "channels/" + encodeURIComponent(current.id) + "/viewers";
-    const response = await checked(await teamRequest(path, method, values, credential.value));
+    const response = await checked(await teamRequest(path, method, values, activeCredential()));
     return await response.json();
 }
 async function loadInvitations() {
@@ -285,13 +287,14 @@ async function action(work, success = "") {
 async function signIn() {
     showcases = await request("/api/showcases");
     library = (await request("/api/library")).filter((work) => work.asset_type === "video");
-    sessionStorage.setItem("cueporchOperator", credential.value);
+    persistOperatorCredential(credential.value);
     updateList(new URLSearchParams(location.search).get("select") || undefined);
     workspace.hidden = false;
-    identify.hidden = true;
+    if (!hasManagerSession() || credential.value)
+        identify.hidden = true;
 }
 identify.onsubmit = (event) => { event.preventDefault(); void action(signIn); };
-if (credential.value)
+if (activeCredential())
     void action(signIn);
 picker.onchange = () => updateList(picker.value);
 field("visibility").onchange = visibility;

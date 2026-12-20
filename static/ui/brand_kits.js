@@ -1,4 +1,4 @@
-import { sessionMarker } from "./team_api.js";
+import { activeOperatorCredential, hasManagerSession, operatorAuthHeaders, persistOperatorCredential, sessionMarker } from "./team_api.js";
 const path = "/api/library/brand-kits";
 const fields = ["primary", "accent", "icon", "text", "background", "font"];
 const access = document.querySelector("#brandKitAccess");
@@ -23,12 +23,15 @@ let localLogo = null;
 let customFont = null;
 let busy = false;
 const signedInTeam = document.body.dataset.brandKitTeam === "yes";
+const managerSession = hasManagerSession();
 key.value = signedInTeam ? sessionMarker : sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(key);
 async function call(url, method = "GET", data) {
-    const headers = { Authorization: "Bearer " + key.value };
+    const extra = {};
     if (data && !(data instanceof FormData))
-        headers["Content-Type"] = "application/json";
-    const response = await fetch(url, { method, headers, body: data instanceof FormData ? data : data ? JSON.stringify(data) : undefined });
+        extra["Content-Type"] = "application/json";
+    const headers = operatorAuthHeaders(activeCredential(), extra, method);
+    const response = await fetch(url, { method, headers, credentials: "same-origin", body: data instanceof FormData ? data : data ? JSON.stringify(data) : undefined });
     if (!response.ok) {
         const error = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("p");
         throw new Error(error?.textContent || `Request failed (${response.status}).`);
@@ -113,9 +116,10 @@ async function openEditor() {
     library = items.filter(item => !item.asset_type || item.asset_type === "video");
     await refresh();
     if (!signedInTeam)
-        sessionStorage.setItem("cueporchOperator", key.value);
+        persistOperatorCredential(key.value);
     editor.hidden = false;
-    access.hidden = true;
+    if (!managerSession || key.value)
+        access.hidden = true;
 }
 access.onsubmit = event => { event.preventDefault(); void perform(openEditor); };
 document.querySelector("#newBrandKit").onclick = () => { if (!busy)
@@ -179,5 +183,5 @@ remove.onclick = () => {
         status.textContent = "Brand kit removed.";
     });
 };
-if (key.value)
+if (activeCredential())
     void perform(openEditor);

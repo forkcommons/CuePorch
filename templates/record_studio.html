@@ -8,15 +8,17 @@
 </head>
 <body data-event-broadcast="{{ broadcast_endpoint or '' }}" data-scene-endpoint="{{ scene_endpoint or '' }}" data-event-health="{{ health_endpoint or '' }}"
       data-speaker-endpoint="{{ speaker_endpoint or '' }}" data-public-url="{{ speaker_public_url or '' }}"
-      data-engagement-endpoint="{{ engagement_endpoint or '' }}" {% if embedded %}data-embedded="timeline"{% endif %}>
+      data-engagement-endpoint="{{ engagement_endpoint or '' }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}" {% if embedded %}data-embedded="timeline"{% endif %}>
   {% if not embedded %}
   {% include "operator_navigation.html" %}
   {% endif %}
   <h1>{{ "Live Studio" if broadcast_endpoint else "Record Studio" }}</h1>
+  {% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <form id="recordIdentity">
     <label>Operator credential <input id="recordKey" type="password" autocomplete="current-password" required></label>
     <button type="submit">Open Studio</button>
   </form>
+  {% if team_manager_signed_in %}</details>{% endif %}
   <p id="recordStatus" role="status"></p>
   <main id="recordStudio" hidden>
     {% if broadcast_endpoint %}

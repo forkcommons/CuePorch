@@ -6,14 +6,16 @@
   <title>Live events · CuePorch</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
 </head>
-<body class="live-events" data-public-url="{{ public_url }}">
+<body class="live-events" data-public-url="{{ public_url }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% include "operator_navigation.html" %}
   <nav aria-label="Production"><a href="/operator/record">Record Studio</a> <a href="/operator/event-series">Event series</a></nav>
   <h1>Live events</h1>
+  {% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <form id="eventsIdentify">
     <label>Operator credential <input name="credential" type="password" autocomplete="current-password" required></label>
     <button type="submit">Open live events</button>
   </form>
+  {% if team_manager_signed_in %}</details>{% endif %}
   <p role="status" id="eventsStatus"></p>
   <main id="eventsWorkspace" hidden>
     <p id="eventsHost" hidden>Connect a live-enabled PeerTube server from CuePorch setup to prepare an encoder.</p>

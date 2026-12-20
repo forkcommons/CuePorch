@@ -2629,7 +2629,6 @@ class VimeoFolderMigration(unittest.TestCase):
                                        data=dict(invitation=code, name="Existing member", password="admin-password"))
             self.assertEqual(201, joined.status, joined.text())
             page.goto(self.base + "/operator/migration")
-            page.locator("#key").fill(self.operator)
             page.get_by_role("button", name="Preview transfer").click()
             expect(page.locator("#status")).to_have_text("inventoried", timeout=15000)
 

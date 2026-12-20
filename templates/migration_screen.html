@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Move from Vimeo · CuePorch</title>
-        <body>{% include "skip_link.html" %}{% include "operator_navigation.html" %}
-        <main id="main-content" tabindex="-1"><h1>Move from Vimeo</h1><form><label>Operator credential <input type="password" id="key"></label>
+        <body data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">{% include "skip_link.html" %}{% include "operator_navigation.html" %}
+        <main id="main-content" tabindex="-1"><h1>Move from Vimeo</h1><form>{% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}<label>Operator credential <input type="password" id="key"></label>{% if team_manager_signed_in %}</details>{% endif %}
         <label>Vimeo account owner token <input type="password" id="source"></label>
         <button type="button" id="inventory">Preview transfer</button><button type="button" id="transfer">Transfer privately</button>
         </form><p role="status" id="status"></p><p id="migrationSummary" aria-live="polite"></p>

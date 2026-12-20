@@ -11,6 +11,7 @@ import { setupEventMail } from "./event_mail.js";
 import { setupAttendeeCsv } from "./attendee_csv.js";
 import { setupEventRoster } from "./event_roster.js";
 import { interpreterControls } from "./event_interpreters.js";
+import { activeOperatorCredential, hasManagerSession, operatorAuthHeaders, persistOperatorCredential } from "./team_api.js";
 const element = (id) => document.getElementById(id);
 const input = (id) => element(id);
 const button = (id) => element(id);
@@ -210,16 +211,18 @@ let pending = false;
 let program;
 let programSources = [];
 credential.value = sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(credential);
 async function request(path, method = "GET", body, integration = false) {
-    const headers = { Authorization: "Bearer " + credential.value };
+    const extra = {};
     const multipart = body instanceof FormData;
     if (body && !multipart)
-        headers["Content-Type"] = "application/json";
+        extra["Content-Type"] = "application/json";
     if (integration)
-        headers["X-CuePorch-Integration"] = "1";
+        extra["X-CuePorch-Integration"] = "1";
     if (body && path.startsWith("/api/operator/live-api/reporting-workspaces"))
-        headers["X-CuePorch-Team"] = "1";
-    const result = await fetch(path, { method, headers, body: multipart ? body : body ? JSON.stringify(body) : undefined });
+        extra["X-CuePorch-Team"] = "1";
+    const headers = operatorAuthHeaders(activeCredential(), extra, method);
+    const result = await fetch(path, { method, headers, credentials: "same-origin", body: multipart ? body : body ? JSON.stringify(body) : undefined });
     if (!result.ok) {
         const detail = new DOMParser().parseFromString(await result.text(), "text/html").querySelector("p")?.textContent;
         throw new Error(detail || `Request failed (${result.status})`);
@@ -321,7 +324,7 @@ async function refreshEncoderPreview() {
 window.setInterval(() => { if (!document.hidden)
     void refreshEncoderPreview(); }, 3000);
 async function downloadEventFile(path, filename) {
-    const response = await fetch(path, { headers: { Authorization: "Bearer " + credential.value } });
+    const response = await fetch(path, { credentials: "same-origin", headers: operatorAuthHeaders(activeCredential()) });
     if (!response.ok)
         throw new Error("Could not download the event report.");
     const link = document.createElement("a");
@@ -652,8 +655,9 @@ async function load() {
         query.set("to", ending.value);
     const calendar = await request(root + "?" + query);
     readCalendar(calendar);
-    sessionStorage.setItem("cueporchOperator", credential.value);
-    identify.hidden = true;
+    persistOperatorCredential(credential.value);
+    if (!hasManagerSession() || credential.value)
+        identify.hidden = true;
     workspace.hidden = false;
     if (startNew) {
         startNew = false;
@@ -728,7 +732,7 @@ async function load() {
     }
 }
 identify.onsubmit = (event) => { event.preventDefault(); void action(load); };
-if (credential.value)
+if (activeCredential())
     void action(load);
 button("calendarRefresh").onclick = () => void action(load);
 function openEditor(current) {
@@ -879,7 +883,8 @@ button("exportEventRegions").onclick = () => void action(async () => {
     if (!editing)
         return;
     const response = await fetch(`${root}/${editing.id}/regions/export`, {
-        headers: { Authorization: "Bearer " + credential.value },
+        credentials: "same-origin",
+        headers: operatorAuthHeaders(activeCredential()),
     });
     if (!response.ok)
         throw new Error("Could not download the saved locations.");
