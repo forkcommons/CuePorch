@@ -112,6 +112,13 @@ def workspace_session(kind, secure):
     return cookie_session(scoped) or cookie_session(legacy)
 
 
+def has_session_cookie(kind, public_origin=""):
+    secure = secure_site(public_origin, required=False)
+    if secure is None:
+        return False
+    return workspace_session(kind, secure) is not None
+
+
 def workspace_session_cookie(response, kind, secure, lifetime, token):
     legacy = account_cookie(kind, secure)
     scoped = f"{legacy}-{current_app.config['WORKSPACE_COOKIE_SCOPE']}"

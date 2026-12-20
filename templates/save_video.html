@@ -1,4 +1,4 @@
-<div class="save-video" data-save-video data-kind="{{ save_kind }}" data-slug="{{ save_slug }}">
+<div class="save-video" data-save-video data-kind="{{ save_kind }}" data-slug="{{ save_slug }}"{% if viewer_signed_in is defined %} data-signed-in="{{ 'true' if viewer_signed_in else 'false' }}"{% endif %}>
   {% if creator %}
     {% if show_avatar | default(false) and creator.avatar %}
       <img src="{{ url_for('creator_public_avatar', handle=creator.handle, digest=creator.avatar) }}"

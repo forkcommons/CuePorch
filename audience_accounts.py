@@ -170,13 +170,17 @@ def register(app, tx, origin_url, operator, listing, action, staff, current_team
 
     @app.get("/account")
     def viewer_account_page():
-        scheme()
+        secure = scheme()
         destination = request.args.get("next", "")
+        session = browser_session(secure)
         with tx() as con:
             links = team_branding.policy_links(con)
-            language_context = viewer_locale.template_context(viewing_preferences(con))
+            account = current(con, session, required=False) if session else None
+            preferences = account_preferences(con, account["id"]) if account else content_rating.PREFERENCE_DEFAULT
+            language_context = viewer_locale.template_context(preferences)
         return private(render_template("viewer_account.html", policy_links=links, content_choices=content_rating.PREFERENCE_CHOICES,
                                        can_recover=bool(email_security.config),
+                                       viewer_signed_in=bool(account),
                                        destination=destination if VIEWER_RETURN_PATH.fullmatch(destination) else "",
                                        browser_language=viewer_locale.choose({}), **language_context))
 

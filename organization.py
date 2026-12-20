@@ -1100,7 +1100,7 @@ def _invitation_path(token, purpose="claim", reset=False):
 
 
 def _invitation_url(token, purpose="claim", reset=False, base=None):
-    return (base or request.host_url).rstrip("/") + _invitation_path(token, purpose, reset)
+    return (base or network_runtime.public_origin()).rstrip("/") + _invitation_path(token, purpose, reset)
 
 
 def _invitation_response(member, token, purpose="claim", reset=False, base=None):

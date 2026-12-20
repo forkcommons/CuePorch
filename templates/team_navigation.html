@@ -36,7 +36,7 @@
 ] %}
 <details class="operator-navigation" open>
   <summary>Workspace navigation</summary>
-  <nav aria-label="Team workspace navigation" data-team-navigation>
+  <nav aria-label="Team workspace navigation" data-team-navigation{% if team_signed_in is defined %} data-signed-in="{{ 'true' if team_signed_in else 'false' }}"{% endif %}>
     {% set available = {
       'Organization identity': organization_identity_available|default(false),
       'Organization account link': organization_account_link_available|default(false),

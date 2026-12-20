@@ -91,11 +91,16 @@ export function showTeamNavigation(member, operator = false, identity = false) {
     if (member?.workspaces || !member)
         showWorkspaceSwitcher(member?.workspaces ?? []);
 }
-export async function refreshTeamNavigation() {
-    const result = await teamRequest("account");
-    if (result.ok) {
-        showTeamNavigation(await result.json());
-        return;
+export async function refreshTeamNavigation(force = false) {
+    const nav = navigation?.querySelector("[data-team-navigation]");
+    if (force || nav?.dataset.signedIn !== "false") {
+        const result = await teamRequest("account");
+        if (result.ok) {
+            if (nav)
+                nav.dataset.signedIn = "true";
+            showTeamNavigation(await result.json());
+            return;
+        }
     }
     const credential = sessionStorage.getItem("cueporchOperator");
     if (credential && credential !== sessionMarker && (await teamRequest("settings", "GET", {}, credential)).ok) {

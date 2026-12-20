@@ -973,8 +973,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
 
     @app.get("/api/public/oembed")
     def public_oembed():
-        parsed = library_embed.parse_oembed_url(team_origin, request.args.get("url"))
-        if parsed is None or team_origin == "Unknown":
+        canonical_origin = network_runtime.public_origin(team_origin)
+        oembed_origin = canonical_origin if (team_origin != "Unknown" or canonical_origin.startswith("https://")) else "Unknown"
+        parsed = library_embed.parse_oembed_url(oembed_origin, request.args.get("url"))
+        if parsed is None or oembed_origin == "Unknown":
             abort(404)
         if request.args.get("format", "json") != "json":
             abort(501)
@@ -994,7 +996,7 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 abort(404)
             if not public_oembed_eligible(con, work, permits):
                 abort(404)
-            body = library_embed.oembed_video(team_origin, uid, title_for(con, work), start, maxwidth, maxheight)
+            body = library_embed.oembed_video(oembed_origin, uid, title_for(con, work), start, maxwidth, maxheight)
         response = make_response(body)
         response.cache_control.no_store = True
         return response
@@ -1236,9 +1238,10 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 appearance is None or (appearance["chapters"] and appearance["allow_seek"])
             ) else []
             rating_preferences = preferences or content_rating.PREFERENCE_DEFAULT
-            recommendation_viewer = (
-                current_viewer(con, required=False) if can_watch and engagement else None
+            viewer_row = (
+                current_viewer(con, required=False) if can_watch and not embed else None
             )
+            recommendation_viewer = viewer_row if engagement else None
             def recommendation_candidate(item, access):
                 candidate_id = item["id"]
                 handoff = library_peer_handoff.get(con, candidate_id)
@@ -1302,11 +1305,12 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
                 registration_view["salesforce_video_engagement_consent"] = salesforce.engagement_offer(con, work, form, enrollment_scope)
             indexable = (can_watch and mode == "public" and not embed and alias_slug is None and group_slug is None
                          and unrestricted_for_search(con, uid))
+            canonical_origin = network_runtime.public_origin(team_origin)
             search_metadata = None
-            if indexable and team_origin.startswith("https://"):
+            if indexable and canonical_origin.startswith("https://"):
                 image = selected_thumbnail(con, work)
                 search_metadata = public_search_metadata.metadata(
-                    team_origin, url_for("watch", kind="work", slug=uid), title,
+                    canonical_origin, url_for("watch", kind="work", slug=uid), title,
                     details.get("description", "") if not appearance or appearance["description"] else "",
                     image=url_for("discovery_cover", kind="work", slug=uid, digest=image) if image else None,
                     upload_date=upload_date,
@@ -1321,14 +1325,16 @@ def register(app, tx, staff, action, read_works, root, title_for, operator, perm
         if high_sdr_source:
             source, high_sdr_height = high_sdr_source
             high_sdr_token = sdr_serializer.dumps([playback_token, surface, source.name])
+        oembed_origin = canonical_origin if (team_origin != "Unknown" or canonical_origin.startswith("https://")) else "Unknown"
         oembed_discovery = (
-            library_embed.oembed_url(team_origin, uid)
+            library_embed.oembed_url(oembed_origin, uid)
             if not embed and mode == "public" and settings["embed"] == "anywhere"
             and form is None and alias_slug is None and group_scope is None
             else None
         )
         response = make_response(
             render_template("library_watch.html", work=uid, title=title, oembed_discovery=oembed_discovery, embed=embed,
+                            public_origin=canonical_origin, viewer_signed_in=bool(viewer_row),
                             sdk_id=work.get("source_id") if work.get("provider") == "vimeo" and str(work.get("source_id", "")).isdigit() else uid,
                             search_metadata=search_metadata,
                             save_kind="work" if can_watch and mode == "public" and not embed else None, save_slug=uid,

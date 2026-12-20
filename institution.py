@@ -70,7 +70,7 @@ import facebook_live
 import linkedin_live
 import youtube_live
 import event_webhooks
-from browser_account_security import private, same_origin, secure_site
+from browser_account_security import has_session_cookie, private, same_origin, secure_site
 import community_analytics
 import creator_profiles
 import creator_private_mode
@@ -516,6 +516,13 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     configured_origin = os.environ.get("CUEPORCH_PUBLIC_URL", "")
     team_origin = library_analytics.source_origin(configured_origin)
+
+    @app.context_processor
+    def account_session_navigation():
+        return {
+            "team_signed_in": has_session_cookie("team", team_origin),
+            "viewer_signed_in": has_session_cookie("viewer", team_origin),
+        }
     app.extensions["registration_sign_on"] = registration_return.SignOn(
         tx, operator, team_origin, app.extensions["account_reset_delivery"],
     )
@@ -2571,7 +2578,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
                              and library_privacy.unrestricted_for_search(con, slug))
             if indexable:
                 search_metadata = public_search_metadata.metadata(
-                    team_origin, url_for("watch", kind=kind, slug=slug), row["description"] or slug,
+                    network_runtime.public_origin(team_origin), url_for("watch", kind=kind, slug=slug),
+                    row["description"] or slug,
                 )
         if not row:
             abort(404)
@@ -3093,7 +3101,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 "external_page",
             ]
         )
-        base = os.environ.get("CUEPORCH_PUBLIC_URL", request.url_root).rstrip("/")
+        base = network_runtime.public_origin(team_origin)
         for w in data["works"]:
             kind = routes.get(w["id"])
             prefix = kind + "/" + w["id"] if kind else ""
@@ -3131,7 +3139,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/operator/library")
     def library_console():
         return render_template(
-            "library_console.html", public_url=os.environ.get("CUEPORCH_PUBLIC_URL", "")
+            "library_console.html", public_url=network_runtime.public_origin(team_origin)
         )
 
     @app.get("/operator/wordpress-media-picker")
@@ -3143,7 +3151,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @app.get("/operator/videos/<uuid:work>")
     def operator_video(work):
-        return render_template("video_details.html", work=str(work), public_url=os.environ.get("CUEPORCH_PUBLIC_URL", ""))
+        return render_template("video_details.html", work=str(work), public_url=network_runtime.public_origin(team_origin))
 
     @app.get("/operator/videos/<uuid:work>/appearance")
     def operator_appearance(work):
