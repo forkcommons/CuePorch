@@ -1,54 +1,54 @@
 {% set active = request.path %}
+{% set destinations = [
+  ('Team workspace', '/team', active == '/team' or active.startswith(('/team/video/', '/operator/videos/')), none),
+  ('All videos', url_for('catalog'), false, none),
+  ('Staff Picks', url_for('catalog', section='picks'), false, none),
+  ('Watch Later', url_for('watch_later_page'), false, none),
+  ('Liked videos', url_for('liked_videos_page'), false, none),
+  ('Collections', url_for('viewer_collections_page'), false, none),
+  ('Categories', url_for('catalog', section='categories'), false, none),
+  ('Channels', url_for('catalog', section='channels'), false, none),
+  ('Groups', url_for('community_groups_page'), false, none),
+  ('Viewer account', url_for('viewer_account_page'), false, none),
+  ('Help center', url_for('help_center', team=1), active.startswith('/help'), none),
+  ("What's New", url_for('whats_new', team=1), active.startswith('/whats-new'), none),
+  ('Account security', url_for('team_security_page'), active == url_for('team_security_page'), none),
+  ('My connected apps', '/team/integrations', active == '/team/integrations', none),
+  ('Channel curation', '/team/channels', active == '/team/channels', none),
+  ('Edit creator profile', '/team/profile', active == '/team/profile', 'creator'),
+  ('Operator console', '/operator', false, 'manager'),
+  ('Manage Library', '/operator/library', false, 'manager'),
+  ('Showcases', '/operator/showcases', false, 'manager'),
+  ('Manage team members', '/team/members', active == '/team/members', 'manager'),
+  ('Team settings', '/team/settings', active == '/team/settings', 'manager'),
+  ('Presets', '/team/presets?team=1', active == '/team/presets', 'owner'),
+  ('Preset transfer', '/operator/presets?team=1', active == '/operator/presets', 'manager'),
+  ('Session controls', '/team/session-policy', active == '/team/session-policy', 'manager'),
+  ('Organization identity', '/team/organization-link', active == '/team/organization-link', none),
+  ('Organization account link', '/team/account-link', active == '/team/account-link', none),
+  ('Organization members', '/team/organization', active == '/team/organization', 'owner'),
+  ('Sharing restrictions', '/team/sharing-policy', active == '/team/sharing-policy', 'owner'),
+  ('AI settings', '/team/ai', active == '/team/ai', 'owner'),
+  ('Team analytics', '/team/analytics', active == '/team/analytics', 'manager'),
+  ('Single sign-on', '/team/identity', active == '/team/identity', 'identity'),
+  ('Manage workspace links', '/team/workspaces', active == '/team/workspaces', 'manager'),
+  ('Brand kits', url_for('brand_kits_page', team=1), active == '/operator/brand-kits', 'manager')
+] %}
 {% set available = {
   'Organization identity': organization_identity_available|default(false),
   'Organization account link': organization_account_link_available|default(false),
   'Organization members': organization_members_available|default(false)
 } %}
-{% set content_items = [
-  ('Team workspace', '/team', active == '/team' or active.startswith(('/team/video/', '/operator/videos/')), none),
-  ('Operator console', '/operator', false, 'manager'),
-  ('Manage Library', '/operator/library', false, 'manager'),
-  ('Showcases', '/operator/showcases', false, 'manager'),
-  ('Channel curation', '/team/channels', active == '/team/channels', none)
-] %}
-{% set insight_items = [
-  ('Team analytics', '/team/analytics', active == '/team/analytics', 'manager')
-] %}
-{% set workspace_items = [
-  ('Manage team members', '/team/members', active == '/team/members', 'manager'),
-  ('Team settings', '/team/settings', active == '/team/settings', 'manager'),
-  ('Organization identity', '/team/organization-link', active == '/team/organization-link', none),
-  ('Organization account link', '/team/account-link', active == '/team/account-link', none),
-  ('Organization members', '/team/organization', active == '/team/organization', 'owner'),
-  ('Edit creator profile', '/team/profile', active == '/team/profile', 'creator'),
-  ('Presets', '/team/presets?team=1', active == '/team/presets', 'owner'),
-  ('Preset transfer', '/operator/presets?team=1', active == '/operator/presets', 'manager'),
-  ('Brand kits', url_for('brand_kits_page', team=1), active == '/operator/brand-kits', 'manager'),
-  ('My connected apps', '/team/integrations', active == '/team/integrations', none),
-  ('Session controls', '/team/session-policy', active == '/team/session-policy', 'manager'),
-  ('Sharing restrictions', '/team/sharing-policy', active == '/team/sharing-policy', 'owner'),
-  ('AI settings', '/team/ai', active == '/team/ai', 'owner'),
-  ('Single sign-on', '/team/identity', active == '/team/identity', 'identity'),
-  ('Account security', url_for('team_security_page'), active == url_for('team_security_page'), none),
-  ('Manage workspace links', '/team/workspaces', active == '/team/workspaces', 'manager')
-] %}
-{% set watch_primary = [
-  ('All videos', url_for('catalog'), false, none),
-  ('Staff Picks', url_for('catalog', section='picks'), false, none),
-  ('Categories', url_for('catalog', section='categories'), false, none),
-  ('Channels', url_for('catalog', section='channels'), false, none)
-] %}
-{% set watch_more = [
-  ('Watch Later', url_for('watch_later_page'), false, none),
-  ('Liked videos', url_for('liked_videos_page'), false, none),
-  ('Collections', url_for('viewer_collections_page'), false, none),
-  ('Groups', url_for('community_groups_page'), false, none),
-  ('Viewer account', url_for('viewer_account_page'), false, none)
-] %}
-{% set utility_items = [
-  ('Help center', url_for('help_center', team=1), active.startswith('/help'), none),
-  ("What's New", url_for('whats_new', team=1), active.startswith('/whats-new'), none)
-] %}
+{% set by_title = {} %}
+{% for title, address, selected, access in destinations %}
+  {% set _ = by_title.update({title: (address, selected, access)}) %}
+{% endfor %}
+{% set content_titles = ('Team workspace', 'Operator console', 'Manage Library', 'Showcases', 'Channel curation') %}
+{% set insight_titles = ('Team analytics',) %}
+{% set workspace_titles = ('Manage team members', 'Team settings', 'Organization identity', 'Organization account link', 'Organization members', 'Edit creator profile', 'Presets', 'Preset transfer', 'Brand kits', 'My connected apps', 'Session controls', 'Sharing restrictions', 'AI settings', 'Single sign-on', 'Account security', 'Manage workspace links') %}
+{% set watch_primary_titles = ('All videos', 'Staff Picks', 'Categories', 'Channels') %}
+{% set watch_more_titles = ('Watch Later', 'Liked videos', 'Collections', 'Groups', 'Viewer account') %}
+{% set utility_titles = ('Help center', "What's New") %}
 <details class="operator-navigation" open{% if team_signed_in is defined %} data-signed-in="{{ 'true' if team_signed_in else 'false' }}"{% endif %} data-team-authenticated="{{ 'true' if team_nav_authenticated else 'false' }}"{% if not team_nav_authenticated %} hidden{% endif %}>
   <summary>Workspace navigation</summary>
   <div class="studio-sidebar-brand" aria-hidden="true">
@@ -58,7 +58,8 @@
   <nav aria-label="Team workspace navigation" data-team-navigation>
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Content</p>
-      {% for title, address, selected, access in content_items %}
+      {% for title in content_titles %}
+        {% set address, selected, access = by_title[title] %}
         {% if available.get(title, true) %}
         <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="{{ 'location' if title == 'Team workspace' and active != address else 'page' }}"{% endif %}>{{ title }}</a>
         {% endif %}
@@ -66,7 +67,8 @@
     </div>
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Insights</p>
-      {% for title, address, selected, access in insight_items %}
+      {% for title in insight_titles %}
+        {% set address, selected, access = by_title[title] %}
         {% if available.get(title, true) %}
         <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
         {% endif %}
@@ -74,7 +76,8 @@
     </div>
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Workspace</p>
-      {% for title, address, selected, access in workspace_items %}
+      {% for title in workspace_titles %}
+        {% set address, selected, access = by_title[title] %}
         {% if available.get(title, true) %}
         <a href="{{ address }}"{% if access %} data-access="{{ access }}" hidden{% endif %}{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
         {% endif %}
@@ -82,20 +85,23 @@
     </div>
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Public Watch</p>
-      {% for title, address, selected, access in watch_primary %}
+      {% for title in watch_primary_titles %}
+        {% set address, selected, access = by_title[title] %}
         <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
       <div class="studio-nav-watch-group">
         <button type="button" class="studio-nav-watch-toggle" data-studio-nav-more-toggle aria-expanded="false" aria-controls="teamWatchMore">Public Watch &amp; Viewer</button>
         <div class="studio-nav-group-links" id="teamWatchMore" hidden>
-          {% for title, address, selected, access in watch_more %}
+          {% for title in watch_more_titles %}
+            {% set address, selected, access = by_title[title] %}
             <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
           {% endfor %}
         </div>
       </div>
     </div>
     <div class="studio-nav-group studio-nav-links-utility">
-      {% for title, address, selected, access in utility_items %}
+      {% for title in utility_titles %}
+        {% set address, selected, access = by_title[title] %}
         <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
       {% if brand is defined and brand.policy_links is defined %}

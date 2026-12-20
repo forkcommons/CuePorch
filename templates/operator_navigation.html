@@ -1,42 +1,42 @@
 {% set active = request.path %}
 {% set deleted = active == '/operator/library' and request.args.get('view') == 'deleted' %}
-{% set content_items = [
+{% set destinations = [
   ('Home', '/operator', active == '/operator'),
-  ('Library', '/operator/library', (active == '/operator/library' and not deleted) or active.startswith('/operator/videos/')),
-  ('Showcases', '/operator/showcases', active == '/operator/showcases'),
-  ('Live events', '/operator/live-events', active.startswith('/operator/live-events')),
-  ('Event Series', '/operator/event-series', active == '/operator/event-series'),
-  ('Exhibitions', '/operator/exhibitions', active == '/operator/exhibitions'),
+  ('Watch', url_for('catalog'), false),
   ('Staff Picks', url_for('operator_picks'), active == '/operator/staff-picks'),
-  ('Record Studio', '/operator/record', active == '/operator/record'),
-  ('Move from Vimeo', '/operator/migration', active == '/operator/migration'),
-  ('Recently deleted', '/operator/library?view=deleted', deleted)
-] %}
-{% set insight_items = [
-  ('Analytics', '/operator/analytics', active == '/operator/analytics')
-] %}
-{% set workspace_items = [
-  ('Presets', '/team/presets', active == '/team/presets'),
-  ('Preset transfer', '/operator/presets', active == '/operator/presets'),
-  ('Brand kits', '/operator/brand-kits', active == '/operator/brand-kits'),
-  ('Integrations', '/operator/integrations', active == '/operator/integrations')
-] %}
-{% set watch_primary = [
-  ('Watch', url_for('catalog'), false)
-] %}
-{% set watch_more = [
   ('Watch Later', url_for('watch_later_page'), false),
   ('Liked videos', url_for('liked_videos_page'), false),
   ('Collections', url_for('viewer_collections_page'), false),
   ('Categories', url_for('catalog', section='categories'), false),
   ('Channels', url_for('catalog', section='channels'), false),
   ('Groups', url_for('community_groups_page'), false),
-  ('Viewer account', url_for('viewer_account_page'), false)
+  ('Viewer account', url_for('viewer_account_page'), false),
+  ('Library', '/operator/library', (active == '/operator/library' and not deleted) or active.startswith('/operator/videos/')),
+  ('Live events', '/operator/live-events', active.startswith('/operator/live-events')),
+  ('Event Series', '/operator/event-series', active == '/operator/event-series'),
+  ('Showcases', '/operator/showcases', active == '/operator/showcases'),
+  ('Exhibitions', '/operator/exhibitions', active == '/operator/exhibitions'),
+  ('Analytics', '/operator/analytics', active == '/operator/analytics'),
+  ('Record Studio', '/operator/record', active == '/operator/record'),
+  ('Brand kits', '/operator/brand-kits', active == '/operator/brand-kits'),
+  ('Presets', '/team/presets', active == '/team/presets'),
+  ('Preset transfer', '/operator/presets', active == '/operator/presets'),
+  ('Integrations', '/operator/integrations', active == '/operator/integrations'),
+  ('Move from Vimeo', '/operator/migration', active == '/operator/migration'),
+  ('Recently deleted', '/operator/library?view=deleted', deleted),
+  ("What's New", '/whats-new', active.startswith('/whats-new')),
+  ('Help', '/help', active.startswith('/help'))
 ] %}
-{% set utility_items = [
-  ('Help', '/help', active.startswith('/help')),
-  ("What's New", '/whats-new', active.startswith('/whats-new'))
-] %}
+{% set by_title = {} %}
+{% for title, address, selected in destinations %}
+  {% set _ = by_title.update({title: (address, selected)}) %}
+{% endfor %}
+{% set content_titles = ('Home', 'Library', 'Showcases', 'Live events', 'Event Series', 'Exhibitions', 'Staff Picks', 'Record Studio', 'Move from Vimeo', 'Recently deleted') %}
+{% set insight_titles = ('Analytics',) %}
+{% set workspace_titles = ('Presets', 'Preset transfer', 'Brand kits', 'Integrations') %}
+{% set watch_primary_titles = ('Watch',) %}
+{% set watch_more_titles = ('Watch Later', 'Liked videos', 'Collections', 'Categories', 'Channels', 'Groups', 'Viewer account') %}
+{% set utility_titles = ('Help', "What's New") %}
 <details class="operator-navigation" open{% if operator_nav_hidden %} hidden{% endif %}>
   <summary>Workspace navigation</summary>
   <div class="studio-sidebar-brand" aria-hidden="true">
@@ -46,38 +46,44 @@
   <nav aria-label="Operator workspace">
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Content</p>
-      {% for title, address, selected in content_items %}
+      {% for title in content_titles %}
+        {% set address, selected = by_title[title] %}
         <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
     </div>
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Insights</p>
-      {% for title, address, selected in insight_items %}
+      {% for title in insight_titles %}
+        {% set address, selected = by_title[title] %}
         <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
     </div>
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Workspace</p>
-      {% for title, address, selected in workspace_items %}
+      {% for title in workspace_titles %}
+        {% set address, selected = by_title[title] %}
         <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
     </div>
     <div class="studio-nav-group">
       <p class="studio-nav-heading">Public Watch</p>
-      {% for title, address, selected in watch_primary %}
+      {% for title in watch_primary_titles %}
+        {% set address, selected = by_title[title] %}
         <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
       <div class="studio-nav-watch-group">
         <button type="button" class="studio-nav-watch-toggle" data-studio-nav-more-toggle aria-expanded="false" aria-controls="operatorWatchMore">Public Watch &amp; Viewer</button>
         <div class="studio-nav-group-links" id="operatorWatchMore" hidden>
-          {% for title, address, selected in watch_more %}
+          {% for title in watch_more_titles %}
+            {% set address, selected = by_title[title] %}
             <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
           {% endfor %}
         </div>
       </div>
     </div>
     <div class="studio-nav-group studio-nav-links-utility">
-      {% for title, address, selected in utility_items %}
+      {% for title in utility_titles %}
+        {% set address, selected = by_title[title] %}
         <a href="{{ address }}"{% if selected %} aria-current="page"{% endif %}>{{ title }}</a>
       {% endfor %}
       {% if brand is defined and brand.policy_links is defined %}
