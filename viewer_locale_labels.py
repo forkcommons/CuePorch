@@ -2,6 +2,7 @@
 
 WATCH_KEYS = (
     "explore", "feed", "watch_later", "liked_videos", "collections", "groups", "viewer_account", "dark_mode",
+    "light_mode", "showcases", "my_library", "back_to_watch", "no_public_showcases", "tags", "help", "accessibility",
 )
 VIEWER_KEYS = ("language", "browser_language", "save_viewing_preferences")
 FEED_KEYS = (
@@ -10,13 +11,20 @@ FEED_KEYS = (
 )
 
 WATCH = {
-    "en": ("Explore", "Feed", "Watch Later", "Liked videos", "Collections", "Groups", "Viewer account", "Dark mode"),
-    "fr": ("Explorer", "Fil", "À regarder plus tard", "Vidéos aimées", "Collections", "Groupes", "Compte du spectateur", "Mode sombre"),
-    "es": ("Explorar", "Feed", "Ver más tarde", "Vídeos que me gustan", "Colecciones", "Grupos", "Cuenta del espectador", "Modo oscuro"),
-    "de": ("Entdecken", "Feed", "Später ansehen", "Mit „Gefällt mir“ markierte Videos", "Sammlungen", "Gruppen", "Zuschauerkonto", "Dunkelmodus"),
-    "pt-BR": ("Explorar", "Feed", "Assistir mais tarde", "Vídeos curtidos", "Coleções", "Grupos", "Conta do espectador", "Modo escuro"),
-    "ko": ("탐색", "피드", "나중에 볼 동영상", "좋아요 표시한 동영상", "컬렉션", "그룹", "시청자 계정", "다크 모드"),
-    "ja": ("探索", "フィード", "後で見る", "高評価した動画", "コレクション", "グループ", "視聴者アカウント", "ダークモード")
+    "en": ("Explore", "Feed", "Watch Later", "Liked videos", "Collections", "Groups", "Viewer account", "Dark mode",
+           "Light mode", "Showcases", "My library", "Back to Watch", "No public showcases are available.", "Tags", "Help", "Accessibility"),
+    "fr": ("Explorer", "Fil", "À regarder plus tard", "Vidéos aimées", "Collections", "Groupes", "Compte du spectateur", "Mode sombre",
+           "Mode clair", "Vitrines", "Ma bibliothèque", "Retour à Regarder", "Aucune vitrine publique n’est disponible.", "Étiquettes", "Aide", "Accessibilité"),
+    "es": ("Explorar", "Feed", "Ver más tarde", "Vídeos que me gustan", "Colecciones", "Grupos", "Cuenta del espectador", "Modo oscuro",
+           "Modo claro", "Escaparates", "Mi biblioteca", "Volver a Ver", "No hay escaparates públicos disponibles.", "Etiquetas", "Ayuda", "Accesibilidad"),
+    "de": ("Entdecken", "Feed", "Später ansehen", "Mit „Gefällt mir“ markierte Videos", "Sammlungen", "Gruppen", "Zuschauerkonto", "Dunkelmodus",
+           "Heller Modus", "Showcases", "Meine Bibliothek", "Zurück zu Ansehen", "Es sind keine öffentlichen Showcases verfügbar.", "Tags", "Hilfe", "Barrierefreiheit"),
+    "pt-BR": ("Explorar", "Feed", "Assistir mais tarde", "Vídeos curtidos", "Coleções", "Grupos", "Conta do espectador", "Modo escuro",
+              "Modo claro", "Vitrines", "Minha biblioteca", "Voltar para Assistir", "Nenhuma vitrine pública está disponível.", "Tags", "Ajuda", "Acessibilidade"),
+    "ko": ("탐색", "피드", "나중에 볼 동영상", "좋아요 표시한 동영상", "컬렉션", "그룹", "시청자 계정", "다크 모드",
+           "라이트 모드", "쇼케이스", "내 보관함", "시청으로 돌아가기", "사용 가능한 공개 쇼케이스가 없습니다.", "태그", "도움말", "접근성"),
+    "ja": ("探索", "フィード", "後で見る", "高評価した動画", "コレクション", "グループ", "視聴者アカウント", "ダークモード",
+           "ライトモード", "ショーケース", "マイライブラリ", "視聴に戻る", "公開されているショーケースはありません。", "タグ", "ヘルプ", "アクセシビリティ")
 }
 VIEWER = {
     "en": ("Language", "Use browser language", "Save viewing preferences"),

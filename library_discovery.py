@@ -88,6 +88,12 @@ def picks(con):
     return saved["revision"], [tuple(item) for item in items]
 
 
+def _short_date(value):
+    if isinstance(value, str) and len(value) >= 10 and value[4:5] == "-" and value[7:8] == "-":
+        return value[:10]
+    return ""
+
+
 def entry_payload(entry):
     kind, slug = entry["kind"], entry["slug"]
     cover = entry.get("cover") or (
@@ -102,6 +108,8 @@ def entry_payload(entry):
     )
     return {
         "kind": kind, "slug": slug, "title": entry["title"], "categories": entry["categories"],
+        "tags": list(entry.get("tags") or []),
+        "added_date": _short_date(entry.get("added")),
         "watch": entry.get("watch") or url_for("watch", kind=kind, slug=slug),
         "cover": cover,
         "poster_url": poster_url,
@@ -109,6 +117,50 @@ def entry_payload(entry):
         "duration_label": format_duration(duration),
         "transcode_status": entry.get("transcode_status"),
     }
+
+
+def public_showcases_list(con, entries):
+    video_covers = {}
+    for entry in entries.values():
+        if entry["kind"] != "work":
+            continue
+        cover = entry.get("cover") or (
+            url_for("discovery_cover", kind="work", slug=entry["slug"], digest=entry["image"])
+            if entry.get("image") else None
+        )
+        if cover:
+            video_covers[entry["slug"]] = cover
+    showcases = []
+    for row in con.execute("SELECT id, slug, settings, created FROM video_showcase ORDER BY created DESC"):
+        settings = library_showcases.state(row)
+        if settings.get("visibility") != "public":
+            continue
+        if settings.get("channel_listed") and settings.get("channel_access", "public") != "public":
+            continue
+        cover = None
+        if library_showcases.channel_visible(settings) and settings.get("channel_cover"):
+            cover = url_for(
+                "showcase_channel_cover",
+                slug=row["slug"],
+                digest=settings["channel_cover"],
+            )
+        public_ids = [uid for uid in (settings.get("videos") or []) if ("work", uid) in entries]
+        if not cover:
+            for uid in public_ids:
+                if video_covers.get(uid):
+                    cover = video_covers[uid]
+                    break
+        showcases.append({
+            "id": row["id"],
+            "slug": row["slug"],
+            "title": settings["title"],
+            "description": settings.get("description", ""),
+            "cover": cover,
+            "video_count": len(public_ids),
+            "url": url_for("showcase_main", slug=row["slug"]),
+            "added_date": _short_date(row["created"]),
+        })
+    return showcases
 
 
 def ordered(entries):
@@ -193,10 +245,11 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
 
     @app.get("/")
     @app.get("/watch")
-    @app.get("/watch/<any(picks,categories,channels):section>")
+    @app.get("/watch/<any(picks,categories,channels,showcases):section>")
     def catalog(section="explore"):
         query = request.args.get("q", "").strip()[:120]
         category = request.args.get("category", "").strip()[:120]
+        tag = request.args.get("tag", "").strip()[:120]
         with tx() as con:
             public_search = public_search_allowed(con)
             if query and not public_search:
@@ -205,6 +258,7 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
             entries = {key: entry for key, entry in public_listing(con).items()
                        if not content_rating.filtered(preference, entry)}
             _, keys = picks(con)
+            public_showcases = public_showcases_list(con, entries)
             if section == "channels":
                 for row in con.execute("SELECT * FROM video_showcase ORDER BY created DESC"):
                     settings = library_showcases.state(row)
@@ -234,6 +288,7 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
         featured = [entries[key] for key in keys if key in entries]
         videos = ordered(entry for entry in entries.values() if entry["kind"] != "channel")
         labels = {}
+        tag_labels = {}
         label_source = (
             [entry for entry in entries.values() if entry["kind"] == "channel"]
             if section == "channels" else videos
@@ -241,36 +296,55 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
         for entry in label_source:
             for label in entry["categories"]:
                 labels.setdefault(label.casefold(), label)
+        for entry in videos:
+            for label in entry.get("tags") or ():
+                tag_labels.setdefault(label.casefold(), label)
         categories = sorted(labels.values(), key=str.casefold)
+        tags = sorted(tag_labels.values(), key=str.casefold)
         if section == "picks":
             videos = featured
         elif section == "channels":
             videos = ordered(entry for entry in entries.values() if entry["kind"] == "channel")
+        elif section == "showcases":
+            videos = []
         if query:
             terms = query.casefold().split()
             videos = [entry for entry in videos if matches(entry, terms)]
+            public_showcases = [
+                sc for sc in public_showcases
+                if all(t in f"{sc['title']} {sc['description']}".casefold() for t in terms)
+            ]
         if category:
             category_key = category.casefold()
             videos = [entry for entry in videos if category_key in (name.casefold() for name in entry["categories"])]
+        if tag:
+            tag_key = tag.casefold()
+            videos = [entry for entry in videos if tag_key in (name.casefold() for name in entry.get("tags") or ())]
         count = (len(videos) + PAGE_SIZE - 1) // PAGE_SIZE
         page = max(1, min(count or 1, request.args.get("page", 1, type=int)))
         start = (page - 1) * PAGE_SIZE
-        show_spotlight = section == "explore" and not query and not category and page == 1
+        show_spotlight = section == "explore" and not query and not category and not tag and page == 1
+        show_showcases = section == "showcases" or (
+            section == "explore" and not query and not category and not tag and page == 1 and bool(public_showcases)
+        )
 
         def page_link(number):
             return url_for("catalog", section=None if section == "explore" else section,
-                           page=number, q=query or None, category=category or None)
+                           page=number, q=query or None, category=category or None, tag=tag or None)
 
-        indexable = not query and not category and not request.args.get("page")
+        indexable = not query and not category and not tag and not request.args.get("page") and section != "showcases"
         language = viewer_locale.template_context(preference)
         page_title = {
             "explore": language["viewer_labels"]["public_videos"],
             "picks": language["viewer_labels"]["staff_picks"],
             "categories": language["viewer_labels"]["categories"],
             "channels": language["viewer_labels"]["channels"],
+            "showcases": language["viewer_labels"]["showcases"],
         }[section]
         response = no_store(render_template(
-            "catalog.html", brand=brand, public_search=public_search, section=section, q=query, category=category, categories=categories,
+            "catalog.html", brand=brand, public_search=public_search, section=section, q=query,
+            category=category, categories=categories, tag=tag, tags=tags,
+            showcases=public_showcases if show_showcases else [],
             search_metadata=public_search_metadata.metadata(
                 origin, url_for("catalog", section=None if section == "explore" else section),
                 f"{page_title} · {brand['label']}",

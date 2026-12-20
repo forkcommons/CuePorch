@@ -66,6 +66,9 @@ for (const widget of document.querySelectorAll<HTMLElement>("[data-follow-catego
     signIn.hidden = true;
     button.setAttribute("aria-pressed", "true");
     button.onclick = () => void update("DELETE");
+  } else if (widget.dataset.signedIn === "false") {
+    button.hidden = true;
+    signIn.hidden = false;
   } else {
     button.hidden = true;
     signIn.hidden = true;

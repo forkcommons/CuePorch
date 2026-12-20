@@ -94,6 +94,11 @@ def register(app, tx, staff, institution, origin):
         with tx(write=False) as con:
             return policy_links(con)
 
+    @app.template_global()
+    def workspace_brand_info():
+        with tx(write=False) as con:
+            return read(con, institution)
+
     @app.get("/team/settings")
     def workspace_settings_page():
         secure_site(origin)
