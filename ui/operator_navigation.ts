@@ -141,14 +141,19 @@ export function showTeamNavigation(member?: Member, operator = false, identity =
   if (navigation?.querySelector("[data-team-navigation]")) {
     navigation.hidden = !authenticated;
     navigation.dataset.teamAuthenticated = authenticated ? "true" : "false";
+    navigation.dataset.signedIn = member ? "true" : "false";
   }
   if (member?.workspaces || !member) showWorkspaceSwitcher(member?.workspaces ?? []);
 }
 
 export async function refreshTeamNavigation(force = false) {
-  if (force || navigation?.dataset.teamAuthenticated !== "false") {
+  if (force || (navigation?.dataset.signedIn !== "false" && navigation?.dataset.teamAuthenticated !== "false")) {
     const result = await teamRequest("account");
     if (result.ok) {
+      if (navigation) {
+        navigation.dataset.signedIn = "true";
+        navigation.dataset.teamAuthenticated = "true";
+      }
       showTeamNavigation(await result.json() as Member);
       return;
     }

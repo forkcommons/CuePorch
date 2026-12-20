@@ -82,6 +82,8 @@ def import_collection(source, destination):
                 "source_apmp",
                 "stock_asset",
                 "source_upload_stock",
+                "poster",
+                "transcode_status",
             ):
                 if field in row:
                     record[field] = row[field]

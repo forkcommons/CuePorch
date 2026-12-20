@@ -17,6 +17,7 @@ import public_search_metadata
 import safe_json
 from library_privacy import DEFAULTS, decode_settings, playback, unrestricted_for_search
 from library_thumbnail import selected_thumbnail, thumbnail_type
+from media_tools import format_duration
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS public_staff_picks(
@@ -50,6 +51,8 @@ def listing(con, read_works, title_for, permits, item=None):
             allow_viewer_collections=details.get("allow_viewer_collections", True),
             added=work.get("library_added_at", "") if work else "",
             image=selected_thumbnail(con, work) if work else None,
+            duration_seconds=work.get("duration_seconds") if work else None,
+            transcode_status=work.get("transcode_status") if work else None,
         )
 
     for row in routes:
@@ -87,13 +90,24 @@ def picks(con):
 
 def entry_payload(entry):
     kind, slug = entry["kind"], entry["slug"]
+    cover = entry.get("cover") or (
+        url_for("discovery_cover", kind=kind, slug=slug, digest=entry["image"])
+        if entry["image"] else None
+    )
+    duration = entry.get("duration_seconds")
+    poster_url = (
+        url_for("media_poster", uid=slug)
+        if kind == "work" and entry.get("image")
+        else cover
+    )
     return {
         "kind": kind, "slug": slug, "title": entry["title"], "categories": entry["categories"],
         "watch": entry.get("watch") or url_for("watch", kind=kind, slug=slug),
-        "cover": entry.get("cover") or (
-            url_for("discovery_cover", kind=kind, slug=slug, digest=entry["image"])
-            if entry["image"] else None
-        ),
+        "cover": cover,
+        "poster_url": poster_url,
+        "duration_seconds": duration,
+        "duration_label": format_duration(duration),
+        "transcode_status": entry.get("transcode_status"),
     }
 
 

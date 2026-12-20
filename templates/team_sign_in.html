@@ -3,7 +3,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Team · CuePorch</title>
-<main id="teamWorkspace" hidden>
+<main id="teamWorkspace"{% if team_signed_in is defined %} data-signed-in="{{ 'true' if team_signed_in else 'false' }}"{% endif %} hidden>
   {% set workspace_heading = brand.label ~ ' team' %}{% include "workspace_mark.html" %}
   {% set theme_control_shown = true %}{% include "interface_theme.html" %}
   {% if joining %}

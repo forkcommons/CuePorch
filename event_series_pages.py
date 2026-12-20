@@ -22,6 +22,7 @@ import event_series_team_access
 import library_events
 from library_folders import visible_folders
 import library_privacy
+import network_runtime
 import public_search_metadata
 import safe_json
 from browser_account_security import private, secure_site, workspace_session
@@ -833,9 +834,12 @@ def register(app, tx, staff, action, signing_key, enforce_sharing, team_origin):
                 for choice in options
             ]
 
+        metadata_origin = (
+            f"https://{alias}" if alias else network_runtime.public_origin(team_origin)
+        )
         search_metadata = (
             public_search_metadata.metadata(
-                request.host_url.rstrip("/"),
+                metadata_origin,
                 request.path,
                 settings["title"],
                 settings.get("description") or "",

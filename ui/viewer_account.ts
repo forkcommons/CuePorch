@@ -218,9 +218,13 @@ signOut.onclick = () => {
   });
 };
 
-void perform(async () => {
-  const response = await viewerRequest("account");
-  if (response.ok) await showSignedIn(await response.json());
-  else if (response.status === 401) show();
-  else failure(response, {});
-});
+if (top.dataset.signedIn === "false") {
+  show();
+} else {
+  void perform(async () => {
+    const response = await viewerRequest("account");
+    if (response.ok) await showSignedIn(await response.json());
+    else if (response.status === 401) show();
+    else failure(response, {});
+  });
+}

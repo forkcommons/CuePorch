@@ -33,6 +33,7 @@ import creator_private_mode
 import library_registration
 import library_video_questions
 import media_bandwidth
+import network_runtime
 import public_search_metadata
 import team_accounts
 import team_group_roles
@@ -869,7 +870,7 @@ def register(app, tx, staff, credential_owner, read_works, title_for, root, oper
                 if indexable:
                     cover = values["channel_cover"] if channel_visible(values) else None
                     search_metadata = public_search_metadata.metadata(
-                        library_analytics.source_origin(public_url), search_path(row, values),
+                        network_runtime.public_origin(public_url), search_path(row, values),
                         values["seo_title"] or values["title"],
                         values["seo_description"] or values["description"],
                         image=url_for("showcase_channel_cover", slug=slug, digest=cover) if cover else None,

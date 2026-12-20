@@ -427,12 +427,17 @@ else if (signIn && upload && search && clearSearch) {
             }
         }, upload);
     };
-    void task(async () => {
-        const response = await teamRequest("account");
-        if (response.status === 401)
-            return reveal();
-        reveal(await (await checked(response)).json());
-        await showVideos();
-    });
+    if (workspace.dataset.signedIn === "false") {
+        reveal();
+    }
+    else {
+        void task(async () => {
+            const response = await teamRequest("account");
+            if (response.status === 401)
+                return reveal();
+            reveal(await (await checked(response)).json());
+            await showVideos();
+        });
+    }
 }
 workspace.hidden = false;

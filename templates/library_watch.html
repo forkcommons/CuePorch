@@ -131,7 +131,7 @@
       {% include "archive_transcript.html" %}
     {% endif %}
     {% if viewer_share and engagement %}
-      {% set share_url = request.host_url.rstrip('/') ~ '/watch/work/' ~ work %}
+      {% set share_url = (public_origin or request.host_url.rstrip('/')) ~ '/watch/work/' ~ work %}
       {% set share_text = title ~ ' ' ~ share_url %}
       {% if not appearance or appearance.share %}
         <button type="button" data-share-open="shareDialog">{{ watch_player.share_video }}</button>
@@ -156,7 +156,7 @@
       {% endif %}
       {% if viewer_embed and (not appearance or appearance.embed_code) %}
         <details data-archive-copy><summary>Embed video</summary>
-          <label>{{ watch_player.embed_code }} <textarea readonly rows="2"><iframe title="{{ title | e | forceescape }}" src="{{ request.host_url.rstrip('/') }}/embed/work/{{ work }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></textarea></label>
+          <label>{{ watch_player.embed_code }} <textarea readonly rows="2"><iframe title="{{ title | e | forceescape }}" src="{{ public_origin or request.host_url.rstrip('/') }}/embed/work/{{ work }}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></textarea></label>
           <button type="button">{{ watch_player.copy_embed }}</button>
           <span role="status"></span>
         </details>

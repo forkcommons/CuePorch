@@ -35,11 +35,13 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
     stream_with_context,
     url_for,
 )
 from waitress import serve
 
+from media_tools import format_duration
 import network_runtime
 import safe_json
 
@@ -70,7 +72,7 @@ import facebook_live
 import linkedin_live
 import youtube_live
 import event_webhooks
-from browser_account_security import is_loopback, private, same_origin, secure_site, workspace_session
+from browser_account_security import has_session_cookie, is_loopback, private, same_origin, secure_site, workspace_session
 import community_analytics
 import creator_profiles
 import creator_private_mode
@@ -516,6 +518,13 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     configured_origin = os.environ.get("CUEPORCH_PUBLIC_URL", "")
     team_origin = library_analytics.source_origin(configured_origin)
+
+    @app.context_processor
+    def account_session_navigation():
+        return {
+            "team_signed_in": has_session_cookie("team", team_origin),
+            "viewer_signed_in": has_session_cookie("viewer", team_origin),
+        }
     app.extensions["registration_sign_on"] = registration_return.SignOn(
         tx, operator, team_origin, app.extensions["account_reset_delivery"],
     )
@@ -2605,7 +2614,8 @@ def create_app(root, database, operator, institution, simulation=None, *,
                              and library_privacy.unrestricted_for_search(con, slug))
             if indexable:
                 search_metadata = public_search_metadata.metadata(
-                    team_origin, url_for("watch", kind=kind, slug=slug), row["description"] or slug,
+                    network_runtime.public_origin(team_origin), url_for("watch", kind=kind, slug=slug),
+                    row["description"] or slug,
                 )
         if not row:
             abort(404)
@@ -2969,6 +2979,44 @@ def create_app(root, database, operator, institution, simulation=None, *,
         read_library_works, action,
     )
 
+    @app.get("/media/poster/<uid>", endpoint="media_poster")
+    def media_poster(uid):
+        with tx(write=False) as con:
+            manifest_works = {item["id"]: item for item in read_library_works()}
+            work = manifest_works.get(uid)
+            if work is None:
+                abort(404)
+            deleted = con.execute(
+                "SELECT 1 FROM library_deleted_item WHERE kind='work' AND item=?", (uid,)
+            ).fetchone()
+            held = con.execute(
+                "SELECT 1 FROM case_hold WHERE work=? AND active=1", (uid,)
+            ).fetchone()
+            if deleted or held:
+                abort(404)
+            is_public = ("work", uid) in public_listing(con, ("work", uid))
+            if not is_public:
+                authorized = bool(operator_name(con, touch=False))
+                if not authorized:
+                    secure = secure_site(team_origin, required=False)
+                    if secure is not None:
+                        member = team_accounts.current(con, secure, touch=False)
+                        authorized = bool(member and can_edit(con, member, uid))
+                if not authorized:
+                    abort(404)
+            digest = library_thumbnail.selected_thumbnail(con, work)
+        if not digest:
+            abort(404)
+        path = root / "objects" / digest
+        if not path.is_file() or not (media_type := library_thumbnail.thumbnail_type(path)):
+            abort(404)
+        response = send_file(path, mimetype=media_type, conditional=False)
+        response.cache_control.no_store = True
+        if not is_public:
+            response.cache_control.private = True
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     @app.get("/api/library/header")
     def library_header():
         staff()
@@ -3030,6 +3078,14 @@ def create_app(root, database, operator, institution, simulation=None, *,
                     "SELECT work FROM library_watch_later WHERE actor=?", (actor,)
                 )
             }
+            thumbnails = {
+                row[0]: row[1]
+                for row in con.execute("SELECT work, object FROM library_thumbnail")
+            }
+            transcodes = {
+                row[0]: row[1]
+                for row in con.execute("SELECT work, status FROM library_upload_transcode")
+            }
         latest = {r["work"]: dict(r) for r in jobs}
 
         def title(w):
@@ -3064,6 +3120,17 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 editable_privacy=w["id"] not in protected and library_privacy.editable(w),
                 visibility=work_visibility(w),
                 duration_seconds=w.get("duration_seconds"),
+                duration_label=format_duration(w.get("duration_seconds")),
+                transcode_status=transcodes.get(w["id"]) or w.get("transcode_status"),
+                poster_url=(
+                    url_for("media_poster", uid=w["id"])
+                    if (
+                        w["id"] in thumbnails
+                        or any(f.get("role") == "poster" for f in w.get("files") or [])
+                        or isinstance(w.get("poster"), str) and w.get("poster")
+                    )
+                    else None
+                ),
                 creator=w.get("source_creator"),
                 source_cut=video_version_key(w) if w.get("asset_type") == "image" else None,
                 stock_asset=(
@@ -3127,7 +3194,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
                 "external_page",
             ]
         )
-        base = os.environ.get("CUEPORCH_PUBLIC_URL", request.url_root).rstrip("/")
+        base = network_runtime.public_origin(team_origin)
         for w in data["works"]:
             kind = routes.get(w["id"])
             prefix = kind + "/" + w["id"] if kind else ""
@@ -3165,7 +3232,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     @app.get("/operator/library")
     def library_console():
         return render_template(
-            "library_console.html", public_url=os.environ.get("CUEPORCH_PUBLIC_URL", "")
+            "library_console.html", public_url=network_runtime.public_origin(team_origin)
         )
 
     @app.get("/operator/wordpress-media-picker")
@@ -3177,7 +3244,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     @app.get("/operator/videos/<uuid:work>")
     def operator_video(work):
-        return render_template("video_details.html", work=str(work), public_url=os.environ.get("CUEPORCH_PUBLIC_URL", ""))
+        return render_template("video_details.html", work=str(work), public_url=network_runtime.public_origin(team_origin))
 
     @app.get("/operator/videos/<uuid:work>/appearance")
     def operator_appearance(work):
@@ -3312,6 +3379,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
     app.extensions["stop_ai_drafts"] = start_ai_drafts()
     app.extensions["stop_editor"] = start_editor()
     app.extensions["stop_file_links"] = start_file_links()
+    app.extensions["stop_poster_backfill"] = library_thumbnail.start_poster_backfill(app, root, tx, remember_work)
     review_push.start(app, tx, database)
     return app
 

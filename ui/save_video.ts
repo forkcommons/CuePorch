@@ -14,10 +14,14 @@ for (const toolbar of document.querySelectorAll<HTMLElement>("[data-save-video]"
     button.hidden = false;
   }
 
-  void viewerRequest(endpoint).then(async response => {
-    if (response.ok) render((await response.json()).saved);
-    else if (response.status === 401) render(false);
-  }).catch(() => {});
+  if (toolbar.dataset.signedIn === "false") {
+    render(false);
+  } else {
+    void viewerRequest(endpoint).then(async response => {
+      if (response.ok) render((await response.json()).saved);
+      else if (response.status === 401) render(false);
+    }).catch(() => {});
+  }
 
   button.onclick = async () => {
     button.disabled = true;

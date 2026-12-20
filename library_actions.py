@@ -25,6 +25,7 @@ import library_editing
 import library_file_links
 import library_timeline
 import library_thumbnail
+from media_tools import format_duration
 import library_versions
 import library_privacy
 import library_protected_media
@@ -161,6 +162,10 @@ def register(app, tx, staff, credential_owner, read_works, root, remember_work, 
             title = title_for(con, work)
             details = library_details.details_for(con, work)
             thumbnail = library_thumbnail.selected_thumbnail(con, work)
+            transcode_row = con.execute(
+                "SELECT status FROM library_upload_transcode WHERE work=?", (uid,)
+            ).fetchone()
+            transcode_status = transcode_row["status"] if transcode_row else work.get("transcode_status")
             policy = library_privacy.get_privacy(con, uid)
             shared = None
             is_public_record = library_privacy.protected_route(con, uid)
@@ -188,6 +193,8 @@ def register(app, tx, staff, credential_owner, read_works, root, remember_work, 
             "asset_type": asset_type,
             "source": work["source_url"],
             "duration_seconds": work.get("duration_seconds"),
+            "duration_label": format_duration(work.get("duration_seconds")),
+            "transcode_status": transcode_status,
             "creator": work.get("source_creator"),
             "description": details["description"],
             "source_privacy": work.get("source_privacy"),
@@ -197,6 +204,7 @@ def register(app, tx, staff, credential_owner, read_works, root, remember_work, 
             "watch": shared["watch"] if shared else f"/watch/{route['kind']}/{uid}" if route else None,
             "embed": shared["embed_url"] if shared else f"/embed/{route['kind']}/{uid}" if route else None,
             "thumbnail": thumbnail is not None,
+            "poster_url": f"/media/poster/{uid}" if thumbnail else None,
             "preview": next(
                 (
                     f["sha256"]
