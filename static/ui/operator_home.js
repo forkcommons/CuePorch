@@ -1,6 +1,6 @@
 import { folderChoices, libraryUploader, readUploadPrivacy } from "./library_upload.js";
 import { refreshOperatorAiUsage } from "./operator_navigation.js";
-import { roleLabels } from "./team_api.js";
+import { activeOperatorCredential, operatorAuthHeaders, persistOperatorCredential, roleLabels } from "./team_api.js";
 const identity = document.querySelector("#workspaceHomeIdentity");
 const key = identity.querySelector("#key");
 const open = identity.querySelector("button");
@@ -41,12 +41,16 @@ function clearCapacity() {
         field.replaceChildren();
     }
 }
+const currentAccess = () => activeOperatorCredential(key);
 async function loadCapacity(access) {
     const current = ++capacityRequest;
     checkStorage.disabled = true;
     try {
-        const response = await fetch("/api/workspace/capacity", { headers: { Authorization: "Bearer " + access } });
-        if (key.value !== access || current !== capacityRequest)
+        const response = await fetch("/api/workspace/capacity", {
+            credentials: "same-origin",
+            headers: operatorAuthHeaders(access),
+        });
+        if (currentAccess() !== access || current !== capacityRequest)
             return;
         if (response.status === 403) {
             clearCapacity();
@@ -55,7 +59,7 @@ async function loadCapacity(access) {
         if (!response.ok)
             throw new Error("Could not read workspace capacity.");
         const { storage, max_upload_bytes, team, bandwidth, ai } = await response.json();
-        if (key.value !== access || current !== capacityRequest)
+        if (currentAccess() !== access || current !== capacityRequest)
             return;
         const objects = storage.archive_objects;
         managedStorage.textContent = `Managed storage: ${formatBytes(storage.managed_storage_bytes)} · `
@@ -88,7 +92,7 @@ async function loadCapacity(access) {
             capacityPanel.scrollIntoView();
     }
     catch (error) {
-        if (key.value === access && current === capacityRequest) {
+        if (currentAccess() === access && current === capacityRequest) {
             status.textContent = error instanceof Error ? error.message : "Could not read workspace capacity.";
         }
     }
@@ -97,11 +101,13 @@ async function loadCapacity(access) {
             checkStorage.disabled = false;
     }
 }
-checkStorage.onclick = () => void loadCapacity(key.value);
+checkStorage.onclick = () => void loadCapacity(currentAccess());
 async function load(path, access, filters) {
+    const method = filters ? "POST" : "GET";
     const response = await fetch(path, {
-        method: filters ? "POST" : "GET",
-        headers: { "Authorization": "Bearer " + access, "Content-Type": "application/json" },
+        method,
+        credentials: "same-origin",
+        headers: operatorAuthHeaders(access, { "Content-Type": "application/json" }, method),
         body: filters ? JSON.stringify(filters) : undefined,
     });
     if (response.status === 403)
@@ -126,7 +132,7 @@ function gallery(works) {
     project.hidden = !videos.length;
 }
 async function refresh() {
-    const access = key.value;
+    const access = currentAccess();
     if (!access || open.disabled)
         return;
     open.disabled = true;
@@ -139,7 +145,7 @@ async function refresh() {
             load("/api/library/folders", access).then(response => response.json()),
             load("/api/analytics/date-report", access, {}).then(response => response.json()),
         ]);
-        if (key.value !== access)
+        if (currentAccess() !== access)
             return;
         gallery(works);
         folders = nextFolders;
@@ -147,14 +153,14 @@ async function refresh() {
             document.getElementById(field).textContent = format.format(report.totals[name]);
         }
         credential = access;
-        sessionStorage.setItem("cueporchOperator", credential);
+        persistOperatorCredential(credential);
         void refreshOperatorAiUsage();
         overview.hidden = false;
         status.textContent = "";
         void loadCapacity(access);
     }
     catch (error) {
-        if (key.value === access)
+        if (currentAccess() === access)
             status.textContent = error instanceof Error ? error.message : "Could not load the workspace overview.";
     }
     finally {
@@ -178,5 +184,5 @@ libraryUploader({
     defaults: folder => readUploadPrivacy(folder, path => load(path, credential)),
     reload: async () => gallery(await (await load("/api/library", credential)).json()),
 });
-if (key.value)
+if (currentAccess())
     void refresh();

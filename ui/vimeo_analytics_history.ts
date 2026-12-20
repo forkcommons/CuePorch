@@ -47,9 +47,12 @@ function rowCounts(report: Summary): string {
 }
 const setStatus = (m: string) => { statusEl.textContent = m; };
 
-function headers(): HeadersInit {
-  const k = $<HTMLInputElement>('reportKey')?.value.trim();
-  return k ? { Authorization: `Bearer ${k}` } : {};
+import {activeOperatorCredential, operatorAuthHeaders} from "./team_api.js";
+
+function headers(method = "GET"): HeadersInit {
+  const keyInput = $<HTMLInputElement>('reportKey');
+  const k = activeOperatorCredential(keyInput);
+  return operatorAuthHeaders(k, {}, method);
 }
 
 async function refreshReports(): Promise<void> {
@@ -176,7 +179,7 @@ form.addEventListener('submit', async (e) => {
   for (const button of buttons) button.disabled = true;
   setStatus(action === 'import' ? 'Importing…' : 'Previewing…');
   try {
-    const res = await fetch(url, { method: 'POST', headers: headers(), body: fd });
+    const res = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: headers('POST'), body: fd });
     if (!res.ok) {
       const detail = await res.json().catch(() => ({}));
       throw new Error(detail.error ?? `HTTP ${res.status}`);
@@ -220,7 +223,7 @@ apiForm?.addEventListener("submit", async (event) => {
   setStatus("Importing from Vimeo API…");
 
   try {
-    const requestHeaders = new Headers(headers());
+    const requestHeaders = new Headers(headers('POST'));
     requestHeaders.set("Content-Type", "application/json");
 
     const res = await fetch(BASE + "/import-source", {

@@ -10,6 +10,7 @@ import { setupStudioEngagement } from "./studio_engagement.js";
 import { setupSpeakers } from "./studio_speakers.js";
 import { StudioPrompter } from "./studio_prompter.js";
 import { studioScriptGenerator } from "./studio_script_generator.js";
+import { activeOperatorCredential, hasManagerSession, operatorAuthHeaders, persistOperatorCredential } from "./team_api.js";
 const element = (id) => document.getElementById(id);
 const input = (id) => element(id);
 const select = (id) => element(id);
@@ -18,14 +19,15 @@ const status = element("recordStatus");
 const cameraBackground = new CameraBackground(select("cameraEffect"), input("cameraBackgroundImage"), element("cameraEffectStatus"), updateControls);
 const identity = element("recordIdentity");
 const key = input("recordKey");
+const activeCredential = () => activeOperatorCredential(key);
 const canvas = element("recordCanvas");
 const context = canvas.getContext("2d", { alpha: false });
 const audioPanel = element("studioAudio");
 const film = element("takePreview");
 const title = input("recordTitle");
 const folder = select("recordFolder");
-const prompter = new StudioPrompter(() => camera?.stream.getAudioTracks().find(track => track.readyState === "live"), () => key.value);
-const loadScripts = studioScriptGenerator(() => key.value);
+const prompter = new StudioPrompter(() => camera?.stream.getAudioTracks().find(track => track.readyState === "live"), activeCredential);
+const loadScripts = studioScriptGenerator(activeCredential);
 const liveText = element("recordTime");
 const draftList = element("recordDrafts");
 const canvasStream = () => canvas.captureStream(30);
@@ -35,11 +37,11 @@ const relayHealth = document.querySelector("#studioRelayHealth");
 const mode = document.querySelector("#browserProductionMode");
 const recordKit = document.querySelector("#recordBrandKit");
 const sceneEndpoint = document.body.dataset.sceneEndpoint;
-const scenes = sceneEndpoint ? setupSceneDeck(sceneEndpoint, () => key.value, sceneChanged, selectClipAudio) : null;
+const scenes = sceneEndpoint ? setupSceneDeck(sceneEndpoint, activeCredential, sceneChanged, selectClipAudio) : null;
 const speakerEndpoint = document.body.dataset.speakerEndpoint;
-const speakers = speakerEndpoint ? setupSpeakers(speakerEndpoint, () => key.value, () => { wireAudio(); updateControls(); }) : null;
+const speakers = speakerEndpoint ? setupSpeakers(speakerEndpoint, activeCredential, () => { wireAudio(); updateControls(); }) : null;
 const engagementEndpoint = document.body.dataset.engagementEndpoint;
-const engagement = engagementEndpoint ? setupStudioEngagement(engagementEndpoint, () => key.value, () => scenes?.stage() ?? { id: "" }) : null;
+const engagement = engagementEndpoint ? setupStudioEngagement(engagementEndpoint, activeCredential, () => scenes?.stage() ?? { id: "" }) : null;
 let camera = null;
 let screen = null;
 let active = null;
@@ -120,7 +122,7 @@ if (healthEndpoint && relayHealth) {
         reading = true;
         try {
             const result = await fetch(`${healthEndpoint}?source=relay`, {
-                cache: "no-store", signal: AbortSignal.timeout(8000), headers: { Authorization: `Bearer ${key.value}` },
+                cache: "no-store", signal: AbortSignal.timeout(8000), credentials: "same-origin", headers: operatorAuthHeaders(activeCredential()),
             });
             const value = result.ok ? await result.json() : {};
             if (active !== session)
@@ -572,7 +574,7 @@ element("recordDestination").onsubmit = event => {
     });
 };
 async function open() {
-    const response = await fetch("/api/library/folders", { headers: { Authorization: "Bearer " + key.value } });
+    const response = await fetch("/api/library/folders", { credentials: "same-origin", headers: operatorAuthHeaders(activeCredential()) });
     if (!response.ok)
         throw new Error("Enter a valid operator credential.");
     const folders = await response.json();
@@ -586,8 +588,9 @@ async function open() {
     const specified = new URLSearchParams(location.search).get("folder");
     if (specified && byId.has(specified))
         folder.value = specified;
-    sessionStorage.setItem("cueporchOperator", key.value);
-    identity.hidden = true;
+    persistOperatorCredential(key.value);
+    if (!hasManagerSession() || key.value)
+        identity.hidden = true;
     element("recordStudio").hidden = false;
     void loadScripts();
     if (!navigator.mediaDevices) {
@@ -610,7 +613,7 @@ async function open() {
     requestAnimationFrame(draw);
 }
 async function loadRecordKits(picker) {
-    const response = await fetch("/api/library/brand-kits", { headers: { Authorization: "Bearer " + key.value } });
+    const response = await fetch("/api/library/brand-kits", { credentials: "same-origin", headers: operatorAuthHeaders(activeCredential()) });
     if (!response.ok)
         throw new Error("Brand kits could not be loaded.");
     const shelf = await response.json();
@@ -652,7 +655,7 @@ async function loadRecordKits(picker) {
     });
 }
 identity.onsubmit = event => { event.preventDefault(); run(open); };
-if (key.value)
+if (activeCredential())
     run(open);
 window.addEventListener("pagehide", () => {
     cameraBackground.close();

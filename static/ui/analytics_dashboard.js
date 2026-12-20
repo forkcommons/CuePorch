@@ -1,4 +1,5 @@
 import { setupAnalyticsFolders } from "./analytics_folder_picker.js";
+import { activeOperatorCredential, hasManagerSession, operatorAuthHeaders, persistOperatorCredential } from "./team_api.js";
 const dimensionNames = {
     video: "Video", date: "Date", device: "Device", source: "Referring site", region: "Region", surface: "Playback or download surface",
     caption: "Captions and subtitles",
@@ -44,6 +45,7 @@ let comparisonRequest = 0;
 let compared = [];
 let requestNumber = 0;
 key.value = sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(key);
 const folderPicker = setupAnalyticsFolders(panel, videoOptions, (ids) => {
     const candidate = new Set([...chosen, ...ids]);
     message.textContent = "";
@@ -61,13 +63,13 @@ const folderPicker = setupAnalyticsFolders(panel, videoOptions, (ids) => {
     videoOptions();
 });
 async function call(path, filters) {
-    const headers = {};
-    if (!folderReportBase)
-        headers.Authorization = "Bearer " + key.value;
+    const method = filters ? "POST" : "GET";
+    const extra = {};
     if (filters)
-        headers["Content-Type"] = "application/json";
+        extra["Content-Type"] = "application/json";
+    const headers = folderReportBase ? extra : operatorAuthHeaders(activeCredential(), extra, method);
     const response = await fetch((folderReportBase || "/api/analytics/") + path, {
-        method: filters ? "POST" : "GET", headers, body: filters && JSON.stringify(filters),
+        method, headers, credentials: "same-origin", body: filters && JSON.stringify(filters),
     });
     if (!response.ok) {
         if (folderReportBase && [401, 403, 404].includes(response.status)) {
@@ -674,9 +676,10 @@ async function open() {
     datePreset();
     await apply();
     if (!folderReportBase)
-        sessionStorage.setItem("cueporchOperator", key.value);
+        persistOperatorCredential(key.value);
     panel.hidden = false;
-    identity.hidden = true;
+    if (!hasManagerSession() || key.value || folderReportBase)
+        identity.hidden = true;
 }
 identity.onsubmit = (event) => { event.preventDefault(); void open().catch(showError); };
 controls.onsubmit = (event) => { event.preventDefault(); void apply().catch(showError); };
@@ -698,7 +701,7 @@ document.querySelector("#downloadReport").onclick = async () => {
         showError(error);
     }
 };
-if (folderReportBase || key.value)
+if (folderReportBase || activeCredential())
     void open().catch(showError);
 document.getElementById("importCdnLog")?.addEventListener("click", async () => {
     const input = document.querySelector("#cdnLogFile");

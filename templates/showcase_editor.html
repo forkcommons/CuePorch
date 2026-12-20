@@ -6,13 +6,15 @@
   <title>Showcases · CuePorch</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
 </head>
-<body class="showcase-operator" data-public-url="{{ public_url }}">
+<body class="showcase-operator" data-public-url="{{ public_url }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% include "operator_navigation.html" %}
   <h1>Showcases</h1>
+  {% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <form id="showcaseIdentify">
     <label>Operator credential <input type="password" name="credential" autocomplete="current-password" required></label>
     <button type="submit">Open showcases</button>
   </form>
+  {% if team_manager_signed_in %}</details>{% endif %}
   <p id="showcaseStatus" role="status"></p>
   <main id="showcaseWorkspace" hidden>
     <p><a href="/team/channels">Channel curation</a></p>

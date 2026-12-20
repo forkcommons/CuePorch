@@ -3,15 +3,17 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
 <title>Brand kits · CuePorch</title>
-<body data-brand-kit-team="{{ 'yes' if team else 'no' }}">
+<body data-brand-kit-team="{{ 'yes' if team else 'no' }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
 {% if team %}{% include "team_navigation.html" %}
 {% else %}{% include "operator_navigation.html" %}{% endif %}
 <main>
   <h1>Brand kits</h1>
+  {% if not team and team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <form id="brandKitAccess" method="post"{% if team %} hidden{% endif %}>
     <label>Operator credential <input type="password" required autocomplete="current-password"></label>
     <button>Open brand kits</button>
   </form>
+  {% if not team and team_manager_signed_in %}</details>{% endif %}
   <p id="brandKitStatus" role="status"></p>
   <section id="brandKitsWorkspace" hidden>
     <button type="button" id="newBrandKit">New brand kit</button>

@@ -1,3 +1,5 @@
+import {activeOperatorCredential, hasManagerSession, operatorAuthHeaders} from "./team_api.js";
+
 const key = document.querySelector<HTMLInputElement>("input#key")!;
 key.value = sessionStorage.getItem("cueporchOperator") || "";
 const load = document.querySelector<HTMLButtonElement>("button#load")!;
@@ -24,10 +26,12 @@ let queueVersion = 0;
 const call = (url: string, opt: RequestInit = {}) =>
   fetch(url, {
     ...opt,
-    headers: {
-      Authorization: "Bearer " + key.value,
-      "Content-Type": "application/json",
-    },
+    credentials: "same-origin",
+    headers: operatorAuthHeaders(
+      activeOperatorCredential(key),
+      {"Content-Type": "application/json"},
+      opt.method || "GET",
+    ),
   });
 
 async function publishedComments(page = 1, notice = "") {
@@ -168,3 +172,4 @@ async function refreshQueue() {
     queue.append(line);
   }
 }
+if (hasManagerSession()) load.click();

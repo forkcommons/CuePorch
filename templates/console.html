@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Home · CuePorch</title>
-<body>
+<body data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
 {% include "skip_link.html" %}
 {% include "operator_navigation.html" %}
 <main id="main-content" tabindex="-1">
@@ -9,10 +9,12 @@
   <label>Search in <select name="scope"><option value="library">Library</option>{% if public_search %}<option value="watch">Public Watch</option>{% endif %}</select></label>
   <button type="submit">Search</button>
 </form>
+{% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
 <form class="workspace-search" id="workspaceHomeIdentity">
   <label>Operator credential <input id="key" type="password" autocomplete="current-password"></label>
   <button type="submit">Open workspace overview</button>
 </form>
+{% if team_manager_signed_in %}</details>{% endif %}
 <p role="status" id="workspaceHomeStatus"></p>
 <section class="workspace-overview" id="workspaceHomeData" aria-label="Workspace overview" hidden>
   <div class="workspace-home-actions">

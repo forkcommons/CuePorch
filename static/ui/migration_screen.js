@@ -1,7 +1,8 @@
 import { saveEmbedMap } from "./embed_map.js";
-import { checked } from "./team_api.js";
+import { activeOperatorCredential, checked, operatorAuthHeaders } from "./team_api.js";
 const key = document.querySelector("input#key");
 key.value = sessionStorage.getItem("cueporchOperator") || "";
+const activeCredential = () => activeOperatorCredential(key);
 const source = document.querySelector("input#source");
 const inventory = document.querySelector("button#inventory");
 const transfer = document.querySelector("button#transfer");
@@ -75,10 +76,7 @@ const mediaIssueLabels = {
     adaptive_redirect_limit: "Too many Vimeo adaptive media redirects",
     adaptive_media_processing_failed: "Could not create an MP4 playback copy from Vimeo adaptive media",
 };
-const headers = () => ({
-    Authorization: "Bearer " + key.value,
-    "Content-Type": "application/json",
-});
+const headers = (method = "POST") => operatorAuthHeaders(activeCredential(), { "Content-Type": "application/json" }, method);
 function selectedCatalogIds() {
     return Array.from(rows.querySelectorAll('input[name="migrationCatalog"]:checked'), (input) => input.value);
 }
@@ -906,7 +904,7 @@ exportMap.onclick = async () => {
         exportMap.disabled = false;
     }
 };
-if (key.value) {
+if (activeCredential()) {
     inventory.disabled = transfer.disabled = true;
     void poll().catch(failed);
 }
