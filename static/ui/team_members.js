@@ -349,6 +349,19 @@ async function loadActivity() {
         list.append(item);
     }
 }
+function memberInitials(name, email) {
+    const source = (name || email || "?").trim();
+    const parts = source.split(/[\s._-]+/).filter(Boolean);
+    if (parts.length >= 2)
+        return (parts[0][0] + parts[1][0]).toUpperCase();
+    return source.slice(0, 2).toUpperCase();
+}
+function makeRolePill(role) {
+    const pill = document.createElement("span");
+    pill.className = `team-role-pill team-role-pill--${role}`;
+    pill.textContent = roleLabels[role];
+    return pill;
+}
 async function loadMembers() {
     const roster = await (await call("members")).json();
     document.querySelector("#teamOwnershipHelp").hidden = !roster.ownership.can_transfer;
@@ -365,8 +378,26 @@ async function loadMembers() {
     members.replaceChildren();
     for (const pending of roster.invitations) {
         const item = document.createElement("li");
+        item.className = "team-invite-row-item";
         const valid = pending.expires * 1000 > Date.now();
-        item.append(`${pending.email} · ${roleLabels[pending.role]} · ${valid ? "Expires " : "Expired "}${date.format(pending.expires * 1000)} `, button("Replace link", () => void task(async () => {
+        const identity = document.createElement("div");
+        identity.className = "team-invite-identity";
+        const meta = document.createElement("div");
+        meta.className = "team-invite-meta";
+        const emailLine = document.createElement("div");
+        emailLine.className = "team-invite-email-line";
+        const emailEl = document.createElement("span");
+        emailEl.className = "team-invite-email";
+        emailEl.textContent = pending.email;
+        emailLine.append(emailEl, makeRolePill(pending.role));
+        const expiry = document.createElement("span");
+        expiry.className = "team-invite-expiry";
+        expiry.textContent = `${valid ? "Expires " : "Expired "}${date.format(pending.expires * 1000)}`;
+        meta.append(emailLine, expiry);
+        identity.append(meta);
+        const actions = document.createElement("div");
+        actions.className = "team-invite-actions";
+        actions.append(button("Replace link", () => void task(async () => {
             await createInvitation({ email: pending.email, role: pending.role });
         }, "New invitation link created.")), button("Cancel invitation", () => void task(async () => {
             await call(`invitations/${pending.id}`, "DELETE");
@@ -374,24 +405,59 @@ async function loadMembers() {
             await loadMembers();
         }, "Invitation canceled.")));
         if (emailInvite)
-            item.append(button("Email replacement link", () => void task(() => createInvitation({ email: pending.email, role: pending.role, send_email: true }))));
+            actions.append(button("Email replacement link", () => void task(() => createInvitation({ email: pending.email, role: pending.role, send_email: true }))));
         if (valid && reminderInvitations.has(pending.id)) {
             const reminder = button("Send reminder", () => void task(async () => {
                 const { delivery } = await (await call(`invitations/${pending.id}/reminder`, "POST")).json();
                 return delivery === "accepted" ? "The mail relay accepted the reminder." : "Reminder delivery failed.";
             }));
             reminder.setAttribute("aria-label", `Send reminder to ${pending.email}`);
-            item.append(reminder);
+            actions.append(reminder);
         }
+        item.append(identity, actions);
         invitations.append(item);
     }
     for (const member of roster.members) {
         const item = document.createElement("li");
-        item.append(`${member.name} · ${member.email} · ${roleLabels[member.effective_role ?? member.role]} `);
-        if (member.suspended)
-            item.append("· Suspended ");
-        if (member.removed)
-            item.append("· Access removed ", button("Open retained My Library", () => void task(() => openRetainedLibrary(member))));
+        item.className = "team-member-row";
+        const effectiveRole = member.effective_role ?? member.role;
+        const identity = document.createElement("div");
+        identity.className = "team-member-identity";
+        const avatar = document.createElement("span");
+        avatar.className = "team-member-avatar";
+        avatar.setAttribute("aria-hidden", "true");
+        avatar.textContent = memberInitials(member.name, member.email);
+        const meta = document.createElement("div");
+        meta.className = "team-member-meta";
+        const nameLine = document.createElement("div");
+        nameLine.className = "team-member-name-line";
+        const nameEl = document.createElement("span");
+        nameEl.className = "team-member-name";
+        nameEl.textContent = member.name;
+        nameLine.append(nameEl, makeRolePill(effectiveRole));
+        if (member.suspended) {
+            const suspended = document.createElement("span");
+            suspended.className = "team-status-pill team-status-pill--suspended";
+            suspended.textContent = "Suspended";
+            nameLine.append(suspended);
+        }
+        if (member.removed) {
+            const removed = document.createElement("span");
+            removed.className = "team-status-pill team-status-pill--removed";
+            removed.textContent = "Access removed";
+            nameLine.append(removed);
+        }
+        const emailEl = document.createElement("span");
+        emailEl.className = "team-member-email";
+        emailEl.textContent = member.email;
+        meta.append(nameLine, emailEl);
+        identity.append(avatar, meta);
+        item.append(identity);
+        const actions = document.createElement("div");
+        actions.className = "team-member-actions";
+        if (member.removed) {
+            actions.append(button("Open retained My Library", () => void task(() => openRetainedLibrary(member))));
+        }
         else if (member.role !== "owner") {
             const role = document.createElement("select");
             role.setAttribute("aria-label", `Role for ${member.name}`);
@@ -405,7 +471,7 @@ async function loadMembers() {
             const overrideLabel = document.createElement("label");
             overrideLabel.append(override, " Use this member's direct role");
             role.onchange = () => { override.checked = true; };
-            item.append(role, overrideLabel, button("Save role", () => void task(async () => {
+            actions.append(role, overrideLabel, button("Save role", () => void task(async () => {
                 await call(`members/${member.id}`, "PUT", { role: role.value, role_override: override.checked });
                 await loadMembers();
             }, "Member role saved.")), button("Manage media access", () => void task(async () => {
@@ -417,11 +483,13 @@ async function loadMembers() {
                 await loadMembers();
             }, "Team access removed.")));
             if (roster.ownership.can_transfer)
-                item.append(button(`Make ${member.name} owner`, () => void task(async () => {
+                actions.append(button(`Make ${member.name} owner`, () => void task(async () => {
                     await call(`owner/${member.id}`, "PUT", { previous: roster.ownership.owner });
                     await loadMembers();
                 }, "Ownership updated.")));
         }
+        if (actions.childNodes.length)
+            item.append(actions);
         members.append(item);
     }
     if (!roster.members.some(member => member.id === selected?.id && !member.removed)) {
