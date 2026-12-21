@@ -48,6 +48,14 @@ The image is built from `deploy/Dockerfile` (Node 22 UI build stage, Python 3.13
 
 Organization enrollment and account linking grant nothing by themselves. A separate, explicit organization-derived grant can allow one linked account to view one private video, without edit, comment, download or role changes. See the [manual](USER-MANUAL.md#new-user-guide).
 
+## What CuePorch 1.0.0 promises (and what stays beta / out of scope)
+
+CuePorch keeps its release boundary explicit so institutions know exactly what is production-supported, what requires operator setup, and what is intentionally out of scope. See [Release status and parity table](docs/release-status.md), [Operations](OPERATIONS.md), and [Security policy](SECURITY.md).
+
+- **Production-supported in 1.0.0:** Self-hosted institutional video library, review links, showcases, embeds, 5-role team and organization governance, unified workspace presets, AI usage ledger, Studio and Public Watch UI in Dark & Light Mode, chunked/resumable uploads across all 3 media surfaces (new uploads, replace video, alternate audio), PeerTube v8.3.2 HLS/live integration, verified backup/restore (`deploy/recovery.py`), `0.9.0 -> 1.0.0` schema-guarded upgrades and rollback, and signed/notarized Windows, macOS, Linux, and GHCR releases verified by `packaging/verify_release.py`.
+- **Beta / operator-verified:** Third-party SaaS OAuth connectors (Vimeo, LinkedIn, YouTube, CRM, and commerce) exercised against simulated fixtures unless operator-configured; optional local AI models; commercial DRM license servers (Widevine, PlayReady, FairPlay); VR180 and Dolby Vision hardware playback; multi-WAN high-concurrency streaming beyond single-node capacity.
+- **Explicitly out of scope / post-1.0:** Paid storefronts, subscriptions, and OTT apps (retired per the December 3 product decision); Cloudflare Tunnel deployment track (requires a separate media origin; post-1.0). Use **Cloud VPS + Caddy Automatic HTTPS** (public) or **Tailscale HTTPS** (private) from the [Server quickstart](docs/quickstart-server.md).
+
 ## What this release establishes
 
 CuePorch 0.9.0 builds on the 0.8.0 baseline with a Vimeo-grade Studio & Public Watch UI redesign (with first-class Dark & Light Mode), unified Owner session auth, async background transcoding with automatic 16:9 poster thumbnails, and canonical HTTPS reverse-proxy URLs:
