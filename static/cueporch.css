@@ -1837,7 +1837,9 @@ body:has(.operator-navigation) h3 {
   margin: 1.1rem 0 .4rem;
 }
 body:has(.operator-navigation) .workspace-mark {
-  border-inline-start: 0;
+  border-inline-start-width: 0;
+  border-inline-start-style: none;
+  border-inline-start-color: var(--workspace-accent);
   padding-inline-start: 0;
   margin-block-end: 1rem;
   gap: .75rem;
