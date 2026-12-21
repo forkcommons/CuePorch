@@ -103,11 +103,11 @@ def register(app, tx, staff, credential_owner, read_works, root, remember_work, 
             abort(404)
         return work
 
-    def work_actor(con, uid, capability="details"):
+    def work_actor(con, uid, capability="details", *, require_json=True):
         actor = operator_name(con)
         if actor:
             return actor
-        authorize_editor(con, uid, capability=capability)
+        authorize_editor(con, uid, capability=capability, require_json=require_json)
         member = team_member(con)
         if not member:
             abort(403)

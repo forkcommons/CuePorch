@@ -13,10 +13,12 @@ And two media modes:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import sys
 from urllib.parse import urlsplit
 
@@ -26,6 +28,12 @@ SUPPORTED_MODES = ("standalone", "full")
 SMTP_TLS_MODES = ("auto", "starttls", "smtps")
 DEFAULT_IMAGE_TAG = "0.9.0"
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+def _reject_control_chars(value: str, label: str) -> str:
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"{label} must not contain CR, LF, or NUL characters.")
+    return value
 
 
 def normalize_domain(raw: str, label: str = "domain") -> str:
@@ -84,7 +92,28 @@ def _collect_config(args: argparse.Namespace) -> dict[str, object]:
     smtp_tls_mode = args.smtp_tls_mode
     smtp_from = args.smtp_from
     smtp_user = args.smtp_user
-    smtp_password = args.smtp_password
+    password_sources = sum([
+        args.smtp_password is not None,
+        args.smtp_password_env is not None,
+        bool(args.smtp_password_stdin),
+    ])
+    if password_sources > 1:
+        raise ValueError(
+            "Pass only one of --smtp-password, --smtp-password-env, or --smtp-password-stdin."
+        )
+    if args.smtp_password is not None:
+        print(
+            "Warning: --smtp-password exposes the secret in process arguments; "
+            "prefer --smtp-password-env or --smtp-password-stdin.",
+            file=sys.stderr,
+        )
+        smtp_password = args.smtp_password
+    elif args.smtp_password_env is not None:
+        smtp_password = os.environ.get(args.smtp_password_env, "")
+    elif args.smtp_password_stdin:
+        smtp_password = sys.stdin.read().rstrip("\r\n")
+    else:
+        smtp_password = os.environ.get("CUEPORCH_SMTP_PASSWORD") or None
 
     if args.non_interactive or not interactive:
         missing = []
@@ -158,9 +187,14 @@ def _collect_config(args: argparse.Namespace) -> dict[str, object]:
     if not 1 <= clean_smtp_port <= 65535:
         raise ValueError(f"Invalid SMTP port: {clean_smtp_port}")
 
-    clean_smtp_host = (smtp_host or "").strip()
-    clean_smtp_user = smtp_user or ""
-    clean_smtp_password = smtp_password or ""
+    clean_institution = _reject_control_chars((institution or "CuePorch").strip() or "CuePorch", "institution")
+    clean_owner_email = _reject_control_chars((owner_email or "").strip(), "owner-email")
+    clean_owner_name = _reject_control_chars((owner_name or "Station Owner").strip() or "Station Owner", "owner-name")
+    clean_image_tag = _reject_control_chars((args.image_tag or DEFAULT_IMAGE_TAG).strip() or DEFAULT_IMAGE_TAG, "image-tag")
+    clean_smtp_host = _reject_control_chars((smtp_host or "").strip(), "smtp-host")
+    clean_smtp_from = _reject_control_chars((smtp_from or "").strip(), "smtp-from")
+    clean_smtp_user = _reject_control_chars(smtp_user or "", "smtp-user")
+    clean_smtp_password = _reject_control_chars(smtp_password or "", "smtp-password")
     if bool(clean_smtp_user) != bool(clean_smtp_password):
         raise ValueError("Provide both SMTP username and password, or neither.")
 
@@ -169,17 +203,17 @@ def _collect_config(args: argparse.Namespace) -> dict[str, object]:
         "mode": mode,
         "domain": clean_domain,
         "peertube_domain": clean_peertube,
-        "institution": (institution or "CuePorch").strip() or "CuePorch",
-        "owner_email": (owner_email or "").strip(),
-        "owner_name": (owner_name or "Station Owner").strip() or "Station Owner",
-        "image_tag": (args.image_tag or DEFAULT_IMAGE_TAG).strip() or DEFAULT_IMAGE_TAG,
+        "institution": clean_institution,
+        "owner_email": clean_owner_email,
+        "owner_name": clean_owner_name,
+        "image_tag": clean_image_tag,
         "port": clean_port,
         "http_port": clean_http_port,
         "rtmp_port": clean_rtmp_port,
         "smtp_host": clean_smtp_host,
         "smtp_port": clean_smtp_port,
         "smtp_tls_mode": clean_smtp_tls,
-        "smtp_from": (smtp_from or "").strip(),
+        "smtp_from": clean_smtp_from,
         "smtp_user": clean_smtp_user,
         "smtp_password": clean_smtp_password,
         "output_dir": Path(args.output_dir),
@@ -191,32 +225,44 @@ def _render_env(cfg: dict[str, object]) -> str:
     media_key = secrets.token_urlsafe(32)
     mode = str(cfg["mode"])
     track = str(cfg["track"])
-    domain = str(cfg["domain"])
+    domain = _reject_control_chars(str(cfg["domain"]), "domain")
+    institution = _reject_control_chars(str(cfg["institution"]), "institution")
+    image_tag = _reject_control_chars(str(cfg["image_tag"]), "image-tag")
+    smtp_host = _reject_control_chars(str(cfg["smtp_host"]), "smtp-host")
+    smtp_from = _reject_control_chars(str(cfg["smtp_from"]), "smtp-from")
+    smtp_user = _reject_control_chars(str(cfg["smtp_user"]), "smtp-user")
+    smtp_password = _reject_control_chars(str(cfg["smtp_password"]), "smtp-password")
+    peertube_domain = _reject_control_chars(str(cfg["peertube_domain"]), "peertube-domain")
+    trusted_proxies = (
+        "127.0.0.1,::1"
+        if track == "tailscale"
+        else "127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8"
+    )
 
     lines = [
         "# Generated by CuePorch deploy/setup_wizard.py",
         f"# Track: {track} | Mode: {mode}",
         "# Keep this file private (chmod 600). Do not commit it to version control.",
         "",
-        f"CUEPORCH_INSTITUTION={cfg['institution']}",
+        f"CUEPORCH_INSTITUTION={institution}",
         f"CUEPORCH_DOMAIN={domain}",
         f"CUEPORCH_PUBLIC_URL=https://{domain}",
-        f"CUEPORCH_IMAGE_TAG={cfg['image_tag']}",
+        f"CUEPORCH_IMAGE_TAG={image_tag}",
         f"CUEPORCH_PORT={cfg['port']}",
         f"CUEPORCH_OPERATOR_KEY={operator_key}",
         f"CUEPORCH_MEDIA_KEY={media_key}",
         "CUEPORCH_HTTP_THREADS=16",
-        "CUEPORCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8",
+        f"CUEPORCH_TRUSTED_PROXIES={trusted_proxies}",
         "CUEPORCH_CADDYFILE=./Caddyfile",
         f"CUEPORCH_PEERTUBE_ORIGIN={'http://peertube:9000' if mode == 'full' else ''}",
         "",
         "# Outbound email (SMTP)",
-        f"CUEPORCH_SMTP_HOST={cfg['smtp_host']}",
+        f"CUEPORCH_SMTP_HOST={smtp_host}",
         f"CUEPORCH_SMTP_PORT={cfg['smtp_port']}",
         f"CUEPORCH_SMTP_TLS_MODE={cfg['smtp_tls_mode']}",
-        f"CUEPORCH_SMTP_FROM={cfg['smtp_from']}",
-        f"CUEPORCH_SMTP_USER={cfg['smtp_user']}",
-        f"CUEPORCH_SMTP_PASSWORD={cfg['smtp_password']}",
+        f"CUEPORCH_SMTP_FROM={smtp_from}",
+        f"CUEPORCH_SMTP_USER={smtp_user}",
+        f"CUEPORCH_SMTP_PASSWORD={smtp_password}",
     ]
 
     if mode == "full":
@@ -226,8 +272,8 @@ def _render_env(cfg: dict[str, object]) -> str:
         lines.extend([
             "",
             "# PeerTube / PostgreSQL / Redis (full mode)",
-            f"PEERTUBE_DOMAIN={cfg['peertube_domain']}",
-            f"PUBLIC_HOST={cfg['peertube_domain']}",
+            f"PEERTUBE_DOMAIN={peertube_domain}",
+            f"PUBLIC_HOST={peertube_domain}",
             "PUBLIC_PORT=443",
             "PUBLIC_HTTPS=true",
             f"HTTP_PORT={cfg['http_port']}",
@@ -289,6 +335,7 @@ def _render_compose_override(cfg: dict[str, object]) -> str:
     mode = str(cfg["mode"])
     out_dir = Path(cfg["output_dir"]).resolve()
     caddyfile_path = (out_dir / "Caddyfile").as_posix()
+    caddyfile_mount = json.dumps(f"{caddyfile_path}:/etc/caddy/Caddyfile:ro")
 
     lines = [
         "# Generated by CuePorch deploy/setup_wizard.py",
@@ -300,7 +347,7 @@ def _render_compose_override(cfg: dict[str, object]) -> str:
         lines.extend([
             "  caddy:",
             "    volumes:",
-            f"      - {caddyfile_path}:/etc/caddy/Caddyfile:ro",
+            f"      - {caddyfile_mount}",
             "      - caddy_data:/data",
             "      - caddy_config:/config",
         ])
@@ -310,7 +357,7 @@ def _render_compose_override(cfg: dict[str, object]) -> str:
             "  caddy:",
             '    profiles: ["public-proxy"]',
             "    volumes:",
-            f"      - {caddyfile_path}:/etc/caddy/Caddyfile:ro",
+            f"      - {caddyfile_mount}",
             "      - caddy_data:/data",
             "      - caddy_config:/config",
         ])
@@ -417,8 +464,8 @@ def _render_next_steps(cfg: dict[str, object], compose_file: Path) -> str:
     owner_email = str(cfg["owner_email"]) or "owner@example.org"
     owner_name = str(cfg["owner_name"])
     compose_cmd = (
-        f"docker compose --env-file {out_dir / '.env'} "
-        f"-f {compose_file} -f {out_dir / 'compose.override.yml'}"
+        f"docker compose --env-file {shlex.quote(str(out_dir / '.env'))} "
+        f"-f {shlex.quote(str(compose_file))} -f {shlex.quote(str(out_dir / 'compose.override.yml'))}"
     )
 
     lines = [
@@ -458,25 +505,25 @@ def _render_next_steps(cfg: dict[str, object], compose_file: Path) -> str:
         'read -rsp "Owner password (12+ chars): " CUEPORCH_OWNER_PASSWORD && echo',
         "export CUEPORCH_OWNER_PASSWORD",
         f"{compose_cmd} exec -e CUEPORCH_OWNER_PASSWORD cueporch \\",
-        f'  python /app/init_owner.py /data/collection /data/institution.sqlite "{cfg["institution"]}" \\',
-        f'  --email "{owner_email}" --name "{owner_name}" --password-env CUEPORCH_OWNER_PASSWORD',
+        f"  python /app/init_owner.py /data/collection /data/institution.sqlite {shlex.quote(str(cfg['institution']))} \\",
+        f"  --email {shlex.quote(owner_email)} --name {shlex.quote(owner_name)} --password-env CUEPORCH_OWNER_PASSWORD",
         "unset CUEPORCH_OWNER_PASSWORD",
         "```",
         "",
         "## 4. Test SMTP (optional)",
         "```bash",
-        f"python3 deploy/test_smtp.py --env {out_dir / '.env'} --to {owner_email}",
+        f"python3 deploy/test_smtp.py --env {shlex.quote(str(out_dir / '.env'))} --to {shlex.quote(owner_email)}",
         "```",
         "",
         "## 5. Verify health & HTTPS",
         "```bash",
-        f"{out_dir / 'verify_stack.sh'}",
+        f"{shlex.quote(str(out_dir / 'verify_stack.sh'))}",
         "```",
         "",
         "## 6. Back up regularly",
         "```bash",
         "python3 deploy/recovery.py backup --standalone \\",
-        f"  {out_dir} /path/to/data/collection ./backups/cueporch-$(date +%Y%m%d-%H%M%S) \\",
+        f"  {shlex.quote(str(out_dir))} /path/to/data/collection ./backups/cueporch-$(date +%Y%m%d-%H%M%S) \\",
         "  --database /path/to/data/institution.sqlite --keep 7",
         "```",
     ])
@@ -499,16 +546,28 @@ def write_bundle(cfg: dict[str, object], *, force: bool = False) -> dict[str, Pa
         planned["firewall-checklist.txt"] = (_render_firewall_checklist(cfg), 0o644)
 
     if not force:
-        existing = [name for name in planned if (out_dir / name).exists()]
+        existing = [name for name in planned if (out_dir / name).exists() or (out_dir / name).is_symlink()]
         if existing:
             raise FileExistsError(
                 f"Refusing to overwrite existing files in {out_dir}: {', '.join(existing)} (pass --force to overwrite)."
             )
 
+    for name in planned:
+        path = out_dir / name
+        if path.is_symlink():
+            raise ValueError(f"Refusing to write through symlink: {path}")
+
     written: dict[str, Path] = {}
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
     for name, (content, mode) in planned.items():
         path = out_dir / name
-        path.write_bytes(content.encode("utf-8"))
+        if path.is_symlink():
+            raise ValueError(f"Refusing to write through symlink: {path}")
+        fd = os.open(str(path), flags, mode)
+        with os.fdopen(fd, "wb") as handle:
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
+            handle.write(content.encode("utf-8"))
         try:
             os.chmod(path, mode)
         except OSError:
@@ -535,7 +594,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--smtp-tls-mode", choices=SMTP_TLS_MODES, default=None, help="Optional SMTP TLS mode")
     parser.add_argument("--smtp-from", default=None, help="Optional SMTP From address")
     parser.add_argument("--smtp-user", default=None, help="Optional SMTP username")
-    parser.add_argument("--smtp-password", default=None, help="Optional SMTP password")
+    parser.add_argument("--smtp-password", default=None, help="Optional SMTP password (discouraged; prefer --smtp-password-env or --smtp-password-stdin)")
+    parser.add_argument("--smtp-password-env", default=None, help="Read SMTP password from the named environment variable")
+    parser.add_argument("--smtp-password-stdin", action="store_true", help="Read SMTP password from standard input")
     parser.add_argument("--output-dir", default="cueporch-deploy", help="Directory for generated configuration files")
     parser.add_argument("--non-interactive", action="store_true", help="Fail instead of prompting for missing options")
     parser.add_argument("--force", action="store_true", help="Overwrite existing generated files in output-dir")

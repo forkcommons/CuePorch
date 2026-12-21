@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from email.headerregistry import Address
 from email.message import EmailMessage
 import os
@@ -39,10 +40,18 @@ def parse_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def _sanitize(text: str, secret: str) -> str:
+def _sanitize(text: str, secret: str, username: str = "") -> str:
     cleaned = str(text)
-    if secret:
-        cleaned = cleaned.replace(secret, "[REDACTED]")
+    if not secret:
+        return cleaned
+    candidates = {secret}
+    candidates.add(base64.b64encode(secret.encode("utf-8")).decode("ascii"))
+    candidates.add(base64.b64encode(f"\0{username}\0{secret}".encode("utf-8")).decode("ascii"))
+    if username:
+        candidates.add(base64.b64encode(f"\0\0{secret}".encode("utf-8")).decode("ascii"))
+    for token in sorted(candidates, key=len, reverse=True):
+        if token:
+            cleaned = cleaned.replace(token, "[REDACTED]")
     return cleaned
 
 
@@ -128,6 +137,11 @@ def run_probe(settings: dict[str, object]) -> tuple[bool, list[str]]:
     relay = None
     try:
         if insecure_no_tls:
+            if username:
+                print(
+                    "WARNING: --insecure-no-tls transmits SMTP authentication credentials in cleartext without TLS.",
+                    file=sys.stderr,
+                )
             relay = smtplib.SMTP(host, port, timeout=timeout)
             relay.ehlo()
             lines.append("PASS: connected over plain SMTP (insecure test mode)")
@@ -163,7 +177,7 @@ def run_probe(settings: dict[str, object]) -> tuple[bool, list[str]]:
         lines.append("RESULT: PASS")
         return True, lines
     except (OSError, ValueError, ssl.SSLError, smtplib.SMTPException) as exc:
-        detail = _sanitize(f"{type(exc).__name__}: {exc}", password)
+        detail = _sanitize(f"{type(exc).__name__}: {exc}", password, username)
         lines.append(f"FAIL: {detail}")
         lines.append("RESULT: FAIL")
         return False, lines

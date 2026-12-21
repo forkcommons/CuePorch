@@ -24,6 +24,7 @@ from protected_dash_recovery import FOLDER as PROTECTED_DASH, copy_generations
 
 SHA256SUMS_NAME = "SHA256SUMS.txt"
 HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
 def compose(host, *args, **kwargs):
@@ -159,8 +160,27 @@ def _verify_manifest_entries(snapshot, entries):
             raise ValueError("Backup verification failed")
 
 
+def _reject_symlinks(snapshot):
+    if snapshot.is_symlink():
+        raise ValueError("Backup archive must not be a symlink")
+    for dirpath, dirnames, filenames in os.walk(snapshot, followlinks=False):
+        current = Path(dirpath)
+        for name in (*dirnames, *filenames):
+            entry = current / name
+            if entry.is_symlink():
+                raise ValueError(f"Backup archive contains a symlink: {entry.relative_to(snapshot)}")
+
+
+def _chmod_secret(path):
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def _verify_snapshot(snapshot):
     """Verify SHA256SUMS.txt, snapshot.json, and SQLite integrity before restoring."""
+    _reject_symlinks(snapshot)
     sums_path = snapshot / SHA256SUMS_NAME
     json_path = snapshot / "snapshot.json"
     if not sums_path.is_file() and not json_path.is_file():
@@ -172,6 +192,8 @@ def _verify_snapshot(snapshot):
         hashes.update(sums)
     if json_path.is_file():
         json_hashes = json.loads(json_path.read_text(encoding="utf-8"))
+        if not isinstance(json_hashes, dict):
+            raise ValueError("Backup archive snapshot.json must be a JSON object")
         _verify_manifest_entries(snapshot, json_hashes)
         hashes.update(json_hashes)
     db_file = snapshot / "institution.sqlite"
@@ -233,6 +255,8 @@ def _copy_operator_state(db, output):
 
 
 def _dump_postgres_container(container, output):
+    if not isinstance(container, str) or not CONTAINER_NAME_RE.fullmatch(container):
+        raise ValueError(f"Invalid PostgreSQL container name: {container!r}")
     with (output / "database.pgdump").open("wb") as stream:
         subprocess.run(
             ["docker", "exec", container, "pg_dump", "-U", "peertube", "-Fc", "peertube"],
@@ -389,6 +413,8 @@ def restore(snapshot, host, port, rtmp, *, standalone=False):
             for name in (".env", "compose.yml"):
                 if (snapshot / name).is_file():
                     shutil.copy2(snapshot / name, staged / name)
+                    if name == ".env":
+                        _chmod_secret(staged / name)
             _restore_collection_and_db(snapshot, staged, hashes)
             staged.rename(host)
         return
@@ -413,6 +439,8 @@ def restore(snapshot, host, port, rtmp, *, standalone=False):
     host.mkdir(mode=0o700, parents=True)
     for name in (".env", "compose.yml"):
         shutil.copy2(snapshot / name, host / name)
+        if name == ".env":
+            _chmod_secret(host / name)
     entries = dict(
         line.split("=", 1)
         for line in (host / ".env").read_text().splitlines()
@@ -421,7 +449,14 @@ def restore(snapshot, host, port, rtmp, *, standalone=False):
     entries.update(
         COMPOSE_PROJECT_NAME=project, HTTP_PORT=str(port), RTMP_PORT=str(rtmp)
     )
-    (host / ".env").write_text("".join(f"{k}={v}\n" for k, v in entries.items()))
+    env_path = host / ".env"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(env_path), flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        if hasattr(os, "fchmod"):
+            os.fchmod(handle.fileno(), 0o600)
+        handle.write("".join(f"{k}={v}\n" for k, v in entries.items()))
+    _chmod_secret(env_path)
     _restore_collection_and_db(snapshot, host, hashes)
     compose(host, "up", "-d", "--wait", "postgres", "redis")
     for _ in range(180):
