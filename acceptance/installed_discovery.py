@@ -626,7 +626,9 @@ def check_operator_home(browser, base, auth, sample, first_pick, second_pick):
         for menu_upload in (False, True):
             if menu_upload:
                 page.locator(".workspace-home-actions summary").click()
-            overview.get_by_role("button", name="Upload files" if menu_upload else "Upload", exact=True).click()
+                overview.get_by_role("button", name="Upload files", exact=True).click()
+            else:
+                overview.get_by_role("button", name="+ Upload video").click()
             expect(dialog).to_be_visible()
             dialog.get_by_role("button", name="Close", exact=True).click()
 

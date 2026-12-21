@@ -181,8 +181,10 @@ def check_audio_tracks(page, browser, base, staff, museum, venue, replacement):
         expect(viewer.get_by_role("combobox", name="Audio track", exact=True)).to_have_value("original")
         original_tone = tone(video, 440)
         viewer.wait_for_function("document.querySelector('video').currentTime >= 1.1")
+        pause_and_flush(viewer, video)
         video.evaluate("v=>{v.currentTime=2;v.playbackRate=1.25;v.textTracks[0].mode='showing';}")
         viewer.wait_for_function("!document.querySelector('video').seeking && document.querySelector('track').readyState === 2")
+        video.evaluate("v => v.play()")
         video = choose(viewer, "dubbed:es")
         state = video.evaluate("v=>[v.currentTime,v.playbackRate,v.textTracks[0].mode,v.videoWidth,v.paused]")
         assert 1.9 <= state[0] < 3 and state[1:] == [1.25, "showing", 256, False], state
