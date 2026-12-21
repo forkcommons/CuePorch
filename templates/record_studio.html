@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="stylesheet" href="/static/cueporch.css">
+  <link rel="stylesheet" href="/static/studio_secondary.css">
   <title>{{ "Live Studio" if broadcast_endpoint else "Record Studio" }} · CuePorch</title>
 </head>
-<body data-event-broadcast="{{ broadcast_endpoint or '' }}" data-scene-endpoint="{{ scene_endpoint or '' }}" data-event-health="{{ health_endpoint or '' }}"
+<body class="studio-secondary studio-page-record" data-event-broadcast="{{ broadcast_endpoint or '' }}" data-scene-endpoint="{{ scene_endpoint or '' }}" data-event-health="{{ health_endpoint or '' }}"
       data-speaker-endpoint="{{ speaker_endpoint or '' }}" data-public-url="{{ speaker_public_url or '' }}"
       data-engagement-endpoint="{{ engagement_endpoint or '' }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}" {% if embedded %}data-embedded="timeline"{% endif %}>
   {% if not embedded %}
@@ -43,7 +44,7 @@
           <button type="button" id="pauseRecord" hidden>Pause</button>
           <button type="button" id="endRecord" hidden>Stop</button>
           <button type="button" id="pipRecord" hidden>Picture in picture</button>
-          <span id="recordTime" aria-label="Time recorded"></span>
+          <span id="recordTime" role="timer" aria-label="Time recorded"></span>
         </div>
         {% if health_endpoint %}<p id="studioRelayHealth" hidden></p>{% endif %}
         <ul id="recordDrafts" aria-label="Recovered recordings"></ul>

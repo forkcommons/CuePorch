@@ -121,6 +121,7 @@ function render() {
     list.replaceChildren();
     if (!visible.length) {
         const empty = document.createElement("p");
+        empty.setAttribute("role", "listitem");
         empty.textContent = "No presets saved for this kind.";
         list.append(empty);
         return;
@@ -139,6 +140,7 @@ function render() {
             + (preset.workspace_default ? " · Workspace default" : "")
             + (preset.requires_new_password ? " · Password protected" : "");
         const preview = document.createElement("pre");
+        preview.tabIndex = 0;
         preview.textContent = JSON.stringify(preset.settings, null, 2);
         const actions = document.createElement("div");
         actions.className = "preset-actions";

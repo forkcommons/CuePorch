@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Live events · CuePorch</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+  <link rel="stylesheet" href="/static/studio_secondary.css">
 </head>
-<body class="live-events" data-public-url="{{ public_url }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
+<body class="live-events studio-secondary studio-page-live-events" data-public-url="{{ public_url }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% include "operator_navigation.html" %}
   <nav aria-label="Production"><a href="/operator/record">Record Studio</a> <a href="/operator/event-series">Event series</a></nav>
   <h1>Live events</h1>

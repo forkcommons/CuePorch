@@ -2,8 +2,9 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+<link rel="stylesheet" href="/static/studio_secondary.css">
 <title>Presets · CuePorch</title>
-<body>
+<body class="studio-secondary studio-page-presets">
 {% if team %}{% include "team_navigation.html" %}
 {% else %}{% include "operator_navigation.html" %}{% endif %}
 <main>

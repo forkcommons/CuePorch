@@ -1,10 +1,10 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Move from Vimeo · CuePorch</title>
-        <body data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">{% include "skip_link.html" %}{% include "operator_navigation.html" %}
+<!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><link rel="stylesheet" href="/static/studio_secondary.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Move from Vimeo · CuePorch</title>
+        <body class="studio-secondary studio-page-migration" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">{% include "skip_link.html" %}{% include "operator_navigation.html" %}
         <main id="main-content" tabindex="-1"><h1>Move from Vimeo</h1><form>{% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}<label>Operator credential <input type="password" id="key"></label>{% if team_manager_signed_in %}</details>{% endif %}
         <label>Vimeo account owner token <input type="password" id="source"></label>
         <button type="button" id="inventory">Preview transfer</button><button type="button" id="transfer">Transfer privately</button>
         </form><p role="status" id="status"></p><p id="migrationSummary" aria-live="polite"></p>
-        <table><thead><tr><th>Work</th><th>Source ID</th><th>Source folder</th><th>Recovery</th><th>Viewing permission</th><th>Previous cuts</th><th>Alternate audio</th><th>Review links</th><th>Viewer discussion</th><th>Source issues</th><th id="migrationCatalogColumn" hidden scope="col">Public catalog</th>
+        <table tabindex="0"><thead><tr><th>Work</th><th>Source ID</th><th>Source folder</th><th>Recovery</th><th>Viewing permission</th><th>Previous cuts</th><th>Alternate audio</th><th>Review links</th><th>Viewer discussion</th><th>Source issues</th><th id="migrationCatalogColumn" hidden scope="col">Public catalog</th>
         </tr></thead><tbody id="rows"></tbody></table>
         <nav id="migrationPages" aria-label="Inventory pages" hidden>
           <button type="button" id="migrationPreviousPage">Previous page</button>
@@ -18,13 +18,13 @@
         </details>
         <section id="showcaseInventory" hidden aria-labelledby="showcaseInventoryTitle">
         <h2 id="showcaseInventoryTitle">Showcases and channels</h2><p id="showcaseInventoryIssue"></p>
-        <table><thead><tr><th scope="col">Collection</th><th scope="col">Original visibility</th><th scope="col">Videos in inventory</th><th scope="col">Outside account inventory</th><th scope="col">CuePorch</th></tr></thead>
+        <table tabindex="0"><thead><tr><th scope="col">Collection</th><th scope="col">Original visibility</th><th scope="col">Videos in inventory</th><th scope="col">Outside account inventory</th><th scope="col">CuePorch</th></tr></thead>
         <tbody id="showcaseInventoryRows"></tbody></table></section>
         <section id="groupInventory" hidden aria-labelledby="groupInventoryTitle">
           <h2 id="groupInventoryTitle">Vimeo groups</h2>
           <p id="groupInventoryIssue" role="status"></p>
           <p>Preview groups before transfer. After the videos are transferred, an operator signed in to Watch can create a private, members-only draft from a complete group video list. CuePorch does not copy members, invitations or source access rules, and it does not change Vimeo. Record manual follow-up for work CuePorch cannot complete; a note does not mark the source transferred or complete.</p>
-          <table><thead><tr><th scope="col">Group</th><th scope="col">Original visibility</th><th scope="col">Source members</th><th scope="col">Videos in inventory</th><th scope="col">Outside account inventory</th><th scope="col">CuePorch</th></tr></thead>
+          <table tabindex="0"><thead><tr><th scope="col">Group</th><th scope="col">Original visibility</th><th scope="col">Source members</th><th scope="col">Videos in inventory</th><th scope="col">Outside account inventory</th><th scope="col">CuePorch</th></tr></thead>
           <tbody id="groupInventoryRows"></tbody></table>
         </section>
         <section id="liveEventInventory" hidden aria-labelledby="liveEventInventoryTitle">
