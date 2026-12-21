@@ -1,0 +1,22 @@
+# Docker Compose Caddyfile for CuePorch.
+# Uses Docker Compose service names (cueporch:19001 and optional peertube:9000),
+# NOT loopback 127.0.0.1 (which inside the Caddy container points only to Caddy).
+# For host-installed Caddy outside Docker, use deploy/Caddyfile.example instead.
+#
+# Set CUEPORCH_DOMAIN (e.g. watch.example.org) and optional PEERTUBE_DOMAIN
+# (e.g. video.example.org) in .env.
+{$CUEPORCH_DOMAIN:watch.example.org} {
+    reverse_proxy cueporch:19001
+}
+
+# Optional PeerTube hostname when running the full stack (CuePorch + PeerTube).
+# Uncomment and set PEERTUBE_DOMAIN in .env when PeerTube is enabled.
+# {$PEERTUBE_DOMAIN:video.example.org} {
+#     reverse_proxy peertube:9000
+# }
+
+# Optional Event Series hostname. Set DNS for this name and add it to
+# CUEPORCH_EVENT_SERIES_HOSTS in the CuePorch service environment.
+# festival.example.org {
+#     reverse_proxy cueporch:19001
+# }

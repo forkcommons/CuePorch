@@ -98,6 +98,10 @@ def test_container_packaging_files_use_lf_line_endings():
         "deploy/docker-entrypoint.sh",
         "deploy/Dockerfile",
         "deploy/compose.server.yml",
+        "deploy/Caddyfile.docker.example",
+        "deploy/setup-server.sh",
+        "deploy/setup_wizard.py",
+        "deploy/test_smtp.py",
         ".dockerignore",
         ".github/workflows/container.yml",
     ):
@@ -215,6 +219,14 @@ def test_compose_supports_published_image_and_local_build():
     assert "CUEPORCH_OPERATOR_KEY: ${CUEPORCH_OPERATOR_KEY:?set 24+ char operator key}" in compose
     for service in ("cueporch:", "caddy:", "postgres:", "redis:", "peertube:", "coturn:"):
         assert service in compose
+    assert "${CUEPORCH_CADDYFILE:-./Caddyfile.docker.example}:/etc/caddy/Caddyfile:ro" in compose
+    assert "./Caddyfile.example:/etc/caddy/Caddyfile:ro" not in compose
+
+    docker_caddyfile = _read("deploy/Caddyfile.docker.example")
+    assert "reverse_proxy cueporch:19001" in docker_caddyfile
+    assert "reverse_proxy peertube:9000" in docker_caddyfile
+    assert "127.0.0.1:19001" not in docker_caddyfile
+    assert "127.0.0.1:19000" not in docker_caddyfile
 
 
 def test_container_workflow_triggers_and_permissions():
