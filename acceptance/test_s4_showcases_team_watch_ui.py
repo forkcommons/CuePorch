@@ -282,6 +282,8 @@ def test_s4_showcases_team_and_watch_ui(tmp_path, monkeypatch):
             toggle.click()
             expect(page.locator("html")).to_have_attribute("data-interface-theme", "dark")
             expect(page.locator("html")).to_have_css("background-color", "rgb(20, 33, 36)")
+            expect(page.locator(".watch-rail-links a").first).to_have_css("background-color", "rgb(34, 55, 60)")
+            expect(page.locator(".watch-rail-links a").first).to_have_css("color", "rgb(155, 223, 210)")
             _maybe_shot(page, "s4-watch-dark-1280.png")
             axe_results.append(scan(page, "/watch/work/<uid> (dark)"))
 
