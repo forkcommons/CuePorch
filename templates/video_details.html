@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="stylesheet" href="/static/cueporch.css">
+  <link rel="stylesheet" href="/static/studio_secondary.css">
   <title>Video details · CuePorch</title>
 </head>
-<body data-work="{{ work }}" data-public-url="{{ public_url }}" data-team-preview="{{ team_preview or '' }}">
+<body class="studio-secondary studio-page-video-details" data-work="{{ work }}" data-public-url="{{ public_url }}" data-team-preview="{{ team_preview or '' }}">
   {% if team_editor %}
   {% include "team_navigation.html" %}
   <nav aria-label="Video"><a href="/team/video/{{ work }}">Play video</a></nav>

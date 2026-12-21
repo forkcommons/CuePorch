@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="stylesheet" href="/static/cueporch.css">
+  <link rel="stylesheet" href="/static/studio_secondary.css">
   <title>Analytics · CuePorch</title>
 </head>
-<body data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
+<body class="studio-secondary studio-page-analytics" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% if team_folder %}
   <nav aria-label="Team Library"><a href="/team">Team Library</a></nav>
   {% else %}
@@ -112,7 +113,7 @@
       <label>Metric <select id="trendMetric"></select></label>
       <label><input type="checkbox" id="trendTotal" checked> Report total</label>
       <canvas id="reportChart" width="920" height="330" style="max-width:100%;height:auto" aria-hidden="true"></canvas>
-      <div class="analytics-table">
+      <div class="analytics-table" tabindex="0">
         <table><thead><tr id="trendColumns"><th scope="col">Period starting (UTC)</th><th scope="col">Value</th></tr></thead>
           <tbody id="reportTrend"></tbody></table>
       </div>
@@ -131,7 +132,7 @@
       <p id="trackBreakdownNote" hidden>A session can appear in several track rows. Each row includes the time played with those tracks.</p>
       <p id="communityBreakdownNote" hidden>Likes and comments are unavailable for device, region, referring site, and track filters or breakdowns.</p>
       <p id="reportEmpty" hidden>No video activity matches these filters.</p>
-      <div class="analytics-table">
+      <div class="analytics-table" tabindex="0">
         <table><thead><tr id="reportColumns"></tr></thead><tbody id="reportRows"></tbody></table>
       </div>
     </section>
@@ -141,7 +142,7 @@
       <p>Observed passes through each point in the selected videos, including replays.</p>
       <canvas id="engagementCurve" width="720" height="200" role="img" aria-label="Playback passes by percentage watched"></canvas>
       <p id="engagementCoverage" role="status" hidden></p>
-      <div class="analytics-table">
+      <div class="analytics-table" tabindex="0">
         <table><thead><tr><th scope="col">Video</th><th scope="col">Views</th><th scope="col">Average watched</th>
           <th scope="col">Completion rate</th><th scope="col">1%</th><th scope="col">25%</th>
           <th scope="col">50%</th><th scope="col">75%</th><th scope="col">100%</th></tr></thead>
@@ -150,7 +151,7 @@
     </section>
     <section id="ratingReport" aria-labelledby="ratingsHeading" hidden>
       <h2 id="ratingsHeading">Video ratings</h2>
-      <div class="analytics-table">
+      <div class="analytics-table" tabindex="0">
         <table><thead><tr><th scope="col">Video</th><th scope="col">Rating type</th><th scope="col">Votes</th>
           <th scope="col">Positive rate or average stars</th><th scope="col">Vote breakdown</th></tr></thead>
           <tbody id="ratingRows"></tbody></table>
@@ -160,7 +161,7 @@
       <h2 id="bandwidthHeading">Media bandwidth</h2>
       {% if not team_folder %}<details><summary>Import CloudFront delivery log</summary><label>CloudFront standard log (plain text, up to 1 MB) <input id="cdnLogFile" type="file"></label><button type="button" id="importCdnLog">Import delivery log</button><p role="status" id="cdnLogStatus"></p></details>{% endif %}
       <p>Gigabytes use the decimal definition. The CSV gives exact response bytes.</p>
-      <div class="analytics-table">
+      <div class="analytics-table" tabindex="0">
         <table><thead><tr><th id="bandwidthLabel" scope="col">Month (UTC)</th><th scope="col">Live GB</th>
           <th scope="col">On-demand GB</th><th scope="col">Total GB</th></tr></thead>
           <tbody id="bandwidthRows"></tbody></table>
@@ -205,7 +206,7 @@
       <p id="vimeoHistoryStatus" role="status"></p>
       <label>Report <select id="vimeoHistorySelect"><option value="">— select —</option></select></label>
       <div id="vimeoHistorySummary"></div>
-      <div class="analytics-table"><table id="vimeoHistoryTable"></table></div>
+      <div class="analytics-table" tabindex="0"><table id="vimeoHistoryTable"></table></div>
       <button id="vimeoComparisonDownload" type="button" hidden>Download Vimeo comparison CSV</button>
       <div id="vimeoHistoryPager">
         <button type="button" id="vimeoHistoryPrev" disabled>Previous</button>
