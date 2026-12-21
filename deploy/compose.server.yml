@@ -11,6 +11,7 @@ services:
       CUEPORCH_INSTITUTION: ${CUEPORCH_INSTITUTION:-CuePorch}
       CUEPORCH_PUBLIC_URL: ${CUEPORCH_PUBLIC_URL:?set https://watch.example.org}
       CUEPORCH_OPERATOR_KEY: ${CUEPORCH_OPERATOR_KEY:?set 24+ char operator key}
+      CUEPORCH_MEDIA_KEY: ${CUEPORCH_MEDIA_KEY:-}
       CUEPORCH_PEERTUBE_ORIGIN: ${CUEPORCH_PEERTUBE_ORIGIN:-http://peertube:9000}
       CUEPORCH_HTTP_THREADS: ${CUEPORCH_HTTP_THREADS:-16}
       CUEPORCH_TRUSTED_PROXIES: ${CUEPORCH_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
@@ -117,7 +118,7 @@ services:
       - -n
       - --log-file=stdout
       - --use-auth-secret
-      - --static-auth-secret=${CUEPORCH_TURN_SECRET:-change-me-turn-secret}
+      - --static-auth-secret=${CUEPORCH_TURN_SECRET:?set TURN shared secret}
       - --realm=${PUBLIC_HOST:-localhost}
 
 volumes:

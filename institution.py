@@ -390,8 +390,22 @@ def _backup_sqlite_file(src_path, dst_path, *, expected_version=None):
                 )
 
 
+def _chmod_if_possible(path, mode):
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def _create_pre_migration_backup(db_path, root, current_schema, target_schema):
+    if db_path.is_symlink():
+        raise RuntimeError(f"Refusing to back up symlinked database path: {db_path}")
     backups_root = db_path.parent / "backups"
+    if backups_root.is_symlink():
+        raise RuntimeError(f"Refusing to write pre-migration backup through symlink: {backups_root}")
+    org_db = db_path.parent / "organization.sqlite"
+    if org_db.is_symlink():
+        raise RuntimeError(f"Refusing to back up symlinked organization database: {org_db}")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_name = f"pre-schema-{target_schema}-{stamp}"
     backup_dir = backups_root / backup_name
@@ -402,25 +416,30 @@ def _create_pre_migration_backup(db_path, root, current_schema, target_schema):
         suffix += 1
     staging = backups_root / f".{backup_name}.{secrets.token_hex(4)}.tmp"
     try:
-        backups_root.mkdir(parents=True, exist_ok=True)
-        staging.mkdir(parents=False, exist_ok=False)
+        backups_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _chmod_if_possible(backups_root, 0o700)
+        staging.mkdir(mode=0o700, parents=False, exist_ok=False)
+        _chmod_if_possible(staging, 0o700)
         backup_db = staging / db_path.name
         _backup_sqlite_file(db_path, backup_db, expected_version=current_schema)
+        _chmod_if_possible(backup_db, 0o600)
         backed_files = [backup_db]
-        org_db = db_path.parent / "organization.sqlite"
         if (org_db.is_file() and org_db.stat().st_size > 0
                 and org_db.resolve() != db_path.resolve()):
             backup_org = staging / org_db.name
             _backup_sqlite_file(org_db, backup_org)
+            _chmod_if_possible(backup_org, 0o600)
             backed_files.append(backup_org)
         manifest_src = Path(root) / "manifest.json"
         if manifest_src.is_file():
             manifest_dst = staging / "manifest.json"
             shutil.copy2(manifest_src, manifest_dst)
+            _chmod_if_possible(manifest_dst, 0o600)
             backed_files.append(manifest_dst)
         sums_path = staging / "SHA256SUMS.txt"
         lines = [f"{_sha256_file(path)}  {path.name}" for path in backed_files]
         sums_path.write_text("\n".join(lines) + "\n", encoding="utf8", newline="\n")
+        _chmod_if_possible(sums_path, 0o600)
         _verify_sha256_manifest(sums_path, staging)
         os.replace(staging, backup_dir)
         return backup_dir

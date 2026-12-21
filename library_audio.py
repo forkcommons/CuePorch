@@ -72,8 +72,12 @@ def ensure_revision(existing, expected):
 
 
 def register(app, tx, staff, get_work, root, remember_work, playback, authorize=None):
-    def actor_for(con, uid, capability="media"):
-        return authorize(con, uid, capability) if authorize is not None else staff()
+    def actor_for(con, uid, capability="media", *, require_json=True):
+        return (
+            authorize(con, uid, capability, require_json=require_json)
+            if authorize is not None
+            else staff()
+        )
 
     def video_work(con, uid):
         work = get_work(con, uid)
@@ -125,7 +129,7 @@ def register(app, tx, staff, get_work, root, remember_work, playback, authorize=
         return summary(work)
 
     def _chunk_authorize(con, uid):
-        return actor_for(con, uid, "media")
+        return actor_for(con, uid, "media", require_json=request.method not in ("PUT", "DELETE"))
 
     def _chunk_validate(uid, filename, params):
         fmt = Path(filename or "").suffix.lower()[1:] if filename else ""

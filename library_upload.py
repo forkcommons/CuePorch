@@ -96,20 +96,55 @@ CREATE TABLE IF NOT EXISTS library_upload_session_chunk(
 """
 LOG = logging.getLogger(__name__)
 DEFAULT_CHUNK_BYTES = 16 * 1024 * 1024
-MIN_CHUNK_BYTES = 1024
+MIN_CHUNK_BYTES = 256 * 1024
+TEST_MIN_CHUNK_BYTES = 1024
 DEFAULT_SESSION_TTL_SECONDS = 24 * 3600
-MAX_SESSION_CHUNKS = 100_000
+MAX_SESSION_CHUNKS = 4096
+DEFAULT_MAX_SESSIONS_PER_ACTOR = 8
+DEFAULT_MAX_SESSIONS_TOTAL = 64
+DEFAULT_ORPHAN_SCAN_INTERVAL_SECONDS = 60.0
 CHUNK_TARGETS = ("upload", "replace_version", "alternate_audio")
 SESSION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def chunk_size_bytes():
-    try:
-        raw = int(os.environ.get("CUEPORCH_UPLOAD_CHUNK_BYTES", str(DEFAULT_CHUNK_BYTES)))
-    except ValueError:
+    explicit = os.environ.get("CUEPORCH_UPLOAD_CHUNK_BYTES")
+    if explicit is not None and explicit.strip() != "":
+        try:
+            raw = int(explicit)
+        except ValueError:
+            raw = DEFAULT_CHUNK_BYTES
+        floor = TEST_MIN_CHUNK_BYTES
+    else:
         raw = DEFAULT_CHUNK_BYTES
-    return max(MIN_CHUNK_BYTES, min(raw, max_upload_bytes()))
+        floor = MIN_CHUNK_BYTES
+    return max(floor, min(raw, max_upload_bytes()))
+
+
+def max_upload_sessions_per_actor():
+    try:
+        raw = int(os.environ.get("CUEPORCH_MAX_UPLOAD_SESSIONS_PER_ACTOR", str(DEFAULT_MAX_SESSIONS_PER_ACTOR)))
+    except ValueError:
+        raw = DEFAULT_MAX_SESSIONS_PER_ACTOR
+    return max(1, raw)
+
+
+def max_upload_sessions_total():
+    try:
+        raw = int(os.environ.get("CUEPORCH_MAX_UPLOAD_SESSIONS_TOTAL", str(DEFAULT_MAX_SESSIONS_TOTAL)))
+    except ValueError:
+        raw = DEFAULT_MAX_SESSIONS_TOTAL
+    return max(1, raw)
+
+
+def max_upload_staging_bytes():
+    default = max(2 * max_upload_bytes(), 16 * 1024**3)
+    try:
+        raw = int(os.environ.get("CUEPORCH_MAX_UPLOAD_STAGING_BYTES", str(default)))
+    except ValueError:
+        raw = default
+    return max(1, raw)
 
 
 def upload_session_ttl_seconds():
@@ -854,12 +889,21 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
 
     staging_root = database.parent / "upload_staging"
     staging_lock = Lock()
+    last_orphan_scan = [0.0]
 
     def _require_team_mutation_header():
         if (request.headers.get("Authorization") == "Bearer " + SESSION_MARKER
                 and request.method not in ("GET", "HEAD")
                 and request.headers.get(MUTATION_HEADER) != "1"):
             abort(403, "Missing workspace mutation header.")
+
+    def _authenticate_caller(con):
+        try:
+            return staff(con, touch=False)
+        except HTTPException as error:
+            if error.code not in (401, 403):
+                raise
+        return actor_id(team_contributor(con, touch=False))
 
     def _session_dir(session_id):
         _validate_session_id(session_id)
@@ -876,7 +920,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             con.execute("DELETE FROM library_upload_session WHERE session_id=?", (session_id,))
         shutil.rmtree(session_dir, ignore_errors=True)
 
-    def cleanup_expired_sessions(now=None):
+    def cleanup_expired_sessions(now=None, *, force_orphan_scan=True):
         cutoff = time.time() if now is None else float(now)
         with staging_lock:
             with tx() as con:
@@ -900,16 +944,22 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             for sid in expired:
                 if SESSION_ID_RE.fullmatch(sid):
                     shutil.rmtree(staging_root / sid, ignore_errors=True)
-            # Also prune orphan staging directories with no DB row and age > TTL.
-            ttl = upload_session_ttl_seconds()
-            if staging_root.is_dir():
+            # Prune orphan staging directories with no DB row and age > TTL (throttled on hot POST path).
+            should_scan = (
+                force_orphan_scan
+                or cutoff - last_orphan_scan[0] >= DEFAULT_ORPHAN_SCAN_INTERVAL_SECONDS
+            )
+            if should_scan and staging_root.is_dir() and not staging_root.is_symlink():
+                last_orphan_scan[0] = cutoff
+                ttl = upload_session_ttl_seconds()
                 with tx(write=False) as con:
                     active = {
                         row["session_id"]
                         for row in con.execute("SELECT session_id FROM library_upload_session").fetchall()
                     }
                 for child in list(staging_root.iterdir()):
-                    if not child.is_dir() or child.name in active or not SESSION_ID_RE.fullmatch(child.name):
+                    if (child.is_symlink() or not child.is_dir()
+                            or child.name in active or not SESSION_ID_RE.fullmatch(child.name)):
                         continue
                     try:
                         if cutoff - child.stat().st_mtime >= ttl:
@@ -942,18 +992,14 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         return app.extensions.get("upload_target_handlers", {})
 
     def _authorize_session(session_id, *, require_open=False):
-        _validate_session_id(session_id)
         with tx(write=False) as con:
+            _authenticate_caller(con)
+            _validate_session_id(session_id)
             session = con.execute(
                 "SELECT * FROM library_upload_session WHERE session_id=?", (session_id,)
             ).fetchone()
         if session is None:
-            # Verify caller is authenticated before returning 404? Check auth softly or return 404.
             abort(404, "Upload session not found.")
-        now = time.time()
-        if session["expires_at"] <= now:
-            _delete_session(session_id)
-            abort(404, "Upload session has expired.")
         target = session["target"]
         with tx(write=False) as con:
             if target == "upload":
@@ -971,6 +1017,10 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 caller = handler["authorize"](con, session["work_id"])
         if caller != session["actor"]:
             abort(403, "You do not own this upload session.")
+        now = time.time()
+        if session["expires_at"] <= now:
+            _delete_session(session_id)
+            abort(404, "Upload session has expired.")
         if require_open and session["status"] != "open":
             abort(409, "This upload session is already completing.")
         return session, caller
@@ -978,6 +1028,8 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
     @app.post("/api/library/uploads/sessions")
     def create_upload_session():
         _require_team_mutation_header()
+        with tx(write=False) as con:
+            _authenticate_caller(con)
         body = request.get_json()
         if not isinstance(body, dict):
             abort(400, "Send a JSON upload session request.")
@@ -996,14 +1048,15 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         if total_bytes > max_bytes:
             abort(413, f"File exceeds maximum upload size ({max_bytes} bytes).")
         max_chunk = chunk_size_bytes()
+        effective_min_chunk = min(MIN_CHUNK_BYTES, max_chunk, total_bytes)
         requested_chunk = body.get("chunk_bytes")
         if requested_chunk is None:
             chunk_bytes = min(max_chunk, total_bytes)
         else:
             if isinstance(requested_chunk, bool) or not isinstance(requested_chunk, int):
                 abort(400, "chunk_bytes must be an integer.")
-            if requested_chunk < MIN_CHUNK_BYTES or requested_chunk > max_chunk:
-                abort(400, f"chunk_bytes must be between {MIN_CHUNK_BYTES} and {max_chunk}.")
+            if requested_chunk < effective_min_chunk or requested_chunk > max_chunk:
+                abort(400, f"chunk_bytes must be between {effective_min_chunk} and {max_chunk}.")
             chunk_bytes = min(requested_chunk, total_bytes)
         chunk_count = math.ceil(total_bytes / chunk_bytes)
         if chunk_count > MAX_SESSION_CHUNKS:
@@ -1119,27 +1172,44 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             filename = name
             actor, params = handler["validate"](target_work_id, filename, body)
 
-        cleanup_expired_sessions()
+        cleanup_expired_sessions(force_orphan_scan=False)
         session_id = uuid.uuid4().hex
         now = time.time()
         expires_at = now + upload_session_ttl_seconds()
         session_dir = _session_dir(session_id)
+        per_actor_cap = max_upload_sessions_per_actor()
+        total_cap = max_upload_sessions_total()
+        staging_cap = max_upload_staging_bytes()
         try:
-            staging_root.mkdir(parents=True, exist_ok=True)
-            session_dir.mkdir(parents=False, exist_ok=False)
-            with tx() as con:
-                con.execute(
-                    """INSERT INTO library_upload_session
-                       (session_id, target, actor, member, filename, total_bytes, chunk_bytes,
-                        chunk_count, expected_sha256, params_json, work_id, created_at,
-                        updated_at, expires_at, status)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        session_id, target, actor, member_id, filename, total_bytes, chunk_bytes,
-                        chunk_count, expected_sha256, json.dumps(params), target_work_id,
-                        now, now, expires_at, "open",
-                    ),
-                )
+            with staging_lock:
+                with tx() as con:
+                    total_count, staged_bytes = con.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(total_bytes), 0) FROM library_upload_session"
+                    ).fetchone()
+                    actor_count = con.execute(
+                        "SELECT COUNT(*) FROM library_upload_session WHERE actor=?",
+                        (actor,),
+                    ).fetchone()[0]
+                    if actor_count >= per_actor_cap or total_count >= total_cap:
+                        abort(429, "Too many active upload sessions. Finish or cancel an existing upload and retry.")
+                    if staged_bytes + total_bytes > staging_cap:
+                        raise UploadStorageFull(
+                            "Upload staging quota exceeded. Finish or cancel an existing upload and retry."
+                        )
+                    staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    session_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
+                    con.execute(
+                        """INSERT INTO library_upload_session
+                           (session_id, target, actor, member, filename, total_bytes, chunk_bytes,
+                            chunk_count, expected_sha256, params_json, work_id, created_at,
+                            updated_at, expires_at, status)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            session_id, target, actor, member_id, filename, total_bytes, chunk_bytes,
+                            chunk_count, expected_sha256, json.dumps(params), target_work_id,
+                            now, now, expires_at, "open",
+                        ),
+                    )
         except OSError as error:
             shutil.rmtree(session_dir, ignore_errors=True)
             if error.errno in (errno.ENOSPC, errno.EDQUOT):
@@ -1181,8 +1251,8 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
             max_upload_bytes(), max(session["chunk_bytes"] * 2, session["chunk_bytes"] + 65536)
         )
         session_dir = _session_dir(session_id)
-        if not session_dir.is_dir():
-            session_dir.mkdir(parents=True, exist_ok=True)
+        if session_dir.is_symlink() or not session_dir.is_dir():
+            abort(404, "Upload session not found.")
         chunk_path = session_dir / f"chunk-{index:06d}.part"
         tmp_path = None
         hasher = hashlib.sha256()
@@ -1208,6 +1278,10 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 abort(400, f"Chunk {index} SHA-256 checksum mismatch.")
             os.replace(tmp_path, chunk_path)
             tmp_path = None
+        except FileNotFoundError:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            abort(404, "Upload session not found.")
         except OSError as error:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
@@ -1227,6 +1301,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
                 chunk_path.unlink(missing_ok=True)
                 abort(404, "Upload session not found.")
             if row["status"] != "open":
+                chunk_path.unlink(missing_ok=True)
                 abort(409, "This upload session is already completing.")
             con.execute(
                 """INSERT INTO library_upload_session_chunk(session_id, chunk_index, bytes, sha256, uploaded_at)
@@ -1352,8 +1427,19 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
     @app.delete("/api/library/uploads/sessions/<string:session_id>")
     def abort_upload_session(session_id):
         _require_team_mutation_header()
-        _authorize_session(session_id)
-        _delete_session(session_id)
+        _authorize_session(session_id, require_open=True)
+        session_dir = _session_dir(session_id)
+        with tx() as con:
+            row = con.execute(
+                "SELECT status FROM library_upload_session WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if row is None:
+                abort(404, "Upload session not found.")
+            if row["status"] != "open":
+                abort(409, "This upload session is already completing.")
+            con.execute("DELETE FROM library_upload_session_chunk WHERE session_id=?", (session_id,))
+            con.execute("DELETE FROM library_upload_session WHERE session_id=?", (session_id,))
+        shutil.rmtree(session_dir, ignore_errors=True)
         return {"session_id": session_id, "aborted": True}
 
     stock_catalog.register(app, staff, signing_key, ingest)

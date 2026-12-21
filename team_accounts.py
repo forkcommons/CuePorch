@@ -893,13 +893,16 @@ def register(app, tx, origin, key, workspace_brand, operator_name, read_works, t
             return False
         return member_can(con, row, "comment", work_id=uid)
 
-    def authorize_editor(con, uid, *, advanced=False, capability="details"):
+    def authorize_editor(con, uid, *, advanced=False, capability="details", require_json=True):
         if operator_name(con):
             return False
         secure = secure_site(origin)
         same_origin(secure)
         if request.method != "GET":
-            mutation(secure)
+            if require_json:
+                mutation(secure)
+            elif request.headers.get(MUTATION_HEADER) != "1":
+                abort(403)
         if request.headers.get("Authorization") != "Bearer " + SESSION_MARKER:
             abort(403)
         row = current(con, secure)
