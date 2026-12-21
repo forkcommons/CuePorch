@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="stylesheet" href="/static/cueporch.css">
+  <link rel="stylesheet" href="/static/studio_views.css">
   {% if oembed_discovery %}
   <link rel="alternate" type="application/json+oembed" href="{{ oembed_discovery }}">
   {% endif %}
@@ -48,7 +49,7 @@
     <main id="main-content" class="watch-theater" tabindex="-1">
   {% endif %}
   {% if token %}
-    {% if not embed %}<div class="watch-stage">{% endif %}
+    {% if not embed %}<div class="watch-split-layout"><div class="watch-primary-col"><div class="watch-stage">{% endif %}
     {% if embed %}{% include 'content_warnings.html' %}{% endif %}
     {% if appearance %}
       <div class="archive-player" data-play-position="{{ appearance.play_position }}"
@@ -243,7 +244,7 @@
                save_collection=engagement and allow_viewer_collections and (not appearance or appearance.collections),
                show_byline=not appearance or appearance.byline,
                show_avatar=appearance and appearance.profile_picture,
-               allow_public_comments=allow_public_comments and engagement and (not appearance or appearance.comments) %}
+               allow_public_comments=false %}
         {% include "save_video.html" %}
       {% endwith %}
     {% endif %}
@@ -273,7 +274,7 @@
         {% if creator and appearance and appearance.uploaded_by %}<p>Uploaded by <a href="{{ url_for('creator_page', handle=creator.handle) }}">{{ creator.name }}</a></p>{% endif %}
       </section>
     {% endif %}
-    {% if tracks and engagement and (not appearance or appearance.transcript) %}
+    {% if embed and tracks and engagement and (not appearance or appearance.transcript) %}
       <section class="watch-transcript-section">{% include "archive_transcript.html" %}</section>
     {% endif %}
     {% if stock_credits %}<details class="watch-disclosure watch-credits-disclosure"><summary>Media credits</summary><ul>
@@ -285,6 +286,32 @@
         {% include "video_questions.html" %}
       {% endwith %}
       <script type="module" src="/static/ui/video_questions.js"></script>
+    {% endif %}
+    {% if not embed %}
+      </div>
+      <aside class="watch-side-rail" aria-label="Transcript, comments, and more">
+        {% if tracks and engagement and (not appearance or appearance.transcript) %}
+          <section class="watch-rail-card watch-transcript-section">{% include "archive_transcript.html" %}</section>
+        {% endif %}
+        {% if save_kind and allow_public_comments and engagement and (not appearance or appearance.comments) %}
+          <div class="watch-rail-card">
+            {% include "watch_comments.html" %}
+            <script type="module" src="{{ url_for('static', filename='ui/watch_comments.js') }}"></script>
+          </div>
+        {% endif %}
+        {% if not appearance or appearance.show_chrome %}
+          <section class="watch-rail-card" aria-labelledby="watchMoreHeading">
+            <h2 id="watchMoreHeading">More from this archive</h2>
+            <p class="watch-rail-meta">Browse public videos, curated showcases, and channels.</p>
+            <ul class="watch-rail-links">
+              <li><a href="{{ url_for('catalog') }}">All public videos</a></li>
+              <li><a href="{{ url_for('catalog', section='showcases') }}">Showcases</a></li>
+              <li><a href="{{ url_for('catalog', section='channels') }}">Channels</a></li>
+            </ul>
+          </section>
+        {% endif %}
+      </aside>
+      </div>
     {% endif %}
   {% elif registration %}
     {% if not embed %}<h1>{{ title }}</h1>{% endif %}

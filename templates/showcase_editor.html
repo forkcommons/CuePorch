@@ -5,10 +5,17 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Showcases · CuePorch</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='cueporch.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio_views.css') }}">
 </head>
 <body class="showcase-operator" data-public-url="{{ public_url }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% include "operator_navigation.html" %}
-  <h1>Showcases</h1>
+  <header class="studio-view-header">
+    <div>
+      <h1>Showcases</h1>
+      <p class="studio-view-subtitle">Curated video collections you can share, publish as channels, or embed anywhere.</p>
+    </div>
+    <a class="studio-view-header-link" href="/team/channels">Channel curation</a>
+  </header>
   {% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <form id="showcaseIdentify">
     <label>Operator credential <input type="password" name="credential" autocomplete="current-password" required></label>
@@ -17,13 +24,13 @@
   {% if team_manager_signed_in %}</details>{% endif %}
   <p id="showcaseStatus" role="status"></p>
   <main id="showcaseWorkspace" hidden>
-    <p><a href="/team/channels">Channel curation</a></p>
-    <div class="library-tools">
+    <section id="showcaseCardGrid" class="showcase-card-grid" aria-label="All showcases"></section>
+    <div class="library-tools showcase-picker-bar">
       <label>Showcase <select id="showcaseList"></select></label>
       <button type="button" id="showcaseNew" data-showcase-action>New showcase</button>
     </div>
     <section id="showcaseSetup" aria-label="Showcase editor" hidden>
-      <div class="library-tools">
+      <div class="library-tools showcase-action-bar">
         <button type="button" id="showcaseDuplicate" data-showcase-action>Make a copy</button>
         <button type="button" id="showcaseDelete" data-showcase-action>Delete showcase</button>
         <button type="button" id="showcaseRegistration" data-showcase-action>Registration</button>

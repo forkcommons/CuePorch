@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="stylesheet" href="/static/cueporch.css">
+  <link rel="stylesheet" href="/static/studio_views.css">
   <title>{{ title }}</title>
   {% include "public_search_metadata.html" %}
 </head>
-<body>
+<body class="watch-page watch-fallback">
   <h1>{{ title }}</h1>
-  <iframe title="{{ title }}" src="{{ url }}" allow="autoplay; fullscreen" allowfullscreen
-          style="border:0;width:100%;aspect-ratio:16/9"></iframe>
+  <iframe title="{{ title }}" src="{{ url }}" allow="autoplay; fullscreen" allowfullscreen></iframe>
   {% if save_kind %}{% include "save_video.html" %}{% endif %}
   <p><a href="{{ url_for('support', work=slug) }}">Report an issue or appeal</a></p>
 </body>

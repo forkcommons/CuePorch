@@ -9,6 +9,7 @@ const field = (name) => form.elements.namedItem(name);
 const save = form.querySelector("[type=submit]");
 const message = document.querySelector("#showcaseStatus");
 const picker = document.querySelector("#showcaseList");
+const cardGrid = document.querySelector("#showcaseCardGrid");
 const video = document.querySelector("#showcaseVideo");
 const members = document.querySelector("#showcaseMembers");
 const add = document.querySelector("#showcaseAdd");
@@ -254,6 +255,143 @@ function select(value) {
     membership();
     editor.hidden = false;
 }
+const VISIBILITY_LABELS = {
+    public: "Public",
+    password: "Password",
+    private: "Private",
+    embed_only: "Embed only",
+};
+function showcaseCoverUrl(value) {
+    const settings = value.settings;
+    if (value.channel &&
+        settings.channel_listed &&
+        settings.visibility === "public" &&
+        settings.channel_access === "public" &&
+        settings.channel_cover) {
+        return `/channels/${encodeURIComponent(value.slug)}/cover/${encodeURIComponent(settings.channel_cover)}`;
+    }
+    const byId = new Map(library.map((work) => [work.id, work]));
+    for (const id of settings.videos) {
+        const poster = byId.get(id)?.poster_url;
+        if (poster)
+            return poster;
+    }
+    return null;
+}
+function makeCardPlaceholder() {
+    const box = document.createElement("div");
+    box.className = "showcase-card-placeholder";
+    box.setAttribute("aria-hidden", "true");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "36");
+    svg.setAttribute("height", "36");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.6");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    for (const [x, y] of [["3", "3"], ["14", "3"], ["3", "14"], ["14", "14"]]) {
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", x);
+        rect.setAttribute("y", y);
+        rect.setAttribute("width", "7");
+        rect.setAttribute("height", "7");
+        rect.setAttribute("rx", "1.2");
+        svg.append(rect);
+    }
+    box.append(svg);
+    return box;
+}
+function renderCardGrid() {
+    cardGrid.replaceChildren(...showcases.map((value) => {
+        const card = document.createElement("article");
+        card.className = "showcase-card" + (current?.id === value.id ? " is-selected" : "");
+        card.dataset.showcaseId = value.id;
+        const openEditor = (scrollToEditor = false) => {
+            updateList(value.id);
+            if (scrollToEditor) {
+                editor.scrollIntoView({ behavior: "auto", block: "start" });
+            }
+        };
+        const media = document.createElement("div");
+        media.className = "showcase-card-media";
+        const thumb = document.createElement("button");
+        thumb.type = "button";
+        thumb.className = "showcase-card-thumb";
+        thumb.setAttribute("aria-label", `Open ${value.settings.title} in editor`);
+        thumb.onclick = () => openEditor(true);
+        const cover = showcaseCoverUrl(value);
+        if (cover) {
+            const img = document.createElement("img");
+            img.src = cover;
+            img.alt = "";
+            img.loading = "lazy";
+            img.onerror = () => img.replaceWith(makeCardPlaceholder());
+            thumb.append(img);
+        }
+        else {
+            thumb.append(makeCardPlaceholder());
+        }
+        const count = value.settings.videos.length;
+        const countPill = document.createElement("span");
+        countPill.className = "showcase-count-pill";
+        countPill.textContent = `${count} ${count === 1 ? "video" : "videos"}`;
+        media.append(thumb, countPill);
+        const body = document.createElement("div");
+        body.className = "showcase-card-body";
+        const heading = document.createElement("h2");
+        heading.className = "showcase-card-title";
+        const titleBtn = document.createElement("button");
+        titleBtn.type = "button";
+        titleBtn.className = "showcase-card-title-btn";
+        titleBtn.textContent = value.settings.title;
+        titleBtn.onclick = () => openEditor(true);
+        heading.append(titleBtn);
+        const meta = document.createElement("div");
+        meta.className = "showcase-card-meta";
+        const visKey = String(value.settings.visibility || "private");
+        const visPill = document.createElement("span");
+        visPill.className = "showcase-visibility-pill";
+        visPill.dataset.visibility = visKey;
+        visPill.textContent = VISIBILITY_LABELS[visKey] || visKey;
+        const slugMeta = document.createElement("span");
+        slugMeta.className = "showcase-card-slug";
+        const layoutLabel = value.settings.layout === "featured" ? "Featured" : "Grid";
+        slugMeta.textContent = `${layoutLabel} · /showcases/${value.slug}`;
+        meta.append(visPill, slugMeta);
+        const actions = document.createElement("div");
+        actions.className = "showcase-card-actions";
+        if (value.watch) {
+            const copyBtn = document.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "s4-btn-secondary";
+            const canonical = new URL(value.watch, base).href;
+            copyBtn.textContent = "Copy link";
+            copyBtn.setAttribute("aria-label", `Copy link for ${value.settings.title}`);
+            copyBtn.onclick = () => void action(async () => {
+                try {
+                    await navigator.clipboard.writeText(canonical);
+                }
+                catch {
+                    throw new Error(`Clipboard access is unavailable. Link: ${canonical}`);
+                }
+            }, "Link copied.");
+            actions.append(copyBtn);
+        }
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "s4-btn-secondary showcase-card-edit";
+        editBtn.textContent = "Edit";
+        editBtn.setAttribute("aria-label", `Edit ${value.settings.title}`);
+        editBtn.setAttribute("aria-pressed", String(current?.id === value.id));
+        editBtn.onclick = () => openEditor(true);
+        actions.append(editBtn);
+        body.append(heading, meta, actions);
+        card.append(media, body);
+        return card;
+    }));
+}
 function updateList(focus) {
     picker.replaceChildren(...showcases.map((value) => new Option(value.settings.title, value.id)));
     const value = showcases.find((entry) => entry.id === focus) || showcases[0];
@@ -261,6 +399,7 @@ function updateList(focus) {
         select(value);
     else
         editor.hidden = true;
+    renderCardGrid();
 }
 async function action(work, success = "") {
     if (busy)

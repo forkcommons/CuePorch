@@ -2,10 +2,17 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/cueporch.css">
+<link rel="stylesheet" href="/static/studio_views.css">
 <title>Team members · CuePorch</title>
+<body class="team-members-page">
 <main>
   {% include "team_navigation.html" %}
-  {% set workspace_heading = brand.label ~ ' team members' %}{% include "workspace_mark.html" %}
+  <header class="studio-view-header">
+    <div>
+      {% set workspace_heading = brand.label ~ ' team members' %}{% include "workspace_mark.html" %}
+      <p class="studio-view-subtitle">Invite teammates, manage roles, and control folder and video access.</p>
+    </div>
+  </header>
   <section id="teamMembersSignInGate"{% if manager_session %} hidden{% endif %}>
     <form id="teamOwnerSignIn">
       <h2>Sign in as Workspace Owner / Team Member</h2>
@@ -27,46 +34,58 @@
   </section>
   <p id="teamMembersStatus" role="status" aria-live="polite"></p>
   <section id="teamManagement" hidden>
-    {% include "team_roster_migration.html" %}
     <form id="teamInvite">
-      <label>Invite email <input name="email" type="email" required multiple aria-describedby="teamInviteEmailHint"></label>
+      <div class="team-invite-row">
+        <label class="team-invite-email-field">Invite email <input name="email" type="email" required multiple aria-describedby="teamInviteEmailHint" placeholder="producer@example.org, editor@example.org"></label>
+        <label class="team-invite-role-field">Invite role <select name="role">
+          <option value="viewer">Viewer</option><option value="contributor">Contributor</option>
+          <option value="contributor_plus">Contributor Plus</option><option value="admin">Administrator</option>
+        </select></label>
+        <button class="team-invite-submit">Create invitation</button>
+      </div>
       <p id="teamInviteEmailHint">Separate addresses with commas.</p>
-      <label>Invite role <select name="role">
-        <option value="viewer">Viewer</option><option value="contributor">Contributor</option>
-        <option value="contributor_plus">Contributor Plus</option><option value="admin">Administrator</option>
-      </select></label>
       {% if invitation_mail %}
-      <label><input name="send_email" type="checkbox" checked> Email the invitation</label>
-      <label>Invitation message (optional) <textarea name="message" maxlength="1000" rows="2"></textarea></label>
+      <div class="team-invite-mail-row">
+        <label><input name="send_email" type="checkbox" checked> Email the invitation</label>
+        <label>Invitation message (optional) <textarea name="message" maxlength="1000" rows="2"></textarea></label>
+      </div>
       {% endif %}
-      <button>Create invitation</button>
     </form>
     <div id="teamInvitationLink" hidden>
       <label>Private invitation link <input readonly></label><button type="button">Copy link</button>
       <p>Use this link to share the invitation privately. It can be used once within seven days.</p>
     </div>
     <ul id="teamInvitationResults" hidden aria-live="polite"></ul>
-    <h2>Pending invitations</h2>
-    {% if invitation_mail %}
-    <form id="teamInvitationReminderPolicy" hidden>
-      <label><input name="enabled" type="checkbox"> Send one automatic reminder after 24 hours</label>
-      <button type="submit">Save reminder settings</button>
-      <p>Applies to pending invitations sent by email.</p>
-    </form>
-    {% endif %}
-    <ul id="teamInvitations"></ul>
-    <h2>Members</h2>
-    <button id="downloadTeamRoster" type="button">Download team roster</button>
-    <button id="downloadMediaActivity" type="button">Download media activity (last 30 days)</button>
-    <p id="teamOwnershipHelp" hidden>Assign one active member as Owner. The previous Owner becomes an Administrator.</p>
-    <ul id="teamMemberList"></ul>
-    <section id="teamRetainedLibrary" hidden>
+    <section class="team-section-card" aria-labelledby="teamMembersHeading">
+      <div class="team-section-head">
+        <h2 id="teamMembersHeading">Members</h2>
+        <div class="team-export-actions">
+          <button id="downloadTeamRoster" type="button">Download team roster</button>
+          <button id="downloadMediaActivity" type="button">Download media activity (last 30 days)</button>
+        </div>
+      </div>
+      <p id="teamOwnershipHelp" hidden>Assign one active member as Owner. The previous Owner becomes an Administrator.</p>
+      <ul id="teamMemberList"></ul>
+    </section>
+    <section class="team-section-card" aria-labelledby="teamPendingInvitationsHeading">
+      <h2 id="teamPendingInvitationsHeading">Pending invitations</h2>
+      {% if invitation_mail %}
+      <form id="teamInvitationReminderPolicy" hidden>
+        <label><input name="enabled" type="checkbox"> Send one automatic reminder after 24 hours</label>
+        <button type="submit">Save reminder settings</button>
+        <p>Applies to pending invitations sent by email.</p>
+      </form>
+      {% endif %}
+      <ul id="teamInvitations"></ul>
+    </section>
+    {% include "team_roster_migration.html" %}
+    <section id="teamRetainedLibrary" class="team-section-card" hidden>
       <h3 id="teamRetainedTitle">Retained My Library</h3>
       <button id="collectTeamLibrary" type="button">Collect unfiled private uploads into a folder</button>
       <p id="teamRetainedEmpty" hidden>No available workspace uploads.</p>
       <ul id="teamRetainedWorks"></ul>
     </section>
-    <section id="teamShares" hidden>
+    <section id="teamShares" class="team-section-card" hidden>
       <h3 id="teamSharesTitle"></h3>
       <p>Can comment lets a member post and reply to private team comments. Can edit lets contributors also edit video details.</p>
       <label for="teamShareWork">Video</label>
@@ -101,7 +120,7 @@
       <button id="shareTeamFolder" type="button">Share folder</button>
       <ul id="teamSharedFolders"></ul>
     </section>
-    <section aria-labelledby="teamGroupsTitle">
+    <section class="team-section-card" aria-labelledby="teamGroupsTitle">
       <h2 id="teamGroupsTitle">Groups</h2>
       <p>Share folders and their subfolders with a group. Set a permission for each folder.</p>
       <label>Group <select id="teamGroup"></select></label>
@@ -123,9 +142,11 @@
           <legend>Group folders</legend>
           <div id="teamGroupFolders"></div>
         </fieldset>
-        <button>Save group</button>
-        <button id="removeTeamGroup" type="button" disabled>Delete group</button>
-        <button id="reloadTeamGroups" type="button">Reload groups</button>
+        <div class="team-group-actions">
+          <button>Save group</button>
+          <button id="removeTeamGroup" type="button" disabled>Delete group</button>
+          <button id="reloadTeamGroups" type="button">Reload groups</button>
+        </div>
       </form>
     </section>
     <details id="teamMembershipActivity">
@@ -135,4 +156,5 @@
   </section>
 </main>
 <script type="module" src="/static/ui/team_members.js"></script>
+</body>
 </html>
