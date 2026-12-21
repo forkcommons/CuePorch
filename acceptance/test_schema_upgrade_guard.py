@@ -90,6 +90,25 @@ def _verify_backup_dir(backup_dir: Path, expected_files: list[str], expected_ver
 
 def _extract_v090(dest: Path):
     repo_root = Path(__file__).resolve().parent.parent
+    check_tag = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", "refs/tags/v0.9.0"],
+        capture_output=True,
+    )
+    if check_tag.returncode != 0:
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "fetch",
+                "--depth=1",
+                "--no-tags",
+                "origin",
+                "refs/tags/v0.9.0:refs/tags/v0.9.0",
+            ],
+            capture_output=True,
+            check=True,
+        )
     result = subprocess.run(
         ["git", "-C", str(repo_root), "archive", "--format=tar", "v0.9.0"],
         capture_output=True,
