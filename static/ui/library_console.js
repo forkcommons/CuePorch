@@ -1,7 +1,7 @@
 import { editFolderSlack as showFolderSlack } from "./folder_slack.js";
 import { editFolderReviews } from "./folder_reviews.js";
 import { renderCommentText } from "./review_comment_text.js";
-import { folderChoices, libraryUploader, readUploadPrivacy, uploadMetadataFields } from "./library_upload.js";
+import { folderChoices, libraryUploader, readUploadPrivacy, shouldUseChunkedUpload, uploadChunked, uploadMetadataFields } from "./library_upload.js";
 import { saveEmbedMap } from "./embed_map.js";
 import { openPrivacy, privateSettings, sharingFields } from "./library_privacy.js";
 import { activeOperatorCredential, hasManagerSession, operatorAuthHeaders, persistOperatorCredential } from "./team_api.js";
@@ -2044,10 +2044,53 @@ async function versionsDialog(work) {
     uploadLabel.append(upload);
     const replace = document.createElement("button");
     replace.textContent = "Save as new version";
+    const cancelChunked = document.createElement("button");
+    cancelChunked.type = "button";
+    cancelChunked.textContent = "Cancel upload";
+    cancelChunked.hidden = true;
+    let replaceAbort = null;
+    cancelChunked.onclick = () => { replaceAbort?.abort(); };
     action(replace, async () => {
         const video = upload.files?.[0];
         if (!video) {
             workDialogStatus.textContent = "Choose a replacement video file.";
+            return;
+        }
+        if (shouldUseChunkedUpload(video)) {
+            replaceAbort = new AbortController();
+            cancelChunked.hidden = false;
+            try {
+                workDialogStatus.textContent = "Starting upload...";
+                await uploadChunked({
+                    file: video,
+                    target: "replace_version",
+                    credential: activeCredential(),
+                    params: { work_id: work.id, current },
+                    signal: replaceAbort.signal,
+                    onProgress: info => {
+                        if (info.phase === "completing") {
+                            workDialogStatus.textContent = "Preparing the video version…";
+                        }
+                        else if (info.phase === "retrying") {
+                            workDialogStatus.textContent = `Retrying chunk ${info.chunk} of ${info.totalChunks}...`;
+                        }
+                        else if (info.phase === "uploading") {
+                            workDialogStatus.textContent = `Uploading chunk ${info.chunk} of ${info.totalChunks}`;
+                        }
+                    },
+                });
+                workDialog.close();
+                await load();
+                result.textContent = "New version saved.";
+            }
+            catch (error) {
+                (workDialog.open ? workDialogStatus : result).textContent =
+                    error instanceof Error ? error.message : String(error);
+            }
+            finally {
+                replaceAbort = null;
+                cancelChunked.hidden = true;
+            }
             return;
         }
         const inputs = new FormData();
@@ -2099,7 +2142,7 @@ async function versionsDialog(work) {
         }
         list.append(entry);
     }
-    workDialogBody.append(uploadLabel, replace, prepareHdr, heading, list);
+    workDialogBody.append(uploadLabel, replace, cancelChunked, prepareHdr, heading, list);
 }
 async function infoDialog(work, download) {
     const info = await getWorkInfo(work);

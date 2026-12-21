@@ -1,3 +1,4 @@
+import { shouldUseChunkedUpload, uploadChunked } from "./library_upload.js";
 const identify = document.querySelector("#identify");
 const credential = document.querySelector("#languageKey");
 const status = document.querySelector("#languagesStatus");
@@ -253,10 +254,56 @@ dubForm.onsubmit = event => {
 };
 cancelReplacement.onclick = () => { if (!audioBusy)
     audioReplacement(null); };
+const cancelAudioUpload = button("Cancel upload");
+cancelAudioUpload.hidden = true;
+audioForm.append(cancelAudioUpload);
+let audioAbort = null;
+cancelAudioUpload.onclick = () => { audioAbort?.abort(); };
 audioForm.onsubmit = event => {
     event.preventDefault();
     if (!audioState || audioBusy)
         return;
+    const selectedAudio = audioFile.files?.[0];
+    if (selectedAudio && shouldUseChunkedUpload(selectedAudio)) {
+        const workId = document.body.dataset.work || "";
+        audioAbort = new AbortController();
+        cancelAudioUpload.hidden = false;
+        void audioAction(async () => {
+            try {
+                const updated = await uploadChunked({
+                    file: selectedAudio,
+                    target: "alternate_audio",
+                    credential: credential.value,
+                    params: {
+                        work_id: workId,
+                        language: audioLanguage.value,
+                        kind: audioType.value,
+                        version: audioState.version,
+                        revision: replacing?.revision || "",
+                    },
+                    signal: audioAbort.signal,
+                    onProgress: info => {
+                        if (info.phase === "completing") {
+                            audioStatus.textContent = "Finalizing alternate audio...";
+                        }
+                        else if (info.phase === "retrying") {
+                            audioStatus.textContent = `Retrying chunk ${info.chunk} of ${info.totalChunks}...`;
+                        }
+                        else if (info.phase === "uploading") {
+                            audioStatus.textContent = `Uploading chunk ${info.chunk} of ${info.totalChunks}`;
+                        }
+                    },
+                });
+                showAudio(updated);
+                audioReplacement(null);
+            }
+            finally {
+                audioAbort = null;
+                cancelAudioUpload.hidden = true;
+            }
+        }, "Audio track saved.");
+        return;
+    }
     const body = new FormData(audioForm);
     body.set("language", audioLanguage.value);
     body.set("kind", audioType.value);
@@ -532,4 +579,3 @@ translation.onsubmit = event => {
 };
 if (credential.value)
     void action(load);
-export {};

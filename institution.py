@@ -330,6 +330,108 @@ def auto_caption_work(tx, work, collection, *, actor=None, member=None):
                                     backend_kind=backend_kind_value)
 
 
+SCHEMA_VERSION = 2
+
+
+def _sha256_file(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _verify_sha256_manifest(manifest_path, base_dir):
+    lines = [
+        line for line in manifest_path.read_text(encoding="utf8").splitlines()
+        if line.strip()
+    ]
+    if not lines:
+        raise RuntimeError("Pre-migration backup checksum manifest is empty.")
+    for line in lines:
+        parts = line.split("  ", 1)
+        if len(parts) != 2 or not re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            raise RuntimeError("Pre-migration backup checksum manifest is malformed.")
+        expected, name = parts
+        target = (base_dir / name).resolve()
+        if target.parent != base_dir.resolve() or not target.is_file():
+            raise RuntimeError(f"Pre-migration backup is missing required file: {name}")
+        actual = _sha256_file(target)
+        if actual != expected:
+            raise RuntimeError(f"Pre-migration backup checksum mismatch for {name}")
+
+
+def _read_existing_schema_state(db_path):
+    if not db_path.is_file() or db_path.stat().st_size == 0:
+        return 0, False
+    uri = db_path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as ro:
+        ro.execute("PRAGMA busy_timeout=30000")
+        row = ro.execute("PRAGMA user_version").fetchone()
+        version = int(row[0]) if row else 0
+        has_tables = ro.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
+        ).fetchone() is not None
+        return version, has_tables
+
+
+def _backup_sqlite_file(src_path, dst_path, *, expected_version=None):
+    with closing(sqlite3.connect(src_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as src:
+        src.execute("PRAGMA busy_timeout=30000")
+        with closing(sqlite3.connect(dst_path, timeout=30)) as dst:
+            src.backup(dst)
+            dst.commit()
+    with closing(sqlite3.connect(dst_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as check:
+        integrity = [row[0] for row in check.execute("PRAGMA integrity_check").fetchall()]
+        if integrity != ["ok"]:
+            raise RuntimeError(f"integrity_check failed for {dst_path.name}: {integrity!r}")
+        if expected_version is not None:
+            backed_version = int(check.execute("PRAGMA user_version").fetchone()[0])
+            if backed_version != expected_version:
+                raise RuntimeError(
+                    f"Backed-up database schema version {backed_version} does not match source {expected_version}."
+                )
+
+
+def _create_pre_migration_backup(db_path, root, current_schema, target_schema):
+    backups_root = db_path.parent / "backups"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_name = f"pre-schema-{target_schema}-{stamp}"
+    backup_dir = backups_root / backup_name
+    suffix = 1
+    while backup_dir.exists():
+        backup_name = f"pre-schema-{target_schema}-{stamp}-{suffix}"
+        backup_dir = backups_root / backup_name
+        suffix += 1
+    staging = backups_root / f".{backup_name}.{secrets.token_hex(4)}.tmp"
+    try:
+        backups_root.mkdir(parents=True, exist_ok=True)
+        staging.mkdir(parents=False, exist_ok=False)
+        backup_db = staging / db_path.name
+        _backup_sqlite_file(db_path, backup_db, expected_version=current_schema)
+        backed_files = [backup_db]
+        org_db = db_path.parent / "organization.sqlite"
+        if (org_db.is_file() and org_db.stat().st_size > 0
+                and org_db.resolve() != db_path.resolve()):
+            backup_org = staging / org_db.name
+            _backup_sqlite_file(org_db, backup_org)
+            backed_files.append(backup_org)
+        manifest_src = Path(root) / "manifest.json"
+        if manifest_src.is_file():
+            manifest_dst = staging / "manifest.json"
+            shutil.copy2(manifest_src, manifest_dst)
+            backed_files.append(manifest_dst)
+        sums_path = staging / "SHA256SUMS.txt"
+        lines = [f"{_sha256_file(path)}  {path.name}" for path in backed_files]
+        sums_path.write_text("\n".join(lines) + "\n", encoding="utf8", newline="\n")
+        _verify_sha256_manifest(sums_path, staging)
+        os.replace(staging, backup_dir)
+        return backup_dir
+    except Exception as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise RuntimeError(
+            f"Pre-migration backup failed before upgrading database schema "
+            f"{current_schema} to {target_schema}; live database was left untouched: {exc}"
+        ) from exc
+
+
 def create_app(root, database, operator, institution, simulation=None, *,
                initial_branding=None, organization_policy=None, server=True):
     if len(operator) < 24:
@@ -343,6 +445,16 @@ def create_app(root, database, operator, institution, simulation=None, *,
     if manifest["institution"] != institution:
         raise ValueError("Collection does not belong to this institution")
     works = {work["id"]: work for work in manifest["works"]}
+    if str(database) != ":memory:":
+        db_path = Path(database)
+        pre_schema, has_tables = _read_existing_schema_state(db_path)
+        if pre_schema > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Database schema version {pre_schema} is newer than supported version "
+                f"{SCHEMA_VERSION}; upgrade CuePorch or restore a pre-migration backup."
+            )
+        if has_tables and pre_schema < SCHEMA_VERSION:
+            _create_pre_migration_backup(db_path, root, pre_schema, SCHEMA_VERSION)
     with closing(sqlite3.connect(database, timeout=30)) as db, db:
         db.execute("PRAGMA busy_timeout=30000")
         db.execute("PRAGMA journal_mode=WAL")
@@ -452,8 +564,12 @@ def create_app(root, database, operator, institution, simulation=None, *,
         vimeo_analytics_history.initialize(db)
         db.row_factory = sqlite3.Row
         unified_presets.backfill_legacy(db)
-        SCHEMA_VERSION = 1
         current_schema = db.execute("PRAGMA user_version").fetchone()[0]
+        if current_schema > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Database schema version {current_schema} is newer than supported version "
+                f"{SCHEMA_VERSION}; upgrade CuePorch or restore a pre-migration backup."
+            )
         if current_schema < SCHEMA_VERSION:
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     app = Flask(__name__)
