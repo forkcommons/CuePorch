@@ -43,8 +43,11 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      CUEPORCH_DOMAIN: ${CUEPORCH_DOMAIN:-watch.example.org}
+      PEERTUBE_DOMAIN: ${PEERTUBE_DOMAIN:-video.example.org}
     volumes:
-      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - ${CUEPORCH_CADDYFILE:-./Caddyfile.docker.example}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
 
