@@ -75,30 +75,25 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
                 note(con, actor, operation, uid)
         return {"current": video_version_key(updated)}
 
-    def replace(uid, guard=None, *, actor=None, check_commit=None):
-        request.max_content_length = int(
-            os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3))
-        )
-        original = request.files.get("video")
-        extension = (
-            Path(original.filename).suffix.lower()
-            if original and original.filename
-            else ""
-        )
+    def validate_replace_target(uid, filename, previous, guard=None):
+        extension = Path(filename or "").suffix.lower()
         if extension not in (".mp4", ".mov", ".webm", ".mkv"):
             abort(415, "Choose an MP4, MOV, WebM or MKV video.")
-        previous = request.form.get("current")
         with tx() as con:
             if guard is not None:
                 guard(con)
             work = get_work(con, uid)
             if video_version_key(work) != previous:
                 abort(409, "The video changed. Reload the current version.")
+        return extension
+
+    def replace_file(uid, filename, previous, save, guard=None, *, actor=None, check_commit=None):
+        extension = validate_replace_target(uid, filename, previous, guard)
         with tempfile.TemporaryDirectory(dir=root / "objects") as tmp:
             scratch = Path(tmp)
             source = scratch / ("master" + extension)
             target = scratch / "screening.mp4"
-            original.save(source)
+            save(source)
             try:
                 duration = prepare_screening(source, target)
             except ValueError as error:
@@ -107,6 +102,45 @@ def register(app, tx, staff, get_work, root, remember_work, authorize=None):
             dolby = prepare_dolby_viewing(source, scratch / "dolby.mp4") if hdr else None
             replacement = VideoReplacement(source, target, duration, hdr_playback=hdr, dolby_vision_playback=dolby)
             return apply(uid, previous, guard, actor=actor, check_commit=check_commit, replacement=replacement)
+
+    def replace(uid, guard=None, *, actor=None, check_commit=None):
+        request.max_content_length = int(
+            os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3))
+        )
+        original = request.files.get("video")
+        filename = original.filename if original and original.filename else ""
+        previous = request.form.get("current")
+        return replace_file(uid, filename, previous, original.save if original else None, guard,
+                            actor=actor, check_commit=check_commit)
+
+    def _chunk_authorize(con, uid):
+        return actor_for(con, uid, "media")
+
+    def _chunk_validate(uid, filename, params):
+        previous = params.get("current")
+        if not isinstance(previous, str) or not previous:
+            abort(400, "Specify the current video version.")
+        with tx() as con:
+            actor = actor_for(con, uid, "media")
+            work = get_work(con, uid)
+            if video_version_key(work) != previous:
+                abort(409, "The video changed. Reload the current version.")
+        extension = Path(filename or "").suffix.lower()
+        if extension not in (".mp4", ".mov", ".webm", ".mkv"):
+            abort(415, "Choose an MP4, MOV, WebM or MKV video.")
+        return actor, {"current": previous}
+
+    def _chunk_complete(uid, filename, params, save, actor):
+        return replace_file(
+            uid, filename, params["current"], save,
+            actor=actor, check_commit=lambda con: actor_for(con, uid, "media"),
+        ), 200
+
+    app.extensions.setdefault("upload_target_handlers", {})["replace_version"] = {
+        "authorize": _chunk_authorize,
+        "validate": _chunk_validate,
+        "complete": _chunk_complete,
+    }
 
     @app.post("/api/library/work/<uid>/versions")
     def replace_work_video(uid):

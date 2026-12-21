@@ -81,24 +81,15 @@ def register(app, tx, staff, get_work, root, remember_work, playback, authorize=
             abort(404, "This video has no local playback copy.")
         return work
 
-    @app.route("/api/library/work/<uid>/audio-tracks", methods=("GET", "POST"))
-    def work_audio(uid):
-        if request.method in ("GET", "HEAD"):
-            with tx() as con:
-                actor_for(con, uid, "details")
-                work = get_work(con, uid)
-                return summary(work) | {"available": work.get("asset_type", "video") == "video" and bool(playback(work))}
-        request.max_content_length = int(os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3)))
-        upload = request.files.get("track")
-        format = Path(upload.filename or "").suffix.lower()[1:] if upload else ""
-        if format not in FORMATS:
+    def save_audio_file(uid, filename, language, kind, version, expected, save):
+        fmt = Path(filename or "").suffix.lower()[1:] if filename else ""
+        if fmt not in FORMATS:
             abort(415, "Choose WAV, M4A, AAC, MP3, MP4, FLAC, or Ogg.")
-        language, kind = language_tag(request.form.get("language")), track_kind(request.form.get("kind"))
-        version, expected = request.form.get("version"), request.form.get("revision", "")
+        language, kind = language_tag(language), track_kind(kind)
         with TemporaryDirectory(dir=root / "objects") as directory:
-            source, target = Path(directory) / ("source." + format), Path(directory) / "playback.mp4"
-            upload.save(source)
-            source_info = object_info(source, format)
+            source, target = Path(directory) / ("source." + fmt), Path(directory) / "playback.mp4"
+            save(source)
+            source_info = object_info(source, fmt)
             if not source_info["bytes"]:
                 abort(422, "The audio file is empty.")
             with tx() as con:
@@ -112,7 +103,7 @@ def register(app, tx, staff, get_work, root, remember_work, playback, authorize=
                 ensure_revision(existing, expected)
                 original = root / "objects" / playback(work)["sha256"]
             try:
-                render_audio(original, source, target, FORMATS[format])
+                render_audio(original, source, target, FORMATS[fmt])
             except (OSError, ValueError, TimeoutExpired):
                 abort(422, "CuePorch could not decode the audio file for this video.")
             rendition = object_info(target, "mp4")
@@ -132,6 +123,58 @@ def register(app, tx, staff, get_work, root, remember_work, playback, authorize=
                 video_work(con, uid)
                 work = update(root, uid, version, add, on_publish=remember_work)
         return summary(work)
+
+    def _chunk_authorize(con, uid):
+        return actor_for(con, uid, "media")
+
+    def _chunk_validate(uid, filename, params):
+        fmt = Path(filename or "").suffix.lower()[1:] if filename else ""
+        if fmt not in FORMATS:
+            abort(415, "Choose WAV, M4A, AAC, MP3, MP4, FLAC, or Ogg.")
+        language = language_tag(params.get("language"))
+        kind = track_kind(params.get("kind"))
+        version = params.get("version")
+        expected = params.get("revision", "")
+        if not isinstance(version, str) or not version:
+            abort(400, "Specify the current video version.")
+        if not isinstance(expected, str):
+            abort(400, "Invalid audio revision.")
+        with tx() as con:
+            actor = actor_for(con, uid, "media")
+            work = video_work(con, uid)
+            if video_version_key(work) != version:
+                abort(409, "The current cut has changed. Open Languages again.")
+            existing = get_track(tracks_for(work), language, kind)
+            ensure_revision(existing, expected)
+        return actor, {"language": language, "kind": kind, "version": version, "revision": expected}
+
+    def _chunk_complete(uid, filename, params, save, actor):
+        return save_audio_file(
+            uid, filename, params["language"], params["kind"],
+            params["version"], params["revision"], save,
+        ), 200
+
+    app.extensions.setdefault("upload_target_handlers", {})["alternate_audio"] = {
+        "authorize": _chunk_authorize,
+        "validate": _chunk_validate,
+        "complete": _chunk_complete,
+    }
+
+    @app.route("/api/library/work/<uid>/audio-tracks", methods=("GET", "POST"))
+    def work_audio(uid):
+        if request.method in ("GET", "HEAD"):
+            with tx() as con:
+                actor_for(con, uid, "details")
+                work = get_work(con, uid)
+                return summary(work) | {"available": work.get("asset_type", "video") == "video" and bool(playback(work))}
+        request.max_content_length = int(os.environ.get("CUEPORCH_MAX_UPLOAD_BYTES", str(8 * 1024**3)))
+        upload = request.files.get("track")
+        filename = upload.filename or "" if upload else ""
+        return save_audio_file(
+            uid, filename, request.form.get("language"), request.form.get("kind"),
+            request.form.get("version"), request.form.get("revision", ""),
+            upload.save if upload else None,
+        )
 
     @app.route("/api/library/work/<uid>/audio-tracks/<kind>/<language>", methods=("GET", "DELETE"))
     def work_audio_track(uid, kind, language):

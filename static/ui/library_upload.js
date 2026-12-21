@@ -108,7 +108,222 @@ export async function readUploadPrivacy(folder, load) {
     return { ...privateSettings, ...sharing, upload_metadata: { ...actor.upload_metadata, ...effective_upload_metadata },
         appearance_presets: actor.appearance_presets };
 }
-export function uploadLibraryFile(file, id, folder, credential, options, progress, endpoint = "/api/library/uploads", stockAsset, metadata, prepareOnly = false) {
+export const DEFAULT_CHUNK_THRESHOLD_BYTES = 20 * 1024 * 1024;
+export function chunkUploadThresholdBytes() {
+    const override = window.__CUEPORCH_CHUNK_THRESHOLD__;
+    if (typeof override === "number" && Number.isFinite(override) && override >= 0) {
+        return override;
+    }
+    return DEFAULT_CHUNK_THRESHOLD_BYTES;
+}
+export function shouldUseChunkedUpload(file) {
+    return file.size > chunkUploadThresholdBytes();
+}
+async function parseErrorMessage(response, fallback) {
+    try {
+        const text = await response.text();
+        const page = new DOMParser().parseFromString(text, "text/html");
+        const message = page.querySelector("p")?.textContent?.trim();
+        if (message)
+            return message;
+        try {
+            const parsed = JSON.parse(text);
+            if (parsed.error)
+                return parsed.error;
+            if (parsed.message)
+                return parsed.message;
+        }
+        catch {
+            // Not JSON; fall through.
+        }
+    }
+    catch {
+        // Ignore body read error.
+    }
+    return fallback;
+}
+function abortError() {
+    const err = new Error("Upload cancelled.");
+    err.name = "AbortError";
+    return err;
+}
+function delay(ms, signal) {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(abortError());
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            window.clearTimeout(timer);
+            reject(abortError());
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+async function abortUploadSession(sessionId, credential) {
+    try {
+        await fetch(`/api/library/uploads/sessions/${encodeURIComponent(sessionId)}`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: operatorAuthHeaders(credential, {}, "DELETE"),
+        });
+    }
+    catch {
+        // Best-effort cleanup; expired sessions are pruned server-side.
+    }
+}
+export async function uploadChunked(options) {
+    const { file, target, credential, params, onProgress, signal, maxRetries = 3 } = options;
+    if (signal?.aborted)
+        throw abortError();
+    onProgress?.({ phase: "starting", chunk: 0, totalChunks: 1, loaded: 0, total: file.size });
+    const createResponse = await fetch("/api/library/uploads/sessions", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: operatorAuthHeaders(credential, { "Content-Type": "application/json" }, "POST"),
+        body: JSON.stringify({
+            ...params,
+            target,
+            filename: file.name,
+            total_bytes: file.size,
+        }),
+        signal,
+    });
+    if (!createResponse.ok) {
+        throw new Error(await parseErrorMessage(createResponse, `Upload failed (${createResponse.status}).`));
+    }
+    const session = await createResponse.json();
+    const { session_id: sessionId, chunk_bytes: chunkBytes, chunk_count: chunkCount } = session;
+    let uploadedBytes = 0;
+    try {
+        for (let index = 0; index < chunkCount; index++) {
+            if (signal?.aborted) {
+                await abortUploadSession(sessionId, credential);
+                throw abortError();
+            }
+            const start = index * chunkBytes;
+            const end = Math.min(file.size, start + chunkBytes);
+            const blob = file.slice(start, end);
+            let attempt = 0;
+            while (true) {
+                onProgress?.({
+                    phase: attempt === 0 ? "uploading" : "retrying",
+                    chunk: index + 1,
+                    totalChunks: chunkCount,
+                    loaded: uploadedBytes,
+                    total: file.size,
+                    attempt,
+                });
+                try {
+                    const response = await fetch(`/api/library/uploads/sessions/${encodeURIComponent(sessionId)}/chunks/${index}`, {
+                        method: "PUT",
+                        credentials: "same-origin",
+                        headers: operatorAuthHeaders(credential, { "Content-Type": "application/octet-stream" }, "PUT"),
+                        body: blob,
+                        signal,
+                    });
+                    if (response.ok) {
+                        uploadedBytes += blob.size;
+                        onProgress?.({
+                            phase: "uploading",
+                            chunk: index + 1,
+                            totalChunks: chunkCount,
+                            loaded: uploadedBytes,
+                            total: file.size,
+                        });
+                        break;
+                    }
+                    const retryable = response.status >= 500 || response.status === 408 || response.status === 429;
+                    if (!retryable || attempt >= maxRetries) {
+                        throw new Error(await parseErrorMessage(response, `Chunk ${index + 1} failed (${response.status}).`));
+                    }
+                }
+                catch (error) {
+                    if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+                        await abortUploadSession(sessionId, credential);
+                        throw abortError();
+                    }
+                    if (attempt >= maxRetries) {
+                        if (error instanceof Error && error.message)
+                            throw error;
+                        throw new Error("Connection lost. Retry this file.");
+                    }
+                }
+                attempt++;
+                await delay(250 * Math.pow(2, attempt - 1), signal);
+            }
+        }
+        if (signal?.aborted) {
+            await abortUploadSession(sessionId, credential);
+            throw abortError();
+        }
+        onProgress?.({
+            phase: "completing",
+            chunk: chunkCount,
+            totalChunks: chunkCount,
+            loaded: file.size,
+            total: file.size,
+        });
+        const completeResponse = await fetch(`/api/library/uploads/sessions/${encodeURIComponent(sessionId)}/complete`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: operatorAuthHeaders(credential, { "Content-Type": "application/json" }, "POST"),
+            body: "{}",
+            signal,
+        });
+        if (!completeResponse.ok) {
+            throw new Error(await parseErrorMessage(completeResponse, `Upload completion failed (${completeResponse.status}).`));
+        }
+        return await completeResponse.json();
+    }
+    catch (error) {
+        if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+            await abortUploadSession(sessionId, credential);
+            throw abortError();
+        }
+        await abortUploadSession(sessionId, credential);
+        throw error;
+    }
+}
+export function uploadLibraryFile(file, id, folder, credential, options, progress, endpoint = "/api/library/uploads", stockAsset, metadata, prepareOnly = false, chunkOptions) {
+    if (shouldUseChunkedUpload(file)) {
+        const params = {
+            upload_id: id,
+            folder,
+            team_upload: endpoint.includes("/api/team/uploads"),
+            prepare_only: prepareOnly,
+        };
+        if (options)
+            params.privacy = options;
+        if (stockAsset)
+            params.stock_asset = stockAsset;
+        if (metadata && Object.keys(metadata).length)
+            params.upload_metadata = metadata;
+        return uploadChunked({
+            file,
+            target: "upload",
+            credential,
+            params,
+            signal: chunkOptions?.signal,
+            onProgress: info => {
+                if (info.phase === "completing") {
+                    progress(null);
+                    chunkOptions?.onStatus?.("Finalizing upload...");
+                }
+                else if (info.phase === "retrying") {
+                    chunkOptions?.onStatus?.(`Retrying chunk ${info.chunk} of ${info.totalChunks}...`);
+                }
+                else if (info.phase === "uploading") {
+                    progress(info.total > 0 ? 100 * info.loaded / info.total : 0);
+                    chunkOptions?.onStatus?.(`Uploading chunk ${info.chunk} of ${info.totalChunks}`);
+                }
+            },
+        });
+    }
     const data = new FormData();
     data.set("file", file);
     data.set("upload_id", id);
@@ -157,6 +372,7 @@ export function libraryUploader(context) {
     const list = document.querySelector("#uploadFiles");
     const status = document.querySelector("#uploadStatus");
     const send = document.querySelector("#startUpload");
+    const cancel = document.querySelector("#cancelUpload");
     const close = document.querySelector("#closeUpload");
     const open = document.querySelector("#uploadLibrary");
     const summary = document.querySelector("#uploadVisibility");
@@ -166,6 +382,7 @@ export function libraryUploader(context) {
     const metadataFields = uploadMetadataFields(document.querySelector("#uploadMetadataFields"));
     const entries = [];
     let running = false;
+    let activeAbort = null;
     let defaults = null;
     let opening = 0;
     fields.save.hidden = true;
@@ -285,7 +502,10 @@ export function libraryUploader(context) {
                 else {
                     entry.progress.value = progress;
                 }
-            }, undefined, undefined, choices, true);
+            }, undefined, undefined, choices, true, {
+                signal: activeAbort?.signal,
+                onStatus: message => { entry.status.textContent = message; },
+            });
         }
         finally {
             active = false;
@@ -353,6 +573,11 @@ export function libraryUploader(context) {
         }
         enqueue(files);
     });
+    if (cancel) {
+        cancel.onclick = () => {
+            activeAbort?.abort();
+        };
+    }
     send.onclick = async () => {
         if (!defaults)
             return;
@@ -364,10 +589,19 @@ export function libraryUploader(context) {
         const choices = metadata.open ? metadataFields.values() : undefined;
         let added = 0;
         running = true;
+        activeAbort = new AbortController();
+        if (cancel) {
+            cancel.hidden = false;
+            cancel.disabled = false;
+        }
         send.disabled = close.disabled = picker.disabled = destination.disabled = true;
         status.textContent = "";
         try {
             for (const entry of entries.filter((item) => !item.saved)) {
+                if (activeAbort.signal.aborted) {
+                    entry.status.textContent = "Upload cancelled.";
+                    continue;
+                }
                 try {
                     const receipt = await upload(entry, folder, choices);
                     entry.saved = true;
@@ -384,7 +618,9 @@ export function libraryUploader(context) {
             if (added || entries.some(entry => entry.receipt))
                 await context.reload();
             const remaining = entries.filter((entry) => !entry.saved).length;
-            status.textContent = remaining ? `${remaining} file(s) need attention.` : "All files added.";
+            status.textContent = activeAbort.signal.aborted
+                ? "Upload cancelled."
+                : remaining ? `${remaining} file(s) need attention.` : "All files added.";
             send.textContent = remaining ? "Retry failed files" : "Upload selected files";
         }
         catch (error) {
@@ -392,6 +628,9 @@ export function libraryUploader(context) {
         }
         finally {
             running = false;
+            activeAbort = null;
+            if (cancel)
+                cancel.hidden = true;
             close.disabled = picker.disabled = destination.disabled = false;
             updateSend();
         }

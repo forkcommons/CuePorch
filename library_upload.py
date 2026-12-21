@@ -4,9 +4,11 @@ import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import queue
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -42,7 +44,7 @@ from review_settings import new_upload
 import account_notices
 from stock_assets import normalize_upload
 import stock_catalog
-from team_accounts import actor_id
+from team_accounts import MUTATION_HEADER, SESSION_MARKER, actor_id
 from team_audit import note
 import safe_json
 
@@ -63,8 +65,89 @@ CREATE TABLE IF NOT EXISTS library_upload_transcode(
  created_at REAL NOT NULL,
  updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS library_upload_session(
+ session_id TEXT PRIMARY KEY,
+ target TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ member TEXT,
+ filename TEXT NOT NULL,
+ total_bytes INTEGER NOT NULL,
+ chunk_bytes INTEGER NOT NULL,
+ chunk_count INTEGER NOT NULL,
+ expected_sha256 TEXT,
+ params_json TEXT NOT NULL,
+ work_id TEXT,
+ created_at REAL NOT NULL,
+ updated_at REAL NOT NULL,
+ expires_at REAL NOT NULL,
+ status TEXT NOT NULL DEFAULT 'open'
+);
+CREATE INDEX IF NOT EXISTS idx_library_upload_session_expires
+ ON library_upload_session(expires_at);
+CREATE TABLE IF NOT EXISTS library_upload_session_chunk(
+ session_id TEXT NOT NULL,
+ chunk_index INTEGER NOT NULL,
+ bytes INTEGER NOT NULL,
+ sha256 TEXT NOT NULL,
+ uploaded_at REAL NOT NULL,
+ PRIMARY KEY(session_id, chunk_index),
+ FOREIGN KEY(session_id) REFERENCES library_upload_session(session_id) ON DELETE CASCADE
+);
 """
 LOG = logging.getLogger(__name__)
+DEFAULT_CHUNK_BYTES = 16 * 1024 * 1024
+MIN_CHUNK_BYTES = 1024
+DEFAULT_SESSION_TTL_SECONDS = 24 * 3600
+MAX_SESSION_CHUNKS = 100_000
+CHUNK_TARGETS = ("upload", "replace_version", "alternate_audio")
+SESSION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def chunk_size_bytes():
+    try:
+        raw = int(os.environ.get("CUEPORCH_UPLOAD_CHUNK_BYTES", str(DEFAULT_CHUNK_BYTES)))
+    except ValueError:
+        raw = DEFAULT_CHUNK_BYTES
+    return max(MIN_CHUNK_BYTES, min(raw, max_upload_bytes()))
+
+
+def upload_session_ttl_seconds():
+    try:
+        raw = float(os.environ.get("CUEPORCH_UPLOAD_SESSION_TTL_SECONDS", str(DEFAULT_SESSION_TTL_SECONDS)))
+    except ValueError:
+        raw = float(DEFAULT_SESSION_TTL_SECONDS)
+    return max(1.0, raw)
+
+
+def _validate_session_id(session_id):
+    if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
+        abort(400, "Invalid upload session identifier.")
+    return session_id
+
+
+def _validate_sha256(value, label="SHA-256"):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        abort(400, f"Invalid {label} checksum.")
+    normalized = value.strip().lower()
+    if not SHA256_RE.fullmatch(normalized):
+        abort(400, f"Invalid {label} checksum.")
+    return normalized
+
+
+def _sanitize_upload_filename(filename):
+    if not isinstance(filename, str):
+        abort(400, "Choose a file to upload.")
+    name = PureWindowsPath(filename).name
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
+    name_path = Path(name)
+    fmt = name_path.suffix.lower().lstrip(".")
+    title = name_path.stem[:128].strip()
+    if not title:
+        abort(400, "The file name must include a title.")
+    return name, fmt, title
 
 
 def async_transcode_enabled():
@@ -528,13 +611,7 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
 
     def ingest(actor, identity, filename, folder, save, overrides=None, member=None, authorize_import=None,
                stock_asset=None, metadata_override=None, import_settings=None, preparation=None):
-        name = PureWindowsPath(filename).name
-        name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
-        name_path = Path(name)
-        fmt = name_path.suffix.lower().lstrip(".")
-        title = name_path.stem[:128].strip()
-        if not title:
-            abort(400, "The file name must include a title.")
+        name, fmt, title = _sanitize_upload_filename(filename)
         if fmt in VIDEO_INPUT:
             kind, decoder = "video", VIDEO_INPUT[fmt]
         elif fmt in AUDIO_INPUT:
@@ -774,6 +851,510 @@ def register(app, tx, staff, team_contributor, action, root, database, instituti
         metadata = json.dumps({"allow_public_comments": comments}) if comments is not None else None
         return ingest(actor, identity, filename, folder, save, authorize_import=authorize,
                       import_settings=settings, metadata_override=metadata)
+
+    staging_root = database.parent / "upload_staging"
+    staging_lock = Lock()
+
+    def _require_team_mutation_header():
+        if (request.headers.get("Authorization") == "Bearer " + SESSION_MARKER
+                and request.method not in ("GET", "HEAD")
+                and request.headers.get(MUTATION_HEADER) != "1"):
+            abort(403, "Missing workspace mutation header.")
+
+    def _session_dir(session_id):
+        _validate_session_id(session_id)
+        root_resolved = staging_root.resolve()
+        candidate = (staging_root / session_id).resolve()
+        if candidate.parent != root_resolved:
+            abort(400, "Invalid upload session identifier.")
+        return candidate
+
+    def _delete_session(session_id):
+        session_dir = _session_dir(session_id)
+        with tx() as con:
+            con.execute("DELETE FROM library_upload_session_chunk WHERE session_id=?", (session_id,))
+            con.execute("DELETE FROM library_upload_session WHERE session_id=?", (session_id,))
+        shutil.rmtree(session_dir, ignore_errors=True)
+
+    def cleanup_expired_sessions(now=None):
+        cutoff = time.time() if now is None else float(now)
+        with staging_lock:
+            with tx() as con:
+                expired = [
+                    row["session_id"]
+                    for row in con.execute(
+                        "SELECT session_id FROM library_upload_session WHERE expires_at <= ?",
+                        (cutoff,),
+                    ).fetchall()
+                ]
+                if expired:
+                    placeholders = ",".join("?" for _ in expired)
+                    con.execute(
+                        f"DELETE FROM library_upload_session_chunk WHERE session_id IN ({placeholders})",
+                        expired,
+                    )
+                    con.execute(
+                        f"DELETE FROM library_upload_session WHERE session_id IN ({placeholders})",
+                        expired,
+                    )
+            for sid in expired:
+                if SESSION_ID_RE.fullmatch(sid):
+                    shutil.rmtree(staging_root / sid, ignore_errors=True)
+            # Also prune orphan staging directories with no DB row and age > TTL.
+            ttl = upload_session_ttl_seconds()
+            if staging_root.is_dir():
+                with tx(write=False) as con:
+                    active = {
+                        row["session_id"]
+                        for row in con.execute("SELECT session_id FROM library_upload_session").fetchall()
+                    }
+                for child in list(staging_root.iterdir()):
+                    if not child.is_dir() or child.name in active or not SESSION_ID_RE.fullmatch(child.name):
+                        continue
+                    try:
+                        if cutoff - child.stat().st_mtime >= ttl:
+                            shutil.rmtree(child, ignore_errors=True)
+                    except OSError:
+                        pass
+        return len(expired)
+
+    app.extensions["cleanup_upload_sessions"] = cleanup_expired_sessions
+
+    def _chunk_expected_len(session, index):
+        chunk_count = session["chunk_count"]
+        if index < 0 or index >= chunk_count:
+            abort(400, "Chunk index is out of bounds.")
+        if index < chunk_count - 1:
+            return session["chunk_bytes"]
+        return session["total_bytes"] - (chunk_count - 1) * session["chunk_bytes"]
+
+    def _session_uploaded_chunks(con, session_id):
+        return [
+            row["chunk_index"]
+            for row in con.execute(
+                "SELECT chunk_index FROM library_upload_session_chunk "
+                "WHERE session_id=? ORDER BY chunk_index",
+                (session_id,),
+            ).fetchall()
+        ]
+
+    def _target_handlers():
+        return app.extensions.get("upload_target_handlers", {})
+
+    def _authorize_session(session_id, *, require_open=False):
+        _validate_session_id(session_id)
+        with tx(write=False) as con:
+            session = con.execute(
+                "SELECT * FROM library_upload_session WHERE session_id=?", (session_id,)
+            ).fetchone()
+        if session is None:
+            # Verify caller is authenticated before returning 404? Check auth softly or return 404.
+            abort(404, "Upload session not found.")
+        now = time.time()
+        if session["expires_at"] <= now:
+            _delete_session(session_id)
+            abort(404, "Upload session has expired.")
+        target = session["target"]
+        with tx(write=False) as con:
+            if target == "upload":
+                if session["member"]:
+                    caller_member = team_contributor(con)
+                    caller = actor_id(caller_member)
+                    if caller_member["id"] != session["member"]:
+                        abort(403)
+                else:
+                    caller = staff(con)
+            else:
+                handler = _target_handlers().get(target)
+                if handler is None:
+                    abort(500, "Upload target handler is unavailable.")
+                caller = handler["authorize"](con, session["work_id"])
+        if caller != session["actor"]:
+            abort(403, "You do not own this upload session.")
+        if require_open and session["status"] != "open":
+            abort(409, "This upload session is already completing.")
+        return session, caller
+
+    @app.post("/api/library/uploads/sessions")
+    def create_upload_session():
+        _require_team_mutation_header()
+        body = request.get_json()
+        if not isinstance(body, dict):
+            abort(400, "Send a JSON upload session request.")
+        target = body.get("target")
+        if target not in CHUNK_TARGETS:
+            abort(400, "Upload target must be upload, replace_version, or alternate_audio.")
+        filename = body.get("filename")
+        if not isinstance(filename, str) or not filename.strip():
+            abort(400, "Choose a file to upload.")
+        total_bytes = body.get("total_bytes")
+        if isinstance(total_bytes, bool) or not isinstance(total_bytes, int):
+            abort(400, "total_bytes must be an integer.")
+        if total_bytes <= 0:
+            abort(422, "The selected file is empty.")
+        max_bytes = max_upload_bytes()
+        if total_bytes > max_bytes:
+            abort(413, f"File exceeds maximum upload size ({max_bytes} bytes).")
+        max_chunk = chunk_size_bytes()
+        requested_chunk = body.get("chunk_bytes")
+        if requested_chunk is None:
+            chunk_bytes = min(max_chunk, total_bytes)
+        else:
+            if isinstance(requested_chunk, bool) or not isinstance(requested_chunk, int):
+                abort(400, "chunk_bytes must be an integer.")
+            if requested_chunk < MIN_CHUNK_BYTES or requested_chunk > max_chunk:
+                abort(400, f"chunk_bytes must be between {MIN_CHUNK_BYTES} and {max_chunk}.")
+            chunk_bytes = min(requested_chunk, total_bytes)
+        chunk_count = math.ceil(total_bytes / chunk_bytes)
+        if chunk_count > MAX_SESSION_CHUNKS:
+            abort(400, "Too many upload chunks requested.")
+        expected_sha256 = _validate_sha256(body.get("sha256"), "file SHA-256")
+        member_id = None
+        target_work_id = None
+        params = {}
+        if target == "upload":
+            team_upload = bool(body.get("team_upload"))
+            if team_upload:
+                member = team_contributor()
+                actor = actor_id(member)
+                member_id = member["id"]
+            else:
+                actor = staff()
+            name, fmt, _ = _sanitize_upload_filename(filename)
+            if fmt in VIDEO_INPUT:
+                kind = "video"
+            elif fmt in AUDIO_INPUT:
+                kind = "audio"
+            elif fmt in IMAGE_INPUT:
+                kind = "image"
+            elif fmt in DOCUMENTS:
+                kind = "document"
+            else:
+                abort(415, "Choose MP4, MOV, WebM, MKV, JPEG, PNG, WebP, GIF, MP3, WAV, FLAC, Ogg, M4A, PDF, DOCX, or TXT.")
+            try:
+                raw_upload_id = body.get("upload_id", "")
+                identity = str(uuid.UUID(raw_upload_id if isinstance(raw_upload_id, str) else ""))
+            except ValueError:
+                abort(400, "The upload identifier is invalid.")
+            if member_id:
+                identity = str(uuid.uuid5(uuid.UUID(member_id), identity))
+            folder = body.get("folder") or None
+            if folder is not None and not isinstance(folder, str):
+                abort(400, "Invalid folder identifier.")
+            privacy_raw = body.get("privacy")
+            overrides_str = None
+            if privacy_raw is not None:
+                if isinstance(privacy_raw, dict):
+                    overrides_dict = privacy_raw
+                    overrides_str = json.dumps(privacy_raw)
+                elif isinstance(privacy_raw, str):
+                    overrides_dict = safe_json.loads(privacy_raw)
+                    overrides_str = privacy_raw
+                    if not isinstance(overrides_dict, dict):
+                        abort(400, "Use valid upload privacy settings.")
+                else:
+                    abort(400, "Use valid upload privacy settings.")
+            else:
+                overrides_dict = None
+            stock_raw = body.get("stock_asset")
+            stock_asset = None
+            if stock_raw is not None:
+                if member_id:
+                    abort(403, "Team workspace uploads cannot carry stock metadata.")
+                if kind == "document":
+                    abort(400, "Stock metadata is not supported for documents.")
+                stock_asset = normalize_upload(stock_raw if isinstance(stock_raw, str) else json.dumps(stock_raw))
+            metadata_raw = body.get(library_upload_metadata.FIELD)
+            metadata_str = None
+            metadata_dict = {}
+            if metadata_raw is not None:
+                if isinstance(metadata_raw, dict):
+                    metadata_dict = metadata_raw
+                    metadata_str = json.dumps(metadata_raw)
+                elif isinstance(metadata_raw, str):
+                    metadata_dict = safe_json.loads(metadata_raw)
+                    metadata_str = metadata_raw
+                else:
+                    abort(400, "Use valid upload metadata.")
+                if kind == "video":
+                    if stock_asset:
+                        abort(400, "Upload metadata overrides are available for direct Library videos.")
+                    try:
+                        library_upload_metadata.validate(metadata_dict)
+                    except ValueError:
+                        abort(400, "Use valid upload metadata.")
+            if member_id and (folder or overrides_str is not None or metadata_str is not None or kind != "video"):
+                abort(403, "Team workspace uploads are private videos in My Library.")
+            prepare_only = bool(body.get("prepare_only")) and not member_id and not stock_asset
+            with tx(write=False) as con:
+                check_folder(con, folder)
+                if kind == "video":
+                    if metadata_dict:
+                        library_upload_metadata.validate(metadata_dict, con)
+                    if stock_asset:
+                        enforce_sharing(con, settings=DEFAULTS, folder=folder)
+                    elif not member_id and not prepare_only:
+                        upload_privacy(con, actor, folder, overrides_dict)
+            filename = name
+            params = {
+                "upload_id": identity,
+                "folder": folder,
+                "privacy": overrides_str if kind == "video" else None,
+                "stock_asset": stock_asset,
+                "upload_metadata": metadata_str if kind == "video" else None,
+                "prepare_only": prepare_only,
+            }
+        else:
+            handler = _target_handlers().get(target)
+            if handler is None:
+                abort(500, "Upload target handler is unavailable.")
+            target_work_id = body.get("work_id")
+            if not isinstance(target_work_id, str) or not target_work_id.strip():
+                abort(400, "Specify work_id for this upload target.")
+            target_work_id = target_work_id.strip()
+            name = PureWindowsPath(filename).name
+            name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name).strip(" .")
+            if not name:
+                abort(400, "Choose a file to upload.")
+            filename = name
+            actor, params = handler["validate"](target_work_id, filename, body)
+
+        cleanup_expired_sessions()
+        session_id = uuid.uuid4().hex
+        now = time.time()
+        expires_at = now + upload_session_ttl_seconds()
+        session_dir = _session_dir(session_id)
+        try:
+            staging_root.mkdir(parents=True, exist_ok=True)
+            session_dir.mkdir(parents=False, exist_ok=False)
+            with tx() as con:
+                con.execute(
+                    """INSERT INTO library_upload_session
+                       (session_id, target, actor, member, filename, total_bytes, chunk_bytes,
+                        chunk_count, expected_sha256, params_json, work_id, created_at,
+                        updated_at, expires_at, status)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        session_id, target, actor, member_id, filename, total_bytes, chunk_bytes,
+                        chunk_count, expected_sha256, json.dumps(params), target_work_id,
+                        now, now, expires_at, "open",
+                    ),
+                )
+        except OSError as error:
+            shutil.rmtree(session_dir, ignore_errors=True)
+            if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise UploadStorageFull() from error
+            raise
+        return {
+            "session_id": session_id,
+            "target": target,
+            "chunk_bytes": chunk_bytes,
+            "chunk_count": chunk_count,
+            "total_bytes": total_bytes,
+            "expires_at": expires_at,
+            "uploaded_chunks": [],
+        }, 201
+
+    @app.get("/api/library/uploads/sessions/<string:session_id>")
+    def get_upload_session(session_id):
+        session, _ = _authorize_session(session_id)
+        with tx(write=False) as con:
+            uploaded = _session_uploaded_chunks(con, session_id)
+        return {
+            "session_id": session["session_id"],
+            "target": session["target"],
+            "chunk_bytes": session["chunk_bytes"],
+            "chunk_count": session["chunk_count"],
+            "total_bytes": session["total_bytes"],
+            "expires_at": session["expires_at"],
+            "status": session["status"],
+            "uploaded_chunks": uploaded,
+        }
+
+    @app.put("/api/library/uploads/sessions/<string:session_id>/chunks/<int:index>")
+    def upload_session_chunk(session_id, index):
+        _require_team_mutation_header()
+        session, _ = _authorize_session(session_id, require_open=True)
+        expected_len = _chunk_expected_len(session, index)
+        expected_chunk_sha = _validate_sha256(request.headers.get("X-Chunk-SHA256"), "chunk SHA-256")
+        request.max_content_length = min(
+            max_upload_bytes(), max(session["chunk_bytes"] * 2, session["chunk_bytes"] + 65536)
+        )
+        session_dir = _session_dir(session_id)
+        if not session_dir.is_dir():
+            session_dir.mkdir(parents=True, exist_ok=True)
+        chunk_path = session_dir / f"chunk-{index:06d}.part"
+        tmp_path = None
+        hasher = hashlib.sha256()
+        written = 0
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=session_dir, prefix=f".chunk-{index:06d}-", delete=False
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                while True:
+                    block = request.stream.read(min(1024 * 1024, max(1, expected_len + 1 - written)))
+                    if not block:
+                        break
+                    written += len(block)
+                    if written > expected_len:
+                        abort(400, f"Chunk {index} exceeds expected size of {expected_len} bytes.")
+                    hasher.update(block)
+                    tmp.write(block)
+            if written != expected_len:
+                abort(400, f"Chunk {index} size mismatch: expected {expected_len} bytes, got {written}.")
+            digest = hasher.hexdigest()
+            if expected_chunk_sha and digest != expected_chunk_sha:
+                abort(400, f"Chunk {index} SHA-256 checksum mismatch.")
+            os.replace(tmp_path, chunk_path)
+            tmp_path = None
+        except OSError as error:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise UploadStorageFull() from error
+            raise
+        except BaseException:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
+        now = time.time()
+        with tx() as con:
+            row = con.execute(
+                "SELECT status FROM library_upload_session WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if row is None:
+                chunk_path.unlink(missing_ok=True)
+                abort(404, "Upload session not found.")
+            if row["status"] != "open":
+                abort(409, "This upload session is already completing.")
+            con.execute(
+                """INSERT INTO library_upload_session_chunk(session_id, chunk_index, bytes, sha256, uploaded_at)
+                   VALUES(?,?,?,?,?)
+                   ON CONFLICT(session_id, chunk_index) DO UPDATE SET
+                     bytes=excluded.bytes, sha256=excluded.sha256, uploaded_at=excluded.uploaded_at""",
+                (session_id, index, written, digest, now),
+            )
+            con.execute(
+                "UPDATE library_upload_session SET updated_at=? WHERE session_id=?",
+                (now, session_id),
+            )
+            uploaded = _session_uploaded_chunks(con, session_id)
+        return {
+            "session_id": session_id,
+            "index": index,
+            "bytes": written,
+            "sha256": digest,
+            "uploaded_chunks": uploaded,
+        }
+
+    @app.post("/api/library/uploads/sessions/<string:session_id>/complete")
+    def complete_upload_session(session_id):
+        _require_team_mutation_header()
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            abort(400, "Send a JSON object to complete the upload.")
+        body_sha = _validate_sha256(body.get("sha256"), "file SHA-256")
+        session, actor = _authorize_session(session_id, require_open=True)
+        expected_sha = session["expected_sha256"]
+        if body_sha and expected_sha and body_sha != expected_sha:
+            abort(400, "File SHA-256 does not match the value provided when creating the session.")
+        expected_sha = body_sha or expected_sha
+        with tx() as con:
+            row = con.execute(
+                "SELECT * FROM library_upload_session WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if row is None:
+                abort(404, "Upload session not found.")
+            if row["status"] != "open":
+                abort(409, "This upload session is already completing.")
+            chunk_rows = con.execute(
+                "SELECT chunk_index, bytes, sha256 FROM library_upload_session_chunk "
+                "WHERE session_id=? ORDER BY chunk_index",
+                (session_id,),
+            ).fetchall()
+            chunk_map = {r["chunk_index"]: r for r in chunk_rows}
+            missing = [i for i in range(row["chunk_count"]) if i not in chunk_map]
+            if missing:
+                abort(400, f"Upload is missing {len(missing)} chunk(s): {missing[:5]}.")
+            con.execute(
+                "UPDATE library_upload_session SET status='completing', updated_at=? WHERE session_id=?",
+                (time.time(), session_id),
+            )
+        session_dir = _session_dir(session_id)
+        params = json.loads(session["params_json"])
+        target = session["target"]
+        filename = session["filename"]
+        assembled = session_dir / "assembled.bin"
+        try:
+            overall_hasher = hashlib.sha256()
+            total_written = 0
+            with assembled.open("wb") as out:
+                for i in range(session["chunk_count"]):
+                    chunk_path = session_dir / f"chunk-{i:06d}.part"
+                    expected_len = _chunk_expected_len(session, i)
+                    meta = chunk_map[i]
+                    if not chunk_path.is_file():
+                        abort(400, f"Chunk {i} is missing from staging storage.")
+                    if meta["bytes"] != expected_len or chunk_path.stat().st_size != expected_len:
+                        abort(400, f"Chunk {i} failed size verification.")
+                    chunk_hasher = hashlib.sha256()
+                    with chunk_path.open("rb") as part:
+                        while block := part.read(1024 * 1024):
+                            chunk_hasher.update(block)
+                            overall_hasher.update(block)
+                            out.write(block)
+                            total_written += len(block)
+                    if chunk_hasher.hexdigest() != meta["sha256"]:
+                        abort(400, f"Chunk {i} failed integrity verification.")
+            if total_written != session["total_bytes"]:
+                abort(400, f"Assembled file size mismatch: expected {session['total_bytes']} bytes, got {total_written}.")
+            overall_digest = overall_hasher.hexdigest()
+            if expected_sha and overall_digest != expected_sha:
+                abort(400, "Assembled file SHA-256 checksum mismatch.")
+
+            def save_assembled(dest):
+                shutil.move(str(assembled), str(dest))
+
+            if target == "upload":
+                args = (
+                    actor, params["upload_id"], filename, params.get("folder"),
+                    save_assembled, params.get("privacy"), session["member"],
+                )
+                kwargs = dict(
+                    stock_asset=params.get("stock_asset"),
+                    metadata_override=params.get("upload_metadata"),
+                )
+                if not params.get("prepare_only"):
+                    return ingest(*args, **kwargs)
+                key = actor, params["upload_id"]
+                stage = {"phase": "validating"}
+                with preparation_lock:
+                    if key in preparations:
+                        abort(409, "This upload is already preparing.")
+                    preparations[key] = stage
+                try:
+                    return ingest(*args, **kwargs, preparation=stage)
+                finally:
+                    with preparation_lock:
+                        preparations.pop(key, None)
+            handler = _target_handlers().get(target)
+            if handler is None:
+                abort(500, "Upload target handler is unavailable.")
+            return handler["complete"](session["work_id"], filename, params, save_assembled, actor)
+        except OSError as error:
+            if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise UploadStorageFull() from error
+            raise
+        finally:
+            _delete_session(session_id)
+
+    @app.delete("/api/library/uploads/sessions/<string:session_id>")
+    def abort_upload_session(session_id):
+        _require_team_mutation_header()
+        _authorize_session(session_id)
+        _delete_session(session_id)
+        return {"session_id": session_id, "aborted": True}
 
     stock_catalog.register(app, staff, signing_key, ingest)
     return import_video
