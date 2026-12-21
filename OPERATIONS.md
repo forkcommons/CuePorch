@@ -19,7 +19,21 @@ The 0.9.0 release (tag `v0.9.0`, commit `9fdd186`, published December 20, 2026) 
 
 ## Guide navigation
 
-[Host and first Owner](#set-up-a-host) · [GHCR container](#ghcr-container-image) · [Live and replay](#live-and-replay) · [LinkedIn archives and social reporting](#linkedin-live-archives-and-consolidated-social-reporting) · [Vimeo Event Series discovery](#vimeo-event-series-discovery) · [Recovery](#recover-and-exit) · [Monitoring](#monitor) · [HTTP/API integration](USER-MANUAL.md#http-integrations)
+[Host and first Owner](#set-up-a-host) · [1.0.0 support boundary](#cueporch-100-operational-support-boundary) · [GHCR container](#ghcr-container-image) · [Live and replay](#live-and-replay) · [LinkedIn archives and social reporting](#linkedin-live-archives-and-consolidated-social-reporting) · [Vimeo Event Series discovery](#vimeo-event-series-discovery) · [Recovery](#recover-and-exit) · [Monitoring](#monitor) · [HTTP/API integration](USER-MANUAL.md#http-integrations)
+
+## CuePorch 1.0.0 operational support boundary
+
+### What CuePorch 1.0.0 promises (and what stays beta / out of scope)
+
+- **Production-supported in 1.0.0:** Self-hosted institutional video library, review links, showcases, embeds, 5-role team and organization governance, unified presets, AI usage ledger, Studio & Public Watch UI in Dark & Light Mode, chunked uploads across all 3 media surfaces (new uploads, replace video, alternate audio), PeerTube v8.3.2 HLS/live integration, verified backup/restore (`deploy/recovery.py`), `0.9.0 -> 1.0.0` schema-guarded upgrades and rollback, and signed/notarized Windows/macOS/Linux/GHCR releases verified by `packaging/verify_release.py`.
+- **Beta / operator-verified:** Third-party SaaS OAuth connectors (Vimeo/LinkedIn/YouTube/CRM/commerce) exercised against simulated fixtures unless operator-configured; optional local AI models; commercial DRM license servers (Widevine/PlayReady/FairPlay); VR180/Dolby Vision hardware playback; multi-WAN high-concurrency streaming beyond single-node capacity.
+- **Explicitly out of scope / post-1.0:** Paid storefronts/subscriptions/OTT apps (retired per Dec 3 product decision); Cloudflare Tunnel deployment track (requires a separate media origin; CuePorch serves video from the same origin as the UI, so Cloudflare Tunnel is post-1.0).
+
+### Supported 1.0.0 deployment tracks and tooling
+
+- **Cloud VPS + Caddy Automatic HTTPS (`vps`):** Recommended public track. Compose mounts `deploy/Caddyfile.docker.example` to proxy to `cueporch:19001` (and optional `peertube:9000`); host-installed Caddy uses `deploy/Caddyfile.example`.
+- **Home/Office Linux + Tailscale HTTPS (`tailscale`):** Recommended private track. Keeps ports `80`/`443` closed and exposes CuePorch via `tailscale serve --bg --https=443 http://127.0.0.1:19001`.
+- **Guided setup, SMTP diagnostics, backup, and rollback:** Use `deploy/setup-server.sh` / `deploy/setup_wizard.py` (generates `.env` with mode `0600`), verify mail delivery with `deploy/test_smtp.py` (redacts passwords in output), take live-safe verified snapshots with `deploy/recovery.py` (`sqlite3.backup()`, `collection/.catalog.lock`, `PRAGMA integrity_check`, `SHA256SUMS.txt`, and `snapshot.json`), and follow the [1.0.0 to 0.9.0 rollback procedure](docs/quickstart-server.md#rolling-back-from-100-to-090) for schema v2 pre-migration backups (`<data_dir>/backups/pre-schema-2-*/`, including `organization.sqlite` when present) and post-upgrade data caveats. See also [SECURITY.md](SECURITY.md) and [Release status](docs/release-status.md).
 
 ## Set up a host
 

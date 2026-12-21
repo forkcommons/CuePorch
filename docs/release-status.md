@@ -1,4 +1,27 @@
-# CuePorch 0.9.0, 0.8.0, 0.7.0, 0.6.1, 0.6.0, 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
+# CuePorch 1.0.0 scope & release status (with 0.9.0–0.3.0 evidence history)
+
+## CuePorch 1.0.0 Scope, Parity Status, and Promises
+
+### Parity checklist status (`reports/VIMEO-PARITY-CHECKLIST.md`)
+
+All **177 tracked rows** in [`reports/VIMEO-PARITY-CHECKLIST.md`](../reports/VIMEO-PARITY-CHECKLIST.md) are accounted for as follows:
+
+| Status | Count | Meaning and tracked rows |
+| --- | ---: | --- |
+| `Evidence` | 73 | Covered by automated/installed receipts on tested builds |
+| `Partial` | 92 | Implemented or narrowly verified; operator-verified where live vendor tenants, WAN load, DRM/VR hardware, or unexercised installed paths apply |
+| `Decision` | 8 | Retired commerce/OTT and announced-only dispositions (`T.03`, `T.05`, `12.05`, `13.05`, `15.01`, `15.10`, `16.04`, `17.03`) |
+| `Legacy` | 2 | Transition/export obligations for retired Vimeo workflows (`T.01`, `T.02`) |
+| `Open` | 2 | Release closeout gates (`R.05`, `R.06`) |
+| **Total** | **177** | Exact row count in `reports/VIMEO-PARITY-CHECKLIST.md` |
+
+### What CuePorch 1.0.0 promises (and what stays beta / out of scope)
+
+- **Production-supported in 1.0.0:** Self-hosted institutional video library, review links, showcases, embeds, 5-role team/org governance, unified presets, AI usage ledger, Studio & Public Watch UI in Dark & Light Mode, chunked uploads across all 3 media surfaces (new uploads, replace video, alternate audio), PeerTube v8.3.2 HLS/live integration, verified backup/restore (`deploy/recovery.py`), `0.9.0 -> 1.0.0` schema-guarded upgrades & rollback, and signed/notarized Windows/macOS/Linux/GHCR releases verified by `packaging/verify_release.py`.
+- **Beta / operator-verified:** Third-party SaaS OAuth connectors (Vimeo/LinkedIn/YouTube/CRM/commerce) exercised against simulated fixtures unless operator-configured; optional local AI models; commercial DRM license servers (Widevine/PlayReady/FairPlay); VR180/Dolby Vision hardware playback; multi-WAN high-concurrency streaming beyond single-node capacity.
+- **Explicitly out of scope / post-1.0:** Paid storefronts/subscriptions/OTT apps (retired per Dec 3 product decision); Cloudflare Tunnel deployment track (requires a separate media origin; CuePorch serves video from the same origin as the UI, post-1.0).
+
+---
 
 ## CuePorch 0.9.0 (Published December 20, 2026)
 
