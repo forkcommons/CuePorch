@@ -110,6 +110,9 @@ def check_workspaces(page, browser, first, first_auth, second, second_auth, emai
         viewer.goto(first + "/team")
         viewer.get_by_role("link", name="Account security").click()
         menu = viewer.get_by_role("navigation", name="Team workspace navigation")
+        more_watch = menu.locator("[data-studio-nav-more-toggle]")
+        if more_watch.count() and more_watch.get_attribute("aria-expanded") == "false":
+            more_watch.click()
         for destination in ("All videos", "Staff Picks", "Watch Later", "Liked videos", "Collections",
                             "Categories", "Channels"):
             expect(menu.get_by_role("link", name=destination, exact=True)).to_be_visible()
