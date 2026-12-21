@@ -2,7 +2,7 @@ services:
   cueporch:
     # Pull the published image with `docker compose -f deploy/compose.server.yml pull`,
     # or build locally with `docker compose -f deploy/compose.server.yml up -d --build`.
-    image: ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.8.0}
+    image: ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.9.0}
     build:
       context: ..
       dockerfile: deploy/Dockerfile
