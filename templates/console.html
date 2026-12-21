@@ -1,11 +1,11 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Home · CuePorch</title>
+<!doctype html><html lang="en"><meta charset="utf-8"><link rel="stylesheet" href="/static/cueporch.css"><link rel="stylesheet" href="/static/studio_library.css"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Home · CuePorch</title>
 <body data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
 {% include "skip_link.html" %}
 {% include "operator_navigation.html" %}
 <main id="main-content" tabindex="-1">
 {% set workspace_heading = brand.label ~ ' · CuePorch' %}{% include "workspace_mark.html" %}
 <form class="workspace-search" method="get" action="{{ url_for('operator_search') }}" role="search" aria-label="Find videos">
-  <label>Search videos <input type="search" maxlength="120" name="q" required></label>
+  <label>Search videos <input type="search" maxlength="120" name="q" required placeholder="Search titles, transcripts, or tags…"></label>
   <label>Search in <select name="scope"><option value="library">Library</option>{% if public_search %}<option value="watch">Public Watch</option>{% endif %}</select></label>
   <button type="submit">Search</button>
 </form>
@@ -18,13 +18,30 @@
 <p role="status" id="workspaceHomeStatus"></p>
 <section class="workspace-overview" id="workspaceHomeData" aria-label="Workspace overview" hidden>
   <div class="workspace-home-actions">
-    <button type="button" id="uploadLibrary">Upload</button>
-    <a href="/operator/record">Record</a>
-    <a href="/operator/live-events?create=1">Host an event</a>
+    <button type="button" id="uploadLibrary">
+      <span>+ Upload video</span>
+      <span class="studio-quick-card-sub">Add MP4, audio, or files</span>
+    </button>
+    <a class="studio-quick-card" href="/operator/record">
+      <span>Record</span>
+      <span class="studio-quick-card-sub">Capture in Record Studio</span>
+    </a>
+    <a class="studio-quick-card" href="/operator/live-events?create=1">
+      <span>Host an event</span>
+      <span class="studio-quick-card-sub">Schedule a live broadcast</span>
+    </a>
+    <a class="studio-quick-card" href="/operator/migration">
+      <span>Import from Vimeo</span>
+      <span class="studio-quick-card-sub">Move your archive here</span>
+    </a>
+    <a class="studio-quick-card" href="/operator/showcases">
+      <span>Create showcase</span>
+      <span class="studio-quick-card-sub">Curate a public playlist</span>
+    </a>
     <details>
       <summary>Create</summary>
       <ul>
-        <li><button type="button" id="homeCreateUpload">Upload files</button></li>
+        <li><button type="button" id="homeCreateUpload" class="studio-btn-secondary studio-btn-sm">Upload files</button></li>
         <li><a href="/operator/migration">Import from Vimeo</a></li>
         <li><a href="/operator/library#timelineProjectCreate">Create a blank video project</a></li>
         <li><a href="/operator/record">Record video</a></li>
@@ -33,36 +50,21 @@
       </ul>
       <form id="homeCreateProject">
         <label>Start a project with <select id="homeProjectVideo" required></select></label>
-        <button type="submit">Open project editor</button>
+        <button type="submit" class="studio-btn-secondary studio-btn-sm">Open project editor</button>
       </form>
     </details>
   </div>
-  <section id="homeCapacity" aria-labelledby="homeCapacityHeading" hidden>
-    <h2 id="homeCapacityHeading">Workspace capacity</h2>
-    <p>Your institution manages the archive drive, media hosting, and local AI runtime. In desktop setup, connect
-      an existing PeerTube host or provision one locally. On a hosted installation, configure the institution's
-      media origin during deployment.</p>
-    <h3>Storage</h3>
-    <p id="homeManagedStorage"></p>
-    <p>Public videos with embedding disabled are excluded from managed usage. They still use disk space.</p>
-    <p id="homeStorageStatus" aria-live="polite"></p>
-    <p id="homeUploadCapacity"></p>
-    <p>The archive counts each stored object once. The volume also holds files used by other applications.</p>
-    <button type="button" id="homeCheckStorage">Check storage</button>
-    <h3>Team accounts</h3>
-    <p id="homeTeamCapacity"></p>
-    <dl id="homeRoleCounts"></dl>
-    <a href="/team/members">Manage team members</a>
-    <h3>Bandwidth in the last 30 days</h3>
-    <p id="homeBandwidthCapacity"></p>
-    <p>These totals cover media served through this installation. Check your media host for traffic it serves directly.</p>
-    <a href="/operator/analytics?report=bandwidth">Open bandwidth report</a>
-    <h3>AI results in the last 30 days</h3>
-    <p id="homeAICapacity"></p>
-    <a href="/team/ai">Open AI settings</a>
+
+  <section class="studio-home-section-card" aria-labelledby="homeAnalyticsHeading">
+    <h2 id="homeAnalyticsHeading">Playback in the last 30 days</h2>
+    <dl id="homePlaybackSummary">
+      <div><dt>Views</dt><dd id="homeViews"></dd></div>
+      <div><dt>Impressions</dt><dd id="homeImpressions"></dd></div>
+      <div><dt>Unique viewers</dt><dd id="homeUniqueViewers"></dd></div>
+    </dl>
   </section>
 
-<section aria-labelledby="homeRecentHeading">
+  <section class="studio-home-section-card" aria-labelledby="homeRecentHeading">
     <h2 id="homeRecentHeading">Recently added</h2>
     <ul id="homeRecentWorks"></ul>
     <div id="homeNoRecent" hidden>
@@ -74,20 +76,54 @@
       </video>
     </div>
   </section>
-  <section aria-labelledby="homeAnalyticsHeading">
-    <h2 id="homeAnalyticsHeading">Playback in the last 30 days</h2>
-    <dl id="homePlaybackSummary">
-      <div><dt>Views</dt><dd id="homeViews"></dd></div>
-      <div><dt>Impressions</dt><dd id="homeImpressions"></dd></div>
-      <div><dt>Unique viewers</dt><dd id="homeUniqueViewers"></dd></div>
-    </dl>
+
+  <section id="homeCapacity" class="studio-home-section-card" aria-labelledby="homeCapacityHeading" hidden>
+    <h2 id="homeCapacityHeading">Workspace capacity</h2>
+    <p class="studio-capacity-intro">Your institution manages the archive drive, media hosting, and local AI runtime. In desktop setup, connect
+      an existing PeerTube host or provision one locally. On a hosted installation, configure the institution's
+      media origin during deployment.</p>
+    <div class="studio-capacity-grid">
+      <div class="studio-capacity-card">
+        <h3>Storage</h3>
+        <p id="homeManagedStorage"></p>
+        <p class="studio-capacity-note">Public videos with embedding disabled are excluded from managed usage. They still use disk space.</p>
+        <p id="homeStorageStatus" aria-live="polite"></p>
+        <p id="homeUploadCapacity"></p>
+        <p class="studio-capacity-note">The archive counts each stored object once. The volume also holds files used by other applications.</p>
+        <button type="button" id="homeCheckStorage" class="studio-btn-secondary studio-btn-sm">Check storage</button>
+      </div>
+      <div class="studio-capacity-card">
+        <h3>Team accounts</h3>
+        <p id="homeTeamCapacity"></p>
+        <dl id="homeRoleCounts"></dl>
+        <a href="/team/members">Manage team members</a>
+      </div>
+      <div class="studio-capacity-card">
+        <h3>Bandwidth in the last 30 days</h3>
+        <p id="homeBandwidthCapacity"></p>
+        <p class="studio-capacity-note">These totals cover media served through this installation. Check your media host for traffic it serves directly.</p>
+        <a href="/operator/analytics?report=bandwidth">Open bandwidth report</a>
+      </div>
+      <div class="studio-capacity-card">
+        <h3>AI results in the last 30 days</h3>
+        <p id="homeAICapacity"></p>
+        <a href="/team/ai">Open AI settings</a>
+      </div>
+    </div>
   </section>
+
   {% include "library_upload_dialog.html" %}
 </section>
 {% include "watch_featured.html" %}
-<p><a href="/operator/migration">Move from Vimeo</a> · <a href="/operator/library">Manage library and embeds</a> · <a href="/team/members">Team members</a> · <a href="/team">Team sign-in</a> · <a href="/operator/exhibitions">Exhibitions</a> · <a href="/support">Support and appeals</a> · <a href="/submit">Submit a work</a></p>
-<button id="load">Load settings and review queue</button><div id="settings"></div><h2>Awaiting approval</h2><div id="queue"></div><p role="status" id="result"></p>
-<section id="public-comments" aria-labelledby="public-comments-title" hidden>
+<p class="studio-home-footer-links"><a href="/operator/migration">Move from Vimeo</a> · <a href="/operator/library">Manage library and embeds</a> · <a href="/team/members">Team members</a> · <a href="/team">Team sign-in</a> · <a href="/operator/exhibitions">Exhibitions</a> · <a href="/support">Support and appeals</a> · <a href="/submit">Submit a work</a></p>
+<section class="studio-home-review-card" aria-label="Review queue and settings">
+  <button id="load" class="studio-btn-secondary studio-btn-sm">Load settings and review queue</button>
+  <div id="settings"></div>
+  <h2>Awaiting approval</h2>
+  <div id="queue"></div>
+  <p role="status" id="result"></p>
+</section>
+<section id="public-comments" class="studio-home-review-card" aria-labelledby="public-comments-title" hidden>
   <h2 id="public-comments-title">Public comments</h2>
   <form role="search" aria-label="Published comments">
     <label>Search published comments <input name="q" type="search" maxlength="120"></label>

@@ -116,14 +116,111 @@ async function load(path, access, filters) {
         throw new Error("Could not load the workspace overview.");
     return response;
 }
+function formatDuration(seconds) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0)
+        return "";
+    return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+}
+function privacyLabel(work) {
+    const raw = work.editable_privacy ? (work.visibility || "private") : (work.visibility || work.source_privacy || "private");
+    if (raw === "embed_only")
+        return "Embed only";
+    return raw[0].toUpperCase() + raw.slice(1);
+}
+function privacyBadgeClass(label) {
+    const lower = label.trim().toLowerCase();
+    if (lower === "public" || lower === "anybody")
+        return "studio-badge studio-badge-public";
+    if (lower === "password")
+        return "studio-badge studio-badge-password";
+    if (lower === "unlisted")
+        return "studio-badge studio-badge-unlisted";
+    return "studio-badge studio-badge-private";
+}
 function gallery(works) {
     works.sort((a, b) => (b.added_at ?? "").localeCompare(a.added_at ?? "") || a.title.localeCompare(b.title));
     recent.replaceChildren(...works.slice(0, 6).map(work => {
         const item = document.createElement("li");
+        item.className = "studio-home-work-card";
+        const thumbLink = document.createElement("a");
+        thumbLink.className = "studio-thumb-wrap";
+        thumbLink.href = "/operator/videos/" + encodeURIComponent(work.id);
+        thumbLink.tabIndex = -1;
+        thumbLink.setAttribute("aria-hidden", "true");
+        const fallback = document.createElement("div");
+        fallback.className = "studio-thumb-fallback";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("width", "26");
+        svg.setAttribute("height", "26");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "1.7");
+        if (work.asset_type === "video") {
+            const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+            poly.setAttribute("points", "8 5 19 12 8 19 8 5");
+            poly.setAttribute("fill", "currentColor");
+            poly.setAttribute("stroke", "none");
+            svg.append(poly);
+        }
+        else {
+            const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            rect.setAttribute("x", "5");
+            rect.setAttribute("y", "3");
+            rect.setAttribute("width", "14");
+            rect.setAttribute("height", "18");
+            rect.setAttribute("rx", "2");
+            svg.append(rect);
+        }
+        fallback.append(svg);
+        if (work.poster_url) {
+            const img = document.createElement("img");
+            img.className = "studio-thumb-img";
+            img.src = work.poster_url;
+            img.alt = "";
+            img.loading = "lazy";
+            fallback.hidden = true;
+            img.onerror = () => {
+                img.hidden = true;
+                fallback.hidden = false;
+            };
+            thumbLink.append(img);
+        }
+        thumbLink.append(fallback);
+        const dur = work.duration_label || formatDuration(work.duration_seconds);
+        if (dur) {
+            const pill = document.createElement("span");
+            pill.className = "studio-duration-pill";
+            pill.textContent = dur;
+            thumbLink.append(pill);
+        }
+        const body = document.createElement("div");
+        body.className = "studio-home-work-body";
         const link = document.createElement("a");
+        link.className = "studio-home-work-title";
         link.href = "/operator/videos/" + encodeURIComponent(work.id);
         link.textContent = work.title;
-        item.append(link);
+        const meta = document.createElement("div");
+        meta.className = "studio-home-work-meta";
+        const pText = privacyLabel(work);
+        const badge = document.createElement("span");
+        badge.className = privacyBadgeClass(pText);
+        badge.textContent = pText;
+        const links = document.createElement("div");
+        links.className = "studio-home-work-links";
+        if (work.delivery?.route_kind) {
+            const watch = document.createElement("a");
+            watch.href = "/watch/" + work.delivery.route_kind + "/" + work.id;
+            watch.textContent = "Watch";
+            links.append(watch);
+        }
+        const edit = document.createElement("a");
+        edit.href = "/operator/videos/" + encodeURIComponent(work.id);
+        edit.textContent = "Edit";
+        links.append(edit);
+        meta.append(badge, links);
+        body.append(link, meta);
+        item.append(thumbLink, body);
         return item;
     }));
     document.querySelector("#homeNoRecent").hidden = Boolean(works.length);

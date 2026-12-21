@@ -50,6 +50,27 @@ const privacy = document.querySelector("#privacy");
 const assetType = document.querySelector("#assetType");
 const sort = document.querySelector("#sort");
 const view = document.querySelector("#view");
+const viewGridBtn = document.querySelector("#viewGridBtn");
+const viewListBtn = document.querySelector("#viewListBtn");
+const libraryBulkBar = document.querySelector("#libraryBulkBar");
+const librarySelectedCount = document.querySelector("#librarySelectedCount");
+const libraryInspector = document.querySelector("#libraryInspector");
+const libraryInspectorBackdrop = document.querySelector("#libraryInspectorBackdrop");
+const inspectorTitle = document.querySelector("#inspectorTitle");
+const inspectorClose = document.querySelector("#inspectorClose");
+const inspectorPosterSlot = document.querySelector("#inspectorPosterSlot");
+const inspectorPosterFallback = document.querySelector("#inspectorPosterFallback");
+const inspectorDuration = document.querySelector("#inspectorDuration");
+const inspectorPrivacy = document.querySelector("#inspectorPrivacy");
+const inspectorDelivery = document.querySelector("#inspectorDelivery");
+const inspectorMeta = document.querySelector("#inspectorMeta");
+const inspectorWatchUrl = document.querySelector("#inspectorWatchUrl");
+const inspectorCopyWatch = document.querySelector("#inspectorCopyWatch");
+const inspectorEmbedCode = document.querySelector("#inspectorEmbedCode");
+const inspectorCopyEmbed = document.querySelector("#inspectorCopyEmbed");
+const inspectorStatus = document.querySelector("#inspectorStatus");
+const inspectorEditLink = document.querySelector("#inspectorEditLink");
+const inspectorWatchLink = document.querySelector("#inspectorWatchLink");
 const editFolder = document.querySelector("#editFolder");
 const folderPrivacy = document.querySelector("#folderPrivacy");
 const folderSlack = document.querySelector("#folderSlack");
@@ -77,6 +98,9 @@ let trashTimer;
 let translationTimer;
 const selected = new Map();
 let closeCardPreview;
+let inspectedWorkId = null;
+let inspectorTrigger = null;
+let inspectorRequestRevision = 0;
 function request(path, method = "GET", body, headers = {}) {
     return fetch(path, {
         method,
@@ -158,7 +182,264 @@ function updateMove() {
         ![...selected.values()].every(work => work.asset_type === "video");
     translateSelected.disabled = !selected.size || selected.size > 500 ||
         ![...selected.values()].some(work => work.asset_type === "video");
+    if (libraryBulkBar) {
+        libraryBulkBar.dataset.hasSelection = selected.size > 0 ? "true" : "false";
+    }
+    if (librarySelectedCount) {
+        librarySelectedCount.textContent = selected.size === 1 ? "1 selected" : `${selected.size} selected`;
+    }
 }
+function syncViewButtons() {
+    const mode = view.value === "grid" ? "grid" : "list";
+    viewGridBtn?.setAttribute("aria-pressed", String(mode === "grid"));
+    viewListBtn?.setAttribute("aria-pressed", String(mode === "list"));
+}
+function privacyDisplayLabel(work) {
+    if (work.editable_privacy) {
+        const visibility = work.visibility || "private";
+        return visibility === "embed_only"
+            ? "Embed only"
+            : visibility[0].toUpperCase() + visibility.slice(1);
+    }
+    return work.source_privacy || "Unknown";
+}
+function privacyBadgeClass(label) {
+    const key = label.trim().toLowerCase();
+    if (key === "public" || key === "anybody")
+        return "studio-badge studio-badge-public";
+    if (key === "password")
+        return "studio-badge studio-badge-password";
+    if (key === "unlisted")
+        return "studio-badge studio-badge-unlisted";
+    if (key === "embed only" || key === "embed_only")
+        return "studio-badge studio-badge-embed";
+    return "studio-badge studio-badge-private";
+}
+function deliveryBadgeInfo(work) {
+    const transcode = (work.transcode_status || "").toLowerCase();
+    if (transcode === "processing" || transcode === "pending" || transcode === "running" || transcode === "queued") {
+        return { label: "Processing", cls: "studio-badge studio-badge-processing" };
+    }
+    if (transcode === "failed" || transcode === "error") {
+        return { label: "Error", cls: "studio-badge studio-badge-error" };
+    }
+    const status = (work.delivery?.status || "").toLowerCase();
+    if (work.delivery?.error) {
+        return { label: "Error", cls: "studio-badge studio-badge-error" };
+    }
+    if (status === "published" || status === "ready" || status === "delivered" || transcode === "ready" || transcode === "complete") {
+        return { label: "Ready", cls: "studio-badge studio-badge-ready" };
+    }
+    if (status === "queued" || status === "running" || status === "processing" || status === "pending") {
+        return { label: "Processing", cls: "studio-badge studio-badge-processing" };
+    }
+    return { label: "Ready", cls: "studio-badge studio-badge-ready" };
+}
+function createThumbFallback(assetType) {
+    const fallback = document.createElement("div");
+    fallback.className = "studio-thumb-fallback";
+    fallback.setAttribute("aria-hidden", "true");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "24");
+    svg.setAttribute("height", "24");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.7");
+    if (assetType === "video") {
+        const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+        poly.setAttribute("points", "8 5 19 12 8 19 8 5");
+        poly.setAttribute("fill", "currentColor");
+        poly.setAttribute("stroke", "none");
+        svg.append(poly);
+    }
+    else {
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", "5");
+        rect.setAttribute("y", "3");
+        rect.setAttribute("width", "14");
+        rect.setAttribute("height", "18");
+        rect.setAttribute("rx", "2");
+        svg.append(rect);
+    }
+    fallback.append(svg);
+    return fallback;
+}
+function buildWorkThumb(work, triggerInspect) {
+    const frame = document.createElement("div");
+    frame.className = "studio-thumb-frame";
+    const wrap = document.createElement("button");
+    wrap.type = "button";
+    wrap.className = "studio-thumb-wrap";
+    wrap.setAttribute("aria-label", `Inspect thumbnail for ${work.title}`);
+    const fallback = createThumbFallback(work.asset_type);
+    if (work.poster_url) {
+        const img = document.createElement("img");
+        img.className = "studio-thumb-img";
+        img.src = work.poster_url;
+        img.alt = "";
+        img.loading = "lazy";
+        fallback.hidden = true;
+        img.onerror = () => {
+            img.hidden = true;
+            fallback.hidden = false;
+        };
+        wrap.append(img);
+    }
+    wrap.append(fallback);
+    wrap.onclick = () => triggerInspect(wrap);
+    frame.append(wrap);
+    const label = work.duration_label || durationText(work.duration_seconds);
+    if (label) {
+        const pill = document.createElement("span");
+        pill.className = "studio-duration-pill";
+        pill.setAttribute("aria-hidden", "true");
+        pill.textContent = label;
+        frame.append(pill);
+    }
+    return frame;
+}
+function closeInspector(restoreFocus = true) {
+    if (!libraryInspector || libraryInspector.hidden)
+        return;
+    ++inspectorRequestRevision;
+    libraryInspector.hidden = true;
+    if (libraryInspectorBackdrop)
+        libraryInspectorBackdrop.hidden = true;
+    inspectedWorkId = null;
+    if (restoreFocus && inspectorTrigger?.isConnected) {
+        inspectorTrigger.focus();
+    }
+    inspectorTrigger = null;
+}
+async function openInspector(work, trigger) {
+    if (!libraryInspector)
+        return;
+    const revision = ++inspectorRequestRevision;
+    inspectedWorkId = work.id;
+    inspectorTrigger = trigger;
+    if (inspectorTitle)
+        inspectorTitle.textContent = work.title;
+    if (inspectorStatus)
+        inspectorStatus.textContent = "";
+    if (inspectorPosterSlot && inspectorPosterFallback) {
+        inspectorPosterSlot.replaceChildren();
+        if (work.poster_url) {
+            const img = document.createElement("img");
+            img.id = "inspectorPoster";
+            img.alt = "";
+            img.src = work.poster_url;
+            inspectorPosterFallback.hidden = true;
+            img.onerror = () => {
+                img.remove();
+                inspectorPosterFallback.hidden = false;
+            };
+            inspectorPosterSlot.append(img);
+        }
+        else {
+            inspectorPosterFallback.hidden = false;
+        }
+    }
+    const duration = work.duration_label || durationText(work.duration_seconds);
+    if (inspectorDuration) {
+        inspectorDuration.hidden = !duration;
+        inspectorDuration.textContent = duration;
+    }
+    if (inspectorPrivacy) {
+        const pLabel = privacyDisplayLabel(work);
+        inspectorPrivacy.className = privacyBadgeClass(pLabel);
+        inspectorPrivacy.textContent = pLabel;
+    }
+    if (inspectorDelivery) {
+        const info = deliveryBadgeInfo(work);
+        inspectorDelivery.className = info.cls;
+        inspectorDelivery.textContent = info.label;
+    }
+    if (inspectorMeta) {
+        inspectorMeta.textContent = [
+            work.asset_type !== "video" ? work.asset_type : "",
+            work.creator,
+            libraryDate(work.added_at),
+            work.quality,
+        ].filter(Boolean).join(" · ");
+    }
+    if (inspectorEditLink) {
+        inspectorEditLink.href = "/operator/videos/" + encodeURIComponent(work.id);
+    }
+    if (inspectorWatchLink) {
+        if (work.delivery?.route_kind) {
+            inspectorWatchLink.hidden = false;
+            inspectorWatchLink.href = "/watch/" + work.delivery.route_kind + "/" + work.id;
+        }
+        else {
+            inspectorWatchLink.hidden = true;
+        }
+    }
+    if (inspectorWatchUrl)
+        inspectorWatchUrl.value = "";
+    if (inspectorEmbedCode)
+        inspectorEmbedCode.value = "";
+    if (inspectorCopyWatch)
+        inspectorCopyWatch.disabled = true;
+    if (inspectorCopyEmbed)
+        inspectorCopyEmbed.disabled = true;
+    libraryInspector.hidden = false;
+    if (libraryInspectorBackdrop)
+        libraryInspectorBackdrop.hidden = false;
+    inspectorClose?.focus();
+    try {
+        const info = await getWorkInfo(work);
+        if (revision !== inspectorRequestRevision || inspectedWorkId !== work.id)
+            return;
+        if (info.watch && inspectorWatchUrl) {
+            inspectorWatchUrl.value = publicAddress(info.watch);
+            if (inspectorCopyWatch)
+                inspectorCopyWatch.disabled = false;
+        }
+        if (info.embed && inspectorEmbedCode) {
+            const iframe = document.createElement("iframe");
+            iframe.src = publicAddress(info.embed);
+            iframe.title = info.title;
+            iframe.width = "640";
+            iframe.height = "360";
+            iframe.allowFullscreen = true;
+            iframe.referrerPolicy = "origin";
+            iframe.setAttribute("allow", "autoplay; fullscreen; picture-in-picture");
+            inspectorEmbedCode.value = iframe.outerHTML;
+            if (inspectorCopyEmbed)
+                inspectorCopyEmbed.disabled = false;
+        }
+    }
+    catch (error) {
+        if (revision === inspectorRequestRevision && inspectorStatus) {
+            inspectorStatus.textContent = error instanceof Error ? error.message : String(error);
+        }
+    }
+}
+async function copyInspectorValue(field) {
+    if (!field || !field.value)
+        return;
+    try {
+        await navigator.clipboard.writeText(field.value);
+        if (inspectorStatus)
+            inspectorStatus.textContent = "Copied to clipboard.";
+    }
+    catch {
+        field.focus();
+        field.select();
+        if (inspectorStatus)
+            inspectorStatus.textContent = "Select and copy the highlighted text.";
+    }
+}
+inspectorClose?.addEventListener("click", () => closeInspector(true));
+libraryInspectorBackdrop?.addEventListener("click", () => closeInspector(true));
+inspectorCopyWatch?.addEventListener("click", () => void copyInspectorValue(inspectorWatchUrl));
+inspectorCopyEmbed?.addEventListener("click", () => void copyInspectorValue(inspectorEmbedCode));
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && libraryInspector && !libraryInspector.hidden && !document.querySelector("dialog[open]")) {
+        closeInspector(true);
+    }
+});
 function renderTree() {
     function branch(parent) {
         const list = document.createElement("ul");
@@ -386,9 +667,13 @@ function cardPreview(work) {
 }
 function renderWorks() {
     closeCardPreview?.();
+    if (inspectedWorkId && !works.some((work) => work.id === inspectedWorkId)) {
+        closeInspector(false);
+    }
     const query = search.value.trim().toLocaleLowerCase();
     const author = creator.value.trim().toLocaleLowerCase();
     renderFolderResults(query, author);
+    syncViewButtons();
     const pageStart = (workPage - 1) * workPageSize;
     items.replaceChildren();
     table.hidden = !workTotal;
@@ -397,6 +682,7 @@ function renderWorks() {
     for (const work of works) {
         const row = items.insertRow();
         row.dataset.workId = work.id;
+        row.dataset.selected = selected.has(work.id) ? "true" : "false";
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = selected.has(work.id);
@@ -406,81 +692,117 @@ function renderWorks() {
                 selected.set(work.id, work);
             else
                 selected.delete(work.id);
+            row.dataset.selected = checkbox.checked ? "true" : "false";
             updateMove();
         };
         row.insertCell().append(checkbox);
         const title = row.insertCell();
+        const cellWrap = document.createElement("div");
+        cellWrap.className = "studio-work-cell";
+        const copy = document.createElement("div");
+        copy.className = "studio-work-copy";
         const name = document.createElement("span");
         name.className = "work-title";
         name.textContent = work.title;
-        title.append(name);
+        copy.append(name);
         const info = document.createElement("small");
         info.className = "work-info";
         info.textContent = [
             work.asset_type === "video" ? "" : work.asset_type,
             work.creator,
-            durationText(work.duration_seconds),
+            work.duration_label || durationText(work.duration_seconds),
             work.version_count > 1 ? work.version_count + " retained versions" : "",
             libraryDate(work.added_at),
         ]
             .filter(Boolean)
             .join(" · ");
-        title.append(info);
+        copy.append(info);
         if (work.asset_type === "video" && work.quality !== "owner file needed")
-            title.append(cardPreview(work));
+            copy.append(cardPreview(work));
+        cellWrap.append(buildWorkThumb(work, (trigger) => void openInspector(work, trigger)), copy);
+        title.append(cellWrap);
         const sharing = row.insertCell();
+        const pLabel = privacyDisplayLabel(work);
         if (work.editable_privacy) {
             const button = document.createElement("button");
-            const visibility = work.visibility || "private";
-            button.textContent = visibility === "embed_only"
-                ? "Embed only" : visibility[0].toUpperCase() + visibility.slice(1);
+            button.className = privacyBadgeClass(pLabel);
+            button.textContent = pLabel;
             button.setAttribute("aria-label", "Change privacy for " + work.title);
             action(button, () => editPrivacy(work));
             sharing.append(button);
         }
-        else
-            sharing.textContent = work.source_privacy || "Unknown";
+        else {
+            const badge = document.createElement("span");
+            badge.className = privacyBadgeClass(pLabel);
+            badge.textContent = pLabel;
+            sharing.append(badge);
+        }
         row.insertCell().textContent = [
             work.quality,
             ...work.exceptions.map((item) => typeof item === "string" ? item : JSON.stringify(item)),
         ].join(" · ");
-        row.insertCell().textContent =
-            [work.delivery?.status, work.delivery?.error]
-                .filter(Boolean)
-                .join(" · ") || "Preserved locally";
+        const deliveryCell = row.insertCell();
+        const deliveryWrap = document.createElement("div");
+        deliveryWrap.className = "studio-delivery-cell";
+        const dInfo = deliveryBadgeInfo(work);
+        const dBadge = document.createElement("span");
+        dBadge.className = dInfo.cls;
+        dBadge.textContent = dInfo.label;
+        deliveryWrap.append(dBadge);
+        const dDetail = [work.delivery?.status, work.delivery?.error].filter(Boolean).join(" · ") || "Preserved locally";
+        if (dDetail.toLowerCase() !== dInfo.label.toLowerCase()) {
+            const detailText = document.createElement("small");
+            detailText.textContent = dDetail;
+            deliveryWrap.append(detailText);
+        }
+        deliveryCell.append(deliveryWrap);
         const actions = row.insertCell();
-        actions.append(cardMenu(work));
+        const actionWrap = document.createElement("div");
+        actionWrap.className = "studio-actions-cell";
+        const inspectBtn = document.createElement("button");
+        inspectBtn.type = "button";
+        inspectBtn.className = "studio-btn-secondary studio-btn-sm";
+        inspectBtn.textContent = "Inspect";
+        inspectBtn.setAttribute("aria-label", "Inspect " + work.title);
+        inspectBtn.onclick = () => void openInspector(work, inspectBtn);
+        actionWrap.append(inspectBtn);
+        if (work.delivery?.route_kind) {
+            const link = document.createElement("a");
+            link.className = "studio-btn-secondary studio-btn-sm";
+            link.href = "/watch/" + work.delivery.route_kind + "/" + work.id;
+            link.textContent = "Watch";
+            actionWrap.append(link);
+        }
+        actionWrap.append(cardMenu(work));
         if (work.title_sync_error) {
             const sync = document.createElement("p");
             sync.textContent = "Syncing title with the original video host.";
-            actions.append(sync);
+            actionWrap.append(sync);
         }
         const star = document.createElement("button");
-        star.textContent = work.starred ? "Unstar work" : "Star work";
+        star.className = "studio-btn-ghost studio-btn-sm";
+        star.textContent = work.starred ? "Unstar" : "Star";
         star.setAttribute("aria-label", (work.starred ? "Unstar " : "Star ") + work.title);
         action(star, () => setStar("work", work.id, !work.starred));
-        actions.append(star);
+        actionWrap.append(star);
         const remove = document.createElement("button");
-        remove.textContent = "Delete work";
+        remove.className = "studio-btn-danger studio-btn-sm";
+        remove.textContent = "Delete";
         remove.setAttribute("aria-label", "Delete " + work.title);
         action(remove, () => removeItems("work", [work.id]));
-        actions.append(remove);
+        actionWrap.append(remove);
         const destinations = work.asset_type !== "video" ? [] : work.public_eligible ? [false, true] : [false];
         for (const pub of destinations) {
             const button = document.createElement("button");
+            button.className = "studio-btn-secondary studio-btn-sm";
             button.textContent = pub ? "Publish publicly" : "Deliver privately";
             action(button, async () => {
                 await completed(await request("/api/delivery/" + encodeURIComponent(work.id), "POST", { public: pub }));
                 result.textContent = "Queued " + work.title;
             });
-            actions.append(button);
+            actionWrap.append(button);
         }
-        if (work.delivery?.route_kind) {
-            const link = document.createElement("a");
-            link.href = "/watch/" + work.delivery.route_kind + "/" + work.id;
-            link.textContent = "Watch";
-            actions.append(link);
-        }
+        actions.append(actionWrap);
     }
     const showPagination = workTotal > workPageSize;
     workPagination.hidden = !showPagination;
@@ -2249,8 +2571,22 @@ search.oninput = creator.oninput = () => changeFilters(120);
 assetType.onchange = privacy.onchange = sort.onchange = () => changeFilters();
 view.onchange = () => {
     selected.clear();
+    syncViewButtons();
     renderWorks();
 };
+viewGridBtn?.addEventListener("click", () => {
+    if (view.value !== "grid") {
+        view.value = "grid";
+        view.dispatchEvent(new Event("change"));
+    }
+});
+viewListBtn?.addEventListener("click", () => {
+    if (view.value !== "list") {
+        view.value = "list";
+        view.dispatchEvent(new Event("change"));
+    }
+});
+syncViewButtons();
 libraryUploader({
     available: () => !library.hidden && section === "Library",
     folder: () => current,

@@ -5,36 +5,48 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Library · CuePorch</title>
   <link rel="stylesheet" href="/static/cueporch.css">
+  <link rel="stylesheet" href="/static/studio_library.css">
 </head>
 <body data-public-url="{{ public_url }}" data-team-signed-in="{{ 'true' if team_signed_in else 'false' }}" data-team-manager="{{ 'true' if team_manager_signed_in else 'false' }}">
   {% include "operator_navigation.html" %}
-  <nav aria-label="Operator">
-    <a href="/operator/migration">Move from Vimeo</a> · <a href="/operator/record">Record Studio</a>
-  </nav>
-  <h1>Library</h1>
+  <header class="studio-lib-page-head">
+    <div class="studio-lib-page-head-title">
+      <h1>Library</h1>
+      <nav class="studio-lib-subnav" aria-label="Operator">
+        <a href="/operator/migration">Move from Vimeo</a>
+        <a href="/operator/record">Record Studio</a>
+      </nav>
+    </div>
+    <div class="studio-lib-utility-row">
+      <button id="exportMap" type="button" class="studio-btn-secondary studio-btn-sm">Download embed map</button>
+      <button id="publishImports" type="button" class="studio-btn-secondary studio-btn-sm">Publish eligible Vimeo imports</button>
+    </div>
+  </header>
   {% if team_manager_signed_in %}<details class="operator-recovery-key"><summary>Emergency operator key</summary>{% endif %}
   <label>Operator credential <input type="password" id="key"></label>
   <button id="load" type="button">Load library</button>
   {% if team_manager_signed_in %}</details>{% endif %}
-  <button id="exportMap" type="button">Download embed map</button>
-  <button id="publishImports" type="button">Publish eligible Vimeo imports</button>
-  <p id="result" role="status"></p>
+  <p id="result" class="studio-lib-status" role="status"></p>
 
   <div class="library-layout" id="library" hidden>
-    <aside>
-      <a href="/operator/event-series">Event series</a>
+    <aside class="studio-lib-rail">
+      <a class="studio-lib-rail-link" href="/operator/event-series">Event series</a>
       <nav id="folderTree" aria-label="Folders"></nav>
-      <button type="button" id="editFolder" hidden>Edit folder</button>
-      <button type="button" id="folderPrivacy" hidden>Folder privacy</button>
-      <button type="button" id="folderReviews" hidden>Folder review links</button>
-      <button type="button" id="folderSlack" hidden>Slack notifications</button>
-      <button type="button" id="folderHubSpot" hidden>HubSpot Media Bridge</button>
-      <button type="button" id="translateFolder" hidden>Translate this folder</button>
-      <button type="button" id="starFolder" hidden>Star folder</button>
-      <button type="button" id="deleteFolder" hidden>Delete folder</button>
+      <div class="studio-lib-folder-actions">
+        <button type="button" id="editFolder" class="studio-btn-ghost studio-btn-sm" hidden>Edit folder</button>
+        <button type="button" id="folderPrivacy" class="studio-btn-ghost studio-btn-sm" hidden>Folder privacy</button>
+        <button type="button" id="folderReviews" class="studio-btn-ghost studio-btn-sm" hidden>Folder review links</button>
+        <button type="button" id="folderSlack" class="studio-btn-ghost studio-btn-sm" hidden>Slack notifications</button>
+        <button type="button" id="folderHubSpot" class="studio-btn-ghost studio-btn-sm" hidden>HubSpot Media Bridge</button>
+        <button type="button" id="translateFolder" class="studio-btn-ghost studio-btn-sm" hidden>Translate this folder</button>
+        <button type="button" id="starFolder" class="studio-btn-ghost studio-btn-sm" hidden>Star folder</button>
+        <button type="button" id="deleteFolder" class="studio-btn-danger studio-btn-sm" hidden>Delete folder</button>
+      </div>
     </aside>
-    <section aria-labelledby="folderTitle">
-      <h2 id="folderTitle">Library</h2>
+    <section class="studio-lib-main" aria-labelledby="folderTitle">
+      <div class="studio-lib-folder-head">
+        <h2 id="folderTitle">Library</h2>
+      </div>
       <header class="library-workspace-header" aria-label="Library workspace">
         <div id="libraryHeaderMembers" class="library-header-members" role="status" aria-label="Workspace members">Loading workspace members…</div>
         <button type="button" id="uploadLibrary">Upload</button>
@@ -44,65 +56,81 @@
         </nav>
       </header>
       <div id="workBrowse">
-      <form id="timelineProjectCreate" class="library-tools">
-        <label for="timelineProjectTitle">Project title</label>
-        <input id="timelineProjectTitle" name="title" type="text" value="Untitled video" maxlength="128" required>
-        <button type="submit" id="timelineProjectSubmit">Create video</button>
-      </form>
-      <details id="timelineProjectDrafts" hidden>
-        <summary>Draft video projects</summary>
-        <ul id="timelineProjectList"></ul>
-      </details>
-      <button type="button" id="uploadDefaults">Upload defaults</button>
-      <button type="button" id="translationBatches">Subtitle translation batches</button>
-      <p id="uploadHint">Drop files into this folder or choose Upload.</p>
-      <div class="library-tools">
-        <label>Search titles <input id="search" type="search"></label>
-        <label>Type <select id="assetType"><option value="">All</option><option value="video">Videos</option><option value="folders">Folders</option><option value="files">Files</option></select></label>
-        <label for="privacy">Privacy</label><select id="privacy"><option value="">All</option></select>
-        <label>Created by <input id="creator" type="search" list="creators"></label>
-        <datalist id="creators"></datalist>
-        <label>Sort <select id="sort">
-          <option value="title">Title A to Z</option><option value="title-desc">Title Z to A</option>
-          <option value="added-desc">Last added</option><option value="added">First added</option>
-          <option value="modified-desc">Last modified</option><option value="modified">First modified</option>
-          <option value="long">Longest</option><option value="short">Shortest</option>
-        </select></label>
-        <label>View <select id="view"><option value="list">List</option><option value="grid">Grid</option></select></label>
-      </div>
-      <div class="library-tools">
-        <label>Destination <select id="destination" disabled></select></label>
-        <button type="button" id="move" disabled>Move selected</button>
-        <button type="button" id="deleteWorks" disabled>Delete selected</button>
-        <button type="button" id="privacySelected" disabled>Privacy for selected</button>
-        <button type="button" id="showcaseSelected" disabled>Add to showcases</button>
-        <button type="button" id="ratingSelected" disabled>Set video rating</button>
-        <button type="button" id="translateSelected" disabled>Translate selected subtitles</button>
-      </div>
-      <section id="folderBrowse" aria-labelledby="folderBrowseHeading" hidden>
-        <h3 id="folderBrowseHeading">Folders</h3>
-        <ul id="folderResults"></ul>
-      </section>
-      <p id="empty" hidden>No items in this view.</p>
-      <table id="workTable">
-        <thead><tr><th scope="col">Select</th><th scope="col">Work</th><th scope="col">Privacy</th>
-        <th scope="col">Recovery</th><th scope="col">Delivery</th><th scope="col">Actions</th></tr></thead>
-        <tbody id="items"></tbody>
-      </table>
-      <nav id="workPagination" class="library-pagination" aria-label="Work pages" hidden>
-        <button type="button" id="workFirst" aria-label="First page">First</button>
-        <button type="button" id="workPrev">Previous</button>
-        <span id="workRange" role="status"></span>
-        <button type="button" id="workNext">Next</button>
-        <button type="button" id="workLast" aria-label="Last page">Last</button>
-      </nav>
+        <div class="studio-lib-secondary-row">
+          <form id="timelineProjectCreate" class="library-tools">
+            <label for="timelineProjectTitle">Project title</label>
+            <input id="timelineProjectTitle" name="title" type="text" value="Untitled video" maxlength="128" required>
+            <button type="submit" id="timelineProjectSubmit" class="studio-btn-secondary studio-btn-sm">Create video</button>
+          </form>
+          <div class="studio-lib-defaults-actions">
+            <button type="button" id="uploadDefaults" class="studio-btn-secondary studio-btn-sm">Upload defaults</button>
+            <button type="button" id="translationBatches" class="studio-btn-secondary studio-btn-sm">Subtitle translation batches</button>
+          </div>
+        </div>
+        <details id="timelineProjectDrafts" hidden>
+          <summary>Draft video projects</summary>
+          <ul id="timelineProjectList"></ul>
+        </details>
+        <p id="uploadHint">Drop files into this folder or choose Upload.</p>
+        <div class="library-tools studio-lib-filter-bar">
+          <label class="studio-filter-search">Search titles <input id="search" type="search" placeholder="Search videos…"></label>
+          <label>Type <select id="assetType"><option value="">All</option><option value="video">Videos</option><option value="folders">Folders</option><option value="files">Files</option></select></label>
+          <div class="studio-filter-privacy-wrap">
+            <label for="privacy">Privacy</label>
+            <select id="privacy"><option value="">All</option></select>
+          </div>
+          <label>Created by <input id="creator" type="search" list="creators"></label>
+          <datalist id="creators"></datalist>
+          <label>Sort <select id="sort">
+            <option value="title">Title A to Z</option><option value="title-desc">Title Z to A</option>
+            <option value="added-desc">Last added</option><option value="added">First added</option>
+            <option value="modified-desc">Last modified</option><option value="modified">First modified</option>
+            <option value="long">Longest</option><option value="short">Shortest</option>
+          </select></label>
+          <div class="studio-lib-view-controls">
+            <div class="studio-view-segmented" role="group" aria-label="Layout mode">
+              <button type="button" id="viewGridBtn" data-view-choice="grid" aria-pressed="false">Grid</button>
+              <button type="button" id="viewListBtn" data-view-choice="list" aria-pressed="true">List</button>
+            </div>
+            <label>View <select id="view"><option value="list">List</option><option value="grid">Grid</option></select></label>
+          </div>
+        </div>
+        <div class="library-tools studio-lib-bulk-bar" id="libraryBulkBar" data-has-selection="false">
+          <span id="librarySelectedCount" class="studio-bulk-count" aria-live="polite">0 selected</span>
+          <label>Destination <select id="destination" disabled></select></label>
+          <button type="button" id="move" class="studio-btn-secondary studio-btn-sm" disabled>Move selected</button>
+          <button type="button" id="deleteWorks" class="studio-btn-danger studio-btn-sm" disabled>Delete selected</button>
+          <button type="button" id="privacySelected" class="studio-btn-secondary studio-btn-sm" disabled>Privacy for selected</button>
+          <button type="button" id="showcaseSelected" class="studio-btn-secondary studio-btn-sm" disabled>Add to showcases</button>
+          <button type="button" id="ratingSelected" class="studio-btn-secondary studio-btn-sm" disabled>Set video rating</button>
+          <button type="button" id="translateSelected" class="studio-btn-secondary studio-btn-sm" disabled>Translate selected subtitles</button>
+        </div>
+        <section id="folderBrowse" aria-labelledby="folderBrowseHeading" hidden>
+          <h3 id="folderBrowseHeading">Folders</h3>
+          <ul id="folderResults"></ul>
+        </section>
+        <p id="empty" hidden>No items in this view.</p>
+        <div class="studio-lib-table-wrap">
+          <table id="workTable">
+            <thead><tr><th scope="col">Select</th><th scope="col">Work</th><th scope="col">Privacy</th>
+            <th scope="col">Recovery</th><th scope="col">Delivery</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="items"></tbody>
+          </table>
+        </div>
+        <nav id="workPagination" class="library-pagination" aria-label="Work pages" hidden>
+          <button type="button" id="workFirst" class="studio-btn-secondary studio-btn-sm" aria-label="First page">First</button>
+          <button type="button" id="workPrev" class="studio-btn-secondary studio-btn-sm">Previous</button>
+          <span id="workRange" role="status"></span>
+          <button type="button" id="workNext" class="studio-btn-secondary studio-btn-sm">Next</button>
+          <button type="button" id="workLast" class="studio-btn-secondary studio-btn-sm" aria-label="Last page">Last</button>
+        </nav>
       </div>
       <div id="trashBrowse" hidden>
         <p>Items can be restored for 30 days.</p>
         <div class="library-tools">
           <label>Type <select id="trashType"><option value="">All</option><option value="work">Works</option><option value="folder">Folders</option></select></label>
           <label>Deleted by <input id="trashActor" type="search"></label>
-          <button type="button" id="refreshTrash">Refresh</button>
+          <button type="button" id="refreshTrash" class="studio-btn-secondary studio-btn-sm">Refresh</button>
         </div>
         <p id="trashEmpty" hidden>No recently deleted items match.</p>
         <table id="trashTable">
@@ -113,6 +141,47 @@
       </div>
     </section>
   </div>
+
+  <div id="libraryInspectorBackdrop" class="studio-inspector-backdrop" hidden></div>
+  <aside id="libraryInspector" class="studio-inspector" aria-labelledby="inspectorTitle" hidden>
+    <div class="studio-inspector-head">
+      <h2 id="inspectorTitle">Video details</h2>
+      <button type="button" id="inspectorClose" class="studio-btn-ghost studio-btn-sm" aria-label="Close inspector">Close</button>
+    </div>
+    <div class="studio-inspector-body">
+      <div class="studio-inspector-poster">
+        <div id="inspectorPosterSlot" class="studio-inspector-poster-slot"></div>
+        <div id="inspectorPosterFallback" class="studio-thumb-fallback" aria-hidden="true">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="8 5 19 12 8 19 8 5" fill="currentColor" stroke="none"/></svg>
+        </div>
+        <span id="inspectorDuration" class="studio-duration-pill" hidden></span>
+      </div>
+      <div class="studio-inspector-badges">
+        <span id="inspectorPrivacy" class="studio-badge"></span>
+        <span id="inspectorDelivery" class="studio-badge"></span>
+      </div>
+      <p id="inspectorMeta" class="studio-inspector-meta"></p>
+      <div class="studio-inspector-field">
+        <label for="inspectorWatchUrl">Watch URL</label>
+        <div class="studio-inspector-copy-row">
+          <input id="inspectorWatchUrl" type="text" readonly placeholder="No public watch link yet">
+          <button type="button" id="inspectorCopyWatch" class="studio-btn-secondary studio-btn-sm">Copy link</button>
+        </div>
+      </div>
+      <div class="studio-inspector-field">
+        <label for="inspectorEmbedCode">Embed code</label>
+        <div class="studio-inspector-copy-row">
+          <textarea id="inspectorEmbedCode" rows="3" readonly placeholder="Embedding unavailable"></textarea>
+        </div>
+        <button type="button" id="inspectorCopyEmbed" class="studio-btn-secondary studio-btn-sm">Copy embed</button>
+      </div>
+      <p id="inspectorStatus" class="studio-inspector-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="studio-inspector-foot">
+      <a id="inspectorEditLink" class="studio-btn-primary-link" href="/operator/library">Open full video settings</a>
+      <a id="inspectorWatchLink" class="studio-btn-secondary" href="#" hidden>Watch</a>
+    </div>
+  </aside>
 
   {% include "library_upload_dialog.html" %}
 
