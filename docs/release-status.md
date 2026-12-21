@@ -1,6 +1,34 @@
-# CuePorch 0.8.0, 0.7.0, 0.6.1, 0.6.0, 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
+# CuePorch 0.9.0, 0.8.0, 0.7.0, 0.6.1, 0.6.0, 0.5.0, 0.4.0 & 0.3.0 release evidence and limits
 
-## CuePorch 0.8.0 (Published December 20, 2026)
+## CuePorch 0.9.0 (Published December 20, 2026)
+
+Public release tag [`v0.9.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.9.0) points to commit `9fdd186711f251cd29ed16d952f3e873a95ead0e` (tree `fa506692d3a960b57f1d3d3a63981a13a2f628b0`).
+
+### Source verification
+
+- **Exact-commit Acceptance CI (`50728732013`):** [Acceptance CI `50728732013`](https://github.com/forkcommons/CuePorch/actions/runs/50728732013) passed on `9fdd186` (`35m53s`).
+- **Mechanical release gate:** `python packaging/verify_release.py --version 0.9.0 --require-arches amd64,arm64` returned `RESULT: PASS` (exit `0`).
+
+### Release assets and container image
+
+| Asset | Bytes | SHA-256 | Signing / Verification |
+| --- | ---: | --- | --- |
+| `CuePorch-0.9.0-Windows-x64-Setup.exe` | 69,180,304 | `69f03302ec11414dddd1c1a98e8252b3aa908fa6788f897f77aa21cce7791cad` | Azure Authenticode `Valid` (`CN=Scott Converse`, Microsoft timestamped, all 4 executables signed, [Setup run `50729052182`](https://github.com/scottconverse/civiccast/actions/runs/50729052182)) · Hash-bound `signed-windows-acceptance` PASS ([run `50731058405`](https://github.com/forkcommons/CuePorch/actions/runs/50731058405)) |
+| `CuePorch-0.9.0-macOS-arm64.pkg` | 65,498,844 | `2ca3cc8576a28e444ba19e3db0357037e3ced075223c5c8696c6806367458648` | Developer ID signed, Apple notarized (`Accepted`), stapled & `spctl` verified (`source=Notarized Developer ID`, [signing run `50729310941`](https://github.com/scottconverse-apps/cueporch-macos-signing/actions/runs/50729310941)). *Note: macOS Cutover receipt (`2854c32ed9028561f931f6864abf0fb9c11795c3a569dbd15044e4064dcf363e`, [run `50730219204`](https://github.com/forkcommons/CuePorch/actions/runs/50730219204)) ran on the unsigned dev package, explicitly flagged by `packaging/verify_release.py` (`macos_cutover_unsigned_dev: true`).* |
+| `cueporch_0.9.0_amd64.deb` | 106,348,296 | `8bb099a3810797106c7dd7293e2a27c082aa0a9ce8a78e95d5e303b578d227af` | Hash-bound Hosted Native CI PASS incl. live PeerTube ([run `50728789295`](https://github.com/forkcommons/CuePorch/actions/runs/50728789295)) |
+| `ghcr.io/forkcommons/cueporch:0.9.0` & `:latest` | OCI multi-arch index (`linux/amd64` + `linux/arm64`) | Anonymous pull HTTP `200` | Published on GHCR, native multi-arch manifest verified for `linux/amd64` and `linux/arm64` ([Container CI `50728740522`](https://github.com/forkcommons/CuePorch/actions/runs/50728740522)) |
+
+### What changed and what was verified in 0.9.0
+
+- **HTTPS reverse-proxy canonical origins & silent public loads (PR #380, `e8b76f9`):** Canonical `https://` Share, Embed, OpenGraph, Showcase, and Event URLs behind reverse proxies (Caddy/Nginx) and DB-verified auth flags eliminating unauthenticated `401` console probes.
+- **Async background transcoding & automatic 16:9 poster thumbnails (PR #381, `dc837e7`):** Background `ffmpeg` transcode worker pool for long/large broadcasts, automatic keyframe poster extraction (`/media/poster/<uid>`), and real `ffprobe` durations.
+- **Unified Owner login & zero operator-key wall (PR #382, `61be521`; PR #385, `4161ea9`):** Sign in once as Workspace Owner or Admin via `/team/members` and immediately unlock all `/operator/*` Studio pages using the same-origin team session cookie, tucking the emergency recovery key into a collapsed disclosure.
+- **Vimeo-grade Studio & Public Watch UI redesign with first-class Dark & Light Mode (PR #383, `1ecbcb9`; PR #384, `1f2c3fd`; PR #386, `e868892`; PR #387, `2b57626`; PR #389, `9fdd186`):** Fixed 244px left Studio rail, persistent Dark/Light Mode honoring `prefers-color-scheme` (WCAG 2.2 AA verified), Grid/List Video Library with 16:9 poster cards, sticky bulk bar, right slide-over Video Detail Inspector, Studio Home quick actions & KPI cards, visual 16:9 Showcase cards, compact single-row Team Invite bar, and 70/30 desktop Watch page.
+- **Live Tailscale server pilot:** Verified live on a self-hosted Linux server behind Caddy HTTPS + PeerTube `v8.3.2` with real Longmont Public Media broadcasts (`9/9` `pilot-verify.sh` PASS, 32-minute 139 MB broadcast uploaded in `1.66s`, Dark & Light Mode walkthrough).
+
+---
+
+## CuePorch 0.8.0 (Previous Release — Published December 20, 2026)
 
 Public release tag [`v0.8.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.8.0) points to commit `8e0f6ce627a65cb2fc48826ba4d53e9232b2b8cd` (tree `99cc25e60db4645664d88ef1dba8aca8c073c840`).
 
