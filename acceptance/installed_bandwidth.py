@@ -73,7 +73,8 @@ def check_bandwidth(page, base, auth, uid):
         html = requests.get(base + path, headers=headers, timeout=10)
         html.raise_for_status()
         playback = re.search(r'<video\b[^>]*\bsrc="([^"]+)"', html.text).group(1)
-        download = re.search(r'<a data-audio-download href="([^"]+)"', html.text).group(1)
+        download_tag = re.search(r'<a\b[^>]*\bdata-audio-download\b[^>]*>', html.text).group(0)
+        download = re.search(r'\bhref="([^"]+)"', download_tag).group(1)
         return base + unescape(playback), base + unescape(download)
 
     media, attachment = player_links(f"/watch/work/{uid}", {"Referer": referrer + "/screening", "User-Agent": "Mozilla/5.0 (Windows)"})
