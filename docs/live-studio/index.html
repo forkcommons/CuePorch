@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bring your production studio into the browser. | CuePorch Live Studio</title>
+<meta name="description" content="Self-hosted browser live studio for teams leaving StreamYard, Riverside, or Restream. Up to 7 remote guests, backstage control, scenes, slide decks, Q&A, polls, RTMP/RTMPS/SRT ingest, and private MP4 replays.">
+<meta property="og:title" content="Bring your production studio into the browser. | CuePorch Live Studio">
+<meta property="og:description" content="Host up to 7 remote guests by one-use link, switch branded scenes and PDF/PPTX slide decks, run Q&A and polls, ingest RTMP/RTMPS/SRT via MediaMTX, and retain replays privately.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#0b0f17">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/subpages.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="sub-header">
+  <div class="sub-header-inner">
+    <a class="brand" href="../" aria-label="CuePorch home">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect width="24" height="24" rx="6" fill="#275fe9"/>
+        <path d="M9.5 7.2v9.6L17.5 12 9.5 7.2Z" fill="#ffffff"/>
+      </svg>
+      CuePorch
+    </a>
+    <nav class="sub-nav" aria-label="Primary">
+      <a href="../">Home</a>
+      <a href="../vimeo-alternative/">Vimeo Alternative</a>
+      <a href="../live-studio/" aria-current="page">Live Studio</a>
+      <a href="../public-media/">Public Media</a>
+      <a href="../self-hosted-video/">Self-Hosted</a>
+      <a href="../costs/">Cost Calculator</a>
+    </nav>
+    <div class="sub-header-cta">
+      <a class="btn-nav-primary" href="../#install">Download</a>
+      <button type="button" class="sub-menu-toggle" aria-expanded="false" aria-controls="mobile-nav-drawer">Menu</button>
+    </div>
+  </div>
+  <div class="sub-mobile-drawer" id="mobile-nav-drawer">
+    <nav class="sub-mobile-links" aria-label="Mobile navigation">
+      <a href="../">Home</a>
+      <a href="../vimeo-alternative/">Vimeo Alternative</a>
+      <a href="../live-studio/" aria-current="page">Live Studio</a>
+      <a href="../public-media/">Public Media</a>
+      <a href="../self-hosted-video/">Self-Hosted</a>
+      <a href="../costs/">Cost Calculator</a>
+      <a href="../#install">Download v1.0.0</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="sub-hero">
+    <div class="sub-hero-inner">
+      <div class="sub-hero-split">
+        <div>
+          <div class="sub-breadcrumb">
+            <a href="../">CuePorch</a>
+            <span aria-hidden="true">/</span>
+            <span>Live Studio</span>
+          </div>
+          <div class="sub-eyebrow">
+            <span class="status-dot" aria-hidden="true"></span>
+            Browser Studio &middot; Alternative to StreamYard, Riverside &amp; Restream
+          </div>
+          <h1>Bring your production studio into the browser.</h1>
+          <p class="sub-hero-lede">Produce live town halls, panels, webinars, and broadcasts right from your own CuePorch workspace. Bring in up to 7 remote guests, manage backstage and on-air layouts, share slide decks, run Q&amp;A and polls, and save every replay straight into your private video library.</p>
+          <p class="sub-hero-note">Free and open-source software (AGPL-3.0). Hosting, relay servers, storage, and external destination accounts remain the operator&rsquo;s responsibility.</p>
+          <div class="sub-cta-row">
+            <a class="btn-primary" href="../self-hosted-video/">Deploy your live stack</a>
+            <a class="btn-secondary" href="../costs/">Estimate hosting costs</a>
+          </div>
+        </div>
+
+        <figure class="media-frame">
+          <div class="media-chrome">
+            <span class="media-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span>CuePorch 1.0.0 &middot; Live Events &amp; Browser Studio</span>
+          </div>
+          <img src="../assets/screenshots/live-studio.png" width="1280" height="800" alt="CuePorch 1.0.0 Live Events and Browser Studio interface in dark mode showing live broadcast controls and event scheduling.">
+          <figcaption class="media-caption">Captured directly from CuePorch 1.0.0 in Dark Mode. Real-time browser production controls sit alongside scheduled occurrences and replay settings.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- Maturity legend + core studio features -->
+  <section class="section section-alt" id="features">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Run the full show without renting a separate live SaaS studio.</h2>
+        <p>Keep production controls, guest links, slide decks, audience interaction, and retained recordings inside one workspace—with honest labels showing what runs natively versus what connects to external services or local runtimes.</p>
+      </div>
+
+      <div class="maturity-legend" aria-label="Capability maturity legend">
+        <p class="legend-title">Capability maturity labels</p>
+        <ul class="legend-grid">
+          <li><span class="m-badge m-builtin">Built in</span>Included in the standard CuePorch installation</li>
+          <li><span class="m-badge m-selfhosted">Self-hosted integration</span>Connects to infrastructure you run (e.g., PeerTube, MediaMTX, CivicCast)</li>
+          <li><span class="m-badge m-connected">Connected service</span>Requires your own external account or API credentials</li>
+          <li><span class="m-badge m-operator">Operator-configured</span>Optional local runtime (e.g., TextFlowKit captions, Ollama)</li>
+          <li><span class="m-badge m-beta">Beta</span>Implemented with limited live third-party production validation</li>
+        </ul>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card feature-card-accent">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Up to 7 remote guests by one-use link</h3>
+          <p>Invite panelists, elected officials, or speakers with single-use browser links—no downloads or viewer accounts required for guests to join your session.</p>
+          <p class="feature-meta">Keep unused invites scoped cleanly per event occurrence.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Backstage vs. on-air control</h3>
+          <p>Stage guests backstage for mic and framing checks before bringing them onto the live canvas, and pull participants back off-air at any moment.</p>
+          <p class="feature-meta">Clear separation between greenroom prep and program output.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Per-guest audio levels</h3>
+          <p>Balance microphones individually across host and guests directly inside Studio so quiet speakers and loud rooms stay comfortable for viewers.</p>
+          <p class="feature-meta">Mute or adjust levels per participant without interrupting the broadcast.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Branded scenes &amp; PDF/PPTX slide decks</h3>
+          <p>Switch between saved layouts, overlays, and brand kits. Upload PDF or PPTX presentations and step through slides live inside the broadcast window.</p>
+          <p class="feature-meta">Save decks and scenes explicitly; same-tab reload recovery preserves unsaved fields.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Live Q&amp;A &amp; audience polls</h3>
+          <p>Collect viewer questions and run live polls alongside the stream to turn broadcasts into two-way town halls, classes, and community meetings.</p>
+          <p class="feature-meta">Keep audience participation paired with the event occurrence and attendance CSV.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Private MP4 replay retention</h3>
+          <p>Every recorded live event lands directly in your Library as a private MP4—ready for trimming, caption review, internal sign-off, or public release on your schedule.</p>
+          <p class="feature-meta">Nothing becomes public automatically until you choose to publish it.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Integrations & ingest -->
+  <section class="section" id="ingest">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Connect hardware encoders, multistreaming, and live captions.</h2>
+        <p>Use Browser Studio solo, or plug in external cameras, relays, destinations, and local speech-to-text when your production calls for them.</p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-selfhosted">Self-hosted integration</span></div>
+          <h3>RTMP, RTMPS &amp; SRT encoder ingest</h3>
+          <p>Bring in OBS, vMix, hardware switchers, or field encoders through a self-hosted <strong>MediaMTX (&ge;&nbsp;1.21.1)</strong> sidecar paired with your own <strong>PeerTube</strong> instance for HLS delivery.</p>
+          <p class="feature-meta">Keep MediaMTX&rsquo;s control API private on loopback; expose RTMPS with a trusted cert for remote senders.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row">
+            <span class="m-badge m-connected">Connected service</span>
+            <span class="m-badge m-beta">Beta</span>
+          </div>
+          <h3>Multistreaming &amp; social archives</h3>
+          <p>Relay broadcasts to external destinations and archive completed LinkedIn Live broadcasts using your own connected accounts and API credentials.</p>
+          <p class="feature-meta">Third-party connectors carry limited live production validation—test your target destination before air time.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-operator">Operator-configured</span></div>
+          <h3>Optional live &amp; replay captions</h3>
+          <p>Pair CuePorch with a local <strong>TextFlowKit</strong> streaming model (Windows) for live captions, interactive transcript seeking, and replay WebVTT generation with custom caption vocabulary corrections.</p>
+          <p class="feature-meta">Optional Caption approval holds generated tracks privately until you review and release them.</p>
+        </article>
+      </div>
+
+      <div class="disclosure-box" role="note">
+        <p><strong>Production tip:</strong> Keep the Browser Studio tab open for the duration of a browser-originated broadcast. Rehearse camera, microphone, encoder ingest, and captions on a private test occurrence first, and verify the actual viewer feed before going live to an audience.</p>
+        <p>Step-by-step MediaMTX, PeerTube, and TextFlowKit setup instructions are documented in <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">OPERATIONS.md</a> and the <a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">two-track User Manual</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Quick comparison strip for StreamYard / Riverside / Restream switchers -->
+  <section class="section section-alt">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Why teams switch from per-seat live SaaS.</h2>
+        <p>Predictable ownership for studios that run weekly broadcasts, civic meetings, or multi-guest interviews.</p>
+      </div>
+      <div class="compare-grid">
+        <div class="panel panel-highlight">
+          <h3><span class="m-badge m-builtin">CuePorch Live Studio</span></h3>
+          <ul class="clean-list">
+            <li>Free and open-source software (AGPL-3.0)—no monthly studio seat subscriptions or guest minute caps imposed by the software.</li>
+            <li>Up to 7 remote guests, backstage staging, per-guest audio levels, scenes, PDF/PPTX decks, Q&amp;A, and polls in one interface.</li>
+            <li>Private MP4 replays save directly into your own library vault alongside your review cuts, archives, and captions.</li>
+            <li>Optional live captions run on your own local TextFlowKit runtime instead of sending meeting audio to a third-party vendor.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3><span class="m-badge m-connected">Where SaaS studios differ</span></h3>
+          <ul class="clean-list list-muted">
+            <li>Managed cloud studios handle TURN/relay infrastructure and global distribution automatically—with CuePorch, you operate your host and MediaMTX/PeerTube stack.</li>
+            <li>Commercial plans often gate guest count, HD recording, branding, and multistream destinations behind higher monthly tiers.</li>
+            <li>Replays live on the vendor&rsquo;s cloud until exported manually into your archive.</li>
+            <li>With CuePorch, hosting, bandwidth, and any external social platform accounts remain your choice and responsibility.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <div class="cta-band">
+        <div class="cta-band-copy">
+          <h2>Ready to run live events on your own server?</h2>
+          <p>Explore the self-hosted deployment guide or start with a simple desktop installation for rehearsals and private local libraries.</p>
+        </div>
+        <div class="cta-band-actions">
+          <a class="btn-primary" href="../self-hosted-video/">See deployment options</a>
+          <a class="btn-secondary" href="../#install">Download v1.0.0</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div>
+      <strong>CuePorch</strong> by ForkCommons &middot; Free and open-source software (AGPL-3.0).
+      <p class="footer-note">Hosting, storage, and optional services remain the operator&rsquo;s responsibility. Fonts TASA Orbiter and Public Sans are bundled locally.</p>
+    </div>
+    <ul class="footer-links" aria-label="Site links">
+      <li><a href="../">Home</a></li>
+      <li><a href="../vimeo-alternative/">Vimeo Alternative</a></li>
+      <li><a href="../live-studio/">Live Studio</a></li>
+      <li><a href="../public-media/">Public Media</a></li>
+      <li><a href="../self-hosted-video/">Self-Hosted</a></li>
+      <li><a href="../costs/">Cost Calculator</a></li>
+      <li><a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Operations</a></li>
+    </ul>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var btn = document.querySelector(".sub-menu-toggle");
+  var drawer = document.getElementById("mobile-nav-drawer");
+  if (!btn || !drawer) return;
+  btn.addEventListener("click", function () {
+    var open = drawer.classList.toggle("is-open");
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.textContent = open ? "Close" : "Menu";
+  });
+})();
+</script>
+</body>
+</html>
