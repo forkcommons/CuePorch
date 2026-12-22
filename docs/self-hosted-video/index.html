@@ -10,7 +10,7 @@
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#0b0f17">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="../assets/site.css?v=1.0.0-v2">
+<link rel="stylesheet" href="../assets/site.css?v=1.0.0-v3">
 <link rel="stylesheet" href="../assets/subpages.css?v=1.0.0-v3">
 </head>
 <body>
@@ -65,7 +65,7 @@
           ghcr.io/forkcommons/cueporch:1.0.0 &middot; AGPL-3.0
         </div>
         <h1>Build your own video platform.</h1>
-        <p class="sub-hero-lede">One clean non-root container, one persistent <code>/data</code> volume, inspectable open-source code, and clear operational tools for Docker, homelabs, VPS hosting, systemd, or a private desktop workstation.</p>
+        <p class="sub-hero-lede">Library, review links, live studio, and public watch pages&mdash;all from one non-root container and one persistent <code>/data</code> volume. Run it on a homelab box, a VPS, bare-metal systemd, or a desktop workstation, and read every line of code that runs it.</p>
         <p class="sub-hero-note">CuePorch is free and open-source software (AGPL-3.0). Hosting, storage, domain names, email delivery, and optional services remain the operator&rsquo;s responsibility.</p>
         <div class="sub-cta-row">
           <a class="btn-primary" href="#deploy">Jump to deployment</a>
@@ -97,7 +97,7 @@
   <section class="section section-alt" id="deploy">
     <div class="wrap">
       <div class="section-head">
-        <h2>Two guided server tracks—plus native systemd and desktop.</h2>
+        <h2>Pick the setup that fits your hardware.</h2>
         <p>Start with the guided setup script for a reproducible HTTPS deployment, pull the container directly into your own homelab stack, or run a private, locally hosted video library on your workstation.</p>
       </div>
 
@@ -154,7 +154,7 @@ docker compose -f deploy/compose.server.yml up -d</pre>
   <section class="section" id="operations">
     <div class="wrap">
       <div class="section-head">
-        <h2>Predictable storage, safe upgrades, and clear backup behavior.</h2>
+        <h2>Upgrades you can undo. Backups you can verify.</h2>
         <p>Everything CuePorch writes lives inside one persistent volume so backups, migrations, and disaster-recovery drills stay easy to inspect and verify.</p>
       </div>
 
@@ -204,7 +204,7 @@ docker compose -f deploy/compose.server.yml up -d</pre>
   <section class="section section-alt" id="downloads">
     <div class="wrap">
       <div class="section-head">
-        <h2>Prefer a private, locally hosted video library first?</h2>
+        <h2>Want to try it on your own computer first?</h2>
         <p>Simple desktop installation puts CuePorch on your own computer—ideal for testing workflows, reviewing cuts, or maintaining a private local archive before deploying a team server.</p>
       </div>
 

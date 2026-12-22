@@ -1208,6 +1208,36 @@ code {
   max-width: 44ch;
 }
 
+/* Switching questions & "Why is this free?" (marketing v3) */
+.qa-block,
+.why-free { margin-top: 1.75rem; }
+.why-free { border-color: rgba(16, 185, 129, 0.4); }
+.qa-block-head { max-width: 70ch; }
+.qa-block-head h3 {
+  font-family: var(--display);
+  font-size: clamp(1.2rem, 2.2vw, 1.5rem);
+  font-weight: 700;
+  margin: 0 0 0.4rem;
+  color: var(--text);
+}
+.qa-block-head p { margin: 0; color: var(--text-muted); font-size: 0.95rem; }
+.qa-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.1rem 1.75rem;
+  margin-top: 1.15rem;
+}
+.qa-grid > * { min-width: 0; }
+.qa-grid h4 {
+  font-family: var(--display);
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 0 0 0.3rem;
+  color: var(--text);
+}
+.qa-grid p { margin: 0; color: var(--text-muted); font-size: 0.91rem; }
+.costs-cta { margin-top: 1rem; }
+
 /* Responsive */
 @media (max-width: 1120px) {
   .site-nav,
@@ -1234,6 +1264,7 @@ code {
   .install-grid,
   .split-2,
   .stack-grid,
+  .qa-grid,
   .footer-grid {
     grid-template-columns: minmax(0, 1fr);
   }
