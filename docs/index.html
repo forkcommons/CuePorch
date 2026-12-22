@@ -199,8 +199,8 @@
   <section class="section section-alt" id="capabilities" aria-labelledby="cap-heading">
     <div class="wrap">
       <div class="section-head">
-        <h2 id="cap-heading">Honest capability boundaries, labeled clearly.</h2>
-        <p>Every card below distinguishes what ships inside CuePorch from integrations, external accounts, optional runtimes, and beta connectors.</p>
+        <h2 id="cap-heading">Everything built in&mdash;and every integration labeled clearly.</h2>
+        <p>Know at a glance what ships inside CuePorch versus what pairs with self-hosted services, external accounts, or optional local runtimes.</p>
       </div>
 
       <div class="maturity-legend-bar" aria-label="Capability maturity legend">
@@ -264,7 +264,7 @@
     <div class="wrap">
       <div class="section-head">
         <h2 id="compare-heading">CuePorch vs. Vimeo &amp; commercial SaaS.</h2>
-        <p>Commercial hosts earn their fee when you want someone else to run global infrastructure. CuePorch fits when ownership, archival control, and avoiding per-seat software rent matter most.</p>
+        <p>Compare self-hosting with CuePorch against recurring commercial SaaS plans. Choose ownership, archival control, and zero per-seat software rent&mdash;while seeing clearly where managed hosting differs.</p>
       </div>
 
       <p class="table-scroll-hint" aria-hidden="true">Scroll horizontally to view the full comparison table &rarr;</p>
@@ -295,13 +295,13 @@
             </tr>
             <tr>
               <th scope="row">Archive ownership</th>
-              <td>Hashed originals, SQLite catalog, captions, and review history live on disk under your control.</td>
+              <td>Hashed originals, local catalog database, captions, and review history live on disk under your control.</td>
               <td>Catalog, API access, and legacy features remain governed by vendor pricing and retention policies.</td>
             </tr>
             <tr>
               <th scope="row">Total 3&ndash;5 year cost</th>
-              <td>Can save substantially on existing or owned hardware; cloud hosting may cost more at small scale.</td>
-              <td>Predictable low-ops entry cost for small catalogs; rises with team seats, bandwidth, and add-ons.</td>
+              <td>Lowest long-term cost on existing or owned hardware; small cloud-hosted catalogs may cost more than entry SaaS plans.</td>
+              <td>Subscription fees start lower for very small catalogs and rise with team seats, storage tiers, bandwidth, and add-ons.</td>
             </tr>
           </tbody>
         </table>
@@ -415,8 +415,8 @@
           <p>Run <code>ghcr.io/forkcommons/cueporch:1.0.0</code> behind Caddy automatic HTTPS on a Cloud VPS or private Tailscale on office/home hardware, or use the included systemd unit.</p>
           <ul class="clean-list">
             <li>Non-root container runtime (<code>linux/amd64</code> + <code>linux/arm64</code>) with single <code>/data</code> volume and <code>/healthz</code> checks.</li>
-            <li>Guided setup script (<code>deploy/setup-server.sh</code>) generates owner-only environment config for VPS or Tailscale.</li>
-            <li>Full deployment, SMTP checks, and recovery commands live in <a href="self-hosted-video/">Self-Hosted Video</a> and <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">OPERATIONS.md</a>.</li>
+            <li>Guided setup script generates private environment configuration for VPS or Tailscale deployments.</li>
+            <li>Full deployment, SMTP checks, and recovery commands live in <a href="self-hosted-video/">Self-Hosted Video</a> and the <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Operations Guide</a>.</li>
           </ul>
         </div>
         <pre class="code-block" tabindex="0" aria-label="Docker pull and Compose launch commands"><span class="c"># Pull the official server container (amd64 + arm64)</span>
@@ -431,7 +431,7 @@ curl -fsS http://127.0.0.1:19001/healthz</pre>
       </div>
 
       <div class="backup-notice" role="note" aria-label="Backup behavior disclosure">
-        <p><strong>Backup &amp; upgrade transparency:</strong> Automatic pre-upgrade backups snapshot your SQLite database and catalog (<code>&lt;data_dir&gt;/backups/pre-schema-*/</code>) before schema migration. Full media archive + PeerTube PostgreSQL snapshots use <code>deploy/recovery.py</code>. <strong>Integrated backups temporarily stop PeerTube. Duration depends on archive size and infrastructure.</strong></p>
+        <p><strong>Backup &amp; upgrade notice:</strong> Automatic pre-upgrade backups snapshot your database and catalog before version upgrades. Full media archive and PeerTube backups are included in the server recovery tools (see the <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Operations Guide</a>). <strong>Integrated backups temporarily stop PeerTube. Duration depends on archive size and infrastructure.</strong></p>
       </div>
     </div>
   </section>
@@ -441,7 +441,7 @@ curl -fsS http://127.0.0.1:19001/healthz</pre>
     <div class="wrap">
       <div class="section-head">
         <h2 id="arch-heading">Architecture &amp; stack, when you want to go deeper.</h2>
-        <p>Open the panel below to inspect both architecture diagrams and the core technology stack, or read <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">docs/architecture.md</a>.</p>
+        <p>Open the panel below to inspect both architecture diagrams and the core technology stack, or read the <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">Architecture Guide</a>.</p>
       </div>
 
       <details class="arch-disclosure">
@@ -711,7 +711,7 @@ curl -fsS http://127.0.0.1:19001/healthz</pre>
                 <p>Official Intel/AMD and ARM container image built for non-root hosting, persistent storage, and automated health checks.</p>
               </article>
             </div>
-            <p class="stack-more">Want every runtime detail and Mermaid sequence diagram? <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">Read docs/architecture.md &rarr;</a></p>
+            <p class="stack-more">Want every runtime detail and sequence diagram? <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">Read the Architecture Guide &rarr;</a></p>
           </div>
         </div>
       </details>
@@ -747,12 +747,12 @@ curl -fsS http://127.0.0.1:19001/healthz</pre>
       <h2 class="footer-heading">Documentation &amp; Releases</h2>
       <ul class="footer-links" aria-label="Documentation and release links">
         <li><a href="https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0">v1.0.0 Release Notes</a></li>
-        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md">docs/release-status.md</a></li>
-        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">USER-MANUAL.md</a></li>
-        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">OPERATIONS.md</a></li>
-        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/SECURITY.md">SECURITY.md</a></li>
-        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/docs/MARKETING-CLAIMS-AUDIT.md">MARKETING-CLAIMS-AUDIT.md</a></li>
-        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/LICENSE">LICENSE (AGPL-3.0)</a></li>
+        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md">Release Status</a></li>
+        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">User Manual</a></li>
+        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Operations Guide</a></li>
+        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/SECURITY.md">Security Policy</a></li>
+        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/docs/MARKETING-CLAIMS-AUDIT.md">Marketing Claims Audit</a></li>
+        <li><a href="https://github.com/forkcommons/CuePorch/blob/main/LICENSE">AGPL-3.0 License</a></li>
       </ul>
     </div>
   </div>
@@ -815,12 +815,12 @@ curl -fsS http://127.0.0.1:19001/healthz</pre>
     },
     migration: {
       src: "assets/screenshots/migration.png",
-      alt: "CuePorch Vimeo Migration inventory screen showing six videos inventoried with original availability status using loopback simulation data.",
+      alt: "CuePorch Vimeo Migration inventory screen showing six videos inventoried with original availability status using built-in simulation data.",
       chrome: "CuePorch 1.0.0 · Vimeo Migration (Simulation)",
       pill: "Connected service",
       pillClass: "chrome-pill",
       lead: "Vimeo Migration:",
-      text: " Private-first inventory review before transfer (captured using CuePorch’s built-in loopback simulation source). Real transfers depend on Vimeo plan and token permissions."
+      text: " Private-first inventory review before transfer (captured using CuePorch’s built-in simulation data). Real transfers depend on Vimeo plan and token permissions."
     },
     analytics: {
       src: "assets/screenshots/analytics.png",

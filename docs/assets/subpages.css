@@ -522,14 +522,6 @@
   background: rgba(16, 185, 129, 0.14);
   color: #6ee7b7;
 }
-.cell-tag-credit {
-  background: rgba(148, 163, 184, 0.16);
-  color: #e2e8f0;
-}
-.cell-tag-note {
-  background: rgba(245, 158, 11, 0.14);
-  color: #fcd34d;
-}
 
 /* Qualifications & honest disclosures */
 .qualification-box {

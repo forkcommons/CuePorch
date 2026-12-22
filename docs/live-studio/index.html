@@ -11,7 +11,7 @@
 <meta name="theme-color" content="#0b0f17">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="../assets/site.css?v=1.0.0-v2">
-<link rel="stylesheet" href="../assets/subpages.css?v=1.0.0-v2">
+<link rel="stylesheet" href="../assets/subpages.css?v=1.0.0-v3">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -91,7 +91,7 @@
     <div class="wrap">
       <div class="section-head">
         <h2>Run the full show without renting a separate live SaaS studio.</h2>
-        <p>Keep production controls, guest links, slide decks, audience interaction, and retained recordings inside one workspace—with honest labels showing what runs natively versus what connects to external services or local runtimes.</p>
+        <p>Keep production controls, guest links, slide decks, audience interaction, and retained recordings inside one workspace&mdash;with clear labels showing what runs out of the box versus what pairs with external services or local runtimes.</p>
       </div>
 
       <div class="maturity-legend" aria-label="Capability maturity legend">
@@ -128,7 +128,7 @@
           <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
           <h3>Branded scenes &amp; PDF/PPTX slide decks</h3>
           <p>Switch between saved layouts, overlays, and brand kits. Upload PDF or PPTX presentations and step through slides live inside the broadcast window.</p>
-          <p class="feature-meta">Save decks and scenes explicitly; same-tab reload recovery preserves unsaved fields.</p>
+          <p class="feature-meta">Draft recovery preserves in-progress scene and brand edits if your tab reloads.</p>
         </article>
         <article class="feature-card">
           <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
@@ -158,8 +158,8 @@
         <article class="feature-card">
           <div class="badge-row"><span class="m-badge m-selfhosted">Self-hosted integration</span></div>
           <h3>RTMP, RTMPS &amp; SRT encoder ingest</h3>
-          <p>Bring in OBS, vMix, hardware switchers, or field encoders through a self-hosted <strong>MediaMTX (&ge;&nbsp;1.21.1)</strong> sidecar paired with your own <strong>PeerTube</strong> instance for HLS delivery.</p>
-          <p class="feature-meta">Keep MediaMTX&rsquo;s control API private on loopback; expose RTMPS with a trusted cert for remote senders.</p>
+          <p>Bring in OBS, vMix, hardware switchers, or field encoders through a self-hosted <strong>MediaMTX</strong> relay paired with your own <strong>PeerTube</strong> server for adaptive HLS delivery.</p>
+          <p class="feature-meta">Supports encrypted RTMPS and SRT feeds from remote cameras and field encoders.</p>
         </article>
         <article class="feature-card">
           <div class="badge-row">
@@ -168,19 +168,19 @@
           </div>
           <h3>Multistreaming &amp; social archives</h3>
           <p>Relay broadcasts to external destinations and archive completed LinkedIn Live broadcasts using your own connected accounts and API credentials.</p>
-          <p class="feature-meta">Third-party connectors carry limited live production validation—test your target destination before air time.</p>
+          <p class="feature-meta">Beta connectors require your own platform account&mdash;run a quick private test on your target destination before going live.</p>
         </article>
         <article class="feature-card">
           <div class="badge-row"><span class="m-badge m-operator">Operator-configured</span></div>
           <h3>Optional live &amp; replay captions</h3>
-          <p>Pair CuePorch with a local <strong>TextFlowKit</strong> streaming model (Windows) for live captions, interactive transcript seeking, and replay WebVTT generation with custom caption vocabulary corrections.</p>
+          <p>Pair CuePorch with an optional local <strong>TextFlowKit</strong> setup (Windows) for live captions, clickable transcripts, and replay subtitles with custom vocabulary corrections.</p>
           <p class="feature-meta">Optional Caption approval holds generated tracks privately until you review and release them.</p>
         </article>
       </div>
 
       <div class="disclosure-box" role="note">
         <p><strong>Production tip:</strong> Keep the Browser Studio tab open for the duration of a browser-originated broadcast. Rehearse camera, microphone, encoder ingest, and captions on a private test occurrence first, and verify the actual viewer feed before going live to an audience.</p>
-        <p>Step-by-step MediaMTX, PeerTube, and TextFlowKit setup instructions are documented in <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">OPERATIONS.md</a> and the <a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">two-track User Manual</a>.</p>
+        <p>Step-by-step MediaMTX, PeerTube, and TextFlowKit setup instructions are documented in the <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Operations Guide</a> and the <a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">two-track User Manual</a>.</p>
       </div>
     </div>
   </section>
@@ -205,10 +205,10 @@
         <div class="panel">
           <h3><span class="m-badge m-connected">Where SaaS studios differ</span></h3>
           <ul class="clean-list list-muted">
-            <li>Managed cloud studios handle TURN/relay infrastructure and global distribution automatically—with CuePorch, you operate your host and MediaMTX/PeerTube stack.</li>
+            <li>Managed cloud studios run relay and distribution infrastructure for you under monthly plan limits; CuePorch lets you choose and operate your own host and streaming stack.</li>
             <li>Commercial plans often gate guest count, HD recording, branding, and multistream destinations behind higher monthly tiers.</li>
             <li>Replays live on the vendor&rsquo;s cloud until exported manually into your archive.</li>
-            <li>With CuePorch, hosting, bandwidth, and any external social platform accounts remain your choice and responsibility.</li>
+            <li>External broadcast features depend on the vendor&rsquo;s terms, pricing tiers, and ongoing platform changes.</li>
           </ul>
         </div>
       </div>
