@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 SUPPORTED_TRACKS = ("vps", "tailscale")
 SUPPORTED_MODES = ("standalone", "full")
 SMTP_TLS_MODES = ("auto", "starttls", "smtps")
-DEFAULT_IMAGE_TAG = "0.9.0"
+DEFAULT_IMAGE_TAG = "1.0.0"
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 
 
