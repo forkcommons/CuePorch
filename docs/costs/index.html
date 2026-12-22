@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self-Hosted Video Cost Calculator | CuePorch 1.0.0</title>
+<meta name="description" content="Compare 1-year, 3-year, and 5-year costs of commercial video SaaS versus self-hosting CuePorch across existing hardware, purchased hardware, and cloud hosting—including storage growth, depreciation, backups, and labor.">
+<meta property="og:title" content="Self-Hosted Video Cost Calculator | CuePorch 1.0.0">
+<meta property="og:description" content="Transparent 3-scenario cost calculator with permanent shareable URLs, compound storage growth, hardware depreciation, labor hours, and honest break-even results.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#0b0f17">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/calculator.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="subpage-header">
+  <a class="brand" href="../" aria-label="CuePorch home">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect width="24" height="24" rx="6" fill="#275fe9"/>
+      <path d="M9.5 7.2v9.6L17.5 12 9.5 7.2Z" fill="#ffffff"/>
+    </svg>
+    CuePorch
+  </a>
+  <nav class="subpage-nav" aria-label="Primary">
+    <a href="../">Home</a>
+    <a href="../vimeo-alternative/">Vimeo Alternative</a>
+    <a href="../live-studio/">Live Studio</a>
+    <a href="../public-media/">Public Media</a>
+    <a href="../self-hosted-video/">Self-Hosted Video</a>
+    <a href="./" aria-current="page">Costs</a>
+  </nav>
+  <a class="subpage-cta" href="../#install">Download</a>
+</header>
+
+<main id="main" class="wrap">
+  <section class="costs-hero">
+    <div class="costs-kicker">100% Free &amp; Open Source (AGPL-3.0) &middot; Honest Cost Modeling</div>
+    <h1>Self-Hosted Video Cost Calculator</h1>
+    <p>Compare your current commercial subscriptions against running CuePorch on <strong>existing hardware</strong>, <strong>purchased hardware</strong>, or <strong>cloud hosting</strong>. Every input updates the 1-year, 3-year, and 5-year totals, break-even estimate, and URL query string in real time—including when staying with commercial services costs less.</p>
+  </section>
+
+  <section aria-label="Interactive cost calculator">
+    <div data-cueporch-calculator data-calculator-mode="full" data-sync-url="true">
+      <noscript>
+        <p>This interactive calculator runs locally in your browser with zero external scripts or tracking. Enable JavaScript to customize scenarios and generate shareable URLs.</p>
+      </noscript>
+    </div>
+  </section>
+
+  <section class="costs-methodology" aria-labelledby="methodology-heading">
+    <h2 id="methodology-heading">Methodology &amp; Illustrative Assumptions</h2>
+    <p>Preset figures are <strong>hypothetical illustrative defaults</strong> intended to give you a realistic starting point—not live vendor quotes or guaranteed savings. Replace them with your actual invoices, electricity or colocation bills, backup plans, and staff labor rates.</p>
+    <ul>
+      <li><strong>Compound annual storage growth:</strong> Year 1 uses your starting TB; each subsequent year compounds by <code>TB &times; (1 + growth%)<sup>(year&minus;1)</sup></code> multiplied by your monthly cost per TB.</li>
+      <li><strong>Hardware cash flow vs. depreciation:</strong> Primary cumulative totals reflect actual cash outlay (upfront hardware paid in Year 1 plus ongoing operating costs). Straight-line depreciation spreads hardware cost evenly across your chosen depreciation period and is shown alongside so you can compare both accounting views.</li>
+      <li><strong>Honest labor accounting:</strong> Self-hosting is never zero-effort. Include real monthly admin hours multiplied by hourly labor cost—even if you choose to set the rate to <code>$0</code> for volunteer or hobby time.</li>
+      <li><strong>Zero tracking &amp; permanent shareable URLs:</strong> All math runs strictly client-side in your browser. Changing inputs updates only the query parameters in your address bar so you can bookmark or share scenarios directly with a board, budget committee, or teammate.</li>
+      <li><strong>No guarantee of savings:</strong> At small scale—especially with rented cloud servers, high egress, or paid maintenance hours—commercial SaaS can cost less over 3–5 years. CuePorch still gives you ownership, privacy, and independence from sudden plan changes, but we won&rsquo;t pretend it saves money when the math says otherwise.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div>
+      <a class="brand" href="../">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect width="24" height="24" rx="6" fill="#275fe9"/>
+          <path d="M9.5 7.2v9.6L17.5 12 9.5 7.2Z" fill="#ffffff"/>
+        </svg>
+        CuePorch
+      </a>
+      <p class="footer-note">AGPL-3.0 open-source self-hosted video platform. Calculator runs 100% client-side with zero tracking.</p>
+    </div>
+    <ul class="footer-links">
+      <li><a href="../">Home</a></li>
+      <li><a href="../vimeo-alternative/">Vimeo Alternative</a></li>
+      <li><a href="../live-studio/">Live Studio</a></li>
+      <li><a href="../public-media/">Public Media</a></li>
+      <li><a href="../self-hosted-video/">Self-Hosted Video</a></li>
+      <li><a href="./">Costs</a></li>
+      <li><a href="../#install">Download</a></li>
+    </ul>
+  </div>
+</footer>
+
+<script src="../assets/calculator.js" defer></script>
+</body>
+</html>
