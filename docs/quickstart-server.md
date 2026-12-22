@@ -1,6 +1,6 @@
 # CuePorch Server Quickstart
 
-Deploy CuePorch as a self-hosted HTTPS service using the native multi-arch container image `ghcr.io/forkcommons/cueporch:0.9.0` (or `:latest`; `linux/amd64` and `linux/arm64`) or a local build.
+Deploy CuePorch as a self-hosted HTTPS service using the native multi-arch container image `ghcr.io/forkcommons/cueporch:1.0.0` (or `:latest`; `linux/amd64` and `linux/arm64`) or a local build.
 
 ## Supported 1.0.0 Deployment Tracks
 
@@ -45,7 +45,7 @@ Review the generated `NEXT_STEPS.md` inside `./cueporch-deploy` for the exact st
 
 ## Manual Docker Compose Deployment
 
-1. **Prepare environment variables:** Set `CUEPORCH_INSTITUTION`, `CUEPORCH_DOMAIN`, `CUEPORCH_PUBLIC_URL=https://watch.example.org`, `CUEPORCH_OPERATOR_KEY` (24+ random characters), and (for full mode) PeerTube/database secrets in `.env`. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-0.9.0}`; set `CUEPORCH_IMAGE_TAG` to pin another published tag.
+1. **Prepare environment variables:** Set `CUEPORCH_INSTITUTION`, `CUEPORCH_DOMAIN`, `CUEPORCH_PUBLIC_URL=https://watch.example.org`, `CUEPORCH_OPERATOR_KEY` (24+ random characters), and (for full mode) PeerTube/database secrets in `.env`. `deploy/compose.server.yml` defaults to `ghcr.io/forkcommons/cueporch:${CUEPORCH_IMAGE_TAG:-1.0.0}`; set `CUEPORCH_IMAGE_TAG` to pin another published tag.
 2. **Docker Caddyfile upstream:** `deploy/compose.server.yml` mounts `${CUEPORCH_CADDYFILE:-./Caddyfile.docker.example}` which proxies to Compose service names (`cueporch:19001` and optional `peertube:9000`). **Do not** mount `deploy/Caddyfile.example` inside Docker — that file targets `127.0.0.1` for host-installed Caddy.
 3. **Pull and start the stack:**
    ```bash
@@ -131,6 +131,6 @@ To roll back from `1.0.0` to `0.9.0`:
 
 ## Release Verification & Operations
 
-Verify a published release against its manifests, receipts, and exact-commit CI with `python packaging/verify_release.py --version 0.9.0 --require-arches amd64,arm64`.
+Verify a published release against its manifests, receipts, and exact-commit CI with `python packaging/verify_release.py --version 1.0.0 --require-arches amd64,arm64`.
 
 See [OPERATIONS.md](../OPERATIONS.md) for systemd (`deploy/cueporch.service`), GHCR container upgrade steps, LinkedIn Live archives and social reporting, automatic Vimeo Event Series discovery, SAML/SCIM, MediaMTX, and disaster recovery.

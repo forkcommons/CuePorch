@@ -6,7 +6,7 @@ Security updates are provided for the CuePorch 1.0.0 release line and the 0.9.x 
 
 | Version | Supported |
 | --- | --- |
-| `1.0.x` | Yes (current target line) |
+| `1.0.x` | Yes (current shipped release) |
 | `0.9.x` | Yes (previous / rollback line) |
 | `< 0.9.0` | No |
 
