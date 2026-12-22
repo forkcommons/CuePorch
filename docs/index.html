@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CuePorch 1.0.0 | Self-hosted video hosting &amp; Vimeo replacement</title>
-<meta name="description" content="Own your video. Quit paying Vimeo rent. CuePorch 1.0.0 is a free, open-source (AGPL-3.0) self-hosted video platform for creators, filmmakers, businesses, PEG stations, museums, and anyone with video.">
+<meta name="description" content="Own your video. Quit paying Vimeo rent. CuePorch 1.0.0 is a free, open-source (AGPL-3.0) self-hosted video platform for filmmakers, community TV stations, cities, schools, museums, churches, and businesses.">
 <meta property="og:title" content="CuePorch 1.0.0 | Own your video. Quit paying Vimeo rent.">
-<meta property="og:description" content="Self-hosted video library, automatic Vimeo migration, chunked uploads, time-coded review, live studio, Dark &amp; Light Mode across Studio &amp; Team pages, and PeerTube publishing—with a native multi-arch GHCR server container.">
+<meta property="og:description" content="Upload large masters, collect time-coded review notes, go live, migrate from Vimeo, and publish from your own server or workstation—with zero recurring platform fees.">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#0b0f17">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
@@ -30,7 +30,7 @@
         <a href="#whats-new">What&rsquo;s new</a>
         <a href="#capabilities">Capabilities</a>
         <a href="#migrate">Escape Vimeo</a>
-        <a href="#live">Live</a>
+        <a href="#architecture">Architecture</a>
         <a href="#docs">Docs</a>
         <a href="#install">Install</a>
       </nav>
@@ -51,7 +51,7 @@
 
     <h1 class="r-hero-headline">Own your video.<br>Quit paying Vimeo rent.</h1>
 
-    <p class="r-hero-lede">The self-hosted video stack for anyone with video: chunked uploads, Dark &amp; Light Mode across Studio and Team pages, high-bitrate review, live streaming, guided HTTPS deployment, verified backup/restore, and direct server control&mdash;without Vimeo&rsquo;s recurring fees.</p>
+    <p class="r-hero-lede">Upload large masters, collect time-coded review notes, go live, and publish from your own server or workstation&mdash;with zero recurring platform fees.</p>
 
     <a class="r-cta-download" href="#install">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -176,39 +176,39 @@
         <a class="strip-pill" href="#install">Windows x64</a>
         <a class="strip-pill" href="#install">macOS arm64</a>
         <a class="strip-pill" href="#install">Ubuntu amd64</a>
-        <a class="strip-pill" href="#server">GHCR container</a>
+        <a class="strip-pill" href="#server">Docker container</a>
         <a class="strip-pill" href="#server">systemd</a>
       </div>
     </div>
   </section>
 
-  <!-- WHAT'S NEW IN 1.0.0 -->
+  <!-- WHAT'S NEW IN 1.0 -->
   <section class="section section-alt" id="whats-new">
     <div class="wrap">
       <div class="section-head">
-        <h2>New in 1.0.0: chunked uploads, guided deployment, and verified upgrades.</h2>
-        <p>CuePorch 1.0.0 closes out all 177 parity rows (<strong>75 Evidence, 92 Partial, 8 Decision, 2 Legacy, 0 Open</strong>) with resumable chunked uploads, schema v2 upgrade/rollback guards, guided server setup, Dark &amp; Light Mode across Studio and Team pages, and a 7/7 live trial on Ubuntu&mdash;still self-hosted, still AGPL-3.0, still your files on your disk.</p>
+        <h2>What&rsquo;s new in CuePorch 1.0</h2>
+        <p>Built for real-world video teams: resilient uploads for huge files, guided HTTPS setup on your own server, automatic upgrade backups, and a cohesive Dark &amp; Light workspace.</p>
       </div>
       <div class="release-grid">
         <article class="release-card release-card-featured">
-          <span class="badge badge-new">New in 1.0.0</span>
-          <h3>Unified chunked uploads</h3>
-          <p>Resumable multi-chunk upload sessions (<code>/api/library/uploads/sessions</code>, 16 MiB default chunks with SHA-256 verification and 24-hour TTL cleanup) span new uploads, replace video, and alternate audio tracks&mdash;live-verified with 152&ndash;192 MiB files.</p>
+          <span class="badge badge-new">New in 1.0</span>
+          <h3>Resumable uploads for large masters</h3>
+          <p>Drop massive video files without starting over if a connection drops. Resumable chunked uploads verify every piece automatically&mdash;across new uploads, cut replacements, and alternate audio tracks.</p>
         </article>
         <article class="release-card">
-          <span class="badge badge-new">1.0.0</span>
-          <h3>Guided setup, Caddy &amp; SMTP check</h3>
-          <p><code>deploy/setup_wizard.py</code> generates mode-<code>0600</code> <code>.env</code> secrets and Compose v2.40.3+ bundles for <code>vps</code> and <code>tailscale</code> tracks, routing Docker Caddy to <code>cueporch:19001</code>. <code>deploy/test_smtp.py</code> verifies <code>STARTTLS</code>/<code>SMTPS</code> while redacting passwords.</p>
+          <span class="badge badge-new">1.0</span>
+          <h3>Guided HTTPS server setup</h3>
+          <p>Launch a secure team server in minutes. Follow one interactive wizard for either a public Cloud VPS with automatic Caddy HTTPS or a private Tailscale network&mdash;complete with built-in email delivery checks.</p>
         </article>
         <article class="release-card">
-          <span class="badge badge-new">1.0.0</span>
-          <h3>Schema v2 guard &amp; recovery</h3>
-          <p>Fail-closed <code>PRAGMA user_version</code> forward guard creates verified <code>0700</code>/<code>0600</code> pre-migration backups (including <code>organization.sqlite</code>) before upgrading from <code>0.9.0</code>. <code>deploy/recovery.py</code> takes live-safe online SQLite snapshots with <code>SHA256SUMS.txt</code> and <code>snapshot.json</code>.</p>
+          <span class="badge badge-new">1.0</span>
+          <h3>Automatic upgrade backups &amp; live snapshots</h3>
+          <p>Update with peace of mind. CuePorch creates verified safety backups automatically before upgrading and captures live, integrity-checked snapshots without taking your library offline.</p>
         </article>
         <article class="release-card">
-          <span class="badge badge-new">1.0.0</span>
-          <h3>Dark &amp; Light Mode across Studio</h3>
-          <p>Persistent Dark &amp; Light Mode (honoring <code>prefers-color-scheme</code>, WCAG 2.2 AA verified) now spans Public Watch, primary Studio views, and secondary Studio &amp; Team pages including Analytics, Live Events, Record Studio, Migration, Presets, and Team policies.</p>
+          <span class="badge badge-new">1.0</span>
+          <h3>Dark &amp; Light Mode everywhere</h3>
+          <p>Work comfortably in a dim edit bay or a sunlit office. Persistent Dark &amp; Light Mode now spans Public Watch, Studio, Analytics, Live Events, Record Studio, Migration, Presets, and Team pages&mdash;matching your device preference automatically.</p>
         </article>
       </div>
     </div>
@@ -219,29 +219,29 @@
     <div class="wrap">
       <div class="section-head">
         <h2>Stop paying rent on your own video library.</h2>
-        <p>Whether you are an independent filmmaker, a business hosting product and training video, a PEG or community TV station, a museum, or an educator, your archive outlasts any SaaS pricing tier. CuePorch separates the master you keep from the stream you publish.</p>
+        <p>Whether you&rsquo;re a filmmaker, community or PEG TV station, city, school, museum, church, or business, your archive should outlast any pricing tier. CuePorch keeps the master you own separate from the stream you publish.</p>
       </div>
       <div class="compare-grid">
         <div class="panel panel-highlight">
-          <h3><span class="badge badge-ok">CuePorch 1.0.0</span> What you own</h3>
-          <p>Run it locally on Windows, macOS, or Linux, or deploy the published server container with Docker Compose or systemd. Zero per-seat fees, zero bandwidth tax.</p>
+          <h3><span class="badge badge-ok">CuePorch 1.0</span> What you own</h3>
+          <p>Run it privately on Windows, macOS, or Linux, or host it for your team and audience with Docker or systemd. Zero per-seat fees, zero bandwidth tax.</p>
           <ul class="clean-list">
-            <li>Hashed originals and SQLite metadata stored on your own disk, verifiable with <code>python cueporch.py verify</code>.</li>
-            <li>Four-step private Vimeo migration with checkpoints, captions, chapters, automatic Event Series discovery, and CSV embed maps.</li>
-            <li>Expiring, password-protected review links with time-coded comments and version history.</li>
-            <li>Live Studio, LinkedIn Live archive publishing, and consolidated social reporting without sending your library to a SaaS host.</li>
-            <li>Public Watch catalog and embeds hosted through your own PeerTube instance&mdash;never a third-party platform&mdash;plus a published native multi-arch GHCR server image.</li>
-            <li>Portable exports via <code>export_institution.py</code> with media, hashes, agreements, and routes.</li>
+            <li>Original masters and searchable library records live on your own disk with built-in integrity checks.</li>
+            <li>Four-step private Vimeo migration with resumable downloads, captions, chapters, Event Series recovery, and CSV embed maps.</li>
+            <li>Expiring, password-protected review links with frame-accurate comments and version history.</li>
+            <li>Live Studio, LinkedIn Live archive publishing, and consolidated social reporting without handing your catalog to a SaaS host.</li>
+            <li>Public watch pages and embeds served through your own PeerTube instance&mdash;never a third-party platform.</li>
+            <li>Portable archive exports bundle your media, checksums, agreements, and routes whenever you need to move.</li>
           </ul>
         </div>
         <div class="panel">
           <h3><span class="badge badge-warn">Vimeo SaaS</span> Why people are leaving</h3>
-          <p>Commercial video hosts keep raising renewal prices, squeezing bandwidth and storage caps, and deprecating tools teams already built around.</p>
+          <p>Commercial video hosts keep raising renewal prices, tightening bandwidth and storage limits, and retiring tools teams depend on.</p>
           <ul class="clean-list list-muted">
-            <li>Recurring annual seat and tier hikes just to keep existing embeds and private review links alive.</li>
-            <li>Sudden bandwidth overage warnings or forced plan upgrades when a video gets real traffic.</li>
-            <li>Downloads, captions, and versions trapped behind a proprietary web dashboard and API limits.</li>
-            <li>No way to run an air-gapped local library on your own workstation alongside a public server.</li>
+            <li>Recurring annual seat and tier hikes just to keep existing embeds and review links working.</li>
+            <li>Surprise bandwidth overage warnings or forced upgrades the moment a video draws real traffic.</li>
+            <li>Downloads, captions, and older cuts locked inside a proprietary dashboard and API limits.</li>
+            <li>No way to run a private local archive on your workstation alongside a public streaming server.</li>
           </ul>
         </div>
       </div>
@@ -252,37 +252,37 @@
   <section class="section section-alt" id="migrate">
     <div class="wrap">
       <div class="section-head">
-        <h2>Move out of Vimeo in four explicit steps.</h2>
-        <p>Every import starts private. Nothing becomes public on the web until you review retrieval quality, captions, and visibility and choose to publish.</p>
+        <h2>Move out of Vimeo in four clear steps.</h2>
+        <p>Every import starts private. Nothing goes live on the web until you check playback quality, captions, and visibility and decide to publish.</p>
       </div>
       <ol class="steps-grid">
         <li class="step-card">
           <span class="step-num">01</span>
           <h3>Preview</h3>
-          <p>Read your owned Vimeo account and inspect an inventory with expected recovery quality before a single file moves.</p>
+          <p>Scan your Vimeo account first to review a full inventory and expected recovery quality before moving a single file.</p>
         </li>
         <li class="step-card">
           <span class="step-num">02</span>
           <h3>Transfer privately</h3>
-          <p>Pull accessible masters, best downloadable files, captions, and chapters. SHA-256 hashes and checkpoints resume interrupted runs.</p>
+          <p>Download available masters, captions, and chapters straight to your vault. Checkpoints let interrupted transfers pick right back up.</p>
         </li>
         <li class="step-card">
           <span class="step-num">03</span>
           <h3>Deliver</h3>
-          <p>Send eligible viewing copies privately to your PeerTube host. A receipt binds each work to its hosted video and processing state.</p>
+          <p>Send eligible viewing copies privately to your PeerTube server. Each video stays paired with its publication receipt and status.</p>
         </li>
         <li class="step-card">
           <span class="step-num">04</span>
           <h3>Publish &amp; swap</h3>
-          <p>Verify playback and subtitles, publish eligible works, and export a CSV embed map to update links across your own sites.</p>
+          <p>Double-check playback and subtitles, publish when ready, and export a CSV embed map to update links across your websites.</p>
         </li>
       </ol>
       <div class="callout">
         <div class="callout-copy">
-          <h3><span class="badge badge-new">0.6.0</span> Event Series, reconstructed automatically</h3>
-          <p>CuePorch discovers Vimeo Event Series and paginated member events through the account Event Series API using the same read-only, same-origin transport as the rest of migration. A private series draft is created only when membership is complete and every listed event maps to a CuePorch event; partial pages, denied sub-collections, missing mappings, and local edits are reported without overwriting saved records. If discovery is unavailable, import an owner-supplied version 1 Event Series JSON inventory as the explicit fallback.</p>
+          <h3><span class="badge badge-new">Series Recovery</span> Event Series, rebuilt automatically</h3>
+          <p>CuePorch automatically discovers your Vimeo Event Series and organizes their member events into private drafts&mdash;never overwriting your local edits if a series listing is incomplete. If your Vimeo account restricts series discovery, you can import a simple series inventory file instead.</p>
         </div>
-        <a class="callout-link" href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">Read the architecture</a>
+        <a class="callout-link" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md#event-series">Read the migration guide</a>
       </div>
     </div>
   </section>
@@ -292,92 +292,358 @@
     <div class="wrap">
       <div class="section-head">
         <h2>Everything a video team needs, in one self-hosted stack.</h2>
-        <p>Every capability below ships in CuePorch 1.0.0, is documented in the <a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">two-track user manual</a>, and is backed by code in this repository.</p>
+        <p>Every feature below ships in CuePorch 1.0 and is documented in the <a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">two-track user manual</a>.</p>
       </div>
       <div class="cap-table">
         <article class="cap-item">
           <h3>Private library &amp; versions</h3>
-          <p>Keep hashed originals beside viewing copies. Replace cuts cleanly without creating duplicate works, and restore any prior cut.</p>
-          <p class="cap-meta">Direct uploads can opt for viewing-copies-only when disk space matters.</p>
+          <p>Keep original masters beside fast viewing copies. Replace cuts cleanly without creating duplicates, and restore any earlier version.</p>
+          <p class="cap-meta">Direct uploads can keep viewing copies only when disk space is tight.</p>
         </article>
         <article class="cap-item">
           <h3>Time-coded review &amp; approvals</h3>
-          <p>Issue expiring review links with optional passwords, frame-accurate comments, replies, and <code>@mentions</code>.</p>
-          <p class="cap-meta">19 human approval switches start off by default&mdash;turn on only the gates you want.</p>
+          <p>Share expiring review links with optional passwords, frame-accurate comments, replies, and <code>@mentions</code>.</p>
+          <p class="cap-meta">19 approval switches start off by default&mdash;turn on only the gates your team wants.</p>
         </article>
         <article class="cap-item">
-          <h3>Vimeo migration &amp; Event Series discovery</h3>
-          <p>Preview an owned Vimeo inventory, transfer privately with checkpoints and hashes, deliver to PeerTube, and export CSV embed maps. Discovers Event Series and paginated member events through the account API (introduced in 0.6.0).</p>
-          <p class="cap-meta">Private drafts require complete membership and mapped events; owner-supplied version 1 JSON inventory remains the fallback.</p>
+          <h3>Vimeo migration &amp; Event Series</h3>
+          <p>Preview your catalog, transfer masters and captions privately with resume support, and export CSV maps to swap old embeds cleanly.</p>
+          <p class="cap-meta">Rebuilds complete Event Series automatically as private drafts.</p>
         </article>
         <article class="cap-item">
           <h3>Live events &amp; Browser Studio</h3>
-          <p>Schedule recurring programs, take RTMP/RTMPS/SRT encoders, or broadcast from the browser with scenes, PDF/PPTX decks, Q&amp;A, and polls.</p>
-          <p class="cap-meta">Invite up to 7 remote guests by one-use link; save replays to the Library as private MP4s.</p>
+          <p>Schedule recurring programs, connect RTMP/RTMPS/SRT encoders, or broadcast right from your browser with scenes, slide decks, Q&amp;A, and polls.</p>
+          <p class="cap-meta">Invite up to 7 remote guests by one-use link and save replays as private MP4s.</p>
         </article>
         <article class="cap-item">
-          <h3>Social publishing &amp; consolidated reporting</h3>
-          <p>Publish MP4s to YouTube, LinkedIn Company Pages and Profiles, Facebook Pages, Instagram, X, TikTok, Tumblr, and Shopify&mdash;and archive completed LinkedIn Live cuts to a Page or Profile.</p>
-          <p class="cap-meta">Consolidated reporting shows views, impressions, likes, comments, shares, and provider status with CSV export.</p>
+          <h3>Social publishing &amp; reporting</h3>
+          <p>Publish MP4s to YouTube, LinkedIn Company Pages and Profiles, Facebook Pages, Instagram, X, TikTok, Tumblr, and Shopify&mdash;and archive completed LinkedIn Live broadcasts.</p>
+          <p class="cap-meta">Track views, impressions, engagement, and delivery status in one CSV-exportable report.</p>
         </article>
         <article class="cap-item">
           <h3>Record Studio &amp; timeline edit</h3>
-          <p>Capture camera and screen with a built-in teleprompter, trim cuts, assemble timelines with brand kits, and attach WebVTT or SRT subtitles.</p>
-          <p class="cap-meta">Optional TextFlowKit, Ollama, and local voices require separate operator configuration.</p>
+          <p>Capture camera and screen with a built-in teleprompter, trim clips, assemble timelines with brand kits, and attach WebVTT or SRT subtitles.</p>
+          <p class="cap-meta">Connect optional local transcription, AI assistants, and OS voices when you want them.</p>
         </article>
         <article class="cap-item">
-          <h3>PeerTube Watch &amp; Player API</h3>
-          <p>Connect an existing PeerTube host or provision one with Compose. Serve custom watch pages, channels, Staff Picks, and embeds.</p>
-          <p class="cap-meta">Supports optional JavaScript Player API compatibility and public viewer accounts.</p>
+          <h3>PeerTube Watch &amp; embeds</h3>
+          <p>Pair with an existing PeerTube host or deploy one with Docker Compose to serve custom watch pages, channels, Staff Picks, and embeds.</p>
+          <p class="cap-meta">Includes optional Player API compatibility and public viewer accounts.</p>
         </article>
         <article class="cap-item">
-          <h3>Roles, webhooks &amp; timed screenings</h3>
-          <p>Separate workspace team roles from public Watch accounts. Connect webhooks/CRM forms, or issue origin-bound timed screening grants to partner venues.</p>
-          <p class="cap-meta">Venue grants via <code>POST /api/grants/&lt;uid&gt;/session</code> are optional and isolated per origin.</p>
+          <h3>Team roles, webhooks &amp; screenings</h3>
+          <p>Keep workspace staff roles cleanly separated from public viewer accounts. Connect webhooks and CRM forms, or grant partner venues timed screening access.</p>
+          <p class="cap-meta">Venue screening links stay isolated per site and expire automatically.</p>
         </article>
         <article class="cap-item">
-          <h3>Container deployment &amp; server hardening</h3>
-          <p>Pull the published GHCR image behind Caddy with PeerTube, or use Docker Compose and systemd. SQLite WAL, trusted <code>X-Forwarded-For</code> rate limits, <code>/healthz</code>, and <code>/ready</code> probes.</p>
-          <p class="cap-meta"><code>docker pull ghcr.io/forkcommons/<wbr>cueporch:1.0.0</code> &mdash; native multi-arch <code>linux/amd64</code> + <code>linux/arm64</code> image, non-root runtime, built-in healthcheck.</p>
+          <h3>Simple Docker &amp; server hosting</h3>
+          <p>Deploy the official multi-architecture container behind Caddy and PeerTube, or manage it natively with systemd on your own hardware.</p>
+          <p class="cap-meta">Non-root runtime ready for Intel/AMD and ARM servers with built-in health checks.</p>
         </article>
       </div>
     </div>
   </section>
 
-  <!-- LIVE & ARCHITECTURE -->
-  <section class="section section-alt" id="live">
+  <!-- ARCHITECTURE -->
+  <section class="section section-alt" id="architecture">
     <div class="wrap">
       <div class="section-head">
-        <h2>Three languages, clear boundaries, zero lock-in.</h2>
-        <p>Flask and Waitress serve the API and browser UI; local FFmpeg prepares viewing copies; PeerTube handles public transcoding and playback. Read the <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">architecture guide</a> with Mermaid diagrams of every runtime path.</p>
+        <h2>Architecture: simple on purpose, built for your hardware.</h2>
+        <p>Start privately on a single laptop or run the server container for your whole team and audience. One clean design, clear boundaries, and zero platform lock-in.</p>
       </div>
-      <div class="split-2">
-        <div class="panel">
-          <h3>Runtime stack</h3>
-          <ul class="clean-list">
-            <li><strong>Python (Flask + Waitress):</strong> Library vault, SQLite WAL database, Vimeo importer and Event Series discovery, social publication and reporting workers, grants, approval switches, and delivery queue.</li>
-            <li><strong>TypeScript UI:</strong> Browser player, Record Studio, Live Studio, timeline editor, social analytics reports, bundled <code>hls.js 1.6.18</code> and MediaPipe assets.</li>
-            <li><strong>Rust launcher:</strong> Starts the bundled local service and opens your system browser (accepts <code>--data PATH</code> and <code>--headless</code>).</li>
-            <li><strong>Server container:</strong> Multi-stage <code>deploy/Dockerfile</code> on <code>python:3.13-slim-bookworm</code>, non-root <code>cueporch</code> user, <code>/data</code> volume, and healthcheck; published as a native multi-arch <code>ghcr.io/forkcommons/<wbr>cueporch:1.0.0</code> index for <code>linux/amd64</code> and <code>linux/arm64</code>.</li>
-            <li><strong>CivicCast (optional):</strong> PEG/cable stations can hand file packages and caption sidecars straight to CuePorch.</li>
-          </ul>
+
+      <div class="arch-diagrams">
+        <figure class="arch-figure">
+          <div class="arch-fig-head">
+            <span class="badge badge-new">Diagram 1</span>
+            <h3>Deployment Architecture: Desktop &amp; Self-Hosted Server</h3>
+          </div>
+          <p class="arch-scroll-hint" aria-hidden="true">Scroll horizontally to explore diagram &rarr;</p>
+          <div class="arch-svg-wrap">
+            <svg class="arch-svg" viewBox="0 0 1160 430" width="1160" height="430" role="img" aria-labelledby="diag1-title diag1-desc" xmlns="http://www.w3.org/2000/svg">
+              <title id="diag1-title">CuePorch Deployment Architecture</title>
+              <desc id="diag1-desc">Two ways to run CuePorch: on a Personal Workstation (Windows, macOS, or Linux desktop app opening your local browser and storing files on local disk), or as a Team and Public Server (viewers and team connect via a Cloud VPS with Caddy Auto-HTTPS or Home/Office with Tailscale HTTPS to the CuePorch 1.0 server, which stores masters, SQLite, and verified backups on your disk vault and optionally connects to a PeerTube Engine for HLS streaming and live RTMP).</desc>
+              <defs>
+                <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#60a5fa"/>
+                </marker>
+                <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34d399"/>
+                </marker>
+                <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fbbf24"/>
+                </marker>
+                <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748b"/>
+                </marker>
+              </defs>
+
+              <!-- Background -->
+              <rect x="0" y="0" width="1160" height="430" rx="12" fill="#0b0f17"/>
+
+              <!-- Zone A: Personal Workstation -->
+              <rect x="16" y="16" width="276" height="398" rx="12" fill="#101622" stroke="#1e293b" stroke-width="1.5"/>
+              <text x="154" y="48" text-anchor="middle" fill="#f8fafc" font-family="TASA Orbiter, Public Sans, system-ui, sans-serif" font-size="14" font-weight="700">Personal Workstation</text>
+              <text x="154" y="67" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Private desktop &middot; No server needed</text>
+
+              <!-- Box A1: Desktop App -->
+              <rect x="38" y="92" width="232" height="72" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="38" y="92" width="232" height="4" rx="2" fill="#275fe9"/>
+              <text x="154" y="124" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13.5" font-weight="700">Desktop App</text>
+              <text x="154" y="146" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Windows &middot; macOS &middot; Linux</text>
+
+              <!-- Arrow A1 -> A2 -->
+              <line x1="154" y1="164" x2="154" y2="195" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr-blue)"/>
+
+              <!-- Box A2: System Browser -->
+              <rect x="38" y="200" width="232" height="72" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <text x="154" y="232" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13.5" font-weight="700">Your Browser</text>
+              <text x="154" y="254" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Local Studio &amp; Library</text>
+
+              <!-- Arrow A2 -> A3 -->
+              <line x1="154" y1="272" x2="154" y2="303" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)"/>
+
+              <!-- Box A3: Local Disk -->
+              <rect x="38" y="308" width="232" height="80" rx="10" fill="#0f1b18" stroke="#10b981" stroke-width="1.5"/>
+              <text x="154" y="340" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13.5" font-weight="700">Local Disk</text>
+              <text x="154" y="360" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Hashed masters &amp; SQLite</text>
+              <text x="154" y="376" text-anchor="middle" fill="#6ee7b7" font-family="Public Sans, system-ui, sans-serif" font-size="10.5">100% on your machine</text>
+
+              <!-- Zone B: Team & Public Server -->
+              <rect x="318" y="16" width="826" height="398" rx="12" fill="#101622" stroke="#1e293b" stroke-width="1.5"/>
+              <text x="731" y="48" text-anchor="middle" fill="#f8fafc" font-family="TASA Orbiter, Public Sans, system-ui, sans-serif" font-size="14" font-weight="700">Team &amp; Public Server</text>
+              <text x="731" y="67" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Self-hosted anywhere &middot; Automatic HTTPS &middot; Multi-arch container or systemd</text>
+
+              <!-- Col 1: Viewers & Team -->
+              <rect x="342" y="168" width="144" height="96" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <text x="414" y="201" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Viewers &amp; Team</text>
+              <text x="414" y="222" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11">Web browsers</text>
+              <text x="414" y="240" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11">&amp; live encoders</text>
+
+              <!-- Arrows Col 1 -> Col 2 -->
+              <path d="M 486 198 C 506 198, 502 146, 520 146" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr-blue)"/>
+              <path d="M 486 234 C 506 234, 502 286, 520 286" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr-blue)"/>
+
+              <!-- Col 2 Top: Cloud VPS -->
+              <rect x="524" y="98" width="166" height="96" rx="10" fill="#131926" stroke="#275fe9" stroke-width="1.5"/>
+              <text x="607" y="130" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Cloud VPS</text>
+              <text x="607" y="151" text-anchor="middle" fill="#93c5fd" font-family="Public Sans, system-ui, sans-serif" font-size="11.5" font-weight="600">Caddy Auto-HTTPS</text>
+              <text x="607" y="172" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11">Public domain &amp; TLS</text>
+
+              <!-- OR pill -->
+              <rect x="590" y="205" width="34" height="22" rx="11" fill="#161d2d" stroke="#2c3a52" stroke-width="1"/>
+              <text x="607" y="220" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="10" font-weight="700">OR</text>
+
+              <!-- Col 2 Bottom: Home / Office -->
+              <rect x="524" y="238" width="166" height="96" rx="10" fill="#131926" stroke="#275fe9" stroke-width="1.5"/>
+              <text x="607" y="270" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Home or Office</text>
+              <text x="607" y="291" text-anchor="middle" fill="#93c5fd" font-family="Public Sans, system-ui, sans-serif" font-size="11.5" font-weight="600">Tailscale HTTPS</text>
+              <text x="607" y="312" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11">Private team access</text>
+
+              <!-- Arrows Col 2 -> Col 3 -->
+              <path d="M 690 146 C 708 146, 706 196, 724 196" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr-blue)"/>
+              <path d="M 690 286 C 708 286, 706 236, 724 236" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr-blue)"/>
+
+              <!-- Col 3: CuePorch 1.0 Server -->
+              <rect x="728" y="96" width="188" height="240" rx="12" fill="#141e33" stroke="#275fe9" stroke-width="2"/>
+              <rect x="760" y="112" width="124" height="22" rx="11" fill="#1e3156" stroke="#3b82f6" stroke-width="1"/>
+              <text x="822" y="127" text-anchor="middle" fill="#93c5fd" font-family="Public Sans, system-ui, sans-serif" font-size="10" font-weight="700" letter-spacing="0.4">SERVER CORE</text>
+              <text x="822" y="159" text-anchor="middle" fill="#f8fafc" font-family="TASA Orbiter, Public Sans, system-ui, sans-serif" font-size="15.5" font-weight="700">CuePorch 1.0</text>
+              <text x="822" y="177" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11">Docker or systemd</text>
+
+              <!-- 2x2 chips inside CuePorch Server -->
+              <rect x="744" y="196" width="73" height="36" rx="7" fill="#0d1524" stroke="#2c3a52" stroke-width="1"/>
+              <text x="780.5" y="218" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="12" font-weight="600">Studio</text>
+
+              <rect x="827" y="196" width="73" height="36" rx="7" fill="#0d1524" stroke="#2c3a52" stroke-width="1"/>
+              <text x="863.5" y="218" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="12" font-weight="600">Watch</text>
+
+              <rect x="744" y="242" width="73" height="36" rx="7" fill="#0d1524" stroke="#2c3a52" stroke-width="1"/>
+              <text x="780.5" y="264" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="12" font-weight="600">Review</text>
+
+              <rect x="827" y="242" width="73" height="36" rx="7" fill="#0d1524" stroke="#2c3a52" stroke-width="1"/>
+              <text x="863.5" y="264" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="12" font-weight="600">Live</text>
+
+              <text x="822" y="309" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11">FFmpeg &middot; Accounts &middot; Jobs</text>
+
+              <!-- Arrows Col 3 -> Col 4 -->
+              <path d="M 916 172 L 946 154" fill="none" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)"/>
+              <path d="M 916 262 L 946 286" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr-amber)"/>
+
+              <!-- Col 4 Top: Your Disk Vault -->
+              <rect x="950" y="92" width="174" height="122" rx="10" fill="#0f1b18" stroke="#10b981" stroke-width="1.5"/>
+              <text x="1037" y="123" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Your Disk Vault</text>
+              <line x1="972" y1="136" x2="1102" y2="136" stroke="#1b3a32" stroke-width="1"/>
+              <text x="1037" y="157" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Hashed masters</text>
+              <text x="1037" y="177" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">SQLite database</text>
+              <text x="1037" y="197" text-anchor="middle" fill="#6ee7b7" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Verified backups</text>
+
+              <!-- Col 4 Bottom: PeerTube Engine -->
+              <rect x="950" y="236" width="174" height="114" rx="10" fill="#1a1610" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 3"/>
+              <text x="1037" y="259" text-anchor="middle" fill="#fbbf24" font-family="Public Sans, system-ui, sans-serif" font-size="10" font-weight="700" letter-spacing="0.5">OPTIONAL</text>
+              <text x="1037" y="280" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">PeerTube Engine</text>
+              <text x="1037" y="302" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">HLS streaming</text>
+              <text x="1037" y="322" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Live RTMP relay</text>
+
+              <!-- Bottom explanatory note inside Zone B -->
+              <text x="731" y="388" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Single persistent volume &middot; Non-root container &middot; Automatic backup before every upgrade</text>
+            </svg>
+          </div>
+          <figcaption class="arch-caption">Run CuePorch privately on a workstation today, then move to a Cloud VPS or office server whenever your team needs shared access and public streaming.</figcaption>
+        </figure>
+
+        <figure class="arch-figure">
+          <div class="arch-fig-head">
+            <span class="badge badge-ok">Diagram 2</span>
+            <h3>Video Lifecycle: Ingest &rarr; Private Vault &rarr; Publish</h3>
+          </div>
+          <p class="arch-scroll-hint" aria-hidden="true">Scroll horizontally to explore diagram &rarr;</p>
+          <div class="arch-svg-wrap">
+            <svg class="arch-svg" viewBox="0 0 1160 396" width="1160" height="396" role="img" aria-labelledby="diag2-title diag2-desc" xmlns="http://www.w3.org/2000/svg">
+              <title id="diag2-title">CuePorch Video Lifecycle</title>
+              <desc id="diag2-desc">Every video flows left to right through three stages. Stage 1 Ingest brings in video from Chunked Uploads, Vimeo Migration, Record Studio, and Live RTMP. Stage 2 Private Vault stores hashed originals and creates FFmpeg viewing copies, feeding expiring review links and optional approval switches. Stage 3 Publish and Share delivers finished videos to Public Watch and Embeds, PeerTube HLS, Social Channels, and Portable Archive Export.</desc>
+              <defs>
+                <marker id="arr2-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#60a5fa"/>
+                </marker>
+                <marker id="arr2-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34d399"/>
+                </marker>
+                <marker id="arr2-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fbbf24"/>
+                </marker>
+              </defs>
+
+              <!-- Background -->
+              <rect x="0" y="0" width="1160" height="396" rx="12" fill="#0b0f17"/>
+
+              <!-- Stage Headers -->
+              <text x="138" y="34" text-anchor="middle" fill="#93c5fd" font-family="Public Sans, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8">01 &middot; INGEST</text>
+              <text x="138" y="53" text-anchor="middle" fill="#f8fafc" font-family="TASA Orbiter, Public Sans, system-ui, sans-serif" font-size="14" font-weight="700">Bring video in</text>
+
+              <text x="580" y="34" text-anchor="middle" fill="#6ee7b7" font-family="Public Sans, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8">02 &middot; PRIVATE VAULT</text>
+              <text x="580" y="53" text-anchor="middle" fill="#f8fafc" font-family="TASA Orbiter, Public Sans, system-ui, sans-serif" font-size="14" font-weight="700">Protect, prepare &amp; review</text>
+
+              <text x="1022" y="34" text-anchor="middle" fill="#fbbf24" font-family="Public Sans, system-ui, sans-serif" font-size="11" font-weight="700" letter-spacing="0.8">03 &middot; PUBLISH &amp; SHARE</text>
+              <text x="1022" y="53" text-anchor="middle" fill="#f8fafc" font-family="TASA Orbiter, Public Sans, system-ui, sans-serif" font-size="14" font-weight="700">Deliver on your terms</text>
+
+              <!-- Stage 1: 4 Ingest Cards -->
+              <rect x="28" y="74" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="28" y="74" width="4" height="62" rx="2" fill="#275fe9"/>
+              <text x="142" y="101" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Chunked Uploads</text>
+              <text x="142" y="120" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Resumable large masters</text>
+
+              <rect x="28" y="152" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="28" y="152" width="4" height="62" rx="2" fill="#275fe9"/>
+              <text x="142" y="179" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Vimeo Migration</text>
+              <text x="142" y="198" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Videos, captions &amp; series</text>
+
+              <rect x="28" y="230" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="28" y="230" width="4" height="62" rx="2" fill="#275fe9"/>
+              <text x="142" y="257" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Record Studio</text>
+              <text x="142" y="276" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Camera, screen &amp; prompter</text>
+
+              <rect x="28" y="308" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="28" y="308" width="4" height="62" rx="2" fill="#275fe9"/>
+              <text x="142" y="335" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Live RTMP</text>
+              <text x="142" y="354" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Encoders &amp; Browser Studio</text>
+
+              <!-- Collector bus: Stage 1 -> Stage 2 -->
+              <path d="M 248 105 L 282 105 L 282 339 L 248 339" fill="none" stroke="#3b82f6" stroke-width="1.75"/>
+              <line x1="248" y1="183" x2="282" y2="183" stroke="#3b82f6" stroke-width="1.75"/>
+              <line x1="248" y1="261" x2="282" y2="261" stroke="#3b82f6" stroke-width="1.75"/>
+              <line x1="282" y1="222" x2="314" y2="222" stroke="#60a5fa" stroke-width="2.2" marker-end="url(#arr2-blue)"/>
+
+              <!-- Stage 2: Private Vault outer container -->
+              <rect x="318" y="70" width="524" height="304" rx="14" fill="#101725" stroke="#275fe9" stroke-width="1.75"/>
+
+              <!-- Top badge inside Private Vault -->
+              <rect x="340" y="84" width="184" height="22" rx="11" fill="#0f2922" stroke="#10b981" stroke-width="1"/>
+              <text x="432" y="99" text-anchor="middle" fill="#6ee7b7" font-family="Public Sans, system-ui, sans-serif" font-size="10" font-weight="700" letter-spacing="0.4">EVERY FILE STARTS PRIVATE</text>
+
+              <!-- Stage 2 Box A: Hashed Originals -->
+              <rect x="340" y="122" width="222" height="94" rx="10" fill="#0f1b18" stroke="#10b981" stroke-width="1.5"/>
+              <text x="451" y="152" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13.5" font-weight="700">Hashed Originals</text>
+              <text x="451" y="174" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">SHA-256 checksums on disk</text>
+              <text x="451" y="194" text-anchor="middle" fill="#6ee7b7" font-family="Public Sans, system-ui, sans-serif" font-size="11">Version history &amp; rollback</text>
+
+              <!-- Arrow A -> B -->
+              <line x1="562" y1="169" x2="594" y2="169" stroke="#34d399" stroke-width="2" marker-end="url(#arr2-green)"/>
+
+              <!-- Stage 2 Box B: FFmpeg Viewing Copies -->
+              <rect x="598" y="122" width="222" height="94" rx="10" fill="#131e33" stroke="#3b82f6" stroke-width="1.5"/>
+              <text x="709" y="152" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13.5" font-weight="700">FFmpeg Viewing Copies</text>
+              <text x="709" y="174" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Fast browser playback</text>
+              <text x="709" y="194" text-anchor="middle" fill="#93c5fd" font-family="Public Sans, system-ui, sans-serif" font-size="11">Captions, trims &amp; posters</text>
+
+              <!-- Down arrows to Review Box -->
+              <line x1="451" y1="216" x2="451" y2="246" stroke="#34d399" stroke-width="1.8" marker-end="url(#arr2-green)"/>
+              <line x1="709" y1="216" x2="709" y2="246" stroke="#60a5fa" stroke-width="1.8" marker-end="url(#arr2-blue)"/>
+
+              <!-- Stage 2 Box C: Review & Approvals -->
+              <rect x="340" y="250" width="480" height="88" rx="10" fill="#161d2d" stroke="#2c3a52" stroke-width="1.5"/>
+              <text x="580" y="279" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13.5" font-weight="700">Expiring Review Links &amp; Optional Approvals</text>
+              <text x="580" y="301" text-anchor="middle" fill="#cbd5e1" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Password-protected screening links with frame-accurate comments</text>
+              <text x="580" y="321" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11">19 approval switches start off &mdash; turn on only the gates you want</text>
+
+              <!-- Bottom note inside Vault -->
+              <text x="580" y="359" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11">Nothing becomes public until you explicitly publish it</text>
+
+              <!-- Distributor bus: Stage 2 -> Stage 3 -->
+              <line x1="842" y1="222" x2="876" y2="222" stroke="#fbbf24" stroke-width="2.2"/>
+              <line x1="876" y1="105" x2="876" y2="339" stroke="#f59e0b" stroke-width="1.75"/>
+              <line x1="876" y1="105" x2="908" y2="105" stroke="#fbbf24" stroke-width="1.75" marker-end="url(#arr2-amber)"/>
+              <line x1="876" y1="183" x2="908" y2="183" stroke="#fbbf24" stroke-width="1.75" marker-end="url(#arr2-amber)"/>
+              <line x1="876" y1="261" x2="908" y2="261" stroke="#fbbf24" stroke-width="1.75" marker-end="url(#arr2-amber)"/>
+              <line x1="876" y1="339" x2="908" y2="339" stroke="#fbbf24" stroke-width="1.75" marker-end="url(#arr2-amber)"/>
+
+              <!-- Stage 3: 4 Destination Cards -->
+              <rect x="912" y="74" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="1128" y="74" width="4" height="62" rx="2" fill="#f59e0b"/>
+              <text x="1018" y="101" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Public Watch &amp; Embeds</text>
+              <text x="1018" y="120" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Your catalog &amp; websites</text>
+
+              <rect x="912" y="152" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="1128" y="152" width="4" height="62" rx="2" fill="#f59e0b"/>
+              <text x="1018" y="179" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">PeerTube HLS</text>
+              <text x="1018" y="198" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Self-hosted streaming</text>
+
+              <rect x="912" y="230" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="1128" y="230" width="4" height="62" rx="2" fill="#f59e0b"/>
+              <text x="1018" y="257" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Social Channels</text>
+              <text x="1018" y="276" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">YouTube, LinkedIn &amp; more</text>
+
+              <rect x="912" y="308" width="220" height="62" rx="10" fill="#131926" stroke="#2c3a52" stroke-width="1.5"/>
+              <rect x="1128" y="308" width="4" height="62" rx="2" fill="#10b981"/>
+              <text x="1018" y="335" text-anchor="middle" fill="#f8fafc" font-family="Public Sans, system-ui, sans-serif" font-size="13" font-weight="700">Portable Archive Export</text>
+              <text x="1018" y="354" text-anchor="middle" fill="#94a3b8" font-family="Public Sans, system-ui, sans-serif" font-size="11.5">Media, hashes &amp; metadata</text>
+            </svg>
+          </div>
+          <figcaption class="arch-caption">Every upload, import, recording, and live replay enters your private vault first&mdash;with original masters separated from viewing copies and outgoing channels.</figcaption>
+        </figure>
+      </div>
+
+      <div class="stack-wrap">
+        <h3 class="stack-heading">Under the hood</h3>
+        <div class="stack-grid">
+          <article class="stack-card">
+            <h4>Python</h4>
+            <p>Runs the web app, private library vault, SQLite database, migration tools, approval gates, and background delivery workers.</p>
+          </article>
+          <article class="stack-card">
+            <h4>TypeScript</h4>
+            <p>Powers the browser player, Record Studio, Live Studio, timeline editor, and consolidated analytics screens.</p>
+          </article>
+          <article class="stack-card">
+            <h4>Rust desktop launcher</h4>
+            <p>Starts your local CuePorch service cleanly and opens it in your default browser with zero background clutter.</p>
+          </article>
+          <article class="stack-card">
+            <h4>Multi-arch Docker container</h4>
+            <p>Official Intel/AMD and ARM container image built for non-root hosting, persistent storage, and automated health checks.</p>
+          </article>
         </div>
-        <div>
-          <pre class="code-block"><span class="c"># Verify vault hashes &amp; export a portable archive</span>
-python cueporch.py verify COLLECTION
-python export_institution.py
-
-<span class="c"># Discover Vimeo Event Series (JSON inventory fallback stays supported)</span>
-POST /api/migration/event-series/discover
-
-<span class="c"># Pull the published server container image (1.0.0, linux/amd64 + linux/arm64)</span>
-docker pull ghcr.io/forkcommons/cueporch:1.0.0
-
-<span class="c"># Issue an optional timed screening session for a partner site</span>
-POST /api/grants/&lt;uid&gt;/session
-Authorization: Bearer &lt;grant secret&gt;
-<span class="c"># =&gt; { "embed": "/screen/...", "expires": &lt;unix time&gt; }</span></pre>
-        </div>
+        <p class="stack-more">Want every runtime detail and Mermaid sequence diagram? <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">Read docs/architecture.md &rarr;</a></p>
       </div>
     </div>
   </section>
@@ -387,13 +653,13 @@ Authorization: Bearer &lt;grant secret&gt;
     <div class="wrap">
       <div class="section-head">
         <h2>Two-track manual, architecture diagrams, and operations runbooks.</h2>
-        <p>Start with the plain-English workflow guide or jump straight to deployment and integration details&mdash;every document is versioned beside the code.</p>
+        <p>Start with the plain-English workflow guide or jump straight to deployment and integration details&mdash;every document lives right beside the code.</p>
       </div>
       <div class="docs-grid">
         <article class="doc-card">
           <span class="doc-kicker">User manual &middot; Two tracks</span>
           <h3>Non-Technical &amp; Technical guides</h3>
-          <p>Part 1 walks station operators, creators, reviewers, and viewers through everyday workflows in plain English. Part 2 covers CLI flags, self-hosting, OAuth, Vimeo Series discovery, configuration, diagnostics, and recovery.</p>
+          <p>Part 1 walks creators, station staff, reviewers, and viewers through everyday workflows in plain English. Part 2 covers self-hosting, setup flags, integrations, diagnostics, and recovery.</p>
           <div class="doc-links">
             <a class="doc-link" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md#part-1-non-technical-user-guide">Part 1: Non-Technical Guide</a>
             <a class="doc-link" href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md#part-2-technical-user-guide">Part 2: Technical Guide</a>
@@ -401,20 +667,20 @@ Authorization: Bearer &lt;grant secret&gt;
         </article>
         <article class="doc-card">
           <span class="doc-kicker">Architecture</span>
-          <h3>Runtime &amp; data-flow Mermaid diagrams</h3>
-          <p>See the desktop and server deployment topology, identity-versus-permission boundaries, media and live pipelines, Vimeo Series discovery, LinkedIn Live archive publishing, and social reporting.</p>
+          <h3>System &amp; data-flow diagrams</h3>
+          <p>Explore the desktop and server deployment topology, permission boundaries, media and live pipelines, Vimeo Series recovery, and social publishing workflows.</p>
           <a class="doc-link" href="https://github.com/forkcommons/CuePorch/blob/main/docs/architecture.md">Open docs/architecture.md</a>
         </article>
         <article class="doc-card">
           <span class="doc-kicker">Operations</span>
           <h3>Deploy, upgrade, back up &amp; recover</h3>
-          <p>Run the HTTPS server stack with the GHCR container, Docker Compose, or systemd; bootstrap the first Owner; configure SMTP and trusted proxies; and back up volumes and workspace state.</p>
+          <p>Set up HTTPS hosting with Docker Compose or systemd, configure email and reverse proxies, schedule backups, and follow step-by-step upgrade and rollback guides.</p>
           <a class="doc-link" href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Open OPERATIONS.md</a>
         </article>
         <article class="doc-card">
           <span class="doc-kicker">Release status</span>
-          <h3>1.0.0 proof, signatures &amp; limits</h3>
-          <p>Inspect exact package bytes, SHA-256 hashes, signing and notarization runs, container smoke tests, CI evidence, and the honest verification boundaries for every release.</p>
+          <h3>Verification, signatures &amp; limits</h3>
+          <p>Inspect full package sizes, SHA-256 checksums, signing and notarization records, test logs, and the complete feature parity table for every release.</p>
           <a class="doc-link" href="https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md">Open docs/release-status.md</a>
         </article>
       </div>
@@ -434,13 +700,13 @@ Authorization: Bearer &lt;grant secret&gt;
     <div class="wrap">
       <div class="section-head">
         <h2>Download CuePorch 1.0.0 or deploy on your server.</h2>
-        <p>Run the desktop app for a private loopback library in your system browser, or pull the published server container for your team and public catalog.</p>
+        <p>Install the desktop app for a private library on your own computer, or pull the official container image for your team and public catalog.</p>
       </div>
       <div class="install-grid">
         <div class="install-card">
           <h3>Windows x64</h3>
           <p>Signed Setup EXE (69,214,456 bytes). Install and launch CuePorch from the Start menu.</p>
-          <span class="install-meta">4-binary Azure Trusted Signing <code>Valid</code> &middot; SHA-256 <code>f7576f6a&hellip;5980468</code></span>
+          <span class="install-meta">Azure Trusted Signing &middot; SHA-256 <code>f7576f6a&hellip;5980468</code></span>
           <a class="btn-block" href="https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/CuePorch-1.0.0-Windows-x64-Setup.exe">Download Windows</a>
         </div>
         <div class="install-card">
@@ -452,7 +718,7 @@ Authorization: Bearer &lt;grant secret&gt;
         <div class="install-card">
           <h3>Ubuntu amd64</h3>
           <p>Install (106,384,026 bytes) with <code>sudo apt install ./cueporch_1.0.0_amd64.deb</code>.</p>
-          <span class="install-meta">Hosted Native CI PASS &middot; SHA-256 <code>8d93e713&hellip;5ecd771</code></span>
+          <span class="install-meta">Debian package &middot; SHA-256 <code>8d93e713&hellip;5ecd771</code></span>
           <a class="btn-block" href="https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/cueporch_1.0.0_amd64.deb">Download Linux</a>
         </div>
       </div>
@@ -468,62 +734,53 @@ Authorization: Bearer &lt;grant secret&gt;
 
       <div class="split-2 server-split" id="server">
         <div class="panel">
-          <h3>Self-hosted server stack: GHCR container, Compose &amp; systemd</h3>
-          <p>Pull the published native multi-arch (<code>linux/amd64</code> + <code>linux/arm64</code>) server image or run <code>./deploy/setup-server.sh</code> to generate a hardened <code>vps</code> (Caddy HTTPS) or <code>tailscale</code> deployment bundle. Bootstrap the first Owner with <code>init_owner.py</code>, test SMTP with <code>deploy/test_smtp.py</code>, and take live-safe snapshots with <code>deploy/recovery.py</code>.</p>
+          <h3>Self-hosted server stack: Docker, Compose &amp; systemd</h3>
+          <p>Pull the official multi-architecture server image (Intel/AMD and ARM) or launch the full Compose bundle with Caddy automatic HTTPS and PeerTube. Prefer native Linux hosting? Use the included systemd unit.</p>
           <ul class="clean-list">
-            <li><code>ghcr.io/forkcommons/<wbr>cueporch:1.0.0</code> &mdash; native multi-arch index with a multi-stage non-root runtime, <code>/data</code> volume and built-in healthcheck.</li>
-            <li><code>deploy/cueporch.service</code> &mdash; systemd unit for hosts that prefer native process supervision.</li>
-            <li>Container builds are smoke-tested in CI against <code>/healthz</code> and <code>/ready</code> before publication.</li>
+            <li><code>ghcr.io/forkcommons/<wbr>cueporch:1.0.0</code> &mdash; non-root container with persistent storage and built-in health checks.</li>
+            <li>Interactive setup wizard configures either a public Cloud VPS or a private Tailscale deployment.</li>
+            <li>Step-by-step hosting, email checks, and backup commands live in <a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">OPERATIONS.md</a>.</li>
           </ul>
         </div>
-        <pre class="code-block"><span class="c"># Pull the published server container (linux/amd64 + linux/arm64, multi-arch)</span>
+        <pre class="code-block"><span class="c"># Pull the published server container (linux/amd64 + linux/arm64)</span>
 docker pull ghcr.io/forkcommons/cueporch:1.0.0
 
-<span class="c"># Or run the full Compose stack (Caddy + PeerTube + CuePorch)</span>
+<span class="c"># Or launch the full Compose stack (Caddy + PeerTube + CuePorch)</span>
 docker compose -f deploy/compose.server.yml pull
 docker compose -f deploy/compose.server.yml up -d
 
-<span class="c"># Confirm liveness and readiness</span>
-curl -fsS http://127.0.0.1:19001/healthz
-curl -fsS http://127.0.0.1:19001/ready</pre>
+<span class="c"># Check server health</span>
+curl -fsS http://127.0.0.1:19001/healthz</pre>
       </div>
     </div>
   </section>
 
-  <!-- STATUS & HONEST LIMITS -->
+  <!-- TRUST & TRANSPARENCY -->
   <section class="section" id="status">
     <div class="wrap">
       <div class="section-head">
-        <h2>Hardened for real deployments, verified honestly.</h2>
-        <p>Release <code>v1.0.0</code> (commit <code>dbd45c0</code>, December 21&ndash;22, 2026). Exact package bytes, SHA-256 hashes, signing runs, and parity closeout are published in <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md">docs/release-status.md</a> and <a href="https://github.com/forkcommons/CuePorch/blob/main/evidence/ACCEPTANCE.md">ACCEPTANCE.md</a>.</p>
+        <h2>Built to own. Verified in the open.</h2>
+        <p>No mystery black boxes or surprise lock-in. Every download, checksum, limitation, and governance policy is published right in the repository.</p>
       </div>
       <div class="status-grid">
-        <div class="panel">
-          <h3><span class="badge badge-ok">Observed</span> 1.0.0 proof</h3>
-          <ul class="clean-list">
-            <li>Published native multi-arch GHCR server image <code>ghcr.io/forkcommons/<wbr>cueporch:1.0.0</code> and <code>:latest</code> (<code>linux/amd64</code> + <code>linux/arm64</code>, Container CI <code>50986086382</code>) alongside 4-binary Azure-signed Windows (<code>50986791935</code> / <code>50987040894</code>), Apple-notarized &amp; stapled macOS (<code>50986201841</code>), and Ubuntu <code>.deb</code> (<code>50986138189</code>).</li>
-            <li>3-platform full installed suite (<code>native.yml</code> <code>suite=full</code>, run <code>50927147159</code>) passed across Windows 2025 (<code>16m 53s</code>), macOS 15 (<code>30m 58s</code>), and Ubuntu 24.04 (<code>23m 30s</code>). Exact-commit Acceptance CI run <code>50986073664</code> is completing on <code>dbd45c0</code> (Wave 2 <code>c2c95b1</code> PASS <code>50906392204</code>; <code>5d731d7</code> PASS <code>50927141887</code>).</li>
-            <li>All 7 live trial items passed on Ubuntu (<code>v1.0.0-rc1 &rarr; v1.0.0</code>): real <code>0.9.0 &rarr; 1.0.0</code> upgrade + automatic <code>0700</code>/<code>0600</code> backup + rollback; <code>setup_wizard.py</code> + Caddy HTTPS + Windows Playwright; STARTTLS SMTP + invite/verify/reset; 152&ndash;192 MiB chunked uploads across all 3 surfaces; live RTMP &rarr; HLS &rarr; replay; synthesized Vimeo migration; and live-upload <code>recovery.py</code> restore.</li>
-            <li>All 177 parity rows carry final dispositions: <strong>75 Evidence, 92 Partial, 8 Decision, 2 Legacy, 0 Open</strong>.</li>
-          </ul>
-        </div>
-        <div class="panel">
-          <h3><span class="badge badge-warn">Limits</span> Scope matters</h3>
-          <ul class="clean-list list-muted">
-            <li>Third-party SaaS OAuth connectors (Vimeo, LinkedIn, YouTube, CRM, commerce) are exercised against simulated fixtures unless operator-configured.</li>
-            <li>Live RTMP relay requires MediaMTX <code>&gt;= 1.21.1</code> and a connected PeerTube control plane for event provisioning and standard RTMP replay retention.</li>
-            <li>Optional local AI models, commercial DRM license servers (Widevine, PlayReady, FairPlay), VR180/Dolby Vision hardware playback, and multi-WAN high-concurrency streaming require separate setup or remain outside automated coverage.</li>
-            <li>Paid storefronts/subscriptions/OTT apps are retired (Dec 3 decision); Cloudflare Tunnel is deferred post-1.0 because streamed video requires a separate media origin.</li>
-          </ul>
-        </div>
-        <div class="panel">
-          <h3><span class="badge badge-warn">Rollback</span> Upgrades &amp; support</h3>
-          <ul class="clean-list list-muted">
-            <li><code>0.9.x</code> remains the supported rollback baseline for <code>1.0.0</code>; follow the <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-server.md#rolling-back-from-100-to-090">1.0.0 &rarr; 0.9.0 rollback guide</a> and always take a <code>deploy/recovery.py</code> snapshot before upgrading.</li>
-            <li>Rehearse production Vimeo and LinkedIn OAuth and large library cutovers on copies first.</li>
-            <li>Security disclosures are governed by <a href="https://github.com/forkcommons/CuePorch/blob/main/SECURITY.md">SECURITY.md</a>; third-party notices in <a href="https://github.com/forkcommons/CuePorch/blob/main/NOTICES.md">NOTICES.md</a>.</li>
-          </ul>
-        </div>
+        <article class="panel status-card">
+          <h3><span class="badge badge-ok">Verified</span> Signed &amp; verifiable downloads</h3>
+          <p>Windows installers are signed with Azure Trusted Signing, macOS packages are Developer ID signed, notarized, and stapled, and container images publish native Intel/AMD and ARM builds alongside full SHA-256 checksums.</p>
+          <a class="status-link" href="https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md">View checksums &amp; release status &rarr;</a>
+        </article>
+        <article class="panel status-card">
+          <h3><span class="badge badge-new">Transparent</span> Honest scope in plain English</h3>
+          <p>External connectors like Vimeo, LinkedIn, and YouTube use your own accounts and API keys. Optional local AI tools, live RTMP relays, and commercial DRM servers stay outside the core install&mdash;so we document what&rsquo;s built in and what requires separate setup.</p>
+          <a class="status-link" href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Read setup requirements &rarr;</a>
+        </article>
+        <article class="panel status-card">
+          <h3><span class="badge badge-ok">Open Source</span> Safe upgrades &amp; open governance</h3>
+          <p>CuePorch backs up your library automatically before upgrading and keeps a documented rollback path to <code>0.9.x</code>. Licensed AGPL-3.0-or-later with transparent security disclosure and third-party notices.</p>
+          <div class="status-links">
+            <a class="status-link" href="https://github.com/forkcommons/CuePorch/blob/main/SECURITY.md">Security policy</a>
+            <a class="status-link" href="https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-server.md#rolling-back-from-100-to-090">Rollback guide</a>
+          </div>
+        </article>
       </div>
     </div>
   </section>
