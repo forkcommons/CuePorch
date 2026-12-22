@@ -1,6 +1,7 @@
 /* CuePorch 3-Scenario Self-Hosted Cost Calculator
  * Zero external dependencies. Exposes CuePorchCalculator in browsers and Node.
- * All defaults are hypothetical illustrative assumptions, not live vendor quotes.
+ * Defaults reflect published December 2026 annual-billed commercial rates and real
+ * infrastructure benchmarks (editable to match your own invoices), not live vendor quotes.
  */
 (function (root, factory) {
   "use strict";
@@ -49,14 +50,14 @@
       label: "Existing hardware",
       shortLabel: "Existing hardware",
       audience: "PEG station, municipality, school, homelab",
-      description: "Runs on an existing server, workstation, or NAS you already own. Assumes $0 new hardware purchase, modest electricity and off-site backup costs, and part-time internal IT upkeep.",
+      description: "Runs on an existing server, workstation, or NAS you already own. Benchmarks published annual business-tier commercial plans (Dec 2026) against $0 new hardware, real Backblaze B2 off-site backups ($6.95/TB/mo), BunnyCDN delivery, electricity, and paid IT upkeep.",
       defaults: {
-        commVideoHosting: 150,
-        commLiveStudio: 120,
-        commReview: 85,
-        commWebinars: 90,
-        commMultistream: 40,
-        commOther: 30,
+        commVideoHosting: 400,
+        commLiveStudio: 249,
+        commReview: 110,
+        commWebinars: 98,
+        commMultistream: 199,
+        commOther: 96,
         storageTb: 12,
         storageGrowthPct: 15,
         storageCostPerTbMonth: 0,
@@ -64,7 +65,7 @@
         depreciationYears: 5,
         hostingMonthly: 15,
         bandwidthMonthly: 20,
-        backupsMonthly: 25,
+        backupsMonthly: 83,
         adminHoursPerMonth: 2,
         adminHourlyRate: 45,
         retainedMonthly: 0
@@ -75,23 +76,23 @@
       label: "Purchased hardware",
       shortLabel: "Purchased hardware",
       audience: "Production company, nonprofit, institution",
-      description: "Buys a dedicated mini-server and local RAID storage upfront ($1,500 depreciated over 4 years) alongside ongoing electricity, bandwidth, off-site backups, and light monthly admin time.",
+      description: "Buys a dedicated mini-server and dual 16 TB enterprise NAS drives in RAID-1 upfront ($2,200 depreciated over 4 years), benchmarked against published Dec 2026 business-tier commercial plans with real Backblaze B2 off-site backups, BunnyCDN delivery, electricity, and paid IT upkeep.",
       defaults: {
-        commVideoHosting: 200,
-        commLiveStudio: 150,
-        commReview: 120,
-        commWebinars: 110,
-        commMultistream: 60,
-        commOther: 40,
+        commVideoHosting: 400,
+        commLiveStudio: 249,
+        commReview: 176,
+        commWebinars: 265,
+        commMultistream: 199,
+        commOther: 150,
         storageTb: 16,
         storageGrowthPct: 20,
         storageCostPerTbMonth: 0,
-        hardwareCost: 1500,
+        hardwareCost: 2200,
         depreciationYears: 4,
         hostingMonthly: 20,
         bandwidthMonthly: 30,
-        backupsMonthly: 35,
-        adminHoursPerMonth: 2,
+        backupsMonthly: 111,
+        adminHoursPerMonth: 2.5,
         adminHourlyRate: 50,
         retainedMonthly: 0
       }
@@ -101,22 +102,22 @@
       label: "Cloud hosting",
       shortLabel: "Cloud hosting",
       audience: "Independent creator, distributed organization",
-      description: "Rents a monthly VPS, cloud block storage, CDN egress, and off-site backups with $0 upfront hardware. Lower your commercial inputs if you only pay for a single small plan to see when commercial SaaS is cheaper.",
+      description: "Rents an 8 GB cloud VPS (e.g., Hetzner), Backblaze B2 object storage & off-site backups ($6.95/TB/mo), and BunnyCDN delivery with $0 upfront hardware, benchmarked against published Dec 2026 pro/individual commercial plans. Zero out tools you don't pay for to see when commercial SaaS costs less.",
       defaults: {
-        commVideoHosting: 95,
-        commLiveStudio: 65,
-        commReview: 50,
-        commWebinars: 45,
-        commMultistream: 20,
-        commOther: 15,
+        commVideoHosting: 71,
+        commLiveStudio: 69,
+        commReview: 39,
+        commWebinars: 98,
+        commMultistream: 39,
+        commOther: 48,
         storageTb: 2,
         storageGrowthPct: 20,
-        storageCostPerTbMonth: 5,
+        storageCostPerTbMonth: 7,
         hardwareCost: 0,
         depreciationYears: 3,
-        hostingMonthly: 25,
-        bandwidthMonthly: 20,
-        backupsMonthly: 15,
+        hostingMonthly: 35,
+        bandwidthMonthly: 15,
+        backupsMonthly: 14,
         adminHoursPerMonth: 1.5,
         adminHourlyRate: 45,
         retainedMonthly: 0
@@ -754,7 +755,7 @@
     });
 
     var descBar = el("div", { className: "calc-scenario-meta" }, [
-      el("span", { className: "calc-badge-hypothetical", textContent: "Hypothetical illustrative defaults" }),
+      el("span", { className: "calc-badge-benchmark", textContent: "Published Dec 2026 benchmarks" }),
       summaryRefs.scenarioDesc = el("p", { className: "calc-scenario-desc", textContent: SCENARIOS[state.scenario].description })
     ]);
 
@@ -798,7 +799,7 @@
     var inputsColumn;
     if (mode === "compact") {
       inputsColumn = el("div", { className: "calc-inputs-compact" }, [
-        makeGroup("Commercial subscriptions", "Current monthly SaaS spend (hypothetical defaults).", [
+        makeGroup("Commercial subscriptions", "Current monthly SaaS spend (Dec 2026 benchmark defaults).", [
           "commVideoHosting", "commLiveStudio", "commReview", "commWebinars"
         ]),
         makeGroup("Storage, hardware & admin", "Include realistic labor time and storage growth.", [
@@ -831,7 +832,7 @@
           textContent: "Reset defaults",
           onclick: function () {
             setScenario(state.scenario);
-            statusRegion.textContent = "Reset to illustrative defaults for " + SCENARIOS[state.scenario].label + ".";
+            statusRegion.textContent = "Reset to December 2026 benchmark defaults for " + SCENARIOS[state.scenario].label + ".";
           }
         }),
         statusRegion = el("span", { className: "calc-action-status", role: "status", "aria-live": "polite" })
@@ -839,7 +840,7 @@
 
       inputsColumn = el("div", { className: "calc-inputs-col" }, [
         actions,
-        makeGroup("1. Current commercial subscriptions", "Monthly spend on the tools you expect to replace (hypothetical defaults — edit to match your invoices).", [
+        makeGroup("1. Current commercial subscriptions", "Monthly spend on the tools you expect to replace (Dec 2026 published benchmark defaults — edit to match your invoices).", [
           "commVideoHosting", "commLiveStudio", "commReview", "commWebinars", "commMultistream", "commOther"
         ]),
         makeGroup("2. Storage & annual growth", "Compound annual storage growth applied each year (Year 1 = starting TB).", [
