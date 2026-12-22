@@ -373,15 +373,34 @@ def _read_existing_schema_state(db_path):
 
 
 def _backup_sqlite_file(src_path, dst_path, *, expected_version=None):
+    dst = Path(dst_path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(dst), flags, 0o600)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        _chmod_if_possible(dst, 0o600)
     with closing(sqlite3.connect(src_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as src:
         src.execute("PRAGMA busy_timeout=30000")
-        with closing(sqlite3.connect(dst_path, timeout=30)) as dst:
-            src.backup(dst)
-            dst.commit()
-    with closing(sqlite3.connect(dst_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as check:
+        with closing(sqlite3.connect(dst, timeout=30)) as target:
+            src.backup(target)
+            # Switch backed-up DB out of WAL so read-only checks and archive storage
+            # leave no -wal/-shm sidecars behind.
+            target.execute("PRAGMA journal_mode=DELETE")
+            target.commit()
+    _chmod_if_possible(dst, 0o600)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{dst}{suffix}")
+        if sidecar.exists():
+            _chmod_if_possible(sidecar, 0o600)
+    with closing(sqlite3.connect(dst.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as check:
         integrity = [row[0] for row in check.execute("PRAGMA integrity_check").fetchall()]
         if integrity != ["ok"]:
-            raise RuntimeError(f"integrity_check failed for {dst_path.name}: {integrity!r}")
+            raise RuntimeError(f"integrity_check failed for {dst.name}: {integrity!r}")
         if expected_version is not None:
             backed_version = int(check.execute("PRAGMA user_version").fetchone()[0])
             if backed_version != expected_version:
