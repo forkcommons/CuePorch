@@ -8,11 +8,11 @@ All **177 tracked rows** in [`reports/VIMEO-PARITY-CHECKLIST.md`](../reports/VIM
 
 | Status | Count | Meaning and tracked rows |
 | --- | ---: | --- |
-| `Evidence` | 73 | Covered by automated/installed receipts on tested builds |
+| `Evidence` | 75 | Covered by automated/installed receipts and `v1.0.0` release/closeout evidence (`R.05`, `R.06` closed) |
 | `Partial` | 92 | Implemented or narrowly verified; operator-verified where live vendor tenants, WAN load, DRM/VR hardware, or unexercised installed paths apply |
 | `Decision` | 8 | Retired commerce/OTT and announced-only dispositions (`T.03`, `T.05`, `12.05`, `13.05`, `15.01`, `15.10`, `16.04`, `17.03`) |
 | `Legacy` | 2 | Transition/export obligations for retired Vimeo workflows (`T.01`, `T.02`) |
-| `Open` | 2 | Release closeout gates (`R.05`, `R.06`) |
+| `Open` | 0 | No open parity or release-closeout gates remain |
 | **Total** | **177** | Exact row count in `reports/VIMEO-PARITY-CHECKLIST.md` |
 
 ### What CuePorch 1.0.0 promises (and what stays beta / out of scope)
@@ -23,7 +23,36 @@ All **177 tracked rows** in [`reports/VIMEO-PARITY-CHECKLIST.md`](../reports/VIM
 
 ---
 
-## CuePorch 0.9.0 (Published December 20, 2026)
+## CuePorch 1.0.0 (Published December 21–22, 2026)
+
+Public release tag [`v1.0.0`](https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0) points to commit `dbd45c011804b96bc690beb17fed798c299be9ae` (`dbd45c0`, tree `223d1125d2185b6fc9f3573924f3040bb9723410`).
+
+### Source verification
+
+- **Exact-commit Acceptance CI (`50986073664`):** [Acceptance CI `50986073664`](https://github.com/forkcommons/CuePorch/actions/runs/50986073664) is completing on `dbd45c0` (previous Wave 2 `c2c95b1` PASS [`50906392204`](https://github.com/forkcommons/CuePorch/actions/runs/50906392204); `5d731d7` PASS [`50927141887`](https://github.com/forkcommons/CuePorch/actions/runs/50927141887)).
+- **3-Platform Full Installed Suite (`native.yml` `suite=full`, run `50927147159`):** [Run `50927147159`](https://github.com/forkcommons/CuePorch/actions/runs/50927147159) passed across Windows 2025 (`16m 53s`), macOS 15 (`30m 58s`), and Ubuntu 24.04 (`23m 30s`).
+- **Mechanical release verifier command:** `python packaging/verify_release.py --version 1.0.0 --require-arches amd64,arm64`
+
+### Release assets and container image
+
+| Asset | Bytes | SHA-256 | Signing / Verification |
+| --- | ---: | --- | --- |
+| `CuePorch-1.0.0-Windows-x64-Setup.exe` | 69,214,456 | `f7576f6af84498d07de4f1b5725c88c7854aabc7873929d32ae0a6cbe5980468` | 4-binary Azure Trusted Signing `Valid` ([run `50986791935`](https://github.com/scottconverse/civiccast/actions/runs/50986791935)) · `signed-windows-acceptance` PASS ([run `50987040894`](https://github.com/forkcommons/CuePorch/actions/runs/50987040894)) |
+| `CuePorch-1.0.0-macOS-arm64.pkg` | 65,530,436 | `e8e02eb6f5e54719281ee614f08a09a6fadb12f02d03ea6838cb6497dc18b38c` | Developer ID signed, Apple notarized & stapled ([signing run `50986201841`](https://github.com/scottconverse-apps/cueporch-macos-signing/actions/runs/50986201841)) |
+| `cueporch_1.0.0_amd64.deb` | 106,384,026 | `8d93e71354b421098c2f55bb4bd2f528f79a6d53bc01835fe00d80bd05ecd771` | Hosted Native CI PASS ([run `50986138189`](https://github.com/forkcommons/CuePorch/actions/runs/50986138189)) |
+| `ghcr.io/forkcommons/cueporch:1.0.0` & `:latest` | OCI multi-arch index (`linux/amd64` + `linux/arm64`) | Published on GHCR | Multi-arch container build & publish ([Container CI `50986086382`](https://github.com/forkcommons/CuePorch/actions/runs/50986086382)) |
+
+### What changed and what was verified in 1.0.0
+
+- **Unified chunked uploads & schema v2 upgrade guard (PR #394, `62e3308`):** Resumable multi-chunk upload session API (`/api/library/uploads/sessions`) across all 3 media surfaces (`upload`, `replace_version`, `alternate_audio`), plus fail-closed `PRAGMA user_version` forward guard and automatic verified `0700`/`0600` pre-migration backups (`<data_dir>/backups/pre-schema-2-*/`, including `organization.sqlite` when present).
+- **Guided deployment, Docker Caddyfile, SMTP diagnostics & hardened recovery (PR #393, `b1b97f0`):** Added `deploy/setup-server.sh` / `deploy/setup_wizard.py` (`0600` `.env`, `vps`/`tailscale` tracks), `deploy/Caddyfile.docker.example` (`cueporch:19001`), password-redacting `deploy/test_smtp.py`, and online `deploy/recovery.py` snapshots with `collection/.catalog.lock`, `PRAGMA integrity_check`, `SHA256SUMS.txt`, and `snapshot.json`.
+- **Secondary Studio & Team UI polish (PR #395, `ca5e7b4`) & Wave 2 security hardening (PR #397, `c2c95b1`):** Extended Dark/Light Mode and WCAG 2.2 AA polish across secondary Studio and Team pages (`analytics_dashboard`, `live_events`, `migration_screen`, `record_studio`, `video_details`, `workspace_presets`, Team settings/policies) and hardened upload containment, backups, setup wizard, and Compose.
+- **Native installed-suite fixes (PR #398, `5d731d7`) & live trial findings (PR #399, `dbd45c0`):** Resolved 3 `installed_matrix.py` checks (`analytics`, `audience`, `alternate-audio`), fixed Compose v2.40.3 profile interpolation in `setup_wizard.py`, fixed custom `--port` Caddy upstream rendering to always target `cueporch:19001`, eliminated WAL/SHM `0644` backup sidecars in `institution.py` and `deploy/recovery.py`, and bumped default container image tags to `1.0.0`.
+- **Live Trial (`v1.0.0-rc1 -> v1.0.0`, `linuxbox`):** All 7 trial items passed — real `0.9.0 -> 1.0.0-rc1` upgrade + automatic `0700`/`0600` pre-migration backup + rollback to `0.9.0`; `setup_wizard.py` + Docker Caddy HTTPS + Windows Playwright playback; STARTTLS SMTP `test_smtp.py` + invite/verify/reset; 152–192 MiB chunked uploads across upload/replace/alternate-audio; live RTMP -> HLS -> replay; synthesized Vimeo migration; and live-upload `deploy/recovery.py` backup -> restore -> Playwright playback. All 3 trial findings were fixed in PR #399 (`dbd45c0`).
+
+---
+
+## CuePorch 0.9.0 (Previous Release — Published December 20, 2026)
 
 Public release tag [`v0.9.0`](https://github.com/forkcommons/CuePorch/releases/tag/v0.9.0) points to commit `9fdd186711f251cd29ed16d952f3e873a95ead0e` (tree `fa506692d3a960b57f1d3d3a63981a13a2f628b0`).
 
