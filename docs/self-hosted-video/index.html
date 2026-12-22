@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build your own video platform. | CuePorch Self-Hosted Video</title>
+<meta name="description" content="Deploy CuePorch 1.0.0 on your own hardware or VPS. AGPL-3.0 source code, multi-arch ghcr.io/forkcommons/cueporch:1.0.0 container, single /data volume, guided Caddy or Tailscale HTTPS setup, optional PeerTube v8.3.2 profile, systemd, and verified backups.">
+<meta property="og:title" content="Build your own video platform. | CuePorch Self-Hosted Video">
+<meta property="og:description" content="Multi-arch Docker image (linux/amd64 + linux/arm64), non-root container, single /data volume, guided HTTPS setup, optional PeerTube v8.3.2, systemd, and private locally hosted desktop option.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#0b0f17">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/subpages.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="sub-header">
+  <div class="sub-header-inner">
+    <a class="brand" href="../" aria-label="CuePorch home">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect width="24" height="24" rx="6" fill="#275fe9"/>
+        <path d="M9.5 7.2v9.6L17.5 12 9.5 7.2Z" fill="#ffffff"/>
+      </svg>
+      CuePorch
+    </a>
+    <nav class="sub-nav" aria-label="Primary">
+      <a href="../">Home</a>
+      <a href="../vimeo-alternative/">Vimeo Alternative</a>
+      <a href="../live-studio/">Live Studio</a>
+      <a href="../public-media/">Public Media</a>
+      <a href="../self-hosted-video/" aria-current="page">Self-Hosted</a>
+      <a href="../costs/">Cost Calculator</a>
+    </nav>
+    <div class="sub-header-cta">
+      <a class="btn-nav-primary" href="../#install">Download</a>
+      <button type="button" class="sub-menu-toggle" aria-expanded="false" aria-controls="mobile-nav-drawer">Menu</button>
+    </div>
+  </div>
+  <div class="sub-mobile-drawer" id="mobile-nav-drawer">
+    <nav class="sub-mobile-links" aria-label="Mobile navigation">
+      <a href="../">Home</a>
+      <a href="../vimeo-alternative/">Vimeo Alternative</a>
+      <a href="../live-studio/">Live Studio</a>
+      <a href="../public-media/">Public Media</a>
+      <a href="../self-hosted-video/" aria-current="page">Self-Hosted</a>
+      <a href="../costs/">Cost Calculator</a>
+      <a href="../#install">Download v1.0.0</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="sub-hero">
+    <div class="sub-hero-inner">
+      <div class="sub-hero-narrow">
+        <div class="sub-breadcrumb">
+          <a href="../">CuePorch</a>
+          <span aria-hidden="true">/</span>
+          <span>Self-Hosted Video</span>
+        </div>
+        <div class="sub-eyebrow">
+          <span class="status-dot" aria-hidden="true"></span>
+          ghcr.io/forkcommons/cueporch:1.0.0 &middot; AGPL-3.0
+        </div>
+        <h1>Build your own video platform.</h1>
+        <p class="sub-hero-lede">One clean non-root container, one persistent <code>/data</code> volume, inspectable open-source code, and clear operational tools for Docker, homelabs, VPS hosting, systemd, or a private desktop workstation.</p>
+        <p class="sub-hero-note">CuePorch is free and open-source software (AGPL-3.0). Hosting, storage, domain names, email delivery, and optional services remain the operator&rsquo;s responsibility.</p>
+        <div class="sub-cta-row">
+          <a class="btn-primary" href="#deploy">Jump to deployment</a>
+          <a class="btn-secondary" href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Read OPERATIONS.md</a>
+        </div>
+      </div>
+
+      <div class="hero-facts" aria-label="Container and runtime highlights">
+        <div class="fact-card">
+          <span class="fact-label">Container Image</span>
+          <span class="fact-value">linux/amd64 + linux/arm64</span>
+          <span class="fact-sub"><code>ghcr.io/forkcommons/cueporch:1.0.0</code></span>
+        </div>
+        <div class="fact-card">
+          <span class="fact-label">Runtime Posture</span>
+          <span class="fact-value">Non-root, single /data volume</span>
+          <span class="fact-sub">Built-in health checks and owner-only secret files</span>
+        </div>
+        <div class="fact-card">
+          <span class="fact-label">Upload Limits</span>
+          <span class="fact-value">Resumable uploads</span>
+          <span class="fact-sub">Configurable file-size limits (8 GiB default)</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Deployment tracks -->
+  <section class="section section-alt" id="deploy">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Two guided server tracks—plus native systemd and desktop.</h2>
+        <p>Start with the guided setup script (<code>deploy/setup-server.sh</code>) for a reproducible HTTPS deployment, pull the container directly into your own homelab stack, or run a private, locally hosted video library on your workstation.</p>
+      </div>
+
+      <div class="maturity-legend" aria-label="Capability maturity legend">
+        <p class="legend-title">Capability maturity labels</p>
+        <ul class="legend-grid">
+          <li><span class="m-badge m-builtin">Built in</span>Included in the standard CuePorch installation</li>
+          <li><span class="m-badge m-selfhosted">Self-hosted integration</span>Connects to infrastructure you run (e.g., PeerTube, MediaMTX, CivicCast)</li>
+          <li><span class="m-badge m-connected">Connected service</span>Requires your own external account or API credentials</li>
+          <li><span class="m-badge m-operator">Operator-configured</span>Optional local runtime (e.g., TextFlowKit captions, Ollama)</li>
+          <li><span class="m-badge m-beta">Beta</span>Implemented with limited live third-party production validation</li>
+        </ul>
+      </div>
+
+      <div class="deploy-grid">
+        <article class="deploy-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Track 1: Cloud VPS + Caddy Auto-HTTPS</h3>
+          <p>For public institutional watch pages and team review links. <code>deploy/setup-server.sh</code> generates owner-only environment configuration and pairs CuePorch with Caddy automatic HTTPS in Docker Compose.</p>
+          <pre class="code-block" tabindex="0" aria-label="Docker pull and setup script commands"><span class="c"># Pull the official multi-arch image</span>
+docker pull ghcr.io/forkcommons/cueporch:1.0.0
+
+<span class="c"># Run the guided setup script</span>
+./deploy/setup-server.sh</pre>
+        </article>
+
+        <article class="deploy-card">
+          <div class="badge-row"><span class="m-badge m-selfhosted">Self-hosted integration</span></div>
+          <h3>Track 2: Home / Office + Tailscale HTTPS</h3>
+          <p>Keep your library off the public internet while still giving invited teammates and devices encrypted HTTPS access across your private tailnet—ideal for homelabs, edit bays, and internal archives.</p>
+          <pre class="code-block" tabindex="0" aria-label="Docker Compose PeerTube profile commands"><span class="c"># Example: full stack with PeerTube profile</span>
+docker compose -f deploy/compose.server.yml pull
+docker compose -f deploy/compose.server.yml up -d</pre>
+        </article>
+
+        <article class="deploy-card">
+          <div class="badge-row"><span class="m-badge m-selfhosted">Self-hosted integration</span></div>
+          <h3>Optional PeerTube v8.3.2 Compose profile</h3>
+          <p>Run CuePorch standalone for private libraries and review links, or enable the bundled <strong>PeerTube v8.3.2</strong> profile (with PostgreSQL and Redis) for public HLS streaming, channels, and embeds on your own host.</p>
+          <p class="feature-meta">Add a self-hosted MediaMTX (&ge;&nbsp;1.21.1) sidecar when you want direct RTMP/RTMPS/SRT live ingest.</p>
+        </article>
+
+        <article class="deploy-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Native systemd &amp; desktop options</h3>
+          <p>Prefer bare-metal Linux without containers? Use the included <strong>systemd</strong> unit alongside your reverse proxy. Want to evaluate or archive locally first? Choose simple desktop installation on Windows, macOS, or Ubuntu.</p>
+          <p class="feature-meta">Simple desktop installation runs a private, locally hosted video library right on your computer.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Architecture & Operations -->
+  <section class="section" id="operations">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Predictable storage, safe upgrades, and honest backups.</h2>
+        <p>Everything CuePorch writes lives inside one persistent volume so backups, migrations, and disaster-recovery drills stay easy to inspect and verify.</p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Automatic pre-upgrade backups</h3>
+          <p>Before upgrading your database, CuePorch automatically writes a verified pre-upgrade backup protecting your databases and catalog metadata—paired with a documented rollback path to <code>0.9.x</code>.</p>
+          <p class="feature-meta">Pre-upgrade backups cover databases and catalog metadata; take a full archive backup before major changes if you need point-in-time media recovery.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Full archive backup &amp; restore</h3>
+          <p>Use <code>deploy/recovery.py</code> to create integrity-checked snapshots with SHA-256 checksum manifests, restore cleanly into a fresh directory, and verify every media object.</p>
+          <p class="feature-meta">Standalone mode supports live snapshots coordinated with active uploads.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-operator">Operator-configured</span></div>
+          <h3>Optional local AI &amp; captions</h3>
+          <p>Keep media intelligence private by connecting optional local runtimes such as <strong>TextFlowKit</strong> for captions/translation or <strong>Ollama</strong> for local assistant features—all off by default in the core container.</p>
+          <p class="feature-meta">Core video library, review, and archive hosting need zero AI dependencies.</p>
+        </article>
+      </div>
+
+      <div class="qualification-box" role="note" aria-label="Integrated backup downtime note">
+        <p><strong>Backup behavior with PeerTube:</strong> Integrated backups temporarily stop PeerTube. Duration depends on archive size and infrastructure. Automatic pre-upgrade backups separately protect your databases and catalog metadata during CuePorch upgrades.</p>
+      </div>
+
+      <div class="resource-strip" aria-label="Architecture and operations links">
+        <a class="resource-card" href="../#architecture">
+          <strong>Architecture Diagrams &rarr;</strong>
+          <span>View the deployment topology and video lifecycle SVG diagrams on the home page.</span>
+        </a>
+        <a class="resource-card" href="../costs/">
+          <strong>Cost Calculator &rarr;</strong>
+          <span>Model realistic VPS, storage, backup, and bandwidth costs against SaaS hosting.</span>
+        </a>
+        <a class="resource-card" href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">
+          <strong>OPERATIONS.md &rarr;</strong>
+          <span>Full runbook for Docker Compose, Caddy, Tailscale, systemd, SMTP checks, and recovery.</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Desktop & release downloads -->
+  <section class="section section-alt" id="downloads">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Prefer a private, locally hosted video library first?</h2>
+        <p>Simple desktop installation puts CuePorch on your own computer—ideal for testing workflows, reviewing cuts, or maintaining a private local archive before deploying a team server.</p>
+      </div>
+
+      <div class="download-grid">
+        <div class="dl-card">
+          <h4>Windows x64</h4>
+          <p>Signed Setup EXE &middot; Azure Trusted Signing</p>
+          <a class="btn-block" href="https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/CuePorch-1.0.0-Windows-x64-Setup.exe">Download Windows</a>
+        </div>
+        <div class="dl-card">
+          <h4>macOS Apple Silicon</h4>
+          <p>Developer ID signed, notarized &amp; stapled PKG</p>
+          <a class="btn-block" href="https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/CuePorch-1.0.0-macOS-arm64.pkg">Download macOS</a>
+        </div>
+        <div class="dl-card">
+          <h4>Ubuntu amd64</h4>
+          <p>Debian package (<code>apt install</code>)</p>
+          <a class="btn-block" href="https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/cueporch_1.0.0_amd64.deb">Download Linux</a>
+        </div>
+      </div>
+
+      <p class="install-links" style="margin-top:1.15rem; margin-bottom:0;">
+        <a href="https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/SHA256SUMS.txt">SHA256SUMS.txt</a> &middot;
+        <a href="https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0">v1.0.0 Release Notes</a> &middot;
+        <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-server.md">Server Quickstart</a> &middot;
+        <a href="https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-desktop.md">Desktop Quickstart</a> &middot;
+        <a href="https://github.com/forkcommons/CuePorch">GitHub Source (AGPL-3.0)</a>
+      </p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <div class="cta-band">
+        <div class="cta-band-copy">
+          <h2>Inspect the code. Run it on your terms.</h2>
+          <p>CuePorch 1.0.0 is published with full SHA-256 checksums, multi-arch container images, and transparent setup requirements.</p>
+        </div>
+        <div class="cta-band-actions">
+          <a class="btn-primary" href="https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0">View v1.0.0 Release</a>
+          <a class="btn-secondary" href="../costs/">Estimate hosting costs</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div>
+      <strong>CuePorch</strong> by ForkCommons &middot; Free and open-source software (AGPL-3.0).
+      <p class="footer-note">Hosting, storage, and optional services remain the operator&rsquo;s responsibility. Fonts TASA Orbiter and Public Sans are bundled locally.</p>
+    </div>
+    <ul class="footer-links" aria-label="Site links">
+      <li><a href="../">Home</a></li>
+      <li><a href="../vimeo-alternative/">Vimeo Alternative</a></li>
+      <li><a href="../live-studio/">Live Studio</a></li>
+      <li><a href="../public-media/">Public Media</a></li>
+      <li><a href="../self-hosted-video/">Self-Hosted</a></li>
+      <li><a href="../costs/">Cost Calculator</a></li>
+      <li><a href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Operations</a></li>
+    </ul>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var btn = document.querySelector(".sub-menu-toggle");
+  var drawer = document.getElementById("mobile-nav-drawer");
+  if (!btn || !drawer) return;
+  btn.addEventListener("click", function () {
+    var open = drawer.classList.toggle("is-open");
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.textContent = open ? "Close" : "Menu";
+  });
+})();
+</script>
+</body>
+</html>

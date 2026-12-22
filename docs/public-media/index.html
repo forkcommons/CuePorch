@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Built for public media and government video archives. | CuePorch</title>
+<meta name="description" content="Self-hosted video archive workflows for PEG/community TV stations, municipalities, public libraries, museums, universities, nonprofits, and arts organizations—including CivicCast handoff, stable URLs, optional approvals, and venue screening rights.">
+<meta property="og:title" content="Built for public media and government video archives. | CuePorch">
+<meta property="og:description" content="Stable permanent URLs, CivicCast handoff, caption workflows, 19 optional human approval switches, hashed originals, portable exports, and venue-specific screening rights.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#0b0f17">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/subpages.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="sub-header">
+  <div class="sub-header-inner">
+    <a class="brand" href="../" aria-label="CuePorch home">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect width="24" height="24" rx="6" fill="#275fe9"/>
+        <path d="M9.5 7.2v9.6L17.5 12 9.5 7.2Z" fill="#ffffff"/>
+      </svg>
+      CuePorch
+    </a>
+    <nav class="sub-nav" aria-label="Primary">
+      <a href="../">Home</a>
+      <a href="../vimeo-alternative/">Vimeo Alternative</a>
+      <a href="../live-studio/">Live Studio</a>
+      <a href="../public-media/" aria-current="page">Public Media</a>
+      <a href="../self-hosted-video/">Self-Hosted</a>
+      <a href="../costs/">Cost Calculator</a>
+    </nav>
+    <div class="sub-header-cta">
+      <a class="btn-nav-primary" href="../#install">Download</a>
+      <button type="button" class="sub-menu-toggle" aria-expanded="false" aria-controls="mobile-nav-drawer">Menu</button>
+    </div>
+  </div>
+  <div class="sub-mobile-drawer" id="mobile-nav-drawer">
+    <nav class="sub-mobile-links" aria-label="Mobile navigation">
+      <a href="../">Home</a>
+      <a href="../vimeo-alternative/">Vimeo Alternative</a>
+      <a href="../live-studio/">Live Studio</a>
+      <a href="../public-media/" aria-current="page">Public Media</a>
+      <a href="../self-hosted-video/">Self-Hosted</a>
+      <a href="../costs/">Cost Calculator</a>
+      <a href="../#install">Download v1.0.0</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="sub-hero">
+    <div class="sub-hero-inner">
+      <div class="sub-hero-narrow">
+        <div class="sub-breadcrumb">
+          <a href="../">CuePorch</a>
+          <span aria-hidden="true">/</span>
+          <span>Public Media &amp; Archives</span>
+        </div>
+        <div class="sub-eyebrow">
+          <span class="status-dot" aria-hidden="true"></span>
+          Institutional Video &middot; Free and open-source software (AGPL-3.0)
+        </div>
+        <h1>Built for public media and government video archives.</h1>
+        <p class="sub-hero-lede">Give your community a permanent home for meetings, local programming, collections, and screenings—without locking decades of public record behind a vendor&rsquo;s pricing changes.</p>
+        <div class="audience-grid" aria-label="Who this serves">
+          <span class="audience-chip">PEG &amp; community TV stations</span>
+          <span class="audience-chip">Municipalities &amp; counties</span>
+          <span class="audience-chip">Public libraries</span>
+          <span class="audience-chip">Museums &amp; galleries</span>
+          <span class="audience-chip">Universities &amp; schools</span>
+          <span class="audience-chip">Nonprofits &amp; arts organizations</span>
+        </div>
+        <div class="sub-cta-row">
+          <a class="btn-primary" href="../self-hosted-video/">Plan your deployment</a>
+          <a class="btn-secondary" href="../costs/">Estimate archive costs</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Core institutional workflows -->
+  <section class="section section-alt" id="workflows">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Structured workflows for stations, clerks, curators, and educators.</h2>
+        <p>Every capability below carries a clear maturity label so IT teams, boards, and archivists know exactly what ships inside CuePorch versus what pairs with separate infrastructure.</p>
+      </div>
+
+      <div class="maturity-legend" aria-label="Capability maturity legend">
+        <p class="legend-title">Capability maturity labels</p>
+        <ul class="legend-grid">
+          <li><span class="m-badge m-builtin">Built in</span>Included in the standard CuePorch installation</li>
+          <li><span class="m-badge m-selfhosted">Self-hosted integration</span>Connects to infrastructure you run (e.g., PeerTube, MediaMTX, CivicCast)</li>
+          <li><span class="m-badge m-connected">Connected service</span>Requires your own external account or API credentials</li>
+          <li><span class="m-badge m-operator">Operator-configured</span>Optional local runtime (e.g., TextFlowKit captions, Ollama)</li>
+          <li><span class="m-badge m-beta">Beta</span>Implemented with limited live third-party production validation</li>
+        </ul>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-selfhosted">Self-hosted integration</span></div>
+          <h3>CivicCast package handoff</h3>
+          <p>Stations running CivicCast can import prepared packages directly into CuePorch for private review, caption checks, archival retention, and PeerTube publication.</p>
+          <p class="feature-meta">Keeps broadcast workflows separated from public delivery.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Stable channel &amp; meeting URLs</h3>
+          <p>Publish council sessions, school boards, and series under permanent CuePorch addresses owned by your domain—decoupling links from whichever streaming backend you run underneath.</p>
+          <p class="feature-meta">Embeds and public watch pages stay consistent when files are replaced.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row">
+            <span class="m-badge m-builtin">Built in</span>
+            <span class="m-badge m-operator">Operator-configured</span>
+          </div>
+          <h3>Caption &amp; transcript workflows</h3>
+          <p>Upload, edit, and attach WebVTT or SRT subtitles natively. When you want automated speech-to-text, pair an optional local <strong>TextFlowKit</strong> runtime with custom vocabulary corrections.</p>
+          <p class="feature-meta">Keep generated captions held privately until reviewed when Caption approval is enabled.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>19 optional human approval switches</h3>
+          <p>All 19 approval switches start <strong>off</strong> by default so small teams move fast. Turn on only the sign-off gates your board, legal counsel, or editorial staff require—covering publication, captions, replays, translations, and more.</p>
+          <p class="feature-meta">5-role workspace governance keeps staff permissions separate from public viewers.</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Hashed original preservation</h3>
+          <p>CuePorch stores original masters separately from viewing copies and verifies them with SHA-256 hashes, keeping the source file intact even when public streams or cuts are updated.</p>
+          <p class="feature-meta">Resumable uploads with configurable file-size limits (8 GiB default).</p>
+        </article>
+        <article class="feature-card">
+          <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+          <h3>Portable archive exports</h3>
+          <p>Export self-describing archive bundles containing your media, checksums, agreements, and routes so collections can migrate cleanly between servers or archival storage.</p>
+          <p class="feature-meta">Portable exports complement—rather than replace—full server backups.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Venue-Specific Screening Rights spotlight -->
+  <section class="section" id="screening-rights">
+    <div class="wrap">
+      <div class="spotlight-panel">
+        <div class="spotlight-grid">
+          <div>
+            <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
+            <h3>Venue-Specific Screening Rights</h3>
+            <p>Authorize individual museums, theaters, libraries, schools, and festivals to screen a specific cut during an approved time window—without handing out an unrestricted download link or a shared master password.</p>
+            <p>Each venue receives its own isolated, origin-bound, time-limited screening grant. If one engagement ends early or changes schedule, you can revoke that single venue grant independently while every other authorized screening keeps running uninterrupted.</p>
+            <div class="qualification-box" role="note" aria-label="DRM disclosure">
+              <p><strong>Access-control scope:</strong> Controls application access per venue &mdash; not commercial DRM copy prevention.</p>
+            </div>
+          </div>
+
+          <div class="spotlight-side">
+            <h4>How venue grants work in practice</h4>
+            <ul class="clean-list">
+              <li>Tie each screening grant to one specific cut and one approved start/end window.</li>
+              <li>Issue distinct grants per museum, theater, library, school, or festival venue.</li>
+              <li>Revoke or expire a single venue independently with zero impact on other partners.</li>
+              <li>Keep agreements and screening metadata alongside the work inside your library and portable exports.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="disclosure-box" role="note" aria-label="Compliance disclosure">
+        <p><strong>Honest institutional disclosure:</strong> CuePorch supports institutional archive, captioning, review, and governance workflows, and is designed as a durable, inspectable tool for public-interest teams. It does <strong>not</strong> claim independent legal records-retention certification, regulatory compliance certification, or automated ADA/WCAG compliance certification. Your organization remains responsible for its own retention schedules, caption accuracy reviews, accessibility audits, hosting, and backup verification.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Role separation & governance -->
+  <section class="section section-alt">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Clear boundaries between staff, partner venues, and public viewers.</h2>
+        <p>Designed for multi-department teams that need simple everyday publishing without mixing internal admin accounts with public audiences.</p>
+      </div>
+      <div class="feature-grid feature-grid-2">
+        <article class="feature-card">
+          <h3>Separate identity layers</h3>
+          <p>Workspace staff accounts, organization roster members, single-use reviewer links, venue screening grants, and public Watch accounts remain cleanly separated—so adding a community viewer or festival contact never grants access to your Studio or masters.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Private, locally hosted or team server</h3>
+          <p>Start with a private, locally hosted video library on an archivist&rsquo;s workstation for intake and preservation, or deploy CuePorch on your institution&rsquo;s server with Docker Compose or systemd for public catalogs and live meetings.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <div class="cta-band">
+        <div class="cta-band-copy">
+          <h2>Build a video archive your community actually owns.</h2>
+          <p>Review the server hosting guide or estimate storage and bandwidth costs for your station, city, school, or cultural institution.</p>
+        </div>
+        <div class="cta-band-actions">
+          <a class="btn-primary" href="../self-hosted-video/">Self-hosted guide</a>
+          <a class="btn-secondary" href="../costs/">Open Cost Calculator</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div>
+      <strong>CuePorch</strong> by ForkCommons &middot; Free and open-source software (AGPL-3.0).
+      <p class="footer-note">Hosting, storage, and optional services remain the operator&rsquo;s responsibility. Fonts TASA Orbiter and Public Sans are bundled locally.</p>
+    </div>
+    <ul class="footer-links" aria-label="Site links">
+      <li><a href="../">Home</a></li>
+      <li><a href="../vimeo-alternative/">Vimeo Alternative</a></li>
+      <li><a href="../live-studio/">Live Studio</a></li>
+      <li><a href="../public-media/">Public Media</a></li>
+      <li><a href="../self-hosted-video/">Self-Hosted</a></li>
+      <li><a href="../costs/">Cost Calculator</a></li>
+      <li><a href="https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md">User Manual</a></li>
+    </ul>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var btn = document.querySelector(".sub-menu-toggle");
+  var drawer = document.getElementById("mobile-nav-drawer");
+  if (!btn || !drawer) return;
+  btn.addEventListener("click", function () {
+    var open = drawer.classList.toggle("is-open");
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.textContent = open ? "Close" : "Menu";
+  });
+})();
+</script>
+</body>
+</html>
