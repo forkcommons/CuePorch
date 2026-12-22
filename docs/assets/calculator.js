@@ -908,7 +908,7 @@
       container.appendChild(
         el("div", { className: "calc-table-card" }, [
           el("h4", { className: "calc-subhead", textContent: "Year-by-Year Cost Breakdown (Cash Flow & Depreciation)" }),
-          el("div", { className: "calc-table-scroll" }, [
+          el("div", { className: "calc-table-scroll", tabindex: "0", role: "region", "aria-label": "Year-by-year cost breakdown table" }, [
             el("table", { className: "calc-table" }, [
               el("thead", null, [
                 el("tr", null, [

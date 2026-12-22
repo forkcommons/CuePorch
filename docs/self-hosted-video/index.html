@@ -117,7 +117,7 @@
           <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
           <h3>Track 1: Cloud VPS + Caddy Auto-HTTPS</h3>
           <p>For public institutional watch pages and team review links. <code>deploy/setup-server.sh</code> generates owner-only environment configuration and pairs CuePorch with Caddy automatic HTTPS in Docker Compose.</p>
-          <pre class="code-block"><span class="c"># Pull the official multi-arch image</span>
+          <pre class="code-block" tabindex="0" aria-label="Docker pull and setup script commands"><span class="c"># Pull the official multi-arch image</span>
 docker pull ghcr.io/forkcommons/cueporch:1.0.0
 
 <span class="c"># Run the guided setup script</span>
@@ -128,7 +128,7 @@ docker pull ghcr.io/forkcommons/cueporch:1.0.0
           <div class="badge-row"><span class="m-badge m-selfhosted">Self-hosted integration</span></div>
           <h3>Track 2: Home / Office + Tailscale HTTPS</h3>
           <p>Keep your library off the public internet while still giving invited teammates and devices encrypted HTTPS access across your private tailnet—ideal for homelabs, edit bays, and internal archives.</p>
-          <pre class="code-block"><span class="c"># Example: full stack with PeerTube profile</span>
+          <pre class="code-block" tabindex="0" aria-label="Docker Compose PeerTube profile commands"><span class="c"># Example: full stack with PeerTube profile</span>
 docker compose -f deploy/compose.server.yml pull
 docker compose -f deploy/compose.server.yml up -d</pre>
         </article>
