@@ -104,19 +104,22 @@ def test_setup_wizard_non_interactive_tracks_and_modes(tmp_path, track, mode, do
     assert env["CUEPORCH_INSTITUTION"] == "Civic Station"
     assert len(env["CUEPORCH_OPERATOR_KEY"]) >= 32
     assert len(env["CUEPORCH_MEDIA_KEY"]) >= 32
+    assert len(env["CUEPORCH_TURN_SECRET"]) >= 32
+    assert len(env["DATABASE_PASSWORD"]) >= 24
+    assert len(env["INSTANCE_SECRET"]) >= 32
+    assert len(env["OPERATOR_PASSWORD"]) >= 24
 
+    env_text = (out_dir / ".env").read_text(encoding="utf-8")
     caddyfile = (out_dir / "Caddyfile").read_text(encoding="utf-8")
     override = (out_dir / "compose.override.yml").read_text(encoding="utf-8")
     next_steps = (out_dir / "NEXT_STEPS.md").read_text(encoding="utf-8")
 
+    assert "# Generated for Compose profile interpolation;" in env_text
     assert "reverse_proxy cueporch:19001" in caddyfile
     assert "127.0.0.1:19001" not in caddyfile
 
     if mode == "full":
         assert env["CUEPORCH_PEERTUBE_ORIGIN"] == "http://peertube:9000"
-        assert len(env["DATABASE_PASSWORD"]) >= 24
-        assert len(env["INSTANCE_SECRET"]) >= 32
-        assert len(env["OPERATOR_PASSWORD"]) >= 24
         assert "reverse_proxy peertube:9000" in caddyfile
     else:
         assert env["CUEPORCH_PEERTUBE_ORIGIN"] == ""
@@ -131,6 +134,41 @@ def test_setup_wizard_non_interactive_tracks_and_modes(tmp_path, track, mode, do
     else:
         assert 'profiles: ["public-proxy"]' in override
         assert "tailscale serve" in next_steps
+
+
+def test_setup_wizard_custom_port_keeps_docker_caddy_upstream_19001(tmp_path):
+    out_dir = tmp_path / "vps-standalone-19201"
+    assert setup_wizard.main([
+        "--non-interactive",
+        "--track", "vps",
+        "--mode", "standalone",
+        "--domain", "watch.station.example",
+        "--port", "19201",
+        "--output-dir", str(out_dir),
+    ]) == 0
+
+    env = _parse_env(out_dir / ".env")
+    assert env["CUEPORCH_PORT"] == "19201"
+    for key, min_len in (
+        ("CUEPORCH_TURN_SECRET", 32),
+        ("DATABASE_PASSWORD", 24),
+        ("INSTANCE_SECRET", 32),
+        ("OPERATOR_PASSWORD", 24),
+    ):
+        assert len(env[key]) >= min_len, f"{key} must be generated with a strong CSPRNG value"
+
+    caddyfile = (out_dir / "Caddyfile").read_text(encoding="utf-8")
+    assert "reverse_proxy cueporch:19001" in caddyfile
+    assert "reverse_proxy cueporch:19201" not in caddyfile
+
+    verify_sh = (out_dir / "verify_stack.sh").read_text(encoding="utf-8")
+    assert 'LOCAL_BASE="http://127.0.0.1:19201"' in verify_sh
+
+    compose = (ROOT / "deploy" / "compose.server.yml").read_text(encoding="utf-8")
+    assert "${DATABASE_PASSWORD:?set database password}" in compose
+    assert "${INSTANCE_SECRET:?set peertube secret}" in compose
+    assert "${OPERATOR_PASSWORD:?set peertube root password}" in compose
+    assert "${CUEPORCH_TURN_SECRET:?set TURN shared secret}" in compose
 
 
 def test_setup_wizard_rejects_cloudflare_and_missing_flags(tmp_path):
@@ -246,7 +284,13 @@ def test_recovery_concurrent_upload_restore_and_playback(tmp_path, monkeypatch):
     sums_text = sums_path.read_text(encoding="utf-8")
     assert "institution.sqlite" in sums_text
     assert "collection/manifest.json" in sums_text
+    assert "-wal" not in sums_text
+    assert "-shm" not in sums_text
+    assert not any(p.name.endswith(("-wal", "-shm")) for p in snapshot.iterdir())
+    if os.name == "posix":
+        assert (snapshot / "institution.sqlite").stat().st_mode & 0o777 == 0o600
     with closing(sqlite3.connect((snapshot / "institution.sqlite").resolve().as_uri() + "?mode=ro", uri=True)) as con:
+        assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
         assert [r[0] for r in con.execute("PRAGMA integrity_check").fetchall()] == ["ok"]
 
     # Tampered SHA256SUMS.txt must be rejected BEFORE creating destination directory.

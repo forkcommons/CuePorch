@@ -223,19 +223,38 @@ def _snapshot_database(db, collection, output):
     """Take a consistent SQLite online backup and copy referenced decks/generations."""
     db_resolved = Path(db).resolve()
     target_db = output / "institution.sqlite"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(target_db), flags, 0o600)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        _chmod_secret(target_db)
     with (
         closing(sqlite3.connect(db_resolved.as_uri() + "?mode=ro", uri=True, timeout=30)) as source,
         closing(sqlite3.connect(target_db)) as target,
     ):
         source.backup(target)
+        # Switch snapshot DB out of WAL before mutating/verifying so no -wal/-shm
+        # sidecars are created or hashed into SHA256SUMS.txt / snapshot.json.
+        target.execute("PRAGMA journal_mode=DELETE")
         copy_decks(target, db_resolved.parent, output)
         copy_generations(target, collection, output / "collection")
         if has_table(target, "live_slide_program"):
             with target:
                 target.execute("DELETE FROM live_slide_program")
+        target.commit()
         rows = [row[0] for row in target.execute("PRAGMA integrity_check").fetchall()]
         if rows != ["ok"]:
             raise ValueError(f"Backed-up SQLite integrity check failed: {'; '.join(map(str, rows[:5]))}")
+    _chmod_secret(target_db)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{target_db}{suffix}")
+        if sidecar.exists():
+            _chmod_secret(sidecar)
     return target_db
 
 

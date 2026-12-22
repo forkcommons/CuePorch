@@ -58,7 +58,7 @@ def test_synthetic_station_pilot_end_to_end(tmp_path, monkeypatch, caplog):
         # Health & readiness probes
         hz = client.get("/healthz")
         assert hz.status_code == 200
-        assert hz.json["version"] == "0.9.0"
+        assert hz.json["version"] == "1.0.0"
         assert "no-store" in hz.headers["Cache-Control"]
 
         rd = client.get("/ready")

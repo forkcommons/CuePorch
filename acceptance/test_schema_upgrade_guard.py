@@ -179,6 +179,43 @@ def test_schema_v1_and_organization_sqlite_backed_up_before_migration(tmp_path, 
         assert "library_upload_session" in tables
 
 
+def test_wal_source_pre_migration_backup_leaves_no_sidecars_and_sets_private_perms(tmp_path, monkeypatch):
+    _configure_env(monkeypatch)
+    data_dir = tmp_path / "data"
+    collection, _ = _setup_collection(data_dir)
+    database = data_dir / "institution.sqlite"
+    org_db = data_dir / "organization.sqlite"
+    _create_legacy_db(database, user_version=1, org_db_path=org_db)
+    for db_file in (database, org_db):
+        with closing(sqlite3.connect(db_file)) as con, con:
+            assert con.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() == "wal"
+
+    operator = secrets.token_urlsafe(32)
+    with ExitStack() as cleanup:
+        app = create_app(collection, database, operator, "station")
+        _stop_all(app, cleanup)
+
+    backup_dirs = sorted((data_dir / "backups").glob("pre-schema-2-*"))
+    assert len(backup_dirs) == 1
+    backup_dir = backup_dirs[0]
+    _verify_backup_dir(
+        backup_dir,
+        expected_files=["institution.sqlite", "organization.sqlite", "manifest.json"],
+        expected_version=1,
+        db_name="institution.sqlite",
+    )
+    assert not any(p.name.endswith(("-wal", "-shm")) for p in backup_dir.iterdir())
+    for db_name in ("institution.sqlite", "organization.sqlite"):
+        with closing(sqlite3.connect((backup_dir / db_name).resolve().as_uri() + "?mode=ro", uri=True)) as con:
+            assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+            assert [r[0] for r in con.execute("PRAGMA integrity_check").fetchall()] == ["ok"]
+    assert not any(p.name.endswith(("-wal", "-shm")) for p in backup_dir.iterdir())
+    if os.name == "posix":
+        assert backup_dir.stat().st_mode & 0o777 == 0o700
+        for entry in backup_dir.iterdir():
+            assert entry.stat().st_mode & 0o777 == 0o600
+
+
 def test_schema_v0_existing_db_backed_up_before_migration(tmp_path, monkeypatch):
     _configure_env(monkeypatch)
     data_dir = tmp_path / "data"
