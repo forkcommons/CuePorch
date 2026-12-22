@@ -49,7 +49,7 @@
       label: "Existing hardware",
       shortLabel: "Existing hardware",
       audience: "PEG station, municipality, school, homelab",
-      description: "Runs on an existing server, workstation, or NAS you already own. Assumes $0 new hardware purchase, modest electricity and backup costs, and part-time internal IT upkeep.",
+      description: "Runs on an existing server, workstation, or NAS you already own. Assumes $0 new hardware purchase, modest electricity and off-site backup costs, and part-time internal IT upkeep.",
       defaults: {
         commVideoHosting: 150,
         commLiveStudio: 120,
@@ -62,11 +62,11 @@
         storageCostPerTbMonth: 0,
         hardwareCost: 0,
         depreciationYears: 5,
-        hostingMonthly: 25,
-        bandwidthMonthly: 30,
-        backupsMonthly: 45,
-        adminHoursPerMonth: 3,
-        adminHourlyRate: 50,
+        hostingMonthly: 15,
+        bandwidthMonthly: 20,
+        backupsMonthly: 25,
+        adminHoursPerMonth: 2,
+        adminHourlyRate: 45,
         retainedMonthly: 0
       }
     },
@@ -75,7 +75,7 @@
       label: "Purchased hardware",
       shortLabel: "Purchased hardware",
       audience: "Production company, nonprofit, institution",
-      description: "Buys dedicated server and RAID storage upfront, depreciated over 4 years, alongside ongoing power/colocation, bandwidth, off-site backups, drive-expansion reserve, and staff admin time.",
+      description: "Buys a dedicated mini-server and local RAID storage upfront ($1,500 depreciated over 4 years) alongside ongoing electricity, bandwidth, off-site backups, and light monthly admin time.",
       defaults: {
         commVideoHosting: 200,
         commLiveStudio: 150,
@@ -83,17 +83,17 @@
         commWebinars: 110,
         commMultistream: 60,
         commOther: 40,
-        storageTb: 20,
+        storageTb: 16,
         storageGrowthPct: 20,
-        storageCostPerTbMonth: 6,
-        hardwareCost: 4800,
+        storageCostPerTbMonth: 0,
+        hardwareCost: 1500,
         depreciationYears: 4,
-        hostingMonthly: 40,
-        bandwidthMonthly: 50,
-        backupsMonthly: 60,
-        adminHoursPerMonth: 4,
-        adminHourlyRate: 55,
-        retainedMonthly: 20
+        hostingMonthly: 20,
+        bandwidthMonthly: 30,
+        backupsMonthly: 35,
+        adminHoursPerMonth: 2,
+        adminHourlyRate: 50,
+        retainedMonthly: 0
       }
     },
     cloud: {
@@ -101,7 +101,7 @@
       label: "Cloud hosting",
       shortLabel: "Cloud hosting",
       audience: "Independent creator, distributed organization",
-      description: "Rents a monthly VPS, cloud object/block storage, CDN egress, and off-site snapshots with $0 upfront hardware. Shows honestly how smaller teams paying full labor rates can spend more than commercial SaaS.",
+      description: "Rents a monthly VPS, cloud block storage, CDN egress, and off-site backups with $0 upfront hardware. Lower your commercial inputs if you only pay for a single small plan to see when commercial SaaS is cheaper.",
       defaults: {
         commVideoHosting: 95,
         commLiveStudio: 65,
@@ -109,23 +109,23 @@
         commWebinars: 45,
         commMultistream: 20,
         commOther: 15,
-        storageTb: 5,
-        storageGrowthPct: 25,
-        storageCostPerTbMonth: 10,
+        storageTb: 2,
+        storageGrowthPct: 20,
+        storageCostPerTbMonth: 5,
         hardwareCost: 0,
         depreciationYears: 3,
-        hostingMonthly: 65,
-        bandwidthMonthly: 45,
-        backupsMonthly: 20,
-        adminHoursPerMonth: 3,
-        adminHourlyRate: 50,
+        hostingMonthly: 25,
+        bandwidthMonthly: 20,
+        backupsMonthly: 15,
+        adminHoursPerMonth: 1.5,
+        adminHourlyRate: 45,
         retainedMonthly: 0
       }
     }
   };
 
   var SCENARIO_IDS = ["existing", "purchased", "cloud"];
-  var DEFAULT_SCENARIO = "purchased";
+  var DEFAULT_SCENARIO = "existing";
   var STRICT_NONNEG_NUM_RE = /^\d+(?:\.\d+)?$/;
 
   function isValidScenario(id) {
