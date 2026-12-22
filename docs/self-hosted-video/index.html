@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build your own video platform. | CuePorch Self-Hosted Video</title>
-<meta name="description" content="Deploy CuePorch 1.0.0 on your own hardware or VPS. AGPL-3.0 source code, multi-arch ghcr.io/forkcommons/cueporch:1.0.0 container, single /data volume, guided Caddy or Tailscale HTTPS setup, optional PeerTube v8.3.2 profile, systemd, and verified backups.">
+<meta name="description" content="Deploy CuePorch 1.0.0 on your own hardware or VPS. AGPL-3.0 source code, multi-arch ghcr.io/forkcommons/cueporch:1.0.0 container, single /data volume, guided Caddy or Tailscale HTTPS setup, optional PeerTube streaming profile, systemd, and verified backups.">
 <meta property="og:title" content="Build your own video platform. | CuePorch Self-Hosted Video">
-<meta property="og:description" content="Multi-arch Docker image (linux/amd64 + linux/arm64), non-root container, single /data volume, guided HTTPS setup, optional PeerTube v8.3.2, systemd, and private locally hosted desktop option.">
+<meta property="og:description" content="Multi-arch Docker image (linux/amd64 + linux/arm64), non-root container, single /data volume, guided HTTPS setup, optional PeerTube streaming profile, systemd, and private locally hosted desktop option.">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#0b0f17">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="../assets/site.css?v=1.0.0-v2">
-<link rel="stylesheet" href="../assets/subpages.css?v=1.0.0-v2">
+<link rel="stylesheet" href="../assets/subpages.css?v=1.0.0-v3">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -69,7 +69,7 @@
         <p class="sub-hero-note">CuePorch is free and open-source software (AGPL-3.0). Hosting, storage, domain names, email delivery, and optional services remain the operator&rsquo;s responsibility.</p>
         <div class="sub-cta-row">
           <a class="btn-primary" href="#deploy">Jump to deployment</a>
-          <a class="btn-secondary" href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Read OPERATIONS.md</a>
+          <a class="btn-secondary" href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">Read Operations Guide</a>
         </div>
       </div>
 
@@ -82,7 +82,7 @@
         <div class="fact-card">
           <span class="fact-label">Runtime Posture</span>
           <span class="fact-value">Non-root, single /data volume</span>
-          <span class="fact-sub">Built-in health checks and owner-only secret files</span>
+          <span class="fact-sub">Built-in health checks and private configuration files</span>
         </div>
         <div class="fact-card">
           <span class="fact-label">Upload Limits</span>
@@ -98,7 +98,7 @@
     <div class="wrap">
       <div class="section-head">
         <h2>Two guided server tracks—plus native systemd and desktop.</h2>
-        <p>Start with the guided setup script (<code>deploy/setup-server.sh</code>) for a reproducible HTTPS deployment, pull the container directly into your own homelab stack, or run a private, locally hosted video library on your workstation.</p>
+        <p>Start with the guided setup script for a reproducible HTTPS deployment, pull the container directly into your own homelab stack, or run a private, locally hosted video library on your workstation.</p>
       </div>
 
       <div class="maturity-legend" aria-label="Capability maturity legend">
@@ -116,7 +116,7 @@
         <article class="deploy-card">
           <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
           <h3>Track 1: Cloud VPS + Caddy Auto-HTTPS</h3>
-          <p>For public institutional watch pages and team review links. <code>deploy/setup-server.sh</code> generates owner-only environment configuration and pairs CuePorch with Caddy automatic HTTPS in Docker Compose.</p>
+          <p>For public institutional watch pages and team review links. The guided setup script generates private environment configuration and pairs CuePorch with Caddy automatic HTTPS in Docker Compose.</p>
           <pre class="code-block" tabindex="0" aria-label="Docker pull and setup script commands"><span class="c"># Pull the official multi-arch image</span>
 docker pull ghcr.io/forkcommons/cueporch:1.0.0
 
@@ -135,9 +135,9 @@ docker compose -f deploy/compose.server.yml up -d</pre>
 
         <article class="deploy-card">
           <div class="badge-row"><span class="m-badge m-selfhosted">Self-hosted integration</span></div>
-          <h3>Optional PeerTube v8.3.2 Compose profile</h3>
-          <p>Run CuePorch standalone for private libraries and review links, or enable the bundled <strong>PeerTube v8.3.2</strong> profile (with PostgreSQL and Redis) for public HLS streaming, channels, and embeds on your own host.</p>
-          <p class="feature-meta">Add a self-hosted MediaMTX (&ge;&nbsp;1.21.1) sidecar when you want direct RTMP/RTMPS/SRT live ingest.</p>
+          <h3>Optional PeerTube streaming profile</h3>
+          <p>Run CuePorch standalone for private libraries and review links, or enable the bundled <strong>PeerTube</strong> profile for public HLS streaming, channels, and embeds on your own host.</p>
+          <p class="feature-meta">Add a self-hosted MediaMTX relay when you want direct RTMP, RTMPS, or SRT live ingest.</p>
         </article>
 
         <article class="deploy-card">
@@ -154,7 +154,7 @@ docker compose -f deploy/compose.server.yml up -d</pre>
   <section class="section" id="operations">
     <div class="wrap">
       <div class="section-head">
-        <h2>Predictable storage, safe upgrades, and honest backups.</h2>
+        <h2>Predictable storage, safe upgrades, and clear backup behavior.</h2>
         <p>Everything CuePorch writes lives inside one persistent volume so backups, migrations, and disaster-recovery drills stay easy to inspect and verify.</p>
       </div>
 
@@ -162,13 +162,13 @@ docker compose -f deploy/compose.server.yml up -d</pre>
         <article class="feature-card">
           <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
           <h3>Automatic pre-upgrade backups</h3>
-          <p>Before upgrading your database, CuePorch automatically writes a verified pre-upgrade backup protecting your databases and catalog metadata—paired with a documented rollback path to <code>0.9.x</code>.</p>
+          <p>Before upgrading your database, CuePorch automatically writes a verified pre-upgrade backup protecting your databases and catalog metadata&mdash;paired with a documented rollback path.</p>
           <p class="feature-meta">Pre-upgrade backups cover databases and catalog metadata; take a full archive backup before major changes if you need point-in-time media recovery.</p>
         </article>
         <article class="feature-card">
           <div class="badge-row"><span class="m-badge m-builtin">Built in</span></div>
           <h3>Full archive backup &amp; restore</h3>
-          <p>Use <code>deploy/recovery.py</code> to create integrity-checked snapshots with SHA-256 checksum manifests, restore cleanly into a fresh directory, and verify every media object.</p>
+          <p>Included server recovery tools create integrity-checked snapshots with SHA-256 checksum manifests, restore cleanly into a fresh directory, and verify every media object.</p>
           <p class="feature-meta">Standalone mode supports live snapshots coordinated with active uploads.</p>
         </article>
         <article class="feature-card">
@@ -193,7 +193,7 @@ docker compose -f deploy/compose.server.yml up -d</pre>
           <span>Model realistic VPS, storage, backup, and bandwidth costs against SaaS hosting.</span>
         </a>
         <a class="resource-card" href="https://github.com/forkcommons/CuePorch/blob/main/OPERATIONS.md">
-          <strong>OPERATIONS.md &rarr;</strong>
+          <strong>Operations Guide &rarr;</strong>
           <span>Full runbook for Docker Compose, Caddy, Tailscale, systemd, SMTP checks, and recovery.</span>
         </a>
       </div>
@@ -241,7 +241,7 @@ docker compose -f deploy/compose.server.yml up -d</pre>
       <div class="cta-band">
         <div class="cta-band-copy">
           <h2>Inspect the code. Run it on your terms.</h2>
-          <p>CuePorch 1.0.0 is published with full SHA-256 checksums, multi-arch container images, and transparent setup requirements.</p>
+          <p>CuePorch 1.0.0 is published with full SHA-256 checksums, multi-arch container images, and documented setup requirements.</p>
         </div>
         <div class="cta-band-actions">
           <a class="btn-primary" href="https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0">View v1.0.0 Release</a>
