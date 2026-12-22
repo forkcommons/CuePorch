@@ -10,8 +10,8 @@
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#0b0f17">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="assets/site.css?v=1.0.0-v3">
-<link rel="stylesheet" href="assets/calculator.css?v=1.0.0-v2">
+<link rel="stylesheet" href="assets/site.css?v=1.0.0-v4">
+<link rel="stylesheet" href="assets/calculator.css?v=1.0.0-v4">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -318,8 +318,122 @@
     <div class="wrap">
       <div class="section-head">
         <h2 id="costs-heading">Estimate what you can save by owning your video stack.</h2>
-        <p>Compare commercial subscriptions against existing hardware, purchased hardware, or cloud hosting. Presets use <strong>hypothetical illustrative defaults</strong>; plug in your real invoices and labor hours.</p>
+        <p>Compare published December 2026 annual-billed commercial plans against existing hardware, purchased hardware, or cloud hosting. Replace the benchmark defaults with your real invoices and labor hours.</p>
       </div>
+
+      <section class="real-costs-section" aria-labelledby="real-costs-heading">
+        <div class="real-costs-head">
+          <p class="real-costs-kicker">December 2026 published pricing</p>
+          <h3 class="real-costs-title" id="real-costs-heading">What a full video stack really costs vs. CuePorch</h3>
+          <p class="real-costs-intro">A realistic 10 TB, 10-seat team stack priced from public vendor pages (annual billing) against running CuePorch on hardware you already own or a $2,200 mini-server with RAID-1 NAS drives.</p>
+        </div>
+
+        <p class="table-scroll-hint" aria-hidden="true">Scroll horizontally to view all columns &rarr;</p>
+        <div class="real-costs-table-wrap" tabindex="0" role="region" aria-label="Commercial video stack versus CuePorch five-year cost comparison">
+          <table class="real-costs-table">
+            <thead>
+              <tr>
+                <th scope="col">What You're Paying For</th>
+                <th scope="col">Commercial Stack (Real Published Plans)</th>
+                <th scope="col">CuePorch (Existing Hardware)</th>
+                <th scope="col">CuePorch (New $2,200 Server + RAID)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Video hosting &amp; archive (10 TB, 10 seats)</th>
+                <td><strong>$400/mo</strong><span class="real-costs-plan">(Vimeo Studio)</span></td>
+                <td><span class="real-costs-included">Included (AGPL-3.0)</span></td>
+                <td><span class="real-costs-included">Included (AGPL-3.0)</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Browser live studio (teams &amp; permissions)</th>
+                <td><strong>$249/mo</strong><span class="real-costs-plan">(StreamYard Business)</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Multistreaming &amp; SRT/RTMP (8 channels)</th>
+                <td><strong>$199/mo</strong><span class="real-costs-plan">(Restream Business)</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Time-coded video review (5 seats)</th>
+                <td><strong>$110/mo</strong><span class="real-costs-plan">(Frame.io Team)</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Webinars &amp; virtual events (500 attendees)</th>
+                <td><strong>$98/mo</strong><span class="real-costs-plan">(Zoom Webinars + Pro)</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+                <td><span class="real-costs-included">Included</span></td>
+              </tr>
+              <tr>
+                <th scope="row">AI captions &amp; transcription (2 seats)</th>
+                <td><strong>$96/mo</strong><span class="real-costs-plan">(Rev AI Pro)</span></td>
+                <td><span class="real-costs-included">Included (local runtime)</span></td>
+                <td><span class="real-costs-included">Included (local runtime)</span></td>
+              </tr>
+              <tr class="real-costs-row-subtotal">
+                <th scope="row">Software license total</th>
+                <td><strong>$1,152/mo</strong></td>
+                <td><strong>$0/mo</strong></td>
+                <td><strong>$0/mo</strong></td>
+              </tr>
+              <tr>
+                <th scope="row">Your infrastructure &amp; upkeep (B2 backups, CDN, power, IT)</th>
+                <td><strong>$0</strong><span class="real-costs-plan">(bundled)</span></td>
+                <td><strong>$208/mo</strong></td>
+                <td><strong>$286/mo</strong><span class="real-costs-plan">(+ $2,200 once)</span></td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row">Year 1 Total</th>
+                <td><strong>$13,824</strong></td>
+                <td><strong>$2,496</strong></td>
+                <td><strong>$5,632</strong></td>
+              </tr>
+              <tr>
+                <th scope="row">3-Year Total</th>
+                <td><strong>$41,472</strong></td>
+                <td><strong>$7,488</strong></td>
+                <td><strong>$12,496</strong></td>
+              </tr>
+              <tr>
+                <th scope="row">5-Year Total</th>
+                <td><strong>$69,120</strong></td>
+                <td><strong>$12,480</strong></td>
+                <td><strong>$19,360</strong></td>
+              </tr>
+              <tr class="real-costs-row-savings">
+                <th scope="row">5-Year Savings with CuePorch</th>
+                <td class="real-costs-na">&mdash;</td>
+                <td class="real-costs-savings"><strong>$56,640 saved</strong> (~82% less)</td>
+                <td class="real-costs-savings"><strong>$49,760 saved</strong> (~72% less)</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        <div class="real-costs-sources">
+          <p class="real-costs-sources-title"><strong>* Sources &amp; pricing basis (published annual-billed rates checked December 2026):</strong></p>
+          <ul class="real-costs-source-list">
+            <li><strong>Video hosting &mdash; Vimeo</strong> (<a href="https://vimeo.com/upgrade" rel="noopener noreferrer">https://vimeo.com/upgrade</a>): Vimeo Studio at $400/mo billed annually ($4,800/yr; 10 seats, 10 TB managed storage, 36 TB/yr bandwidth). Comparable alternative checked: Wistia (<a href="https://wistia.com/pricing" rel="noopener noreferrer">https://wistia.com/pricing</a>) Business + Signals at $329/mo annual.</li>
+            <li><strong>Live production studio &mdash; StreamYard</strong> (<a href="https://streamyard.com/pricing" rel="noopener noreferrer">https://streamyard.com/pricing</a>): StreamYard Business at $249/mo billed annually ($299/mo monthly; team workspaces, role permissions, 2 seats, 10 destinations).</li>
+            <li><strong>Multistreaming &amp; SRT/RTMP &mdash; Restream</strong> (<a href="https://restream.io/pricing" rel="noopener noreferrer">https://restream.io/pricing</a>): Restream Business at $199/mo billed annually ($239/mo monthly; 8 simultaneous channels, 2 seats, SRT/RTMP ingest, disconnect protection).</li>
+            <li><strong>Time-coded video review &mdash; Frame.io (Adobe)</strong> (<a href="https://frame.io/pricing" rel="noopener noreferrer">https://frame.io/pricing</a>): Frame.io Team at $22/member/mo billed annually ($25/mo monthly) &mdash; 5 seats = $110/mo (3 TB base + 2 TB per extra member, restricted folders, internal comments; external reviewers free).</li>
+            <li><strong>Webinars &amp; virtual events &mdash; Zoom</strong> (<a href="https://zoom.us/pricing" rel="noopener noreferrer">https://zoom.us/pricing</a>): Zoom Webinars 500-attendee add-on (~$83/mo billed annually, ~$1,000/yr) + required Zoom Workplace Pro base license (~$15/mo) = $98/mo. Comparable alternative checked: Livestorm (<a href="https://livestorm.co/pricing" rel="noopener noreferrer">https://livestorm.co/pricing</a>) Pro starting at $100/mo annual for 400 attendee credits.</li>
+            <li><strong>AI captions &amp; transcription &mdash; Rev</strong> (<a href="https://www.rev.com/pricing" rel="noopener noreferrer">https://www.rev.com/pricing</a>): Rev AI Pro at $47.99/seat/mo billed annually ($59.99/mo monthly) &mdash; 2 seats = $95.98/mo (rounded to $96/mo; 10,000 AI minutes/seat). Comparable alternative checked: Descript (<a href="https://www.descript.com/pricing" rel="noopener noreferrer">https://www.descript.com/pricing</a>) Business at $50/seat/mo annual. Human-verified ADA captions from Rev are $1.99/min separately.</li>
+            <li><strong>Self-hosted infrastructure benchmarks:</strong> Off-site backups priced on Backblaze B2 (<a href="https://www.backblaze.com/cloud-storage/pricing" rel="noopener noreferrer">https://www.backblaze.com/cloud-storage/pricing</a>) pay-as-you-go at $6.95/TB/mo (12 TB = $83/mo; 16 TB = $111/mo; Wasabi <a href="https://wasabi.com/pricing" rel="noopener noreferrer">https://wasabi.com/pricing</a> is $7.99/TB/mo); CDN egress priced on Bunny.net (<a href="https://bunny.net/pricing/" rel="noopener noreferrer">https://bunny.net/pricing/</a>) Standard Network US/EU at $0.01/GB ($10/TB) (2 TB = $20/mo; 3 TB = $30/mo); electricity estimated at $15&ndash;$20/mo; IT administration modeled at 2&ndash;2.5 hrs/mo &times; $45&ndash;$50/hr; new hardware modeled at $2,200 retail for a mini-server + dual 16 TB NAS drives in RAID-1.</li>
+            <li><strong>Notes:</strong> Commercial prices reflect annual commitments (month-to-month billing runs 15&ndash;40% higher) and exclude taxes and custom Enterprise SSO tiers. Larger teams (8+ review seats, 1,000-attendee webinars) push the commercial stack to $1,439/mo ($86,340 over 5 years). Some commercial tools bundle overlapping features (e.g., StreamYard includes multistreaming); every line in the interactive calculator can be zeroed out or replaced with your actual invoices.</li>
+          </ul>
+        </div>
+
+        <p class="real-costs-more"><a href="costs/">Open the full 5-year calculator and customize every line &rarr;</a></p>
+      </section>
 
       <div data-cueporch-calculator data-calculator-mode="compact" data-sync-url="false">
         <noscript>
@@ -808,7 +922,7 @@ curl -fsS http://127.0.0.1:19001/healthz</pre>
   </div>
 </footer>
 
-<script src="assets/calculator.js?v=1.0.0-v2" defer></script>
+<script src="assets/calculator.js?v=1.0.0-v4" defer></script>
 <script>
 (function () {
   var toggle = document.querySelector(".menu-toggle");
