@@ -10,7 +10,7 @@
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#0b0f17">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23275fe9'/%3E%3Cpath d='M12 9.5v13l11-6.5z' fill='%23ffffff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="../assets/site.css?v=1.0.0-v2">
+<link rel="stylesheet" href="../assets/site.css?v=1.0.0-v3">
 <link rel="stylesheet" href="../assets/subpages.css?v=1.0.0-v3">
 </head>
 <body>
@@ -65,11 +65,11 @@
           CuePorch v1.0.0 &middot; Free and open-source software (AGPL-3.0)
         </div>
         <h1>Quit paying Vimeo rent.</h1>
-        <p class="sub-hero-lede">No software subscription. No per-seat fees. No platform-imposed bandwidth charges. You choose and pay for your own hardware or hosting.</p>
+        <p class="sub-hero-lede">Bring your Vimeo library home&mdash;available masters, captions, chapters, and metadata&mdash;into a video platform you own. Check everything privately, publish on your own domain, and swap your embeds when you&rsquo;re ready. No subscription, no per-seat fees, no platform-imposed bandwidth charges.</p>
         <p class="sub-hero-note">CuePorch is free and open-source software (AGPL-3.0). Hosting, storage, domain names, email delivery, and any optional third-party services remain the operator&rsquo;s responsibility.</p>
         <div class="sub-cta-row">
-          <a class="btn-primary" href="../costs/">Estimate your real costs</a>
-          <a class="btn-secondary" href="../#install">Download CuePorch 1.0.0</a>
+          <a class="btn-primary" href="../#install">Try it privately on your desktop</a>
+          <a class="btn-secondary" href="../costs/">Estimate your savings</a>
         </div>
       </div>
 
@@ -98,7 +98,7 @@
     <div class="wrap">
       <div class="section-head">
         <h2>CuePorch vs. Vimeo, side by side.</h2>
-        <p>Compare self-hosted ownership and zero software fees against recurring Vimeo subscriptions&mdash;with clear differences on hosting, updates, and control.</p>
+        <p>Where your files live, who sets the price, and who decides what changes next.</p>
       </div>
 
       <div class="maturity-legend" aria-label="Capability maturity legend">
@@ -210,7 +210,7 @@
   <section class="section" id="migration">
     <div class="wrap">
       <div class="section-head">
-        <h2>Four-step private-first migration.</h2>
+        <h2>Move your library in four steps. Nothing goes public until you say so.</h2>
         <p>Connect your Vimeo credentials to pull an inventory into your private library before changing a single public embed. <span class="m-badge m-connected">Connected service</span> <span class="m-badge m-beta">Beta</span></p>
       </div>
 
@@ -251,8 +251,38 @@
     </div>
   </section>
 
+  <!-- Switching questions -->
+  <section class="section section-alt" id="switching">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>The questions everyone asks before switching.</h2>
+        <p>Moving a video library feels risky. Here is exactly how CuePorch handles the parts that usually keep teams stuck on a plan they have outgrown.</p>
+      </div>
+
+      <div class="feature-grid feature-grid-2">
+        <article class="feature-card">
+          <h3>Can I bring my existing videos, captions, and metadata?</h3>
+          <p>Yes. The importer inventories your Vimeo account, then pulls available masters, captions, chapters, and metadata into your private library. Interrupted transfers resume from their last checkpoint, and anything else you can upload yourself with resumable uploads.</p>
+        </article>
+        <article class="feature-card">
+          <h3>What happens to the embeds on my websites?</h3>
+          <p>Download a CSV embed map that lists each old Vimeo URL next to its new watch and embed links on your own domain. Your web team swaps them in one pass&mdash;on your schedule, not in the middle of the import.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Can I try it without touching my live site?</h3>
+          <p>Install the desktop app on one computer for a private, locally hosted library. Import a handful of videos, try the library and review tools, and decide before a single public embed changes.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Who handles backups, upgrades, and support?</h3>
+          <p>CuePorch backs up your database and catalog automatically before it upgrades them, and the server recovery tools take full media archive backups you can restore into a fresh directory. Help comes from the user manual, the operations runbook, and the public GitHub issue tracker.</p>
+          <p class="feature-meta">Integrated backups temporarily stop PeerTube. Duration depends on archive size and infrastructure.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
   <!-- What you gain -->
-  <section class="section section-alt">
+  <section class="section">
     <div class="wrap">
       <div class="section-head">
         <h2>Everything needed to replace your everyday Vimeo workflow.</h2>
@@ -282,11 +312,11 @@
     </div>
   </section>
 
-  <section class="section">
+  <section class="section section-alt">
     <div class="wrap">
       <div class="cta-band">
         <div class="cta-band-copy">
-          <h2>Run the real numbers before you switch.</h2>
+          <h2>See what five years without Vimeo rent looks like.</h2>
           <p>Compare your current Vimeo renewal against realistic self-hosted storage, compute, and bandwidth costs—with zero software subscription fees.</p>
         </div>
         <div class="cta-band-actions">
