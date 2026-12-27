@@ -20,29 +20,51 @@ measured that on the public download.
 A small organization or a creator with a video library and no IT staff. The
 minute after the first video plays, they decide if they will move the rest.
 
-## The judge
+## The judges
 
-```
-python acceptance/first_video_walk.py
-```
+There are two. Each prints `PASS`, `FAIL` or `NOT CLEAN` and writes a JSON report.
+Each tests the **public** release download on a PC without CuePorch, then
+uninstalls it. The other checks in `acceptance/` prove that features work. These
+two prove the goal.
 
-It prints `PASS`, `FAIL` or `NOT CLEAN` and writes a JSON report. It tests the
-**public** release download, not a build folder and not a CI artifact.
+### 1. First video: `python acceptance/first_video_walk.py`
 
-The other checks in `acceptance/` prove that features work. This judge proves one
-different thing: the goal number, on the file that people really get.
+Proves the number above. It also proves by hash that the video that played is
+the stored viewing copy.
 
-What the judge does not prove (its limits are also printed in the report):
+### 2. Lose nothing: `python acceptance/lose_nothing.py`
+
+Moves a Vimeo library and counts what arrived. It keeps two ledgers. It reads
+the source ledger from the Vimeo API itself, with no CuePorch code, and hashes
+each file that Vimeo offers. It reads the destination ledger from CuePorch after
+the move. Each source item goes into one of three piles:
+
+- **arrived**: the same bytes or the same record are in CuePorch.
+- **lost**: Vimeo offered it and CuePorch does not hold it. One lost item is a FAIL.
+- **not offered**: the Vimeo API did not give it out. The owner must export it
+  by hand. The report names each one.
+
+It counts: video records, titles, durations, original files, viewing copies,
+caption files, showcases and showcase members.
+
+By default it moves the account-free rehearsal source (3 videos). With
+`--real-vimeo` and a token in `VIMEO_ACCESS_TOKEN` it moves a real account.
+**The real-account mode has never been run.**
+
+### What the judges do not prove
 
 - Setup runs silent. A person clicks through the Setup pages.
 - The app starts headless with a temporary data folder. A person uses the Start menu.
-- The clip is a 2-second synthetic video. A person has a real file.
 - The download carries no Mark of the Web, so the SmartScreen prompt that a
   person sees is not in the time.
-- The judge runs on Windows x64 only. The macOS and Linux packages exist, but
-  this judge does not test them yet.
-- The second half of the goal, "lose nothing" (a real Vimeo library moved and
-  counted), has no judge yet.
+- The first-video clip is a 2-second synthetic video. A person has a real file.
+- The judges run on Windows x64 only. The macOS and Linux packages exist, but
+  these judges do not test them yet.
+- The lose-nothing judge does not count yet: descriptions and tags, privacy
+  settings, thumbnails, folders, channels, groups, comments, review links,
+  previous versions, alternate audio, live events, forms, analytics and the
+  team roster. Its report prints this list.
+- "In one sitting" has no number yet for a real library.
 
 ## Scott's, not Claude's
 
