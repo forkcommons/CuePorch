@@ -5,7 +5,7 @@ no CuePorch code, and hashes every file the API offers. It reads the destination
 from the installed public CuePorch release after the move. Then it sorts every source
 item into one of three piles:
 
-  arrived      the same bytes (or the same record) are in CuePorch
+  arrived      the same bytes (or the same record) are in CuePorch; media bytes are read back and hashed
   lost         Vimeo offered it and CuePorch does not hold it
   not offered  the Vimeo API did not give it out, so the owner must export it by hand
 
@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -39,7 +40,10 @@ NOT_COUNTED = [
     "viewer comments and review links",
     "previous versions and alternate audio",
     "live events, Event Series, forms, analytics and team roster",
-    "the cue text inside a caption file that CuePorch converted",
+    "chapters and credits",
+    "allowed embed domains, and showcase descriptions, logos and styles",
+    "smaller viewing copies that Vimeo offers next to the best file",
+    "the stored bytes of caption files (CuePorch serves only originals and viewing copies for download; captions are compared with the hash that CuePorch recorded)",
 ]
 LIMITS = [
     "Setup ran silent and the app started headless with a temporary data folder.",
@@ -53,6 +57,7 @@ class Vimeo:
     def __init__(self, base, token=None):
         self.base = base.rstrip("/")
         self.headers = {"Accept": "application/vnd.vimeo.*+json;version=3.4", "User-Agent": "cueporch-lose-nothing"}
+        self.unreadable = []
         if token:
             self.headers["Authorization"] = "Bearer " + token
 
@@ -62,7 +67,7 @@ class Vimeo:
             return json.load(response)
 
     def pages(self, path):
-        """Yield every row of a paged listing; a listing the account cannot read yields nothing."""
+        """Yield every row of a paged listing. A listing that cannot be read is written down, never ignored."""
         joiner = "&" if "?" in path else "?"
         following = path + joiner + "per_page=100"
         while following:
@@ -70,6 +75,7 @@ class Vimeo:
                 body = self.get(following)
             except urllib.error.HTTPError as error:
                 if error.code in (403, 404):
+                    self.unreadable.append(f"{following.split('?', 1)[0]} (HTTP {error.code})")
                     return
                 raise
             yield from body.get("data", [])
@@ -86,16 +92,26 @@ class Vimeo:
         return sha.hexdigest(), size
 
 
+STREAMS = ("application/x-mpegurl", "application/vnd.apple.mpegurl", "application/dash+xml", "audio/mp4")
+
+
+def is_original(item):
+    return item.get("quality") in ("source", "original") or item.get("rendition") == "source"
+
+
 def source_ledger(vimeo):
     account = vimeo.get("/me")["uri"]
     videos = []
     for video in vimeo.pages("/me/videos"):
         number = video["uri"].rsplit("/", 1)[1]
-        downloads = [d for d in video.get("download") or [] if d.get("link")]
+        play = video.get("play") or {}
+        offered = (video.get("download") or []) + (video.get("files") or []) + (play.get("progressive") or [])
+        files = [f for f in offered if f.get("link") and f.get("quality") not in ("hls", "dash", "audio")
+                 and f.get("rendition") not in ("adaptive", "audio") and (f.get("type") or "").lower() not in STREAMS]
+        best = max(files, key=lambda f: (is_original(f), f.get("height") or 0, f.get("size") or 0), default=None)
         videos.append(dict(
-            id=number, title=video.get("name"), duration=video.get("duration"),
-            originals=[d for d in downloads if d.get("quality") == "source"],
-            renditions=[d for d in downloads if d.get("quality") != "source"],
+            id=number, title=video.get("name"), duration=video.get("duration"), best=best,
+            stream_only=not files and any((play.get(kind) or {}).get("link") for kind in ("hls", "dash")),
             captions=[t for t in vimeo.pages(video["uri"] + "/texttracks") if t.get("link")],
         ))
     showcases = []
@@ -139,28 +155,53 @@ def move_in_browser(desktop, key):
 
 
 def destination_ledger(base, key):
+    """Read what CuePorch holds. Returns the ledger and a function that hashes a stored file's real bytes."""
+    auth = {"Authorization": "Bearer " + key}
+
     def read(path):
-        request = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + key})
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(urllib.request.Request(base + path, headers=auth), timeout=60) as response:
             return json.load(response)
+
+    def stored(work, digest):
+        """Download the file from CuePorch and hash the bytes. None means CuePorch could not serve it."""
+        request = urllib.request.Request(base + f"/api/library/work/{work}/ticket", method="POST",
+                                         data=json.dumps({"sha256": digest}).encode(),
+                                         headers=dict(auth, **{"Content-Type": "application/json"}))
+        sha = hashlib.sha256()
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                ticket = json.load(response)["download"]
+            with urllib.request.urlopen(base + ticket, timeout=300) as response:
+                for block in iter(lambda: response.read(1 << 20), b""):
+                    sha.update(block)
+        except (urllib.error.URLError, KeyError, ValueError):
+            return None
+        return sha.hexdigest()
 
     works = {}
     for row in read("/api/library"):
-        if row.get("vimeo_source") and row.get("source"):
+        match = re.fullmatch(r"https://vimeo\.com/([0-9]+)(?:/[a-zA-Z0-9]+)?/?", row.get("source") or "")
+        if row.get("vimeo_source") and match:
             detail = read("/api/library/work/" + row["id"])
-            works[row["source"].rstrip("/").rsplit("/", 1)[1]] = dict(
+            works[match.group(1)] = dict(
                 work=row["id"], title=detail.get("source_title"), duration=row.get("duration_seconds"),
                 says=detail.get("disposition"), files=detail.get("files", []))
-    showcases = {str(s.get("source_id")): s for s in read("/api/migration").get("showcases", [])}
-    return dict(works=works, showcases=showcases)
+    real = {row["id"]: row.get("settings") or {} for row in read("/api/showcases")}
+    showcases = {}
+    for claim in read("/api/migration").get("showcases", []):
+        settings = real.get(claim.get("target"))
+        if settings is not None:  # only a showcase that really exists in CuePorch counts
+            showcases[str(claim.get("source_id"))] = dict(title=settings.get("title"), members=settings.get("videos") or [])
+    return dict(works=works, showcases=showcases), stored
 
 
-def reconcile(vimeo, source, destination):
+def reconcile(vimeo, source, destination, stored):
     """Sort every source item into arrived, lost or not offered. Returns the three piles and notes."""
     arrived, lost, not_offered, notes = [], [], [], []
+    own_videos = {video["id"] for video in source["videos"]}
 
     def held(work, role):
-        return {f["sha256"]: f for f in work["files"] if f.get("role") == role}
+        return [f["sha256"] for f in work["files"] if f.get("role") == role]
 
     for video in source["videos"]:
         label = f"video {video['id']} ({video['title']})"
@@ -171,52 +212,54 @@ def reconcile(vimeo, source, destination):
         arrived.append(label + ": record")
         if work["title"] != video["title"]:
             lost.append(f"{label}: title is now {work['title']!r}")
-        if video["duration"] is not None and work["duration"] is not None and abs(video["duration"] - work["duration"]) > 1:
-            lost.append(f"{label}: duration {video['duration']}s is now {work['duration']}s")
-        if video["originals"]:
-            digest, _ = vimeo.digest(video["originals"][0]["link"])
-            (arrived if digest in held(work, "original") else lost).append(label + ": original file, byte for byte")
-        elif video["renditions"]:
-            not_offered.append(f"{label}: original file (Vimeo offers viewing copies only; CuePorch says {work['says']!r})")
+        if video["duration"] is not None and (work["duration"] is None or abs(video["duration"] - work["duration"]) > 1):
+            lost.append(f"{label}: duration {video['duration']}s is now {work['duration']}")
+        best = video["best"]
+        if best:
+            role, kind = ("original", "original file") if is_original(best) else ("playback", "best viewing copy")
+            digest = vimeo.digest(best["link"])[0]
+            if digest not in held(work, role):
+                lost.append(f"{label}: {kind} (CuePorch does not record these bytes)")
+            elif stored(work["work"], digest) != digest:
+                lost.append(f"{label}: {kind} (recorded, but the stored file is missing or damaged)")
+            else:
+                arrived.append(f"{label}: {kind}, byte for byte")
+            if role == "playback":
+                not_offered.append(f"{label}: original file (Vimeo offers viewing copies only; CuePorch says {work['says']!r})")
+        elif video["stream_only"]:
             copies = held(work, "playback")
-            sizes = {f.get("bytes") for f in copies.values()}
-            matched = None
-            for rendition in sorted(video["renditions"], key=lambda d: d.get("size") or 0, reverse=True):
-                if rendition.get("size") in sizes or not rendition.get("size"):
-                    if vimeo.digest(rendition["link"])[0] in copies:
-                        matched = rendition
-                        break
-            (arrived if matched else lost).append(label + ": viewing copy, byte for byte")
-            largest = max(video["renditions"], key=lambda d: d.get("size") or 0)
-            if matched and matched is not largest:
-                notes.append(f"{label}: CuePorch kept a smaller viewing copy than the largest one Vimeo offers")
+            if copies and stored(work["work"], copies[0]) == copies[0]:
+                arrived.append(label + ": viewing copy rebuilt from Vimeo's stream")
+                notes.append(label + ": Vimeo offers a stream only, so the rebuilt copy cannot be compared byte for byte")
+            else:
+                lost.append(label + ": viewing copy from Vimeo's stream")
+            not_offered.append(f"{label}: original file (Vimeo offers a stream only; CuePorch says {work['says']!r})")
         else:
             not_offered.append(f"{label}: any media file (CuePorch says {work['says']!r})")
         captions = held(work, "caption")
-        languages = {f.get("language") for f in captions.values()}
         for track in video["captions"]:
             name = f"{label}: caption {track.get('language') or track.get('name') or '?'}"
-            if vimeo.digest(track["link"])[0] in captions:
-                arrived.append(name + ", byte for byte")
-            elif track.get("language") in languages:
-                arrived.append(name + ", converted")
-                notes.append(name + " was converted; the cue text was not compared")
+            digest = vimeo.digest(track["link"])[0]
+            if digest in captions:
+                captions.remove(digest)  # one stored file answers for one source track only
+                arrived.append(name + ", same recorded hash")
             else:
-                lost.append(name)
+                lost.append(name + " (CuePorch does not record these bytes)")
 
     for showcase in source["showcases"]:
         label = f"showcase {showcase['id']} ({showcase['title']})"
-        held_showcase = destination["showcases"].get(showcase["id"])
-        if not held_showcase:
-            lost.append(label + ": no showcase record")
+        real = destination["showcases"].get(showcase["id"])
+        if not real:
+            lost.append(label + ": no showcase exists in CuePorch")
             continue
         arrived.append(label + ": record")
-        members = set(held_showcase.get("members", []))
+        if real["title"] != showcase["title"]:
+            lost.append(f"{label}: title is now {real['title']!r}")
         for member in showcase["members"]:
             work = destination["works"].get(member)
-            if not work:
+            if member not in own_videos:
                 not_offered.append(f"{label}: member video {member} is not in this account's video list")
-            elif work["work"] in members:
+            elif work and work["work"] in real["members"]:
                 arrived.append(f"{label}: member video {member}")
             else:
                 lost.append(f"{label}: member video {member}")
@@ -297,9 +340,10 @@ def main():
         report["source_counts"] = dict(
             videos=len(source["videos"]), showcases=len(source["showcases"]),
             captions=sum(len(v["captions"]) for v in source["videos"]),
-            videos_with_original=sum(bool(v["originals"]) for v in source["videos"]),
-            videos_with_viewing_copy_only=sum(bool(not v["originals"] and v["renditions"]) for v in source["videos"]),
-            videos_with_no_file=sum(not v["originals"] and not v["renditions"] for v in source["videos"]))
+            videos_with_original=sum(bool(v["best"] and is_original(v["best"])) for v in source["videos"]),
+            videos_with_viewing_copy_only=sum(bool(v["best"] and not is_original(v["best"])) for v in source["videos"]),
+            videos_with_stream_only=sum(bool(v["stream_only"]) for v in source["videos"]),
+            videos_with_no_file=sum(not v["best"] and not v["stream_only"] for v in source["videos"]))
 
         installed = True
         installer = subprocess.Popen([str(setup), *walk_judge.QUIET])
@@ -323,25 +367,40 @@ def main():
         clock = time.monotonic()
         move_in_browser(desktop, key)
         report["move_seconds"] = round(time.monotonic() - clock, 2)
-        arrived, lost, not_offered, notes = reconcile(vimeo, source, destination_ledger(base, key()))
-        report.update(arrived=len(arrived), lost=lost, not_offered_by_vimeo=not_offered, notes=notes)
-        if not arrived:
-            raise RuntimeError("Nothing arrived, so the count proves nothing")
+        destination, stored = destination_ledger(base, key())
+        arrived, lost, not_offered, notes = reconcile(vimeo, source, destination, stored)
+        report.update(arrived=len(arrived), lost=lost, not_offered_by_vimeo=not_offered, notes=notes,
+                      could_not_read=sorted(set(vimeo.unreadable)))
+        if not source["videos"]:
+            raise RuntimeError("The source account lists no videos, so the count proves nothing")
         if lost:
             raise RuntimeError(f"{len(lost)} item(s) that Vimeo offered did not arrive")
+        if vimeo.unreadable:
+            raise RuntimeError("Part of the source could not be read, so the count is not complete")
         report["verdict"] = "PASS"
     except Exception as error:  # the judge must always write its report and clean up
         report["reason"] = f"{type(error).__name__}: {error}"
     finally:
         problems = []
-        try:
+
+        def attempt(step, action):  # one failed cleanup step must not skip the next one
+            try:
+                action()
+            except Exception as error:
+                problems.append(f"{step}: {type(error).__name__}: {error}")
+
+        def stop_app():
             if process is not None:
                 if desktop:
                     walk_judge.quit_app(desktop, process)
                 walk_judge.kill_tree(process)
+
+        def stop_rehearsal():
             if rehearsal is not None:
                 rehearsal.shutdown()
                 rehearsal.server_close()
+
+        def uninstall():
             if installed and not args.keep:
                 uninstaller = app / "unins000.exe"
                 if uninstaller.is_file():
@@ -352,12 +411,16 @@ def main():
                 report["uninstalled"] = not app.exists() and not walk_judge.registered_install()
                 if not report["uninstalled"]:
                     problems.append("CuePorch is still installed after the move")
+
+        def remove_temp():
             if not args.keep:
                 shutil.rmtree(work, ignore_errors=True)
                 if work.exists():
                     problems.append(f"The temporary folder {work} could not be removed")
-        except Exception as error:  # cleanup must not hide the report
-            problems.append(f"Cleanup stopped: {type(error).__name__}: {error}")
+
+        for step, action in (("Stop CuePorch", stop_app), ("Stop the rehearsal source", stop_rehearsal),
+                             ("Uninstall", uninstall), ("Remove the temporary folder", remove_temp)):
+            attempt(step, action)
         if problems:
             report["cleanup_problems"] = problems
             if report["verdict"] == "PASS":

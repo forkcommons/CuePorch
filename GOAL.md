@@ -35,17 +35,22 @@ the stored viewing copy.
 ### 2. Lose nothing: `python acceptance/lose_nothing.py`
 
 Moves a Vimeo library and counts what arrived. It keeps two ledgers. It reads
-the source ledger from the Vimeo API itself, with no CuePorch code, and hashes
-each file that Vimeo offers. It reads the destination ledger from CuePorch after
-the move. Each source item goes into one of three piles:
+the source ledger from the Vimeo API itself, with no CuePorch code. For each
+video it hashes the best file that Vimeo offers, and each caption file. After the
+move it reads the destination ledger from CuePorch, downloads each stored media
+file back and hashes the real bytes. Each source item goes into one of three piles:
 
 - **arrived**: the same bytes or the same record are in CuePorch.
 - **lost**: Vimeo offered it and CuePorch does not hold it. One lost item is a FAIL.
 - **not offered**: the Vimeo API did not give it out. The owner must export it
   by hand. The report names each one.
 
-It counts: video records, titles, durations, original files, viewing copies,
-caption files, showcases and showcase members.
+It counts: video records, titles, durations, the best media file of each video,
+caption files, showcases that really exist in CuePorch, their titles and their
+members.
+
+If a part of the source cannot be read (HTTP 403 or 404), the report lists it
+under `could_not_read` and the judge cannot pass.
 
 By default it moves the account-free rehearsal source (3 videos). With
 `--real-vimeo` and a token in `VIMEO_ACCESS_TOKEN` it moves a real account.
@@ -61,9 +66,12 @@ By default it moves the account-free rehearsal source (3 videos). With
 - The judges run on Windows x64 only. The macOS and Linux packages exist, but
   these judges do not test them yet.
 - The lose-nothing judge does not count yet: descriptions and tags, privacy
-  settings, thumbnails, folders, channels, groups, comments, review links,
-  previous versions, alternate audio, live events, forms, analytics and the
-  team roster. Its report prints this list.
+  and embed settings, thumbnails, chapters and credits, folders, channels,
+  groups, comments, review links, previous versions, alternate audio, live
+  events, forms, analytics, the team roster, showcase descriptions and logos,
+  and smaller viewing copies next to the best file. Its report prints this list.
+- Caption files are compared with the hash that CuePorch recorded. CuePorch
+  does not serve caption files for download, so their stored bytes are not read.
 - "In one sitting" has no number yet for a real library.
 
 ## Scott's, not Claude's
