@@ -11,8 +11,9 @@ A new user on a clean PC, with only the public download and the
 **5 minutes** (300 seconds). The clock starts when Setup starts. It stops when the
 video plays.
 
-The Quickstart already makes this claim in its first line. Before this file, no
-check measured it on the public download.
+The Quickstart says CuePorch is "running locally ... in five minutes". This goal
+is stricter: it asks for a playing video in that time. Before this file, no check
+measured that on the public download.
 
 ## Who it is for
 
@@ -36,7 +37,10 @@ What the judge does not prove (its limits are also printed in the report):
 - Setup runs silent. A person clicks through the Setup pages.
 - The app starts headless with a temporary data folder. A person uses the Start menu.
 - The clip is a 2-second synthetic video. A person has a real file.
-- Windows x64 only. macOS and Linux are not built yet.
+- The download carries no Mark of the Web, so the SmartScreen prompt that a
+  person sees is not in the time.
+- The judge runs on Windows x64 only. The macOS and Linux packages exist, but
+  this judge does not test them yet.
 - The second half of the goal, "lose nothing" (a real Vimeo library moved and
   counted), has no judge yet.
 

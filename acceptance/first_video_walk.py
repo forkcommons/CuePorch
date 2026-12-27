@@ -14,18 +14,23 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
+import winreg
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES = "https://github.com/forkcommons/CuePorch/releases/download"
 SIGNER = "CN=Scott Converse"
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{0E4C2DB9-0C6C-45F3-8EC0-FE10E89A784E}_is1"
 QUIET = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 LIMITS = [
     "Setup ran silent; a person clicks through the Setup pages.",
     "The app started headless with a temporary data folder; a person uses the Start menu.",
     "The clip is a 2-second synthetic video.",
     "Windows x64 only.",
+    "The download carries no Mark of the Web, so the SmartScreen prompt a person sees is not in the time.",
+    "The second half of the goal, lose nothing from a real Vimeo library, has no judge yet.",
 ]
 
 
@@ -64,6 +69,30 @@ def signature(path):
     return json.loads(result.stdout)
 
 
+def registered_install():
+    """Return the folder of a CuePorch that Setup registered for this user or PC, in any folder."""
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, UNINSTALL_KEY) as key:
+                try:
+                    return winreg.QueryValueEx(key, "InstallLocation")[0] or "registered"
+                except FileNotFoundError:
+                    return "registered"
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def kill_tree(process):
+    """Stop a process this judge started, with its children, by process id."""
+    if process.poll() is None:
+        subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def make_clip(path):
     import imageio_ffmpeg
 
@@ -87,7 +116,7 @@ def wait_for_desktop(process, home):
     raise TimeoutError("CuePorch gave no desktop session in 120 seconds")
 
 
-def walk(desktop, clip):
+def walk(desktop, clip, home):
     """Follow the Desktop Quickstart in a browser: setup, operator console, upload, play."""
     from playwright.sync_api import expect, sync_playwright
 
@@ -102,7 +131,8 @@ def walk(desktop, clip):
             expect(page.get_by_role("status")).to_contain_text("Setup saved.", timeout=60000)
             page.get_by_role("link", name="Open operator console").click()
             page.wait_for_url("**/operator")
-            page.goto(base + "/operator/library")
+            page.get_by_role("link", name="Manage library and embeds").first.click()
+            page.wait_for_url("**/operator/library")
             page.wait_for_function("typeof document.querySelector('#load')?.onclick === 'function'")
             page.get_by_role("button", name="Load library").click()
             expect(page.locator("#result")).to_have_text("Library loaded.", timeout=30000)
@@ -119,28 +149,51 @@ def walk(desktop, clip):
             details = page.locator("#workDialog")
             details.get_by_role("button", name="Load video preview").click()
             video = details.locator("video")
-            width = video.evaluate("async v => {v.muted = true; await v.play(); return v.videoWidth}")
+            video.evaluate("v => {v.muted = true; v.play().catch(() => {})}")
             page.wait_for_function("document.querySelector('#workDialog video').currentTime > 0.5", timeout=30000)
-            played = video.evaluate("v => v.currentTime")
-            return dict(video_width=width, played_seconds=round(played, 2))
+            played, width, source = video.evaluate("v => [v.currentTime, v.videoWidth, v.currentSrc]")
+            stopped = time.monotonic()
+            return dict(video_width=width, played_seconds=round(played, 2), stopped=stopped,
+                        **viewing_copy(base, home, title, source))
         finally:
             browser.close()
 
 
-def quit_app(desktop, process):
-    import requests
+def viewing_copy(base, home, title, source):
+    """Prove that the video that played is the stored viewing copy, not the uploaded original."""
+    key = json.loads((home / "operator.json").read_text(encoding="utf8"))["operator"]
 
+    def read(path):
+        request = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + key})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.load(response)
+
+    works = [row for row in read("/api/library") if row["title"] == title]
+    if len(works) != 1:
+        raise RuntimeError(f"Expected one library work named {title!r}, found {len(works)}")
+    work = read("/api/library/work/" + works[0]["id"])
+    copies = [f["sha256"] for f in work["files"] if f["role"] == "playback"]
+    if not copies:
+        raise RuntimeError("The upload has no viewing copy; only the original could have played")
+    if work["preview"] not in copies:
+        raise RuntimeError("The preview that played is the original, not the stored viewing copy")
+    with urllib.request.urlopen(source, timeout=30) as response:
+        played = hashlib.sha256(response.read()).hexdigest()
+    if played != work["preview"]:
+        raise RuntimeError("The bytes that the video element loaded are not the stored viewing copy")
+    return dict(viewing_copy_sha256=work["preview"])
+
+
+def quit_app(desktop, process):
     base, _, token = desktop.partition("#")
+    request = urllib.request.Request(base.split("/desktop", 1)[0] + "/desktop/api/quit", data=b"", method="POST",
+                                     headers={"Authorization": "Bearer " + token})
     try:
-        requests.post(base.split("/desktop", 1)[0] + "/desktop/api/quit", timeout=10,
-                      headers={"Authorization": "Bearer " + token})
-    except requests.RequestException:
-        pass
-    try:
+        urllib.request.urlopen(request, timeout=10).close()
         process.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        process.terminate()
-        process.wait(timeout=15)
+    except (OSError, urllib.error.URLError, subprocess.TimeoutExpired):
+        pass
+    kill_tree(process)
 
 
 def main():
@@ -167,8 +220,9 @@ def main():
         print(report["verdict"])
         return code
 
-    if app.exists():
-        report.update(verdict="NOT CLEAN", reason=f"{app} exists. Use a PC without CuePorch.")
+    found = str(app) if app.exists() else registered_install()
+    if found:
+        report.update(verdict="NOT CLEAN", reason=f"CuePorch is already here ({found}). Use a PC without CuePorch.")
         return finish(2)
 
     work = Path(tempfile.mkdtemp(prefix="cueporch-walk-"))
@@ -196,7 +250,13 @@ def main():
 
         clock = time.monotonic()
         installed = True
-        subprocess.run([str(setup), *QUIET], check=True, timeout=600)
+        installer = subprocess.Popen([str(setup), *QUIET])
+        try:
+            if installer.wait(timeout=600) != 0:
+                raise RuntimeError(f"Setup exited with code {installer.returncode}")
+        except subprocess.TimeoutExpired:
+            kill_tree(installer)
+            raise RuntimeError("Setup did not finish in 600 seconds")
         report["install_seconds"] = round(time.monotonic() - clock, 2)
         if not launcher.is_file():
             raise RuntimeError(f"Setup finished but {launcher} is missing")
@@ -207,8 +267,9 @@ def main():
                                    env=dict(os.environ, CUEPORCH_DESKTOP_PORT=str(port)))
         desktop = wait_for_desktop(process, home)
         report["ready_seconds"] = round(time.monotonic() - clock, 2)
-        report.update(walk(desktop, clip))
-        total = round(time.monotonic() - clock, 2)
+        result = walk(desktop, clip, home)
+        total = round(result.pop("stopped") - clock, 2)
+        report.update(result)
         report["setup_to_playing_seconds"] = total
         if report["video_width"] <= 0:
             raise RuntimeError("The video element reported no picture")
@@ -218,23 +279,35 @@ def main():
     except Exception as error:  # the judge must always write its report and clean up
         report["reason"] = f"{type(error).__name__}: {error}"
     finally:
-        if process is not None:
-            if desktop:
-                quit_app(desktop, process)
-            elif process.poll() is None:
-                process.terminate()
-        uninstaller = app / "unins000.exe"
-        if installed and not args.keep and uninstaller.is_file():
-            subprocess.run([str(uninstaller), *QUIET], timeout=600)
-            # The Inno uninstaller hands off to a temporary copy and returns early.
-            deadline = time.monotonic() + 90
-            while app.exists() and time.monotonic() < deadline:
-                time.sleep(0.5)
-            report["uninstalled"] = not app.exists()
-            if app.exists():
-                report["left_behind"] = sorted(str(path.relative_to(app)) for path in app.rglob("*"))[:20]
-        if not args.keep:
-            shutil.rmtree(work, ignore_errors=True)
+        problems = []
+        try:
+            if process is not None:
+                if desktop:
+                    quit_app(desktop, process)
+                kill_tree(process)
+            uninstaller = app / "unins000.exe"
+            if installed and not args.keep:
+                if uninstaller.is_file():
+                    subprocess.run([str(uninstaller), *QUIET], timeout=600)
+                # The Inno uninstaller hands off to a temporary copy and returns early.
+                deadline = time.monotonic() + 90
+                while (app.exists() or registered_install()) and time.monotonic() < deadline:
+                    time.sleep(0.5)
+                report["uninstalled"] = not app.exists() and not registered_install()
+                if app.exists():
+                    report["left_behind"] = sorted(str(path.relative_to(app)) for path in app.rglob("*"))[:20]
+                if not report["uninstalled"]:
+                    problems.append("CuePorch is still installed after the walk")
+            if not args.keep:
+                shutil.rmtree(work, ignore_errors=True)
+                if work.exists():
+                    problems.append(f"The temporary folder {work} could not be removed")
+        except Exception as error:  # cleanup must not hide the report
+            problems.append(f"Cleanup stopped: {type(error).__name__}: {error}")
+        if problems:
+            report["cleanup_problems"] = problems
+            if report["verdict"] == "PASS":
+                report.update(verdict="FAIL", reason="The goal time passed, but the PC was not left clean.")
     return finish(0 if report["verdict"] == "PASS" else 1)
 
 
