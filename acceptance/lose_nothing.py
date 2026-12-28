@@ -274,6 +274,11 @@ def main():
                    help="Move a real account. Needs --token-env. Default: the account-free rehearsal source.")
     p.add_argument("--token-env", default="VIMEO_ACCESS_TOKEN",
                    help="Name of the environment variable that holds the Vimeo token. The token is never printed.")
+    p.add_argument("--library", choices=("full", "basic"), default="full",
+                   help="Rehearsal source size. full: every part of the synthetic library plus --extra-videos "
+                        "records. basic: 3 videos.")
+    p.add_argument("--extra-videos", type=int, default=250,
+                   help="Extra archive records in the full rehearsal library, to exercise paging.")
     p.add_argument("--report", type=Path, default=Path("lose-nothing.json"))
     p.add_argument("--keep", action="store_true", help="Do not uninstall afterwards.")
     args = p.parse_args()
@@ -286,7 +291,8 @@ def main():
         [sys.executable, str(Path(__file__).resolve().parents[1] / "packaging/release_identity.py")],
         capture_output=True, text=True, check=True).stdout.strip()
     app = Path(os.environ["LOCALAPPDATA"]) / "Programs/ForkCommons/CuePorch"
-    report = dict(version=version, source="real Vimeo account" if args.real_vimeo else "account-free rehearsal source",
+    report = dict(version=version,
+                  source="real Vimeo account" if args.real_vimeo else f"account-free rehearsal source ({args.library})",
                   limits=LIMITS, verdict="FAIL")
 
     def finish(code):
@@ -331,7 +337,15 @@ def main():
             tools.mkdir()
             shutil.copy(imageio_ffmpeg.get_ffmpeg_exe(), tools / "ffmpeg.exe")
             os.environ["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]
-            rehearsal = build_server(work / "fixture")
+            full = args.library == "full"
+            rehearsal = build_server(work / "fixture", version_fixture=full, audio_fixture=full)
+            if full:  # switch on every part of the synthetic library that models a healthy account
+                for part in ("folder_fixture", "channel_fixture", "group_fixture", "viewer_comments_fixture",
+                             "profile_fixture", "catalog_fixture", "chapter_picture_fixture", "live_event_fixture"):
+                    setattr(rehearsal, part, True)
+                rehearsal.privacy_fixture = "initial"
+                rehearsal.privacy_domain = "station.example"
+                rehearsal.extra_inventory_count = args.extra_videos
             threading.Thread(target=rehearsal.serve_forever, daemon=True).start()
             api = f"http://127.0.0.1:{rehearsal.server_port}"
             environment["CUEPORCH_SIMULATOR"] = api
