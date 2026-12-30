@@ -5,13 +5,20 @@
 Published release: `v1.0.0` (`agent_readiness_level: 1`). Unreleased `main` adds Level 2 Agent-Ready discovery and public catalog endpoints (`unreleased_main_level: 2`).
 
 ## Public Read-Only & Discovery
-- `/health` — JSON health check (`{ok, service, version}`).
-- `/healthz` — JSON health check alias.
+- `/health` — JSON health check alias (added on `main` post-`v1.0.0`; `{ok, service, version}`).
+- `/healthz` — JSON health check (shipped in `v1.0.0`).
 - `/ready` — JSON readiness check (SQLite, manifest, local model workers).
-- `/robots.txt` — crawler policy with `Content-Signal` (`search=yes, ai-input=yes, ai-train=no` by default).
+- `/robots.txt` — crawler policy with `Content-Signal` (`search=yes, ai-input=yes, ai-train=no` by default; preserves `Disallow: /` when no public HTTPS origin is configured).
 - `/api/public/openapi.json` — public-only OpenAPI 3.1 schema (no operator, desktop, team, or library mutation routes).
-- `/api/public/catalog` — read-only JSON catalog of publicly listed works (rate-limited with `Retry-After`).
+- `/api/public/catalog` — read-only JSON catalog of publicly listed works, meetings, and channels (rate-limited with `Retry-After`).
 - `/api/public/oembed` — oEmbed discovery for eligible public videos.
+- `/showcases/tv/roku/{uid}.json` — public Roku JSON feed for an eligible showcase.
+
+## Limits & Help
+- Public catalog rate limit defaults to 60 requests/minute per client IP (`CUEPORCH_PUBLIC_RATE_LIMIT_PER_MINUTE`, range 1–600).
+- Set `CUEPORCH_PUBLIC_AGENTS_ENABLED=false` to disable `/api/public/catalog` (`403`) and emit `Disallow: /` in `/robots.txt`.
+- Operator console (`/operator`), desktop shell (`/desktop`), and team management (`/team`) require human credentials.
+- Operations & help: [docs/OPERATIONS.md](OPERATIONS.md) · [USER-MANUAL.md](../USER-MANUAL.md)
 
 ## Install & Standard
 - Releases (`v1.0.0`): https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0

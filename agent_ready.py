@@ -19,6 +19,7 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
 DEFAULT_CATALOG_RATE_LIMIT = 60
 WINDOW_SECONDS = 60.0
+MAX_RATE_KEYS = 4096
 
 
 def env_flag(name: str, *, default: bool) -> bool:
@@ -53,9 +54,9 @@ def content_signal_value() -> str:
     )
 
 
-def render_robots_txt(sitemap_url: str | None = None) -> str:
+def render_robots_txt(sitemap_url: str | None = None, *, public_origin: bool = True) -> str:
     """Render /robots.txt emitting Content-Signal with Allow rules before Disallow."""
-    pub = public_agents_enabled()
+    pub = public_agents_enabled() and public_origin
     lines = [
         "# CuePorch — ForkCommons Agent-Ready Standard v1.0",
         "User-agent: *",
@@ -99,8 +100,14 @@ def render_llms_txt(institution: str, version: str) -> str:
             "- `/ready` — JSON readiness check (SQLite, manifest, local model workers).",
             "- `/robots.txt` — crawler policy with `Content-Signal` (`ai-train=no` by default).",
             "- `/api/public/openapi.json` — public-only OpenAPI 3.1 schema (no operator, team, desktop, or library mutation routes).",
-            "- `/api/public/catalog` — read-only JSON catalog of publicly listed works (rate-limited with `Retry-After`).",
+            "- `/api/public/catalog` — read-only JSON catalog of publicly listed works, meetings, and channels (rate-limited with `Retry-After`).",
             "- `/api/public/oembed` — oEmbed discovery for eligible public videos.",
+            "- `/showcases/tv/roku/{uid}.json` — public Roku JSON feed for an eligible showcase.",
+            "",
+            "## Limits & Help",
+            "- Public catalog rate limit defaults to 60 requests/minute per client IP (`CUEPORCH_PUBLIC_RATE_LIMIT_PER_MINUTE`, range 1–600).",
+            "- Set `CUEPORCH_PUBLIC_AGENTS_ENABLED=false` to disable `/api/public/catalog` (`403`) and emit `Disallow: /` in `/robots.txt`.",
+            "- Set `CUEPORCH_AI_TRAINING_ALLOWED=true` only if you want `ai-train=yes` in `Content-Signal`.",
             "",
             "## Human-Only & Private Areas",
             "- Operator console (`/operator`), desktop shell (`/desktop`), team management (`/team`, `/api/team/*`, `/scim/v2/*`), and library/migration APIs require authenticated human/operator credentials.",
@@ -193,7 +200,13 @@ class _SlidingRateLimiter:
             stale = [k for k, dq in self._windows.items() if not dq or dq[-1] <= cutoff]
             for k in stale:
                 del self._windows[k]
-            dq = self._windows.setdefault(key, deque())
+            dq = self._windows.get(key)
+            if dq is None:
+                while len(self._windows) >= MAX_RATE_KEYS:
+                    oldest_key = min(self._windows, key=lambda k: self._windows[k][-1] if self._windows[k] else float("-inf"))
+                    del self._windows[oldest_key]
+                dq = deque()
+                self._windows[key] = dq
             while dq and dq[0] <= cutoff:
                 dq.popleft()
             if len(dq) >= self._limit:
@@ -229,7 +242,6 @@ def register(app, tx, public_listing, institution: str, team_origin: str) -> Non
         return (
             jsonify(ok=True, service="cueporch", version=network_runtime.app_version()),
             200,
-            {"Cache-Control": "no-store"},
         )
 
     @app.get("/llms.txt")
@@ -237,14 +249,11 @@ def register(app, tx, public_listing, institution: str, team_origin: str) -> Non
         return Response(
             render_llms_txt(institution, network_runtime.app_version()),
             mimetype="text/plain; charset=utf-8",
-            headers={"Cache-Control": "public, max-age=300"},
         )
 
     @app.get("/api/public/openapi.json")
     def public_openapi():
-        resp = make_response(jsonify(build_public_openapi(network_runtime.app_version())))
-        resp.headers["Cache-Control"] = "public, max-age=300"
-        return resp
+        return jsonify(build_public_openapi(network_runtime.app_version()))
 
     @app.get("/api/public/catalog")
     def public_catalog():
@@ -252,7 +261,6 @@ def register(app, tx, public_listing, institution: str, team_origin: str) -> Non
             return (
                 jsonify(error="public_agents_disabled", message="Public agent access is disabled by operator policy."),
                 403,
-                {"Cache-Control": "no-store"},
             )
         client_key = network_runtime.client_ip(request) or request.remote_addr or "local"
         retry_after = limiter.check(client_key)
@@ -260,13 +268,13 @@ def register(app, tx, public_listing, institution: str, team_origin: str) -> Non
             return (
                 jsonify(error="rate_limited", message="Too many requests to public catalog."),
                 429,
-                {"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                {"Retry-After": str(retry_after)},
             )
         items = []
         with tx(write=False) as con:
             entries = public_listing(con)
             for (kind, slug), entry in sorted(entries.items()):
-                if kind == "work" and not unrestricted_for_search(con, slug):
+                if kind not in ("work", "meeting", "channel") or not unrestricted_for_search(con, slug):
                     continue
                 items.append(
                     {
@@ -281,15 +289,11 @@ def register(app, tx, public_listing, institution: str, team_origin: str) -> Non
                         "watch_path": url_for("watch", kind=kind, slug=slug),
                     }
                 )
-        resp = make_response(
-            jsonify(
-                {
-                    "institution": institution,
-                    "version": network_runtime.app_version(),
-                    "count": len(items),
-                    "items": items,
-                }
-            )
+        return jsonify(
+            {
+                "institution": institution,
+                "version": network_runtime.app_version(),
+                "count": len(items),
+                "items": items,
+            }
         )
-        resp.headers["Cache-Control"] = "public, max-age=60"
-        return resp

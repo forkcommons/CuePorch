@@ -41,7 +41,6 @@
     }
   ],
   "health_endpoints": [
-    "/health",
     "/healthz",
     "/ready"
   ],
@@ -58,7 +57,7 @@
     "public_agents_default": true,
     "ai_training_default": false,
     "delegated_agents_default": false,
-    "token_auth": "env-bearer",
+    "token_auth": "none",
     "policy_endpoints": [],
     "audit_endpoint": null
   },

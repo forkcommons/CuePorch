@@ -185,7 +185,10 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
     @app.get("/robots.txt")
     def robots():
         address = public_search_metadata.origin_url(origin, url_for("sitemap"))
-        return Response(agent_ready.render_robots_txt(sitemap_url=address), mimetype="text/plain")
+        return Response(
+            agent_ready.render_robots_txt(sitemap_url=address, public_origin=bool(address)),
+            mimetype="text/plain",
+        )
 
     @app.get("/sitemap.xml")
     @app.get("/sitemap-<int:page>.xml")
