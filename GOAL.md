@@ -47,12 +47,19 @@ file back and hashes the real bytes. Each source item goes into one of three pil
 
 It counts: video records, titles, durations, the best media file of each video,
 caption files, showcases that really exist in CuePorch, their titles and their
-members.
+members. A recording that is only in a live event is counted as a video when
+Vimeo gives it out.
 
 If a part of the source cannot be read (HTTP 403 or 404), the report lists it
-under `could_not_read` and the judge cannot pass.
+under `could_not_read` and the judge cannot pass. The same applies when a
+listing gives fewer rows than its own total. One exception: an account with no
+readable live event list gets a note, not a FAIL.
 
-By default it moves the account-free rehearsal source (3 videos). With
+By default it moves the full account-free rehearsal source: 7 videos, one
+live event recording and 250 records with no file, plus folders, channels,
+groups, comments, old versions and more. `--library basic` gives 3 videos. The
+rehearsal source serves the same bytes for every video file, so a file stored
+under the wrong video is not caught. With
 `--real-vimeo` and a token in `VIMEO_ACCESS_TOKEN` it moves a real account.
 **The real-account mode has never been run.**
 
@@ -65,11 +72,14 @@ By default it moves the account-free rehearsal source (3 videos). With
 - The first-video clip is a 2-second synthetic video. A person has a real file.
 - The judges run on Windows x64 only. The macOS and Linux packages exist, but
   these judges do not test them yet.
-- The lose-nothing judge does not count yet: descriptions and tags, privacy
-  and embed settings, thumbnails, chapters and credits, folders, channels,
-  groups, comments, review links, previous versions, alternate audio, live
-  events, forms, analytics, the team roster, showcase descriptions and logos,
-  and smaller viewing copies next to the best file. Its report prints this list.
+- The lose-nothing judge does not count yet: descriptions, tags, categories,
+  licences and content ratings, the account profile, uploader names, dates,
+  360 projection settings, unlisted links, review status and review links,
+  privacy and embed settings, thumbnails, chapters and credits, folders,
+  channels, groups, comments, previous versions, alternate audio, live event
+  settings, forms, analytics, the team roster, showcase descriptions, logos,
+  styles and member order, and smaller viewing copies next to the best file.
+  Its report prints this list.
 - Caption files are compared with the hash that CuePorch recorded. CuePorch
   does not serve caption files for download, so their stored bytes are not read.
 - "In one sitting" has no number yet for a real library.

@@ -34,12 +34,15 @@ import first_video_walk as walk_judge
 VIMEO = "https://api.vimeo.com"
 NOT_COUNTED = [
     "descriptions, tags, categories, licences and content ratings",
+    "the account profile, uploader names, dates and 360 projection settings",
+    "unlisted links and review status",
+    "the order of showcase members, and extra members that CuePorch may add",
     "privacy and embed settings",
     "thumbnails and chapter pictures",
     "folders, channels and groups",
     "viewer comments and review links",
     "previous versions and alternate audio",
-    "live events, Event Series, forms, analytics and team roster",
+    "live event settings, Event Series, forms, analytics and team roster (a live event recording that Vimeo gives out is counted as a video)",
     "chapters and credits",
     "allowed embed domains, and showcase descriptions, logos and styles",
     "smaller viewing copies that Vimeo offers next to the best file",
@@ -66,20 +69,30 @@ class Vimeo:
         with urllib.request.urlopen(urllib.request.Request(url, headers=self.headers), timeout=60) as response:
             return json.load(response)
 
-    def pages(self, path):
-        """Yield every row of a paged listing. A listing that cannot be read is written down, never ignored."""
+    def pages(self, path, refused=None):
+        """Yield every row of a paged listing. A listing that cannot be read is written down, never ignored.
+
+        refused: the list that takes a 403 or 404. Default: the list that makes the judge fail.
+        """
         joiner = "&" if "?" in path else "?"
         following = path + joiner + "per_page=100"
+        total, rows = None, 0
         while following:
             try:
                 body = self.get(following)
             except urllib.error.HTTPError as error:
                 if error.code in (403, 404):
-                    self.unreadable.append(f"{following.split('?', 1)[0]} (HTTP {error.code})")
+                    (self.unreadable if refused is None else refused).append(
+                        f"{following.split('?', 1)[0]} (HTTP {error.code})")
                     return
                 raise
+            if total is None:
+                total = body.get("total")
+            rows += len(body.get("data", []))
             yield from body.get("data", [])
             following = (body.get("paging") or {}).get("next")
+        if isinstance(total, int) and rows != total:  # a listing that stops early must not shrink the count
+            self.unreadable.append(f"{path} (gave {rows} of {total} rows)")
 
     def digest(self, link):
         """Hash a file straight from the source. The media link needs no API headers."""
@@ -101,8 +114,9 @@ def is_original(item):
 
 def source_ledger(vimeo):
     account = vimeo.get("/me")["uri"]
-    videos = []
-    for video in vimeo.pages("/me/videos"):
+    videos, outside, notes = [], [], []
+
+    def add(video, found_in=None):
         number = video["uri"].rsplit("/", 1)[1]
         play = video.get("play") or {}
         offered = (video.get("download") or []) + (video.get("files") or []) + (play.get("progressive") or [])
@@ -110,15 +124,41 @@ def source_ledger(vimeo):
                  and f.get("rendition") not in ("adaptive", "audio") and (f.get("type") or "").lower() not in STREAMS]
         best = max(files, key=lambda f: (is_original(f), f.get("height") or 0, f.get("size") or 0), default=None)
         videos.append(dict(
-            id=number, title=video.get("name"), duration=video.get("duration"), best=best,
+            id=number, title=video.get("name"), duration=video.get("duration"), best=best, found_in=found_in,
             stream_only=not files and any((play.get(kind) or {}).get("link") for kind in ("hls", "dash")),
             captions=[t for t in vimeo.pages(video["uri"] + "/texttracks") if t.get("link")],
         ))
+
+    for video in vimeo.pages("/me/videos"):
+        add(video)
+    # A live event can hold a recording that is not in the video list. CuePorch moves it, so the judge counts it.
+    refused, listed = [], {video["id"] for video in videos}
+    for event in vimeo.pages(account + "/live_events", refused):
+        for recording in event.get("recordings") or []:
+            uri = recording.get("uri") if isinstance(recording, dict) else None
+            number = uri.rsplit("/", 1)[1] if isinstance(uri, str) else None
+            if not number or number in listed:
+                continue
+            listed.add(number)
+            label = f"live event recording {number} ({recording.get('title')})"
+            try:
+                video = vimeo.get("/videos/" + number)
+            except urllib.error.HTTPError as error:
+                if error.code not in (401, 403, 404):
+                    raise
+                outside.append(f"{label}: Vimeo returned HTTP {error.code} for the video")
+                continue
+            if (video.get("user") or {}).get("uri") != account or video.get("uri") != "/videos/" + number:
+                outside.append(f"{label}: Vimeo does not confirm that it belongs to this account")
+            else:
+                add(video, "a live event")
+    notes += [f"live events could not be listed: {line}. Recordings that are only in a live event are not counted."
+              for line in refused]
     showcases = []
     for album in vimeo.pages(account + "/albums"):
         members = [m["uri"].rsplit("/", 1)[1] for m in vimeo.pages(album["uri"] + "/videos")]
         showcases.append(dict(id=album["uri"].rsplit("/", 1)[1], title=album.get("name"), members=members))
-    return dict(account=account, videos=videos, showcases=showcases)
+    return dict(account=account, videos=videos, showcases=showcases, outside=outside, notes=notes)
 
 
 def move_in_browser(desktop, key):
@@ -197,7 +237,7 @@ def destination_ledger(base, key):
 
 def reconcile(vimeo, source, destination, stored):
     """Sort every source item into arrived, lost or not offered. Returns the three piles and notes."""
-    arrived, lost, not_offered, notes = [], [], [], []
+    arrived, lost, not_offered, notes = [], [], list(source["outside"]), list(source["notes"])
     own_videos = {video["id"] for video in source["videos"]}
 
     def held(work, role):
@@ -275,13 +315,15 @@ def main():
     p.add_argument("--token-env", default="VIMEO_ACCESS_TOKEN",
                    help="Name of the environment variable that holds the Vimeo token. The token is never printed.")
     p.add_argument("--library", choices=("full", "basic"), default="full",
-                   help="Rehearsal source size. full: every part of the synthetic library plus --extra-videos "
-                        "records. basic: 3 videos.")
+                   help="Rehearsal source size. full: the large synthetic library (it also holds some denied and "
+                        "broken items, as a real account does) plus --extra-videos records. basic: 3 videos.")
     p.add_argument("--extra-videos", type=int, default=250,
                    help="Extra archive records in the full rehearsal library, to exercise paging.")
     p.add_argument("--report", type=Path, default=Path("lose-nothing.json"))
     p.add_argument("--keep", action="store_true", help="Do not uninstall afterwards.")
     args = p.parse_args()
+    if args.extra_videos < 0:
+        p.error("--extra-videos must be 0 or more")
     if platform.system() != "Windows" or platform.machine().lower() not in ("amd64", "x86_64"):
         p.error("This judge supports Windows x64 only.")
     token = os.environ.get(args.token_env) if args.real_vimeo else None
@@ -291,9 +333,14 @@ def main():
         [sys.executable, str(Path(__file__).resolve().parents[1] / "packaging/release_identity.py")],
         capture_output=True, text=True, check=True).stdout.strip()
     app = Path(os.environ["LOCALAPPDATA"]) / "Programs/ForkCommons/CuePorch"
-    report = dict(version=version,
-                  source="real Vimeo account" if args.real_vimeo else f"account-free rehearsal source ({args.library})",
-                  limits=LIMITS, verdict="FAIL")
+    if args.real_vimeo:
+        origin, limits = "real Vimeo account", LIMITS
+    else:
+        size = f"full, {args.extra_videos} extra records" if args.library == "full" else "basic"
+        origin = f"account-free rehearsal source ({size})"
+        limits = LIMITS + ["The rehearsal source serves the same bytes for every video file, so a file stored "
+                           "under the wrong video is not caught. Most of its videos carry no file."]
+    report = dict(version=version, source=origin, limits=limits, verdict="FAIL")
 
     def finish(code):
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
@@ -339,7 +386,7 @@ def main():
             os.environ["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]
             full = args.library == "full"
             rehearsal = build_server(work / "fixture", version_fixture=full, audio_fixture=full)
-            if full:  # switch on every part of the synthetic library that models a healthy account
+            if full:  # the large library; the failure injectors (denied_*, event_reject_*) stay off
                 for part in ("folder_fixture", "channel_fixture", "group_fixture", "viewer_comments_fixture",
                              "profile_fixture", "catalog_fixture", "chapter_picture_fixture", "live_event_fixture"):
                     setattr(rehearsal, part, True)
@@ -357,7 +404,8 @@ def main():
             videos_with_original=sum(bool(v["best"] and is_original(v["best"])) for v in source["videos"]),
             videos_with_viewing_copy_only=sum(bool(v["best"] and not is_original(v["best"])) for v in source["videos"]),
             videos_with_stream_only=sum(bool(v["stream_only"]) for v in source["videos"]),
-            videos_with_no_file=sum(not v["best"] and not v["stream_only"] for v in source["videos"]))
+            videos_with_no_file=sum(not v["best"] and not v["stream_only"] for v in source["videos"]),
+            videos_found_only_in_a_live_event=sum(bool(v["found_in"]) for v in source["videos"]))
 
         installed = True
         installer = subprocess.Popen([str(setup), *walk_judge.QUIET])
@@ -383,7 +431,8 @@ def main():
         report["move_seconds"] = round(time.monotonic() - clock, 2)
         destination, stored = destination_ledger(base, key())
         arrived, lost, not_offered, notes = reconcile(vimeo, source, destination, stored)
-        report.update(arrived=len(arrived), lost=lost, not_offered_by_vimeo=not_offered, notes=notes,
+        report.update(arrived=len(arrived), lost=lost, not_offered_count=len(not_offered),
+                      not_offered_by_vimeo=not_offered, notes=notes,
                       could_not_read=sorted(set(vimeo.unreadable)))
         if not source["videos"]:
             raise RuntimeError("The source account lists no videos, so the count proves nothing")
