@@ -57,9 +57,9 @@ readable live event list gets a note, not a FAIL.
 
 By default it moves the full account-free rehearsal source: 7 videos, one
 live event recording and 250 records with no file, plus folders, channels,
-groups, comments, old versions and more. `--library basic` gives 3 videos. The
-rehearsal source serves the same bytes for every video file, so a file stored
-under the wrong video is not caught. With
+groups, comments, old versions and more. In the full library each video file has its
+own bytes, so a file stored under the wrong video is caught. `--library basic`
+gives 3 videos; the two that have a file share the same bytes. With
 `--real-vimeo` and a token in `VIMEO_ACCESS_TOKEN` it moves a real account.
 **The real-account mode has never been run.**
 

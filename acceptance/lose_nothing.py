@@ -61,6 +61,7 @@ class Vimeo:
         self.base = base.rstrip("/")
         self.headers = {"Accept": "application/vnd.vimeo.*+json;version=3.4", "User-Agent": "cueporch-lose-nothing"}
         self.unreadable = []
+        self.hashes = {}
         if token:
             self.headers["Authorization"] = "Bearer " + token
 
@@ -102,6 +103,7 @@ class Vimeo:
             for block in iter(lambda: response.read(1 << 20), b""):
                 sha.update(block)
                 size += len(block)
+        self.hashes[link] = sha.hexdigest()
         return sha.hexdigest(), size
 
 
@@ -338,8 +340,9 @@ def main():
     else:
         size = f"full, {args.extra_videos} extra records" if args.library == "full" else "basic"
         origin = f"account-free rehearsal source ({size})"
-        limits = LIMITS + ["The rehearsal source serves the same bytes for every video file, so a file stored "
-                           "under the wrong video is not caught. Most of its videos carry no file."]
+        limits = LIMITS if args.library == "full" else LIMITS + [
+            "The basic rehearsal source serves the same bytes for both of its video files, so a file stored under "
+            "the wrong video is not caught."]
     report = dict(version=version, source=origin, limits=limits, verdict="FAIL")
 
     def finish(code):
@@ -385,7 +388,8 @@ def main():
             shutil.copy(imageio_ffmpeg.get_ffmpeg_exe(), tools / "ffmpeg.exe")
             os.environ["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]
             full = args.library == "full"
-            rehearsal = build_server(work / "fixture", version_fixture=full, audio_fixture=full)
+            rehearsal = build_server(work / "fixture", version_fixture=full, audio_fixture=full,
+                                     distinct_media=full)
             if full:  # the large library; the failure injectors (denied_*, event_reject_*) stay off
                 for part in ("folder_fixture", "channel_fixture", "group_fixture", "viewer_comments_fixture",
                              "profile_fixture", "catalog_fixture", "chapter_picture_fixture", "live_event_fixture"):
@@ -433,6 +437,7 @@ def main():
         arrived, lost, not_offered, notes = reconcile(vimeo, source, destination, stored)
         report.update(arrived=len(arrived), lost=lost, not_offered_count=len(not_offered),
                       not_offered_by_vimeo=not_offered, notes=notes,
+                      source_files_hashed=len(vimeo.hashes), different_source_files=len(set(vimeo.hashes.values())),
                       could_not_read=sorted(set(vimeo.unreadable)))
         if not source["videos"]:
             raise RuntimeError("The source account lists no videos, so the count proves nothing")
@@ -440,6 +445,9 @@ def main():
             raise RuntimeError(f"{len(lost)} item(s) that Vimeo offered did not arrive")
         if vimeo.unreadable:
             raise RuntimeError("Part of the source could not be read, so the count is not complete")
+        if not args.real_vimeo and args.library == "full" and len(set(vimeo.hashes.values())) != len(vimeo.hashes):
+            raise RuntimeError("Two files of the full rehearsal source have the same bytes, so a file stored under "
+                               "the wrong video would not be caught")
         report["verdict"] = "PASS"
     except Exception as error:  # the judge must always write its report and clean up
         report["reason"] = f"{type(error).__name__}: {error}"

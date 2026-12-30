@@ -23,7 +23,8 @@ def version_audio_fixture(directory):
     return files
 
 
-def build_server(directory, port=0, *, version_fixture=False, audio_fixture=False, hdr_fixture=False):
+def build_server(directory, port=0, *, version_fixture=False, audio_fixture=False, hdr_fixture=False,
+                 distinct_media=False):
     directory.mkdir(parents=True, exist_ok=True)
     clip = directory / "meeting.mp4"
     if not clip.exists():
@@ -53,6 +54,8 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
             check=True,
         )
     media = clip.read_bytes()
+    if distinct_media:  # room for a per-video mark: one MP4 "free" box that players skip
+        media += (24).to_bytes(4, "big") + b"free" + bytes(16)
     previous = {}
     if version_fixture:
         for extension, dimensions, video_codec, audio_codec in (
@@ -116,6 +119,9 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
             elif path.startswith("/media/"):
                 content_type = "text/vtt" if path.endswith(".vtt") else "video/mp4"
                 data = caption if path.endswith(".vtt") else media
+                name = path.rsplit("/", 1)[1]
+                if distinct_media and name.endswith(".mp4") and name[:-4].isdigit():
+                    data = media[:-16] + name[:-4].encode().rjust(16, b"0")  # same size, different bytes per video
             else:
                 if self.headers.get("Authorization") != "Bearer cueporch-fixture":
                     return self.send_error(401)
