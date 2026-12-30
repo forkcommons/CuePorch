@@ -42,6 +42,7 @@ from flask import (
 from waitress import serve
 
 from media_tools import format_duration
+import agent_ready
 import network_runtime
 import safe_json
 
@@ -2929,6 +2930,7 @@ def create_app(root, database, operator, institution, simulation=None, *,
 
     library_discovery.register(app, tx, staff, public_listing, root, institution, viewing_preferences,
                                lambda con: team_sharing_policy.public_search_allowed(con, team_origin), team_origin)
+    agent_ready.register(app, tx, public_listing, institution, team_origin)
     protection = library_protected_media.ProtectedMedia(tx, root, database, operator, team_origin)
     authorize_editor, team_works, can_edit = team_accounts.register(
         app, tx, team_origin, operator, workspace_brand, operator_name, read_library_works,

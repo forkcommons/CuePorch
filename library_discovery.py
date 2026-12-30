@@ -7,6 +7,7 @@ from xml.etree import ElementTree as xml
 
 from flask import Response, abort, make_response, render_template, request, send_file, url_for
 
+import agent_ready
 import library_details
 import library_showcases
 import content_rating
@@ -184,8 +185,7 @@ def register(app, tx, staff, public_listing, root, institution, viewing_preferen
     @app.get("/robots.txt")
     def robots():
         address = public_search_metadata.origin_url(origin, url_for("sitemap"))
-        rules = f"Disallow:\nSitemap: {address}" if address else "Disallow: /"
-        return Response(f"User-agent: *\n{rules}\n", mimetype="text/plain")
+        return Response(agent_ready.render_robots_txt(sitemap_url=address), mimetype="text/plain")
 
     @app.get("/sitemap.xml")
     @app.get("/sitemap-<int:page>.xml")

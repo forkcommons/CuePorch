@@ -1,26 +1,19 @@
 # CuePorch
 
-> Free, open source software (AGPL-3.0) to keep, publish and control access to video on computers you control. A Fork Commons project.
+> Self-hosted institutional video library, review, exhibition, live studio, and publishing platform by ForkCommons.
 
-CuePorch is for organizations and independent creators. It keeps a private video library, moves accessible work from Vimeo, supports review and editing in the browser, runs live events, and gives a venue a timed screening. Public viewing copies are published through a PeerTube host that you control.
+Published release: `v1.0.0` (`agent_readiness_level: 1`). Unreleased `main` adds Level 2 Agent-Ready discovery and public catalog endpoints (`unreleased_main_level: 2`).
 
-## Get it
+## Public Read-Only & Discovery
+- `/health` — JSON health check (`{ok, service, version}`).
+- `/healthz` — JSON health check alias.
+- `/ready` — JSON readiness check (SQLite, manifest, local model workers).
+- `/robots.txt` — crawler policy with `Content-Signal` (`search=yes, ai-input=yes, ai-train=no` by default).
+- `/api/public/openapi.json` — public-only OpenAPI 3.1 schema (no operator, desktop, team, or library mutation routes).
+- `/api/public/catalog` — read-only JSON catalog of publicly listed works (rate-limited with `Retry-After`).
+- `/api/public/oembed` — oEmbed discovery for eligible public videos.
 
-- Price: free
-- Current release: 1.0.0
-- Windows x64 installer, macOS Apple silicon package, Linux amd64 .deb, and a server container image
-- [Download 1.0.0](https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0)
-- [Desktop quickstart](https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-desktop.md)
-- [Server quickstart](https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-server.md)
-
-## Limits
-
-Some features are partial or need your own third-party accounts. Third-party connectors are beta. Read [release status and limits](https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md) before you decide.
-
-## Pages
-
-- [Overview](https://forkcommons.github.io/CuePorch/)
-- [Moving from Vimeo](https://forkcommons.github.io/CuePorch/vimeo-alternative/)
-- [Self-hosted video](https://forkcommons.github.io/CuePorch/self-hosted-video/)
-- [User manual](https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md)
-- [Source code](https://github.com/forkcommons/CuePorch)
+## Install & Standard
+- Releases (`v1.0.0`): https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0
+- Manifest: [install-manifest.json](../install-manifest.json)
+- Standard: [ForkCommons Agent-Ready Standard v1.0](https://github.com/forkcommons/.github/blob/main/docs/AGENT-READY-STANDARD.md)
