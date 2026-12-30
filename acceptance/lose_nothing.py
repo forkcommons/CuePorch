@@ -320,7 +320,8 @@ def main():
                    help="Rehearsal source size. full: the large synthetic library (it also holds some denied and "
                         "broken items, as a real account does) plus --extra-videos records. basic: 3 videos.")
     p.add_argument("--extra-videos", type=int, default=250,
-                   help="Extra archive records in the full rehearsal library, to exercise paging.")
+                   help="Extra videos in the full rehearsal library, each with its own original file, to exercise "
+                        "paging and many media files.")
     p.add_argument("--report", type=Path, default=Path("lose-nothing.json"))
     p.add_argument("--keep", action="store_true", help="Do not uninstall afterwards.")
     args = p.parse_args()
@@ -338,11 +339,14 @@ def main():
     if args.real_vimeo:
         origin, limits = "real Vimeo account", LIMITS
     else:
-        size = f"full, {args.extra_videos} extra records" if args.library == "full" else "basic"
+        size = f"full, {args.extra_videos} extra videos with files" if args.library == "full" else "basic"
         origin = f"account-free rehearsal source ({size})"
-        limits = LIMITS if args.library == "full" else LIMITS + [
-            "The basic rehearsal source serves the same bytes for both of its video files, so a file stored under "
-            "the wrong video is not caught."]
+        limits = LIMITS + [
+            "The rehearsal files are the same 4-second clip with a small mark, served from this PC. Large files, "
+            "slow or broken links, rate limits, other formats and a full disk are not tested."]
+        if args.library == "basic":
+            limits.append("The basic rehearsal source serves the same bytes for both of its video files, so a file "
+                          "stored under the wrong video is not caught.")
     report = dict(version=version, source=origin, limits=limits, verdict="FAIL")
 
     def finish(code):
@@ -397,6 +401,7 @@ def main():
                 rehearsal.privacy_fixture = "initial"
                 rehearsal.privacy_domain = "station.example"
                 rehearsal.extra_inventory_count = args.extra_videos
+                rehearsal.extra_inventory_media = True  # each extra record offers its own original file
             threading.Thread(target=rehearsal.serve_forever, daemon=True).start()
             api = f"http://127.0.0.1:{rehearsal.server_port}"
             environment["CUEPORCH_SIMULATOR"] = api

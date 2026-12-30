@@ -489,8 +489,12 @@ def build_server(directory, port=0, *, version_fixture=False, audio_fixture=Fals
                                                   spatial={"projection": "equirectangular"})
                     extra_inventory = getattr(self.server, "extra_inventory_count", 0)
                     if extra_inventory:
+                        with_media = getattr(self.server, "extra_inventory_media", False)
                         values.extend(dict(uri=f"/videos/{identifier}", name=f"Archive record {identifier}",
-                                           privacy=dict(view="nobody", embed="private"), download=[])
+                                           privacy=dict(view="nobody", embed="private"),
+                                           download=[dict(quality="source", type="video/mp4", size=len(media),
+                                                          link=f"{origin}/media/{identifier}.mp4")]
+                                           if with_media else [], **(dict(duration=4) if with_media else {}))
                                       for identifier in range(1000, 1000 + extra_inventory))
                         total = len(values)
                         page = int(parse_qs(urlsplit(self.path).query).get("page", ["1"])[0])

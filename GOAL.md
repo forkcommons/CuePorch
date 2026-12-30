@@ -56,7 +56,7 @@ listing gives fewer rows than its own total. One exception: an account with no
 readable live event list gets a note, not a FAIL.
 
 By default it moves the full account-free rehearsal source: 7 videos, one
-live event recording and 250 records with no file, plus folders, channels,
+live event recording and 250 extra videos that each have a file, plus folders, channels,
 groups, comments, old versions and more. In the full library each video file has its
 own bytes, so a file stored under the wrong video is caught. `--library basic`
 gives 3 videos; the two that have a file share the same bytes. With
@@ -70,6 +70,9 @@ gives 3 videos; the two that have a file share the same bytes. With
 - The download carries no Mark of the Web, so the SmartScreen prompt that a
   person sees is not in the time.
 - The first-video clip is a 2-second synthetic video. A person has a real file.
+- The rehearsal library holds many files, not big files. Each one is the same
+  4-second clip with a small mark, served from the same PC. Large files, slow
+  or broken links, rate limits, other formats and a full disk are not tested.
 - The judges run on Windows x64 only. The macOS and Linux packages exist, but
   these judges do not test them yet.
 - The lose-nothing judge does not count yet: descriptions, tags, categories,
