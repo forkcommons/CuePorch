@@ -4,7 +4,14 @@
 
 CuePorch helps organizations and independent creators preserve, publish and control access to video. [A Fork Commons project](https://forkcommons.org/projects/cueporch.html). Keep a private library, move accessible work from Vimeo, review cuts, record and edit in the browser, run live events, and grant a venue a timed screening. Publish eligible viewing copies through a PeerTube host you control.
 
-[Download 1.0.0](https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md)
+[Download 1.0.0](https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0) · [Desktop quickstart](docs/quickstart-desktop.md) · [Server quickstart](docs/quickstart-server.md) · [User manual](USER-MANUAL.md) · [Operations](OPERATIONS.md) · [Architecture](docs/architecture.md) · [Release evidence and limits](docs/release-status.md) · [Changelog](CHANGELOG.md)
+
+## Agent-Ready Standard (Unreleased `main`, post-`v1.0.0`)
+
+Post-`v1.0.0` source builds implement **Level 2** of the [ForkCommons Agent-Ready Standard v1.0](https://github.com/forkcommons/.github/blob/main/docs/AGENT-READY-STANDARD.md) (`agent_readiness_level: 1` on published `v1.0.0`, `unreleased_main_level: 2` on `main`):
+- **Install manifest:** [install-manifest.json](install-manifest.json) documents silent installers, checksums, `--headless` desktop launch, and `--non-interactive` server setup.
+- **Discovery & public read APIs:** `GET /health`, `/healthz`, `/ready`, `/robots.txt` (`Content-Signal: search=yes, ai-input=yes, ai-train=no` by default; fail-closed `CUEPORCH_PUBLIC_AGENTS_ENABLED` and `CUEPORCH_AI_TRAINING_ALLOWED` env switches), `/llms.txt` (static mirror at [docs/llms.txt](docs/llms.txt)), strict public-only `/api/public/openapi.json`, `/api/public/catalog` (rate-limited with `Retry-After`), and `/api/public/oembed`.
+- **Human-only & private boundaries:** `/operator`, `/desktop`, `/team`, `/api/library/*`, `/api/delivery/*`, and `/scim/v2/*` stay excluded from public OpenAPI and require authenticated human/operator credentials.
 
 ## Install and get your first video playing
 

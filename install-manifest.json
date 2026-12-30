@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0",
+  "product": "CuePorch",
+  "summary": "Self-hosted institutional video library, review, exhibition, live studio, and publishing platform (Agent-Ready Level 2 discovery, public catalog, and public-only OpenAPI added on main post-v1.0.0).",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-or-later",
+  "homepage": "https://forkcommons.org/projects/cueporch.html",
+  "repository": "https://github.com/forkcommons/CuePorch",
+  "agent_readiness_level": 1,
+  "unreleased_main_level": 2,
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "install_kind": "exe",
+      "download_url": "https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/CuePorch-1.0.0-Windows-x64-Setup.exe",
+      "checksums_url": "https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/SHA256SUMS.txt",
+      "signature_note": "4-binary Azure Trusted Signing Valid (Scott Converse).",
+      "silent_install": "CuePorch-1.0.0-Windows-x64-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART",
+      "headless_bootstrap": "CuePorch.exe --headless --data \"%LOCALAPPDATA%\\ForkCommons\\CuePorch\\Data\""
+    },
+    {
+      "os": "macos",
+      "arch": "arm64",
+      "install_kind": "pkg",
+      "download_url": "https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/CuePorch-1.0.0-macOS-arm64.pkg",
+      "checksums_url": "https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/SHA256SUMS.txt",
+      "signature_note": "Developer ID signed, Apple notarized, and stapled.",
+      "silent_install": "sudo installer -pkg CuePorch-1.0.0-macOS-arm64.pkg -target /",
+      "headless_bootstrap": "\"/Applications/CuePorch.app/Contents/MacOS/CuePorch\" --headless"
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "install_kind": "deb",
+      "download_url": "https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/cueporch_1.0.0_amd64.deb",
+      "checksums_url": "https://github.com/forkcommons/CuePorch/releases/download/v1.0.0/SHA256SUMS.txt",
+      "signature_note": "Verify SHA256SUMS.txt before installation.",
+      "silent_install": "sudo apt-get install -y ./cueporch_1.0.0_amd64.deb",
+      "headless_bootstrap": "python deploy/setup_wizard.py --non-interactive --track vps --mode standalone"
+    }
+  ],
+  "health_endpoints": [
+    "/healthz",
+    "/ready"
+  ],
+  "doctor_command": null,
+  "public_endpoints": {
+    "robots_txt": "/robots.txt",
+    "llms_txt": "/llms.txt",
+    "openapi_public": "/api/public/openapi.json",
+    "api_base": "/api/public",
+    "mcp_public": null,
+    "mcp_agent": null
+  },
+  "operator_controls": {
+    "public_agents_default": true,
+    "ai_training_default": false,
+    "delegated_agents_default": false,
+    "token_auth": "none",
+    "policy_endpoints": [],
+    "audit_endpoint": null
+  },
+  "human_only_gates": [
+    "Owner bootstrap, team roles, and sharing policies (/operator, /team)",
+    "Library uploads, deletions, and PeerTube publication (/api/library/*, /api/delivery/*)"
+  ]
+}

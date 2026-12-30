@@ -40,6 +40,29 @@
 
 # Part 1: Non-Technical User Guide
 
+## Agent-Ready Public Discovery (Unreleased `main`, post-`v1.0.0`)
+
+### Plain-English Overview
+CuePorch makes publicly listed videos easy for search engines and helpful AI assistants to read without CAPTCHAs or bot walls, while keeping private libraries, review links, team settings, and publishing strictly behind sign-in. By default, CuePorch asks AI companies **not** to train models on your videos (`ai-train=no`), while allowing live search and public catalog lookup. Operators can turn public agent discovery off or opt into AI training via environment settings.
+
+### Technical Reference
+- **Health & readiness:** `GET /health`, `GET /healthz`, `GET /ready`.
+- **Discovery:** `GET /robots.txt` (emits `Content-Signal` and `Allow: /api/public/` ahead of `Disallow: /api/`, `/operator`, `/desktop`, `/team`, `/scim/`), `GET /llms.txt` (static copy in `docs/llms.txt`), `GET /api/public/openapi.json` (public/health routes only).
+- **Public catalog:** `GET /api/public/catalog` returns only publicly listed, search-eligible works (private, unlisted, deleted, held, and creator-private items are excluded) with per-IP sliding-window rate limiting (`429` + `Retry-After`, configured via `CUEPORCH_PUBLIC_RATE_LIMIT_PER_MINUTE`, default `60`).
+- **Operator environment toggles (fail-closed on typos):** `CUEPORCH_PUBLIC_AGENTS_ENABLED` (default `true`), `CUEPORCH_AI_TRAINING_ALLOWED` (default `false`).
+- **Manifest:** `install-manifest.json` (`agent_readiness_level: 1` for published `v1.0.0`; `unreleased_main_level: 2` on `main`).
+
+### Architecture
+
+```mermaid
+flowchart LR
+  Public["Public Agent / Crawler"] --> Discovery["/robots.txt, /llms.txt, /api/public/openapi.json"]
+  Public --> Catalog["GET /api/public/catalog (Rate-Limited)"]
+  Catalog --> Filter["public_listing + unrestricted_for_search"]
+  Operator["Human Operator / Team"] --> Private["/operator, /desktop, /api/library/*, /api/team/*"]
+  Public -. "Excluded / Auth Required" .-> Private
+```
+
 This part is written for station operators, creators, reviewers, and viewers. It explains what to click, what each setting means, and what to do when something does not work, without requiring server or programming knowledge. If you run the server or connect external apps, continue to [Part 2: Technical User Guide](#part-2-technical-user-guide).
 
 ### First successful workflow
