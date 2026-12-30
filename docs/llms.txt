@@ -1,0 +1,26 @@
+# CuePorch
+
+> Free, open source software (AGPL-3.0) to keep, publish and control access to video on computers you control. A Fork Commons project.
+
+CuePorch is for organizations and independent creators. It keeps a private video library, moves accessible work from Vimeo, supports review and editing in the browser, runs live events, and gives a venue a timed screening. Public viewing copies are published through a PeerTube host that you control.
+
+## Get it
+
+- Price: free
+- Current release: 1.0.0
+- Windows x64 installer, macOS Apple silicon package, Linux amd64 .deb, and a server container image
+- [Download 1.0.0](https://github.com/forkcommons/CuePorch/releases/tag/v1.0.0)
+- [Desktop quickstart](https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-desktop.md)
+- [Server quickstart](https://github.com/forkcommons/CuePorch/blob/main/docs/quickstart-server.md)
+
+## Limits
+
+Some features are partial or need your own third-party accounts. Third-party connectors are beta. Read [release status and limits](https://github.com/forkcommons/CuePorch/blob/main/docs/release-status.md) before you decide.
+
+## Pages
+
+- [Overview](https://forkcommons.github.io/CuePorch/)
+- [Moving from Vimeo](https://forkcommons.github.io/CuePorch/vimeo-alternative/)
+- [Self-hosted video](https://forkcommons.github.io/CuePorch/self-hosted-video/)
+- [User manual](https://github.com/forkcommons/CuePorch/blob/main/USER-MANUAL.md)
+- [Source code](https://github.com/forkcommons/CuePorch)
